@@ -16,7 +16,9 @@ cd "$SRC/scratchsmith"
 # nightly that clears MSRV yet is still LLVM 22 (v10), matching the runner. The pin is frozen in
 # time: it always emits v10, and the runner's reader only moves up, so v10 stays upgradable.
 if [ "${SANITIZER:-}" = "coverage" ]; then
-  coverage_nightly="nightly-2026-08-01" # rustc 1.99, LLVM 22.1.8 — an LLVM-22 nightly >= MSRV 1.96
+  # Not a 1.99 nightly: filetime uses fs::set_times on any rustc 1.99+, and that API was still
+  # unstable in every LLVM-22 nightly of 1.99.
+  coverage_nightly="nightly-2026-07-05" # rustc 1.98, LLVM 22.1.8 — an LLVM-22 nightly >= MSRV 1.96
   rustup toolchain install "$coverage_nightly" --profile minimal >/dev/null
   export RUSTUP_TOOLCHAIN="$coverage_nightly"
 else
