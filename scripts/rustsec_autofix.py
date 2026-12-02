@@ -4,8 +4,8 @@
 Usage: rustsec_autofix.py <out_dir>
 
 For each workspace lockfile (Cargo.lock, fuzz/Cargo.lock) it runs `cargo audit`, then
-`cargo update -p <crate>@<locked version> --recursive` for every vulnerable or yanked
-crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
+`cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
+yanked crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
 and a crate pinned only in a lockfile waits for the weekly lockFileMaintenance. A yank
 matters because deny.toml sets `yanked = "deny"`, so one turns every PR red.
 
@@ -42,7 +42,7 @@ def die(msg: str) -> NoReturn:
 
 
 def audit(ws: pathlib.Path) -> list[dict]:
-    """The vulnerabilities and yanked crates of one lockfile. Unmaintained is ignored."""
+    """The vulnerable, unsound and yanked crates of one lockfile. Unmaintained is ignored."""
     # cargo audit exits 1 when it finds something, so the exit code is no error signal.
     # A run that produced no JSON is one. The advisory-db fetch flakes now and then
     # (AGENTS.md), so retry once before failing a scheduled run over it.
@@ -55,9 +55,13 @@ def audit(ws: pathlib.Path) -> list[dict]:
         )
         try:
             report = json.loads(proc.stdout)
-            # A yanked entry has the same `package` shape, with `advisory: null`.
-            return report["vulnerabilities"]["list"] + report["warnings"].get(
-                "yanked", []
+            # A yanked entry has the same `package` shape, with `advisory: null`. An
+            # unsound entry has an advisory (deny.toml fails on it: `unsound = "all"`).
+            warnings = report["warnings"]
+            return (
+                report["vulnerabilities"]["list"]
+                + warnings.get("unsound", [])
+                + warnings.get("yanked", [])
             )
         except json.JSONDecodeError:
             if attempt == 1:
@@ -71,16 +75,13 @@ def locked(ws: pathlib.Path) -> set[tuple[str, str]]:
     return {(p["name"], p["version"]) for p in lock.get("package", [])}
 
 
-def new_versions(ws: pathlib.Path, name: str, old: str) -> list[str]:
-    """Locked versions of `name` other than the vulnerable one, i.e. what it moved to."""
-    lock = tomllib.loads((ws / "Cargo.lock").read_text())
-    return sorted(
-        {
-            p["version"]
-            for p in lock.get("package", [])
-            if p["name"] == name and p["version"] != old
-        }
-    )
+def new_versions(
+    before: set[tuple[str, str]], after: set[tuple[str, str]], name: str
+) -> str:
+    """The versions of `name` that the update added, or "removed" if it added none."""
+    # Another locked major of the same crate (base64 0.22 and 0.23) is not what it moved to.
+    added = sorted(v for n, v in after - before if n == name)
+    return ", ".join(added) or "removed"
 
 
 def ident(v: dict) -> str:
@@ -113,6 +114,7 @@ def main() -> None:
     remaining: list[dict] = []
     for ws in WORKSPACES:
         before = audit(ws)
+        locked_before = locked(ws)
         for pkg in sorted(
             {(v["package"]["name"], v["package"]["version"]) for v in before}
         ):
@@ -145,10 +147,11 @@ def main() -> None:
         after = audit(ws)
         remaining += [row(ws, v) for v in after]
         after_ids = {ident(v) for v in after}
+        locked_after = locked(ws)
         for v in before:
             if ident(v) not in after_ids:
                 r = row(ws, v)
-                r["to"] = ", ".join(new_versions(ws, r["crate"], r["from"]))
+                r["to"] = new_versions(locked_before, locked_after, r["crate"])
                 fixed.append(r)
 
     lines = [
@@ -193,7 +196,7 @@ def main() -> None:
         (CHANGESETS / f"{ids[0].lower()}.md").write_text(
             "---\ndefault: security\n---\n\n"
             f"#### Dependency update for {', '.join(ids)}\n\n"
-            f"The lockfile moves to {', '.join(crates)}, which fixes {', '.join(ids)}.\n"
+            f"A lockfile update ({', '.join(crates)}) fixes {', '.join(ids)}.\n"
         )
 
     summary = {

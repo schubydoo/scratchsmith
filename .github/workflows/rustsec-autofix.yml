@@ -76,8 +76,20 @@ jobs:
           # The branch is rebuilt from main each run, so a force-push or a close would
           # discard a commit that a person added, such as the manifest fix that a failed
           # run asks for. Leave the branch alone unless every non-merge commit is the bot's.
+          # A failed lookup must stop the step, not read as "no branch". `ls-remote
+          # --exit-code` exits 2 only for a missing ref. The lease makes the push fail if a
+          # person pushes after this check.
           owned=true
-          if git fetch -q "$remote" "$branch" 2>/dev/null; then
+          lease="${branch}:"
+          rc=0
+          git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            echo "::error::git ls-remote for $branch failed (exit $rc)."
+            exit 1
+          fi
+          if [ "$rc" -eq 0 ]; then
+            git fetch -q "$remote" "$branch"
+            lease="${branch}:$(git rev-parse FETCH_HEAD)"
             if git log --no-merges --format=%ae "HEAD..FETCH_HEAD" | grep -qvxF "$bot"; then
               owned=false
               echo "::warning::$branch has commits that rustsec-autofix.yml did not write; leaving it alone."
@@ -108,7 +120,7 @@ jobs:
           git add .changeset/ 2>/dev/null || true
           fragment="$(git diff --cached --name-only -- .changeset/)"
           git commit -m "$title"
-          git push --force "$remote" "HEAD:${branch}"
+          git push --force-with-lease="$lease" "$remote" "HEAD:${branch}"
           if [ -z "$existing" ]; then
             url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
               --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md")"

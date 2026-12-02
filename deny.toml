@@ -8,6 +8,9 @@ yanked = "deny"
 # The default scope checks only direct deps, which left the chrono ignore below unused
 # ("advisory-not-detected") and stopped flagging unmaintained transitive crates.
 unmaintained = "all"
+# Same reason: the default fails only on an unsound direct dep. rustsec-autofix.yml updates
+# unsound crates too, so both must agree on which ones count.
+unsound = "all"
 ignore = [
     # chrono is unmaintained (not a vulnerability). oci-client 0.18.0 needs it as a
     # required dep and no release drops it. Remove once oci-client moves off chrono,
