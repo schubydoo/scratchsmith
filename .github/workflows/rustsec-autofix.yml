@@ -80,6 +80,7 @@ jobs:
           # --exit-code` exits 2 only for a missing ref. The lease makes the push fail if a
           # person pushes after this check.
           owned=true
+          remote_head=""
           lease="${branch}:"
           rc=0
           git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null || rc=$?
@@ -89,7 +90,8 @@ jobs:
           fi
           if [ "$rc" -eq 0 ]; then
             git fetch -q "$remote" "$branch"
-            lease="${branch}:$(git rev-parse FETCH_HEAD)"
+            remote_head="$(git rev-parse FETCH_HEAD)"
+            lease="${branch}:${remote_head}"
             if git log --no-merges --format=%ae "HEAD..FETCH_HEAD" | grep -qvxF "$bot"; then
               owned=false
               echo "::warning::$branch has commits that rustsec-autofix.yml did not write; leaving it alone."
@@ -104,7 +106,11 @@ jobs:
             fi
             exit 0
           fi
-          if [ "$owned" = false ]; then exit 0; fi
+          # A green run would hide the fix that waits. Fail, so the notice reaches a person.
+          if [ "$owned" = false ]; then
+            echo "::error::$branch has commits that rustsec-autofix.yml did not write, so the job did not push this fix. Merge the PR or delete the branch."
+            exit 1
+          fi
           # The script writes a fragment only for an advisory fixed in the shipped lockfile.
           # Anything else is internal-only: fuzz/ never ships, and a yank is no security fix.
           if [ -n "$(git status --porcelain -- .changeset/)" ]; then
@@ -120,6 +126,12 @@ jobs:
           git add .changeset/ 2>/dev/null || true
           fragment="$(git diff --cached --name-only -- .changeset/)"
           git commit -m "$title"
+          # Each run makes a new commit, so its SHA changes even when the files do not. A
+          # push of the same tree would start a full CI run on the open PR for nothing.
+          if [ -n "$existing" ] && [ -n "$remote_head" ] && git diff --quiet "$remote_head" HEAD; then
+            echo "PR $existing already has these lockfiles. Nothing to push."
+            exit 0
+          fi
           git push --force-with-lease="$lease" "$remote" "HEAD:${branch}"
           if [ -z "$existing" ]; then
             url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
@@ -130,12 +142,14 @@ jobs:
             gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" \
               --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md"
           fi
-          # The changeset check wants a fragment or the label. Label failures must not stop
-          # the step: the advisory report below still has to run.
+          # The changeset check wants a fragment or the label. A label failure must not stop
+          # the step, but it must show as an annotation.
           if [ -n "$fragment" ]; then
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --remove-label no-changelog || true
+            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --remove-label no-changelog ||
+              echo "::warning::could not remove the no-changelog label from PR $pr"
           else
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog || true
+            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog ||
+              echo "::warning::could not add the no-changelog label to PR $pr"
           fi
           # Same as packaging-bump: lockfile-only and semver-compatible, so it lands once
           # every required check passes. Best-effort: a failure leaves a manual merge.
