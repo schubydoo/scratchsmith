@@ -68,7 +68,11 @@ jobs:
           branch="rustsec-autofix"
           bot="scratchsmith-ci[bot]@users.noreply.github.com"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$branch" --json number --jq '.[0].number // empty')"
+          # `--head` matches the branch name only, so a fork PR from a same-named branch also
+          # matches, and auto-merge would land the fork's code. Keep only this repo's PR, and
+          # address it by number from here on, never by branch name.
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$branch" \
+            --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
           # The branch is rebuilt from main each run, so a force-push or a close would
           # discard a commit that a person added, such as the manifest fix that a failed
           # run asks for. Leave the branch alone unless every non-merge commit is the bot's.
@@ -106,22 +110,26 @@ jobs:
           git commit -m "$title"
           git push --force "$remote" "HEAD:${branch}"
           if [ -z "$existing" ]; then
-            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
-              --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md"
+            url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+              --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md")"
+            pr="${url##*/}"
           else
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$existing" \
+            pr="$existing"
+            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" \
               --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md"
           fi
           # The changeset check wants a fragment or the label. Label failures must not stop
           # the step: the advisory report below still has to run.
           if [ -n "$fragment" ]; then
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$branch" --remove-label no-changelog || true
+            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --remove-label no-changelog || true
           else
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$branch" --add-label no-changelog || true
+            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog || true
           fi
           # Same as packaging-bump: lockfile-only and semver-compatible, so it lands once
           # every required check passes. Best-effort: a failure leaves a manual merge.
-          if ! gh pr merge --repo "$GITHUB_REPOSITORY" --auto --squash "$branch"; then
+          # --match-head-commit: auto-merge only the commit that this job pushed.
+          if ! gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --auto --squash \
+            --match-head-commit "$(git rev-parse HEAD)"; then
             echo "::warning::could not enable auto-merge on $branch — merge it manually."
           fi
       - name: Fail on advisories still in the lockfiles
