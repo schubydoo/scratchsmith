@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   autofix:
-    name: Fix RustSec advisories in the lockfiles
+    name: Fix RustSec advisories and yanked crates in the lockfiles
     # workflow_dispatch from another ref must not run this write-capable job.
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
@@ -80,11 +80,11 @@ jobs:
             fi
           fi
           if git diff --quiet -- Cargo.lock fuzz/Cargo.lock; then
-            echo "Lockfiles already clean of fixable advisories."
+            echo "Lockfiles already clean of fixable advisories and yanks."
             # A stale PR means main got the fix another way (Dependabot, a manual bump).
             if [ -n "$existing" ] && [ "$owned" = true ]; then
               gh pr close --repo "$GITHUB_REPOSITORY" "$existing" --delete-branch \
-                --comment "Closed by rustsec-autofix.yml: \`main\` no longer has a fixable advisory."
+                --comment "Closed by rustsec-autofix.yml: \`main\` no longer has a fixable advisory or yank."
             fi
             exit 0
           fi

@@ -173,8 +173,8 @@ def main() -> None:
         lines += [
             "",
             (
-                "Still in the lockfiles after the update (needs a manifest change, or the "
-                "update brought it in):"
+                "Still in the lockfiles after the update (needs a manifest change, no "
+                "newer release is in range, or the update brought it in):"
             ),
             "",
         ]
