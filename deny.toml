@@ -5,6 +5,12 @@
 [advisories]
 version = 2
 yanked = "deny"
+# The default scope checks only direct deps, which left the chrono ignore below unused
+# ("advisory-not-detected") and stopped flagging unmaintained transitive crates.
+unmaintained = "all"
+# Same reason: the default fails only on an unsound direct dep. rustsec-autofix.yml updates
+# unsound crates too, so both must agree on which ones count.
+unsound = "all"
 ignore = [
     # chrono is unmaintained (not a vulnerability). oci-client 0.18.0 needs it as a
     # required dep and no release drops it. Remove once oci-client moves off chrono,
@@ -16,6 +22,14 @@ ignore = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Duplicates that the newest upstream releases still pull in, so no lockfile update
+# removes them. cargo-deny warns "unmatched-skip" once an entry stops matching: delete it then.
+skip = [
+    # 0.22 via docker_credential 1.4.0, oci-client 0.18.0 and wiremock; 0.23 via reqwest.
+    { crate = "base64@0.22", reason = "older major still used by docker_credential and oci-client" },
+    # syn 2 via derive_builder 0.20 (oci-spec 0.10), getset, strum_macros, tracing-attributes.
+    { crate = "syn@2", reason = "proc-macro crates under oci-client not yet on syn 3" },
+]
 
 [licenses]
 version = 2
