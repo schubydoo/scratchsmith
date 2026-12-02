@@ -17,6 +17,7 @@ skipped rather than updated.
 `cargo update -p` stays inside the semver ranges that Cargo.toml allows, so it never
 edits a manifest. Every advisory in the second audit is reported as remaining, never
 forced: one whose fix needs a manifest change, and one that the update itself brought in.
+A lockfile in which the update fixed nothing is restored, so it never makes a PR.
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json`
 ({"fixed": [...], "remaining": [...]}; a yank shows as `yanked:<crate>@<version>`). If an
@@ -113,6 +114,7 @@ def main() -> None:
     fixed: list[dict] = []
     remaining: list[dict] = []
     for ws in WORKSPACES:
+        original = (ws / "Cargo.lock").read_text()
         before = audit(ws)
         locked_before = locked(ws)
         for pkg in sorted(
@@ -148,11 +150,17 @@ def main() -> None:
         remaining += [row(ws, v) for v in after]
         after_ids = {ident(v) for v in after}
         locked_after = locked(ws)
+        ws_fixed = 0
         for v in before:
             if ident(v) not in after_ids:
                 r = row(ws, v)
                 r["to"] = new_versions(locked_before, locked_after, r["crate"])
                 fixed.append(r)
+                ws_fixed += 1
+        # An update can move a crate and still fix nothing (the newer version is affected
+        # too). Keep such a lockfile unchanged, so the workflow opens no PR that fixes nothing.
+        if not ws_fixed:
+            (ws / "Cargo.lock").write_text(original)
 
     lines = [
         (
