@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Lockfile-only fix for RustSec advisories, for rustsec-autofix.yml.
+"""Lockfile-only fix for RustSec advisories and yanked crates, for rustsec-autofix.yml.
 
 Usage: rustsec_autofix.py <out_dir>
 
 For each workspace lockfile (Cargo.lock, fuzz/Cargo.lock) it runs `cargo audit`, then
-`cargo update -p <crate>@<vulnerable version> --recursive` for every hit, then audits
-again. Renovate cannot do this: its OSV alerts cover direct deps only, and a crate pinned
-only in a lockfile waits for the weekly lockFileMaintenance.
+`cargo update -p <crate>@<locked version> --recursive` for every vulnerable or yanked
+crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
+and a crate pinned only in a lockfile waits for the weekly lockFileMaintenance. A yank
+matters because deny.toml sets `yanked = "deny"`, so one turns every PR red.
 
 `--recursive` is required: without it, a fixed version that needs a newer locked dependency
 is silently not selected, and cargo still exits 0 (url 2.5.9 and form_urlencoded 1.2.3).
@@ -18,9 +19,10 @@ edits a manifest. Every advisory in the second audit is reported as remaining, n
 forced: one whose fix needs a manifest change, and one that the update itself brought in.
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json`
-({"fixed": [...], "remaining": [...]}). If an advisory in the main lockfile was fixed,
-also writes `.changeset/<first advisory id>.md` in the repo. The name is per advisory,
-so a later run never overwrites an unreleased fragment from an earlier one.
+({"fixed": [...], "remaining": [...]}; a yank shows as `yanked:<crate>@<version>`). If an
+advisory in the main lockfile was fixed, also writes `.changeset/<first advisory id>.md`
+in the repo. The name is per advisory, so a later run never overwrites an unreleased
+fragment from an earlier one. A yank alone writes no fragment: it is no security fix.
 """
 
 import json
@@ -40,7 +42,7 @@ def die(msg: str) -> NoReturn:
 
 
 def audit(ws: pathlib.Path) -> list[dict]:
-    """The vulnerability list of one lockfile. Warnings (unmaintained, yanked) are ignored."""
+    """The vulnerabilities and yanked crates of one lockfile. Unmaintained is ignored."""
     # cargo audit exits 1 when it finds something, so the exit code is no error signal.
     # A run that produced no JSON is one. The advisory-db fetch flakes now and then
     # (AGENTS.md), so retry once before failing a scheduled run over it.
@@ -52,7 +54,11 @@ def audit(ws: pathlib.Path) -> list[dict]:
             check=False,
         )
         try:
-            return json.loads(proc.stdout)["vulnerabilities"]["list"]
+            report = json.loads(proc.stdout)
+            # A yanked entry has the same `package` shape, with `advisory: null`.
+            return report["vulnerabilities"]["list"] + report["warnings"].get(
+                "yanked", []
+            )
         except json.JSONDecodeError:
             if attempt == 1:
                 time.sleep(30)
@@ -77,10 +83,21 @@ def new_versions(ws: pathlib.Path, name: str, old: str) -> list[str]:
     )
 
 
+def ident(v: dict) -> str:
+    """The advisory ID, or for a yank (no advisory) the crate and version it covers."""
+    if v.get("advisory"):
+        return v["advisory"]["id"]
+    return f"yanked:{v['package']['name']}@{v['package']['version']}"
+
+
+def is_yank(r: dict) -> bool:
+    return r["id"].startswith("yanked:")
+
+
 def row(ws: pathlib.Path, v: dict) -> dict:
     return {
         "workspace": str(ws),
-        "id": v["advisory"]["id"],
+        "id": ident(v),
         "crate": v["package"]["name"],
         "from": v["package"]["version"],
     }
@@ -127,9 +144,9 @@ def main() -> None:
         # update brought in. Subtracting it from the first audit would drop that one.
         after = audit(ws)
         remaining += [row(ws, v) for v in after]
-        after_ids = {v["advisory"]["id"] for v in after}
+        after_ids = {ident(v) for v in after}
         for v in before:
-            if v["advisory"]["id"] not in after_ids:
+            if ident(v) not in after_ids:
                 r = row(ws, v)
                 r["to"] = ", ".join(new_versions(ws, r["crate"], r["from"]))
                 fixed.append(r)
@@ -137,7 +154,7 @@ def main() -> None:
     lines = [
         (
             "Automated by `rustsec-autofix.yml`. It ran `cargo update -p <crate>@<version> "
-            "--recursive` for each RustSec advisory in the lockfiles, so the crate's own "
+            "--recursive` for each RustSec advisory and yanked crate in the lockfiles, so the crate's own "
             "dependencies can move too. Only lockfiles changed: no `Cargo.toml` edits, and "
             "every update stays within the semver ranges that the manifests allow."
         ),
@@ -147,10 +164,11 @@ def main() -> None:
     ]
     for r in sorted(fixed, key=lambda r: (r["workspace"], r["id"])):
         lock = "Cargo.lock" if r["workspace"] == "." else f"{r['workspace']}/Cargo.lock"
-        lines.append(
-            f"| `{lock}` | [{r['id']}](https://rustsec.org/advisories/{r['id']}) "
-            f"| {r['crate']} | {r['from']} | {r['to']} |"
-        )
+        if is_yank(r):
+            what = "yanked"
+        else:
+            what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
+        lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
     if remaining:
         lines += [
             "",
@@ -166,7 +184,7 @@ def main() -> None:
         ]
     (out / "body.md").write_text("\n".join(lines) + "\n")
 
-    main_fixed = [r for r in fixed if r["workspace"] == "."]
+    main_fixed = [r for r in fixed if r["workspace"] == "." and not is_yank(r)]
     if main_fixed:
         ids = sorted({r["id"] for r in main_fixed})
         crates = sorted({f"{r['crate']} {r['to']}" for r in main_fixed})

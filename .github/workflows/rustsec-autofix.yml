@@ -1,7 +1,9 @@
 name: RustSec lockfile autofix
 
-# Daily: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open an auto-merging PR
-# that bumps each vulnerable crate within its semver range (scripts/rustsec_autofix.py).
+# Every 6 hours: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open an
+# auto-merging PR that bumps each vulnerable or yanked crate within its semver range
+# (scripts/rustsec_autofix.py). deny.toml denies yanked crates, so a yank turns every PR
+# red (sha2 0.11.2, pin-project-lite 0.2.18). The short interval bounds that red time.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
 # a lockfile (rustls via reqwest, RUSTSEC-2026-0346..0349) waits for the Monday
@@ -13,7 +15,7 @@ name: RustSec lockfile autofix
 # reaches a person.
 on:
   schedule:
-    - cron: "23 14 * * *"
+    - cron: "23 2,8,14,20 * * *"
   workflow_dispatch:
 
 permissions:
@@ -87,11 +89,12 @@ jobs:
             exit 0
           fi
           if [ "$owned" = false ]; then exit 0; fi
-          if git diff --quiet -- Cargo.lock; then
-            # fuzz/ never ships, so its lockfile fix is internal-only.
-            title="chore(deps): update the fuzz lockfile for RustSec advisories"
-          else
+          # The script writes a fragment only for an advisory fixed in the shipped lockfile.
+          # Anything else is internal-only: fuzz/ never ships, and a yank is no security fix.
+          if [ -n "$(git status --porcelain -- .changeset/)" ]; then
             title="fix(deps): update crates for RustSec advisories"
+          else
+            title="chore(deps): update the lockfiles for RustSec advisories or yanked crates"
           fi
           git config user.name "scratchsmith-ci[bot]"
           git config user.email "$bot"
@@ -128,6 +131,6 @@ jobs:
           set -euo pipefail
           remaining="$(jq -r '.remaining | join(", ")' "$RUNNER_TEMP/rustsec/summary.json")"
           if [ -n "$remaining" ]; then
-            echo "::error::still in the lockfiles after cargo update (needs a Cargo.toml change, or the update brought it in): $remaining"
+            echo "::error::still in the lockfiles after cargo update (needs a Cargo.toml change, no newer release is in range, or the update brought it in): $remaining"
             exit 1
           fi
