@@ -10,9 +10,9 @@ name: RustSec lockfile autofix
 # lockFileMaintenance, with `audit · deny` red on every PR until then. Dependabot security
 # updates are a second line for the same gap; whichever PR lands first makes the other moot.
 #
-# An advisory still present after the update (it needs a Cargo.toml change, or the update
-# brought it in) is never forced. The run fails instead, so the scheduled-run failure notice
-# reaches a person.
+# An advisory or yank still present after the update (it needs a Cargo.toml change, no newer
+# release is in range, or the update brought it in) is never forced. The run fails instead,
+# so the scheduled-run failure notice reaches a person.
 on:
   schedule:
     - cron: "23 2,8,14,20 * * *"
@@ -132,7 +132,7 @@ jobs:
             --match-head-commit "$(git rev-parse HEAD)"; then
             echo "::warning::could not enable auto-merge on $branch — merge it manually."
           fi
-      - name: Fail on advisories still in the lockfiles
+      - name: Fail on advisories or yanks still in the lockfiles
         # Report even if the PR step failed: this list is the signal a person must see.
         if: ${{ !cancelled() }}
         run: |
