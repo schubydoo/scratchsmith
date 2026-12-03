@@ -490,6 +490,54 @@ jobs:
           [ -n "$ROOTFS" ] || { echo "::error::the include pack produced no rootfs"; exit 1; }
           [ -n "$(find "$ROOTFS" -name 'libz.so.1*' -print -quit)" ] || { echo "::error::libz.so.1 is not in the rootfs — is --include wired in action.yml?"; exit 1; }
           echo "include input wired"
+      # sysroot packs an arm64 program from the cross root that gcc-aarch64-linux-gnu installs.
+      # The root is reached through a symlink whose name holds a space, which the args input
+      # would split in two, so a pack that succeeds proves the path reached the CLI whole.
+      # --sysroot first shipped in 2.4.0, and these steps run the latest release, so they wait
+      # until the release that the steps above ran takes the flag rather than failing on an
+      # older one.
+      - name: Check the released binary takes --sysroot
+        id: sysroot-gate
+        run: |
+          set -euo pipefail
+          got="$("${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" --version)"
+          ver="${got#scratchsmith }"
+          if [ "$(printf '%s\n' 2.4.0 "$ver" | sort -V | head -n1)" = "2.4.0" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::the sysroot steps need scratchsmith 2.4.0 or later, and the latest release is $ver, so they did not run"
+          fi
+      - name: Build an arm64 program and a root path with a space
+        if: steps.sysroot-gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          printf '#include <stdio.h>\nint main(void){puts("hello");return 0;}\n' > "$RUNNER_TEMP/hello.c"
+          aarch64-linux-gnu-gcc -O2 -o "$RUNNER_TEMP/hello-arm64" "$RUNNER_TEMP/hello.c"
+          ln -s /usr/aarch64-linux-gnu "$RUNNER_TEMP/arm64 root"
+      - name: Pack an arm64 program with sysroot → rootfs
+        id: sysroot
+        if: steps.sysroot-gate.outputs.run == 'true'
+        uses: $/
+        with:
+          binary: ${{ runner.temp }}/hello-arm64
+          output: ./staged-sysroot
+          sysroot: ${{ runner.temp }}/arm64 root
+      - name: Assert the pack read the arm64 root
+        if: steps.sysroot-gate.outputs.run == 'true'
+        env:
+          ROOTFS: ${{ steps.sysroot.outputs.rootfs }}
+          REPORT: ${{ steps.sysroot.outputs.report }}
+        run: |
+          set -euo pipefail
+          [ -n "$ROOTFS" ] || { echo "::error::the sysroot pack produced no rootfs — is --sysroot wired in action.yml?"; exit 1; }
+          # The report names the root by its canonical path, past the symlink.
+          echo "$REPORT" | jq -e '.sysroot == "/usr/aarch64-linux-gnu"' >/dev/null || { echo "::error::report.sysroot is $(echo "$REPORT" | jq -c '.sysroot'), not /usr/aarch64-linux-gnu"; exit 1; }
+          test -e "$ROOTFS/lib/ld-linux-aarch64.so.1" || { echo "::error::no arm64 loader in the rootfs, so the libraries did not come from the root"; exit 1; }
+          test -s "$ROOTFS/etc/ld.so.cache" || { echo "::error::no ld.so.cache in the rootfs"; exit 1; }
+          echo "sysroot input wired"
       # args is the verbatim escape hatch. A label is the cheapest flag to observe from outside.
       - name: Pack with a raw flag through args → image
         id: rawargs
