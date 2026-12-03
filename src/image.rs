@@ -201,7 +201,7 @@ pub(crate) struct BuiltImage {
 
 pub(crate) fn build_image(staged: &StagedTree, cfg: &ImageConfig) -> Result<BuiltImage> {
     let layer = build_layer(&staged.root)?;
-    let config = image_config(&staged.entrypoint, &layer.diff_id, cfg);
+    let config = image_config(&staged.entrypoint, staged.machine, &layer.diff_id, cfg);
     let config_bytes = serde_json::to_vec(&config)?;
     let config_digest = hex(Sha256::digest(&config_bytes));
     Ok(BuiltImage {
@@ -369,16 +369,29 @@ fn oci_arch(rust_arch: &str) -> &str {
     }
 }
 
-// The image's architecture is the packed binary's architecture. Today that equals the host's:
-// `pack` resolves against the host root only (`Sysroot::new("/")`), so a foreign-arch ELF fails
-// to resolve rather than being staged and mislabeled — host arch == packed-ELF arch, always.
-// ⚠️ When a cross-arch sysroot lands (roadmap F18, item 50), that invariant breaks: stamp the
-// packed ELF's `e_machine` (`resolver::ElfInfo.machine`) here instead of the host arch.
 fn host_architecture() -> &'static str {
     oci_arch(std::env::consts::ARCH)
 }
 
-fn image_config(default_entrypoint: &Path, diff_id: &str, cfg: &ImageConfig) -> serde_json::Value {
+// The image's architecture is the packed binary's (TASK-051): a target sysroot lets an arm64
+// ELF pack on an amd64 host. Only the two arches Scratchsmith targets are named. Any other
+// machine keeps the host's, as before: a static i386 ELF on amd64 still runs there, and
+// 32-bit ARM would need a variant.
+fn image_architecture(machine: Option<u16>) -> &'static str {
+    use goblin::elf::header::{EM_AARCH64, EM_X86_64};
+    match machine {
+        Some(EM_X86_64) => "amd64",
+        Some(EM_AARCH64) => "arm64",
+        _ => host_architecture(),
+    }
+}
+
+fn image_config(
+    default_entrypoint: &Path,
+    machine: Option<u16>,
+    diff_id: &str,
+    cfg: &ImageConfig,
+) -> serde_json::Value {
     let entrypoint = if cfg.entrypoint.is_empty() {
         vec![default_entrypoint.to_string_lossy().into_owned()]
     } else {
@@ -416,10 +429,9 @@ fn image_config(default_entrypoint: &Path, diff_id: &str, cfg: &ImageConfig) -> 
     }
 
     serde_json::json!({
-        // scratchsmith packs for the host it runs on (the resolver reads the host's libs),
-        // so the image is that host's architecture. Stamping it faithfully is what lets a
-        // CI matrix's per-arch pushes assemble into a correct multi-arch index.
-        "architecture": host_architecture(),
+        // Stamping the packed binary's arch faithfully is what lets a CI matrix's per-arch
+        // pushes assemble into a correct multi-arch index.
+        "architecture": image_architecture(machine),
         "os": "linux",
         "config": config,
         "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{diff_id}")] },
@@ -820,6 +832,7 @@ mod tests {
             root: tmp.path().join("root"),
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         let dir = tmp.path().join("out");
         std::fs::create_dir(&dir).unwrap();
@@ -895,6 +908,7 @@ mod tests {
             root: tmp.path().join("root"),
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         write_oci_archive(
             &staged,
@@ -918,6 +932,7 @@ mod tests {
             root: tmp.path().join("root"),
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         let out = tmp.path().join("img.tar");
         write_oci_archive(
@@ -993,7 +1008,12 @@ mod tests {
 
     #[test]
     fn config_defaults_to_the_packed_binary_entrypoint() {
-        let cfg = image_config(Path::new("/opt/app"), "abc123", &ImageConfig::default());
+        let cfg = image_config(
+            Path::new("/opt/app"),
+            None,
+            "abc123",
+            &ImageConfig::default(),
+        );
         assert_eq!(cfg["config"]["Entrypoint"][0], "/opt/app");
         assert_eq!(cfg["rootfs"]["diff_ids"][0], "sha256:abc123");
         // PATH is always present; no Cmd/WorkingDir unless set.
@@ -1025,7 +1045,7 @@ mod tests {
             user: None,
             ..Default::default()
         };
-        let cfg = image_config(Path::new("/opt/app"), "d", &opts);
+        let cfg = image_config(Path::new("/opt/app"), None, "d", &opts);
         assert_eq!(cfg["config"]["Entrypoint"][0], "/bin/tool");
         assert_eq!(cfg["config"]["Cmd"][0], "--serve");
         assert_eq!(cfg["config"]["WorkingDir"], "/work");
@@ -1045,7 +1065,7 @@ mod tests {
             healthcheck: vec!["/app".into(), "--health".into()],
             ..Default::default()
         };
-        let cfg = image_config(Path::new("/opt/app"), "d", &opts);
+        let cfg = image_config(Path::new("/opt/app"), None, "d", &opts);
         assert_eq!(cfg["config"]["Labels"]["role"], "api");
         assert_eq!(cfg["config"]["Labels"]["team"], "infra");
         // Healthcheck is exec form: Test[0] is "CMD", then the command.
@@ -1056,7 +1076,7 @@ mod tests {
 
     #[test]
     fn no_labels_or_healthcheck_leaves_the_keys_absent() {
-        let cfg = image_config(Path::new("/opt/app"), "d", &ImageConfig::default());
+        let cfg = image_config(Path::new("/opt/app"), None, "d", &ImageConfig::default());
         assert!(cfg["config"]["Labels"].is_null());
         assert!(cfg["config"]["Healthcheck"].is_null());
     }
@@ -1178,7 +1198,7 @@ mod tests {
         // Wiring check: the config carries the mapped host arch. Correctness of the mapping
         // itself is pinned by `oci_arch_maps_*`; here we pin the concrete GOARCH on the
         // arches CI runs, so a wrong mapping (or a revert to a bad hardcode) is caught too.
-        let cfg = image_config(Path::new("/app"), "abc", &ImageConfig::default());
+        let cfg = image_config(Path::new("/app"), None, "abc", &ImageConfig::default());
         assert_eq!(cfg["os"], "linux");
         #[cfg(target_arch = "x86_64")]
         assert_eq!(cfg["architecture"], "amd64");
@@ -1186,5 +1206,23 @@ mod tests {
         assert_eq!(cfg["architecture"], "arm64");
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert_eq!(cfg["architecture"], host_architecture());
+    }
+
+    // TASK-051: the packed ELF names the arch, not the host, so an arm64 binary packed from a
+    // target sysroot on an amd64 host is stamped arm64. Any other machine keeps the host's.
+    #[test]
+    fn image_config_stamps_the_packed_binarys_architecture() {
+        use goblin::elf::header::{EM_386, EM_AARCH64, EM_RISCV, EM_X86_64};
+        for (machine, arch) in [
+            (Some(EM_X86_64), "amd64"),
+            (Some(EM_AARCH64), "arm64"),
+            (Some(EM_386), host_architecture()),
+            (Some(EM_RISCV), host_architecture()),
+            (None, host_architecture()),
+        ] {
+            let cfg = image_config(Path::new("/app"), machine, "abc", &ImageConfig::default());
+            assert_eq!(cfg["architecture"], arch, "{machine:?}");
+            assert!(cfg.get("variant").is_none());
+        }
     }
 }

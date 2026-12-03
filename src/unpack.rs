@@ -2592,6 +2592,7 @@ mod tests {
             root,
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         crate::image::write_oci_archive(&staged, "t:1", &Default::default(), &archive).unwrap();
 
