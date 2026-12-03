@@ -198,6 +198,15 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     if let Some(root) = &opts.sysroot {
         refuse_for_sysroot(binary, &info, root)?;
     }
+    let strip = match opts.strip {
+        true => Some(strip_program(
+            binary,
+            &info,
+            opts.sysroot.is_some(),
+            tool_runs,
+        )?),
+        false => None,
+    };
     let sysroot = opts.sysroot();
     let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
     add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
@@ -236,7 +245,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         &tree,
         &resolution,
         &default_includes.staged,
-        opts.strip,
+        strip.as_deref(),
         opts.upx,
     )?;
     let interpreter = resolution.interpreter_path();
@@ -483,15 +492,73 @@ fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> R
              without --sysroot"
         )));
     }
-    if info.interpreter.is_some() && info.machine != resolver::host_machine() {
+    // A foreign-arch image needs a loader cache in that machine's format, written here for
+    // the two machines an image can be stamped with.
+    let supported = [
+        goblin::elf::header::EM_X86_64,
+        goblin::elf::header::EM_AARCH64,
+    ];
+    if info.interpreter.is_some()
+        && info.machine != resolver::host_machine()
+        && !supported.contains(&info.machine)
+    {
         bail!(crate::cli::UsageError(format!(
-            "{bin} is built for {}, and this host is {}: packing for another architecture \
-             is not supported yet. Pack it on a host of its own architecture",
+            "{bin} is built for {}, and --sysroot packs another architecture only for x86_64 \
+             and aarch64. Pack it on a host of its own architecture",
             goblin::elf::header::machine_to_str(info.machine),
-            goblin::elf::header::machine_to_str(resolver::host_machine()),
         )));
     }
     Ok(())
+}
+
+// The strip that reads the binary's machine. This host's `strip` reads only its own, so a
+// foreign-arch ELF takes the target's binutils strip, then `llvm-strip`, which reads every
+// machine. Asked before anything is staged. The refusal is a usage error (exit 2) only with
+// `--sysroot`, which is new: without it, a static foreign-arch `--strip` already failed with
+// exit 1, and still does.
+fn strip_program(
+    binary: &Path,
+    info: &resolver::ElfInfo,
+    sysroot: bool,
+    runs: impl Fn(&str) -> bool,
+) -> Result<String> {
+    use goblin::elf::header::{machine_to_str, EM_AARCH64, EM_X86_64};
+    if info.machine == resolver::host_machine() {
+        return Ok("strip".to_string());
+    }
+    let triplet = match info.machine {
+        EM_X86_64 => Some("x86_64-linux-gnu"),
+        EM_AARCH64 => Some("aarch64-linux-gnu"),
+        _ => None,
+    };
+    let candidates: Vec<String> = triplet
+        .map(|t| format!("{t}-strip"))
+        .into_iter()
+        .chain(["llvm-strip".to_string()])
+        .collect();
+    if let Some(found) = candidates.iter().find(|c| runs(c)) {
+        return Ok(found.clone());
+    }
+    let msg = format!(
+        "--strip: {} is built for {}, and this host's strip reads only {}. Install {}, or drop \
+         --strip",
+        resolver::printable(binary),
+        machine_to_str(info.machine),
+        machine_to_str(resolver::host_machine()),
+        candidates.join(" or "),
+    );
+    if sysroot {
+        bail!(crate::cli::UsageError(msg));
+    }
+    bail!(msg)
+}
+
+// The program starts and answers `--version`.
+fn tool_runs(program: &str) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 // musl has no NSS and reads no compiled glibc locale, so `--nss` and `--locale` would do
@@ -677,69 +744,57 @@ fn bundled_files(
 // turn `sbom` off, and the records staged later must follow that.
 // On an Alpine host the database is apk's, which `--packages` cannot read yet. Saying so
 // beats "this host has neither", which reads as a host with no package manager.
-fn no_records_error(asked: &str, apk: bool) -> String {
+fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
     if apk {
         format!(
-            "--packages {asked} needs a dpkg or rpm database to name the packages, and this \
-             host uses apk, which `--packages` does not read yet. Remove {asked} from \
+            "--packages {asked} needs a dpkg or rpm database to name the packages, and {whose} \
+             uses apk, which `--packages` does not read yet. Remove {asked} from \
              --packages to pack without it"
         )
     } else {
         format!(
-            "--packages {asked} needs a dpkg or rpm database to name the packages, and this \
-             host has neither. Remove {asked} from --packages to pack without it"
+            "--packages {asked} needs a dpkg or rpm database to name the packages, and {whose} \
+             has neither. Remove {asked} from --packages to pack without it"
         )
     }
 }
 
-// The package database under `--sysroot` is not read yet, and the host's would name the
-// host's packages for files that came from the root. So nothing is looked up: an explicit
-// `sbom` or `image` fails as on a host with no database, an explicit `report` warns, and the
-// default stays quiet, so a `--sysroot` pack with the default `--packages` still works.
-fn sysroot_packages(
-    selection: PackagesSelection,
-    warnings: &mut Vec<String>,
-) -> Result<PackagesSelection> {
-    if !selection.any() {
-        return Ok(selection);
+// The root whose package database names the owners: `--sysroot` in the canonical form the
+// resolver's host paths start with, or the host's `/`.
+fn database_root(opts: &PackOptions) -> Result<PathBuf> {
+    match &opts.sysroot {
+        Some(root) => std::fs::canonicalize(root)
+            .with_context(|| format!("reading --sysroot {}", resolver::printable(root))),
+        None => Ok(PathBuf::from("/")),
     }
-    if selection.requires_records() {
-        let asked = selection.records_label();
-        bail!(
-            "--packages {asked} needs the package database under --sysroot, which is not read \
-             yet. Remove {asked} from --packages to pack with --sysroot"
-        );
-    }
-    if selection.explicit {
-        warnings.push(
-            "--packages: the package database under --sysroot is not read yet, so the report \
-             names no packages"
-                .to_string(),
-        );
-    }
-    Ok(PackagesSelection {
-        report: false,
-        sbom: false,
-        image: false,
-        ..selection
-    })
 }
 
-fn no_database_warning(apk: bool) -> String {
-    if apk {
-        "--packages: this host uses apk, which `--packages` does not read yet, so the report \
-         names no packages"
-            .to_string()
+// Who the database belongs to, in the messages: this host, or the `--sysroot` root.
+fn database_owner(root: &Path) -> String {
+    if root == Path::new("/") {
+        "this host".to_string()
     } else {
-        "--packages: this host has no dpkg or rpm database, so the report names no packages"
-            .to_string()
+        format!("--sysroot {}", resolver::printable(root))
     }
 }
 
+fn no_database_warning(apk: bool, whose: &str) -> String {
+    if apk {
+        format!(
+            "--packages: {whose} uses apk, which `--packages` does not read yet, so the report \
+             names no packages"
+        )
+    } else {
+        format!("--packages: {whose} has no dpkg or rpm database, so the report names no packages")
+    }
+}
+
+// `root` is where the database is read: the host's `/`, or the `--sysroot` root.
 fn lookup_owners(
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     selection: PackagesSelection,
+    root: &Path,
     manager: impl FnOnce() -> Option<packages::Manager>,
     warnings: &mut Vec<String>,
 ) -> Result<(PackagesSelection, Option<Owners>)> {
@@ -748,16 +803,38 @@ fn lookup_owners(
     }
     let asked = selection.records_label();
     let Some(manager) = manager() else {
-        let apk = std::path::Path::new("/lib/apk/db/installed").exists();
+        let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
+            .is_some_and(|db| db.exists());
+        let whose = database_owner(root);
+        let unread = (!apk).then(|| packages::unread_database_at(root)).flatten();
+        if let Some((db, tool)) = unread {
+            let why =
+                format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
+            if selection.requires_records() {
+                bail!(
+                    "--packages {asked} needs a dpkg or rpm database to name the packages, and \
+                     {why}. Install {tool} on this host, or remove {asked} from --packages to \
+                     pack without it"
+                );
+            }
+            if selection.explicit {
+                warnings.push(format!(
+                    "--packages: {why}, so the report names no packages. Install {tool} on this \
+                     host"
+                ));
+            }
+            return Ok((selection, None));
+        }
         if selection.requires_records() {
-            bail!("{}", no_records_error(asked, apk));
+            bail!("{}", no_records_error(asked, apk, &whose));
         }
         if selection.explicit {
-            warnings.push(no_database_warning(apk));
+            warnings.push(no_database_warning(apk, &whose));
         }
         return Ok((selection, None));
     };
-    let found = packages::owners(manager, files, conventions, selection.needs_records());
+    let owners = |records| packages::owners_at(manager, root, files, conventions, records);
+    let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure
     // retries once without the records, also when the text report has no `report`: rpm 4.11
     // then succeeds and stays quiet, and every other failure fails again and warns below.
@@ -766,10 +843,7 @@ fn lookup_owners(
             sbom: false,
             ..selection
         };
-        (
-            without,
-            packages::owners(manager, files, conventions, false),
-        )
+        (without, owners(false))
     } else {
         (selection, found)
     };
@@ -1195,9 +1269,15 @@ fn finish_staging(
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     mut bundled: Vec<(PathBuf, PathBuf)>,
+    machine: Option<u16>,
 ) -> Result<Finished> {
     let staging = Instant::now();
-    let mut extras = stager::stage_runtime_extras(dest, &opts.extras)?;
+    let db_root = database_root(opts)?;
+    let from = stager::ExtrasFrom {
+        root: &db_root,
+        machine,
+    };
+    let mut extras = stager::stage_runtime_extras_from(dest, &opts.extras, from)?;
     warnings.append(&mut extras.warnings);
     warnings.extend(stager::stage_added_files(
         dest,
@@ -1216,7 +1296,7 @@ fn finish_staging(
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
-    stager::stage_locales(dest, &opts.locales)?;
+    warnings.extend(stager::stage_locales_from(dest, &opts.locales, &db_root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
@@ -1247,24 +1327,29 @@ fn finish_staging(
     // The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
     // its path. It is built from the `ca-certificates` package, and that is the name a
     // reader of the SBOM needs, so it is credited by convention and the docs say so.
+    // Under --sysroot the convention holds only for a bundle read from the root: the host's
+    // was built from the host's package.
     let ca_bundle = PathBuf::from(stager::CA_BUNDLE);
-    let conventions: Vec<(&str, PathBuf)> =
-        if opts.extras.ca_certs && staged_meta(&ca_bundle).is_some_and(|m| m.is_file()) {
-            vec![("ca-certificates", ca_bundle)]
-        } else {
-            Vec::new()
-        };
+    let ca_from_db = extras
+        .ca_source
+        .as_ref()
+        .is_some_and(|src| src.starts_with(&db_root));
+    let conventions: Vec<(&str, PathBuf)> = if opts.extras.ca_certs
+        && ca_from_db
+        && staged_meta(&ca_bundle).is_some_and(|m| m.is_file())
+    {
+        vec![("ca-certificates", ca_bundle)]
+    } else {
+        Vec::new()
+    };
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
-    let selection = match &opts.sysroot {
-        Some(_) => sysroot_packages(selection, warnings)?,
-        None => selection,
-    };
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
         selection,
-        packages::manager,
+        &db_root,
+        || packages::manager_at(&db_root),
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -1277,7 +1362,7 @@ fn finish_staging(
     // `--packages image`: the records are image content, so they land before the size gate.
     let owners = found.as_ref().filter(|o| !o.packages.is_empty());
     if let (true, Some(owners)) = (selection.image, owners) {
-        let records = packages::stage_records(dest, owners, &added)
+        let records = packages::stage_records_at(dest, owners, &added, &db_root)
             .map_err(|err| records_refused(err, selection.records_label()))?;
         if records.berkeley_db() {
             warnings.push(
@@ -1297,7 +1382,7 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            match packages::stage_records(dest, owners, &added) {
+            match packages::stage_records_at(dest, owners, &added, &db_root) {
                 Ok(records) => Some(records),
                 // 1.9 never staged records for the default, so records it cannot make do not
                 // fail the pack. A file the user added wins over a record they did not ask
@@ -1401,7 +1486,14 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
         owners, sbom, scan, ..
-    } = finish_staging(out_dir, opts, &mut warnings, &mut clock.timings, bundled)?;
+    } = finish_staging(
+        out_dir,
+        opts,
+        &mut warnings,
+        &mut clock.timings,
+        bundled,
+        tree.machine,
+    )?;
     let delivered = Delivered::Rootfs {
         staged_dir: tree.root.display().to_string(),
     };
@@ -1475,7 +1567,14 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         owners,
         sbom,
         scan,
-    } = finish_staging(&dest, opts, &mut warnings, &mut clock.timings, bundled)?;
+    } = finish_staging(
+        &dest,
+        opts,
+        &mut warnings,
+        &mut clock.timings,
+        bundled,
+        tree.machine,
+    )?;
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -1746,28 +1845,66 @@ mod tests {
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
 
-    // Under `--sysroot` no package is looked up: the default stays quiet, an explicit report
-    // warns, and explicit records fail.
+    // Under `--sysroot` the database is the root's: a root with none is named as the one
+    // that has none, never this host.
     #[test]
-    fn a_sysroot_pack_looks_up_no_packages() {
+    fn a_sysroot_with_no_database_is_named_in_the_warning_and_the_error() {
         use crate::packages::PackagesOutput::{Image, Report};
+        let root = Path::new("/srv/root");
         let mut warnings = Vec::new();
-        let quiet = sysroot_packages(PackagesSelection::default(), &mut warnings).unwrap();
-        assert!(!quiet.any() && warnings.is_empty());
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        assert!(!sysroot_packages(report, &mut warnings).unwrap().any());
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("under --sysroot is not read yet"));
+        lookup_owners(&[], &[], report, root, || None, &mut warnings).unwrap();
+        assert_eq!(
+            warnings,
+            [
+                "--packages: --sysroot /srv/root has no dpkg or rpm database, so the report names \
+              no packages"
+            ]
+        );
         let image = PackagesSelection::from_outputs(&[Image]).unwrap();
-        let err = sysroot_packages(image, &mut warnings)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("Remove image from --packages"), "{err}");
+        let err = lookup_owners(&[], &[], image, root, || None, &mut warnings).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("and --sysroot /srv/root has neither"),
+            "{err}"
+        );
     }
 
-    // `--sysroot` refuses what it does not cover yet, as a usage error that names the cause.
     #[test]
-    fn a_sysroot_pack_refuses_musl_and_another_architecture() {
+    fn a_foreign_strip_takes_the_target_strip_then_llvm_strip_then_refuses() {
+        use goblin::elf::header::{EM_AARCH64, EM_X86_64};
+        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let app = Path::new("/app");
+        let host = strip_program(app, &main, true, |_| false).unwrap();
+        assert_eq!(host, "strip");
+        let (other, triplet) = if main.machine == EM_AARCH64 {
+            (EM_X86_64, "x86_64-linux-gnu")
+        } else {
+            (EM_AARCH64, "aarch64-linux-gnu")
+        };
+        let foreign = resolver::ElfInfo {
+            machine: other,
+            ..main.clone()
+        };
+        let both = strip_program(app, &foreign, true, |_| true).unwrap();
+        assert_eq!(both, format!("{triplet}-strip"));
+        let llvm = strip_program(app, &foreign, true, |p| p == "llvm-strip").unwrap();
+        assert_eq!(llvm, "llvm-strip");
+        let err = strip_program(app, &foreign, true, |_| false).unwrap_err();
+        assert!(crate::cli::is_usage(&err));
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("{triplet}-strip or llvm-strip")),
+            "{shown}"
+        );
+        // Without --sysroot the combination already failed, with exit 1, and still does.
+        let err = strip_program(app, &foreign, false, |_| false).unwrap_err();
+        assert!(!crate::cli::is_usage(&err));
+    }
+
+    // `--sysroot` refuses what it does not cover, as a usage error that names the cause.
+    #[test]
+    fn a_sysroot_pack_refuses_musl_and_an_unsupported_architecture() {
         let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
         let root = Path::new("/srv/root");
         let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, root);
@@ -1787,18 +1924,21 @@ mod tests {
             },
             ..main.clone()
         };
-        let err = refuse(&other).unwrap_err();
-        assert!(crate::cli::is_usage(&err));
-        assert!(
-            format!("{err:#}").contains("another architecture"),
-            "{err:#}"
-        );
-        // A static ELF of another machine loads nothing from the root, so it packs.
-        let other_static = resolver::ElfInfo {
-            interpreter: None,
-            ..other
+        // The other of the two supported machines packs; any other machine is refused.
+        assert!(refuse(&other).is_ok());
+        let riscv = resolver::ElfInfo {
+            machine: goblin::elf::header::EM_RISCV,
+            ..main.clone()
         };
-        assert!(refuse(&other_static).is_ok());
+        let err = refuse(&riscv).unwrap_err();
+        assert!(crate::cli::is_usage(&err));
+        assert!(format!("{err:#}").contains("only for x86_64"), "{err:#}");
+        // A static ELF of another machine loads nothing from the root, so it packs.
+        let riscv_static = resolver::ElfInfo {
+            interpreter: None,
+            ..riscv
+        };
+        assert!(refuse(&riscv_static).is_ok());
     }
 
     #[test]
@@ -2016,7 +2156,7 @@ mod tests {
 
     #[test]
     fn an_apk_host_is_named_when_packages_cannot_be_read() {
-        let apk = no_records_error("sbom", true);
+        let apk = no_records_error("sbom", true, "this host");
         assert!(
             apk.contains("this host uses apk, which `--packages` does not read yet"),
             "{apk}"
@@ -2025,9 +2165,11 @@ mod tests {
             apk.ends_with("Remove sbom from --packages to pack without it"),
             "{apk}"
         );
-        assert!(no_records_error("sbom", false).contains("this host has neither"));
-        assert!(no_database_warning(true).contains("uses apk"));
-        assert!(no_database_warning(false).contains("no dpkg or rpm database"));
+        assert!(no_records_error("sbom", false, "this host").contains("this host has neither"));
+        assert!(no_database_warning(true, "this host").contains("uses apk"));
+        assert!(no_database_warning(false, "this host").contains("no dpkg or rpm database"));
+        assert_eq!(database_owner(Path::new("/")), "this host");
+        assert_eq!(database_owner(Path::new("/srv/r")), "--sysroot /srv/r");
     }
 
     #[test]
@@ -2192,7 +2334,8 @@ mod tests {
         // No dpkg and no rpm on this "host", whatever the real one has.
         let lookup = |selection: &PackagesSelection| {
             let mut warnings = Vec::new();
-            let result = lookup_owners(&[], &[], *selection, || None, &mut warnings);
+            let result =
+                lookup_owners(&[], &[], *selection, Path::new("/"), || None, &mut warnings);
             (result.map(|(_, owners)| owners), warnings)
         };
 
@@ -2210,7 +2353,14 @@ mod tests {
         // Off is off, down to the probe: `none` must not even ask whether dpkg is there.
         let mut warnings = Vec::new();
         let probe = || -> Option<packages::Manager> { panic!("--packages none probed the host") };
-        let result = lookup_owners(&[], &[], select(&[Off]), probe, &mut warnings);
+        let result = lookup_owners(
+            &[],
+            &[],
+            select(&[Off]),
+            Path::new("/"),
+            probe,
+            &mut warnings,
+        );
         assert!(matches!(result, Ok((_, None))) && warnings.is_empty());
         // An explicit report cannot be filled, and says so, and the pack goes on.
         let (result, warnings) = lookup(&select(&[Report]));
