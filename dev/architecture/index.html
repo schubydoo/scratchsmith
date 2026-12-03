@@ -808,7 +808,11 @@
    would search it. glibc reads it as <code>haswell</code> or <code>xeon_phi</code> on some Intel CPUs,
    but those copies are optimized builds that not every CPU can run, so they never stage. A
    library missing as <code>x86_64</code> but present under such a name gets a hint, and a library that
-   ships while <code>ld.so</code> on such a CPU would load such a copy gets a note on stderr. <code>$LIB</code> takes
+   ships while <code>ld.so</code> on such a CPU would load such a copy gets a note on stderr. glibc 2.33
+   and later also try a <code>glibc-hwcaps/&lt;level&gt;</code> subdirectory of each directory first, such as
+   <code>glibc-hwcaps/x86-64-v3</code>, on a CPU that supports that level. Scratchsmith stages the
+   baseline copy, so the image runs on every CPU of its arch. A library that has such a copy
+   gets a note on stderr, and a library found only as such a copy gets a hint. <code>$LIB</code> takes
    the value the glibc in the host root uses, read from the directory where the first
    <code>libc.so.6</code> of the binary's arch sits, without a leading <code>usr/</code>: <code>lib/x86_64-linux-gnu</code> on
    Debian and Ubuntu, <code>lib64</code> on Fedora, <code>lib</code> on Arch. When that value is not <code>lib64</code> (<code>lib</code>
