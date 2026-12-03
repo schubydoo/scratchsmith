@@ -23,8 +23,13 @@ use std::process::{Command, Stdio};
 /// The name of that package varies (`rpm-ndb` on openSUSE Leap), so the question is by
 /// capability and not by name.
 pub fn available() -> bool {
-    db_path().is_some_and(|db| db.is_dir())
-        && Command::new("rpm")
+    available_at(Path::new("/"))
+}
+
+/// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
+pub fn available_at(root: &Path) -> bool {
+    db_path().is_some_and(|db| root.join(db.strip_prefix("/").unwrap_or(&db)).is_dir())
+        && rpm_at(root, "rpm")
             .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
             .env("LC_ALL", "C")
             .output()
@@ -41,6 +46,16 @@ pub fn db_path() -> Option<PathBuf> {
         .ok()?;
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && path.starts_with('/')).then(|| PathBuf::from(path))
+}
+
+// `program` (rpm or rpmdb), reading the database under `root`. The host's `/` adds no
+// argument, so a pack without `--sysroot` runs exactly the command it always did.
+fn rpm_at(root: &Path, program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    if root != Path::new("/") {
+        cmd.arg("--root").arg(root);
+    }
+    cmd
 }
 
 /// One package as rpm names it. The five fields together are what tells two installed
@@ -60,6 +75,7 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it.
 pub fn owners(
+    root: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
@@ -76,14 +92,16 @@ pub fn owners(
     for (host, image) in files {
         // `rpm -qf` takes a literal path, and exits 1 for one that no package owns.
         let args = ["-qf", "--qf", ROW, "--"];
-        if let Some(rows) = rpm_query(&args, host.as_os_str(), "is not owned by any package")? {
+        let no = "is not owned by any package";
+        if let Some(rows) = rpm_query(root, &args, host.as_os_str(), no)? {
             credit(&rows, image);
         }
     }
     for (package, image) in conventions {
         // `rpm -q` exits 1 for a package that is not installed: nobody to credit.
         let args = ["-q", "--qf", ROW, "--"];
-        if let Some(rows) = rpm_query(&args, std::ffi::OsStr::new(package), "is not installed")? {
+        let name = std::ffi::OsStr::new(package);
+        if let Some(rows) = rpm_query(root, &args, name, "is not installed")? {
             credit(&rows, image);
         }
     }
@@ -92,7 +110,7 @@ pub fn owners(
     }
 
     let records = if want_records {
-        let export = Command::new("rpmdb")
+        let export = rpm_at(root, "rpmdb")
             .arg("--exportdb")
             .env("LC_ALL", "C")
             .output()
@@ -139,8 +157,13 @@ pub fn owners(
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must
 // never read as "nothing is owned". Anything else is an error with rpm's own words.
-fn rpm_query(args: &[&str], subject: &std::ffi::OsStr, no_answer: &str) -> Result<Option<String>> {
-    let out = Command::new("rpm")
+fn rpm_query(
+    root: &Path,
+    args: &[&str],
+    subject: &std::ffi::OsStr,
+    no_answer: &str,
+) -> Result<Option<String>> {
+    let out = rpm_at(root, "rpm")
         .args(args)
         .arg(subject)
         .env("LC_ALL", "C")

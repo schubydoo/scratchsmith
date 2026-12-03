@@ -574,10 +574,21 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   it they keep their own path.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
-- **Not yet covered.** With `pack`, a musl binary and a dynamic binary for another
-  architecture than the host's exit `2`. `graph` reads them. The package database under `DIR` is not read yet, so `--packages`
-  names no packages: an explicit `report` warns, and an explicit `sbom` or `image` fails the
-  pack.
+- **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
+  there names the distribution. A root with no database names no packages: an explicit
+  `report` warns, and an explicit `sbom` or `image` fails the pack.
+- **Another architecture.** An x86_64 or aarch64 binary packs on a host of the other one,
+  from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
+  in the target's format, since the host's `ldconfig` cannot read the target's libraries.
+  The other steps that run a program take it from the root or name what to install:
+  - `--strip` runs `<triplet>-strip`, such as `aarch64-linux-gnu-strip`, then `llvm-strip`,
+    and exits `2` when neither is installed.
+  - `--init` takes `tini` from the root, and exits `2` when the root has none.
+  - `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
+    lacks one, the host's is staged with a warning. A locale the root lacks is built by this
+    host's `localedef`, which may not match the root's libc.
+- **Not yet covered.** With `pack`, a musl binary and a dynamic binary for any other
+  architecture exit `2`. `graph` reads them.
 
 ## Inspect the dependency graph
 

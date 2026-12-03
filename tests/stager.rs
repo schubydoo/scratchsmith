@@ -150,8 +150,15 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         &NssSelection::default(),
     )
     .expect("stage");
-    let report = strip_and_measure_with(&dest, &tree, &resolution, &includes.staged, true, false)
-        .expect("strip+measure");
+    let report = strip_and_measure_with(
+        &dest,
+        &tree,
+        &resolution,
+        &includes.staged,
+        Some("strip"),
+        false,
+    )
+    .expect("strip+measure");
     let module = report
         .entries
         .iter()

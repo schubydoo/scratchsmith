@@ -1,0 +1,15 @@
+# libFuzzer dictionary for ld_cache: the file-name tokens that ldconfig's scan matches, and
+# the path parts a crafted soname could use to leave its directory.
+".so"
+".so.1"
+"lib"
+"ld-"
+"ld.so."
+"ld64.so."
+".#prelink#"
+".#prelink#.XXXXXX"
+".dpkg-new"
+".dpkg-tmp"
+";"
+"/"
+".."

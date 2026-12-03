@@ -51,6 +51,48 @@ pub struct RuntimeResult {
     /// lookup. The CA bundle is not here: it is generated on the host, so no package owns
     /// its path.
     pub copied: Vec<(PathBuf, PathBuf)>,
+    /// Where the CA bundle was read: under `--sysroot`, or the host's.
+    pub ca_source: Option<PathBuf>,
+}
+
+/// Where [`stage_runtime_extras_from`] reads: the host's `/` or a `--sysroot` root, and the
+/// image's machine, which a host tini may not match.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtrasFrom<'a> {
+    pub root: &'a Path,
+    pub machine: Option<u16>,
+}
+
+impl ExtrasFrom<'_> {
+    fn sysroot(&self) -> bool {
+        self.root != Path::new("/")
+    }
+
+    // A regular file at `image` under a `--sysroot` root, read inside the root.
+    fn file(&self, image: &str) -> Option<PathBuf> {
+        if !self.sysroot() {
+            return None;
+        }
+        let at = self.root.join(image.trim_start_matches('/'));
+        let real = crate::resolver::canonical_in(self.root, &at)?;
+        real.metadata().is_ok_and(|m| m.is_file()).then_some(real)
+    }
+
+    // Under `--sysroot`, the line that says a file came from this host instead.
+    fn host_note(&self, flag: &str, image: &str) -> Option<String> {
+        self.sysroot().then(|| {
+            format!(
+                "{flag}: --sysroot {} has no {image}, so this host's is staged",
+                crate::resolver::printable(self.root)
+            )
+        })
+    }
+
+    // The image is for another machine than this host's.
+    fn foreign(&self) -> Option<u16> {
+        self.machine
+            .filter(|&m| m != crate::resolver::host_machine())
+    }
 }
 
 /// Where the host's CA bundle is read from, and where `--ca-certs` stages it.
@@ -73,29 +115,58 @@ pub fn stage_ca_bundle_link(dest: &Path) -> Result<()> {
     place_symlink(dest, link, &relative_link_value(dir, Path::new(CA_BUNDLE)))
 }
 
-/// Inject the requested runtime extras into the staged rootfs.
+/// Inject the requested runtime extras into the staged rootfs, from the host.
 pub fn stage_runtime_extras(dest: &Path, extras: &RuntimeExtras) -> Result<RuntimeResult> {
+    let host = ExtrasFrom {
+        root: Path::new("/"),
+        machine: None,
+    };
+    stage_runtime_extras_from(dest, extras, host)
+}
+
+/// [`stage_runtime_extras`], reading under a `--sysroot` root first. The CA bundle and the
+/// zone file are data any machine reads, so the host's serve when the root has none. tini is
+/// a program: a foreign-arch image takes the root's or none.
+pub fn stage_runtime_extras_from(
+    dest: &Path,
+    extras: &RuntimeExtras,
+    from: ExtrasFrom,
+) -> Result<RuntimeResult> {
     let mut result = RuntimeResult::default();
 
     if extras.ca_certs {
-        let src = Path::new(CA_BUNDLE);
+        let src = from.file(CA_BUNDLE).unwrap_or_else(|| {
+            result
+                .warnings
+                .extend(from.host_note("--ca-certs", CA_BUNDLE));
+            PathBuf::from(CA_BUNDLE)
+        });
         if !src.exists() {
             bail!("--ca-certs: CA bundle not found at {CA_BUNDLE}");
         }
-        copy_into(src, dest, src)?;
+        copy_into(&src, dest, Path::new(CA_BUNDLE))?;
+        result.ca_source = Some(src);
     }
 
     if extras.tz {
         // /etc/localtime is usually a symlink into the zoneinfo DB; copy the resolved
         // zone file so the container's local time is correct without the whole DB.
         let localtime = Path::new("/etc/localtime");
-        let real = std::fs::canonicalize(localtime).context("resolving /etc/localtime")?;
+        let real = match from.file("/etc/localtime") {
+            Some(real) => real,
+            None => {
+                result
+                    .warnings
+                    .extend(from.host_note("--tz", "/etc/localtime"));
+                std::fs::canonicalize(localtime).context("resolving /etc/localtime")?
+            }
+        };
         copy_into(&real, dest, localtime)?;
         result.copied.push((real, localtime.to_path_buf()));
     }
 
     if extras.init {
-        let (tini, warning) = find_tini().context("--init: tini not found; install tini")?;
+        let (tini, warning) = find_tini_from(from)?;
         result.warnings.extend(warning);
         copy_into(&tini, dest, Path::new("/tini"))?;
         result.tini_image_path = Some("/tini".to_string());
@@ -146,6 +217,48 @@ const TINI_CANDIDATES: &[&str] = &[
 /// so the two never disagree about which tini a pack gets.
 pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
     pick_tini(TINI_CANDIDATES.iter().map(PathBuf::from))
+}
+
+// The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
+// foreign-arch image cannot run this host's tini, so with `--sysroot` it takes the root's or
+// is refused; without one, the host's is staged as it always was, with a warning.
+fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
+    let not_found = "--init: tini not found; install tini";
+    if from.sysroot() {
+        let in_root = TINI_CANDIDATES.iter().filter_map(|c| from.file(c));
+        if let Ok(found) = pick_tini(in_root) {
+            return Ok(found);
+        }
+        if let Some(machine) = from.foreign() {
+            bail!(crate::cli::UsageError(format!(
+                "--init: --sysroot {} has no tini, and this host's tini is built for {}, not \
+                 {}. Install tini in the root, or drop --init",
+                crate::resolver::printable(from.root),
+                goblin::elf::header::machine_to_str(crate::resolver::host_machine()),
+                goblin::elf::header::machine_to_str(machine),
+            )));
+        }
+    }
+    let (tini, warning) = find_tini().context(not_found)?;
+    let foreign = from.foreign().and_then(|machine| {
+        let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
+        (theirs != machine).then(|| {
+            format!(
+                "--init: {} is built for {}, and the image is {}, so /tini will not start. Pack \
+                 with --sysroot and a root that has tini",
+                tini.display(),
+                goblin::elf::header::machine_to_str(theirs),
+                goblin::elf::header::machine_to_str(machine),
+            )
+        })
+    });
+    Ok((
+        tini,
+        warning
+            .into_iter()
+            .chain(foreign)
+            .reduce(|a, b| a + "; " + &b),
+    ))
 }
 
 // Pick a tini to stage: the first static one, else the first one found, with a warning.
@@ -451,6 +564,14 @@ const LOCALE_ROOT: &str = "/usr/lib/locale";
 /// `localedef`, which compiles one locale out of `/usr/share/i18n`. When neither works the pack
 /// fails, because the user named this locale explicitly.
 pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
+    stage_locales_from(dest, locales, Path::new("/")).map(drop)
+}
+
+/// [`stage_locales`], taking a compiled locale from under a `--sysroot` root first. A locale
+/// the root lacks comes from this host, and a warning says so: the host's glibc built it, and
+/// the root's libc may read another format.
+pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
     for name in locales {
         let name = validate_locale_name(name)?;
         let image = Path::new(LOCALE_ROOT).join(name);
@@ -463,6 +584,20 @@ pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
             );
         }
         let target = staged_path(dest, &image, true)?;
+        if root != Path::new("/") {
+            let at = root.join(image.strip_prefix("/").unwrap_or(&image));
+            if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
+                copy_dir_into(&dir, &target)
+                    .with_context(|| format!("--locale: staging {name} from {}", dir.display()))?;
+                continue;
+            }
+            warnings.push(format!(
+                "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so this host's \
+                 glibc builds it, and the root's libc may not read it. Compile it in the root \
+                 to match",
+                crate::resolver::printable(root)
+            ));
+        }
         let host_dir = Path::new(LOCALE_ROOT).join(name);
         if host_dir.is_dir() {
             copy_dir_into(&host_dir, &target)
@@ -471,7 +606,7 @@ pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
         }
         compile_locale(name, &target)?;
     }
-    Ok(())
+    Ok(warnings)
 }
 
 // The name is joined under the staging root, so anything that could escape it, or that names
@@ -878,18 +1013,19 @@ pub fn strip_and_measure(
     strip: bool,
     upx: bool,
 ) -> Result<SizeReport> {
-    strip_and_measure_with(dest, tree, resolution, &[], strip, upx)
+    strip_and_measure_with(dest, tree, resolution, &[], strip.then_some("strip"), upx)
 }
 
 /// [`strip_and_measure`], also over `extra`: other files staged at their host paths, as
 /// [`IncludeReport::staged`] lists them. Its shared objects, the NSS modules, are stripped
-/// and counted too, and the rest is left alone.
+/// and counted too, and the rest is left alone. `strip` names the strip program, `None` to
+/// keep the files whole: a foreign-arch image needs a strip that reads its machine.
 pub fn strip_and_measure_with(
     dest: &Path,
     tree: &StagedTree,
     resolution: &Resolution,
     extra: &[PathBuf],
-    strip: bool,
+    strip: Option<&str>,
     upx: bool,
 ) -> Result<SizeReport> {
     // The ELF files we placed: the binary, the loader, and every resolved library. UPX
@@ -937,7 +1073,7 @@ pub fn strip_and_measure_with(
     }
 
     let mut report = SizeReport {
-        stripped: strip,
+        stripped: strip.is_some(),
         upx,
         ..Default::default()
     };
@@ -945,8 +1081,10 @@ pub fn strip_and_measure_with(
         let before = std::fs::metadata(&path)?.len();
         // A non-ELF `--include` (a plugin's data file) is in `libs` by design. strip rejects
         // it ("file format not recognized"), so it ships byte-identical instead.
-        if strip && is_elf(&path)? {
-            run_strip(&path)?;
+        if let Some(program) = strip {
+            if is_elf(&path)? {
+                run_in_place(program, "--strip-unneeded", &path, "install binutils?")?;
+            }
         }
         // Strip first (a smaller input compresses better), then UPX the executable.
         if upx && path == binary {
@@ -975,10 +1113,6 @@ fn is_elf(path: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
-}
-
-fn run_strip(path: &Path) -> Result<()> {
-    run_in_place("strip", "--strip-unneeded", path, "install binutils?")
 }
 
 // Compress an executable in place with UPX (`--best` for ratio). UPX is absent on many
@@ -1291,7 +1425,9 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
 
 // Regenerate /etc/ld.so.cache inside the staged root. A fresh root has no
 // ld.so.conf, so write one listing every dir we staged into, then let ldconfig
-// (which knows the glibc cache format) build the cache against that root.
+// (which knows the glibc cache format) build the cache against that root. The host's
+// ldconfig skips libraries of another architecture, so for a loader of another
+// architecture the cache is built in Rust instead (`ldcache`).
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
@@ -1308,7 +1444,14 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
     let body: String = dirs.iter().map(|d| format!("{}\n", d.display())).collect();
     write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
 
-    run_ldconfig(dest)?;
+    match foreign_loader(resolution) {
+        Some(machine) => {
+            let dirs: Vec<PathBuf> = dirs.iter().cloned().collect();
+            let cache = crate::ldcache::build(dest, &dirs, machine)?;
+            write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
+        }
+        None => run_ldconfig(dest)?,
+    }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
     if !cache.exists() {
@@ -1319,6 +1462,15 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         format!("built /etc/ld.so.cache for {}", shown.join(", "))
     });
     Ok(())
+}
+
+// The staged loader's ELF machine when it is not this host's. The loader names the image's
+// architecture: every library it loads is of its machine.
+fn foreign_loader(resolution: &Resolution) -> Option<u16> {
+    let interp = resolution.interpreter.as_ref()?;
+    let bytes = std::fs::read(&interp.source).ok()?;
+    let machine = crate::resolver::parse_elf_info(&bytes).ok()?.machine;
+    (machine != crate::resolver::host_machine()).then_some(machine)
 }
 
 // Map an absolute image path to its location under the staging root. The HOST walks the
@@ -1618,6 +1770,105 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let err = pick_tini([dir, tmp.path().join("absent")]).unwrap_err();
         assert!(err.to_string().contains("no tini binary found"), "{err}");
+    }
+
+    // Under --sysroot the CA bundle, the zone file and tini come from the root, through its
+    // own links, and the CA source is recorded for the package convention.
+    #[test]
+    fn runtime_extras_under_a_sysroot_come_from_the_root() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        let bundle = make_file(&root.join("etc/ca/bundle.crt"), b"root bundle");
+        fs::create_dir_all(root.join("etc/ssl/certs")).unwrap();
+        symlink("/etc/ca/bundle.crt", root.join(&CA_BUNDLE[1..])).unwrap();
+        let zone = make_file(&root.join("usr/share/zoneinfo/UTC"), b"TZif root");
+        symlink("/usr/share/zoneinfo/UTC", root.join("etc/localtime")).unwrap();
+        let tini = make_file(&root.join("usr/bin/tini-static"), &tiny_elf(None));
+        let dest = tmp.path().join("dest");
+        let extras = RuntimeExtras {
+            ca_certs: true,
+            tz: true,
+            init: true,
+            ..Default::default()
+        };
+        let from = ExtrasFrom {
+            root: &root,
+            machine: Some(crate::resolver::host_machine()),
+        };
+        let result = stage_runtime_extras_from(&dest, &extras, from).unwrap();
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.ca_source, Some(bundle));
+        assert_eq!(
+            fs::read(dest.join(&CA_BUNDLE[1..])).unwrap(),
+            b"root bundle"
+        );
+        assert_eq!(
+            result.copied,
+            [
+                (zone, PathBuf::from("/etc/localtime")),
+                (tini.clone(), PathBuf::from("/tini"))
+            ]
+        );
+        assert_eq!(fs::read(dest.join("etc/localtime")).unwrap(), b"TZif root");
+        assert_eq!(
+            fs::read(dest.join("tini")).unwrap(),
+            fs::read(tini).unwrap()
+        );
+    }
+
+    // A foreign-arch image cannot start this host's tini, so a root without one is a usage
+    // error. A root without a CA bundle takes the host's and says so.
+    #[test]
+    fn a_sysroot_without_tini_refuses_a_foreign_init_and_notes_a_host_ca_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let foreign = match crate::resolver::host_machine() {
+            goblin::elf::header::EM_AARCH64 => goblin::elf::header::EM_X86_64,
+            _ => goblin::elf::header::EM_AARCH64,
+        };
+        let from = ExtrasFrom {
+            root: &root,
+            machine: Some(foreign),
+        };
+        let init = RuntimeExtras {
+            init: true,
+            ..Default::default()
+        };
+        let err = stage_runtime_extras_from(&tmp.path().join("a"), &init, from).unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::cli::UsageError>().is_some(),
+            "{err}"
+        );
+        assert!(err.to_string().contains("has no tini"), "{err}");
+        if Path::new(CA_BUNDLE).is_file() {
+            let ca = RuntimeExtras {
+                ca_certs: true,
+                ..Default::default()
+            };
+            let result = stage_runtime_extras_from(&tmp.path().join("b"), &ca, from).unwrap();
+            assert_eq!(result.ca_source, Some(PathBuf::from(CA_BUNDLE)));
+            assert!(
+                result.warnings[0].contains("so this host's is staged"),
+                "{:?}",
+                result.warnings
+            );
+        }
+    }
+
+    // A compiled locale under --sysroot is copied from there, with no warning.
+    #[test]
+    fn a_locale_under_a_sysroot_is_copied_from_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        make_file(&root.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE"), b"ctype");
+        let dest = tmp.path().join("dest");
+        let warnings = stage_locales_from(&dest, &["xx_XX.UTF-8".to_string()], &root).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            fs::read(dest.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE")).unwrap(),
+            b"ctype"
+        );
     }
 
     #[test]

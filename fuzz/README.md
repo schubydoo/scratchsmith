@@ -21,6 +21,7 @@ cargo +nightly fuzz run <target>
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers and the field reads. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
+| `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a foreign-arch `--sysroot` pack writes: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
@@ -46,9 +47,9 @@ carries a character that breaks a line.
 ## Seeds
 
 A target whose entry point parses a concrete format starts from a seed corpus. The
-`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`) synthesize their own
-structure, so they take no seed. `.clusterfuzzlite/build.sh` generates the seeds in CI, and
-they are not committed:
+`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`) synthesize
+their own structure, so they take no seed. `.clusterfuzzlite/build.sh` generates the seeds
+in CI, and they are not committed:
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
