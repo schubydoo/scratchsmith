@@ -15,9 +15,9 @@ cargo +nightly fuzz run <target>
 | `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl` | ELF header and dynamic-section parse (goblin). Asserts that the musl loader and arch refusals hold no character that breaks a line. |
 | `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the glibc version warning, and the `GLIBC_x.y` parse. |
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
-| `resolve_graph` | `resolver::resolve_with` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint or `$PLATFORM` error holds a character that breaks a line. Structured input. |
+| `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint or `$PLATFORM` error holds a character that breaks a line. Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes. |
-| `unpack_structured` | `unpack::run` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch. Structured input. |
+| `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the `--platform` pick and its refusals. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers and the field reads. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |

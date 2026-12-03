@@ -15,8 +15,8 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 
 ## Architecture map
 
-- `src/resolver.rs`: `ld.so`-faithful dependency resolution (RPATH/RUNPATH/`$ORIGIN`, interpreter, sonames), with a separate backend that follows musl's loader rules. Never scrapes host `ldd`/cache.
-- `src/stager.rs`: copies interpreter + libs, recreates soname symlinks, regenerates `ld.so.cache` (glibc only; musl gets an `ld-musl-*.path` file when needed), stages glibc NSS/passwd (musl gets passwd and group only).
+- `src/resolver.rs`: `ld.so`-faithful dependency resolution (RPATH/RUNPATH/`$ORIGIN`, interpreter, sonames), with a separate backend that follows musl's loader rules. `--sysroot` reads everything under a root (`canonical_in`). Never scrapes host `ldd`/cache.
+- `src/stager.rs`: copies interpreter + libs, recreates soname symlinks, regenerates `ld.so.cache` (glibc only, by the host's `ldconfig`, or `src/ldcache.rs` for a foreign-arch `--sysroot` pack; musl gets an `ld-musl-*.path` file when needed), stages glibc NSS/passwd (musl gets passwd and group only).
 - `src/image.rs`: reproducible layer/config, plus the container-engine load (`--runtime` docker/podman/nerdctl) and `write_oci_archive`.
 - `src/registry.rs`: daemonless `--push`, the `index` subcommand (multi-arch image index) and `verify`'s digest lookup via `oci-client`. Docker-config auth includes the identity-token OAuth2 exchange.
 - `src/pack.rs`: orchestration. Delivery goes through a `Sink` enum (`Rootfs`/`DockerLoad`/`OciArchive`/`Push`).
@@ -25,6 +25,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/watch.rs`: `pack --watch`.
 - `src/verbose.rs`: the global `--verbose` decision lines (used by the resolver and stager).
 - `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate.
+- `src/platform.rs`: the `os/arch[/variant]` value of `unpack --platform`.
 - `src/{graph,diff,unpack,verify}.rs`: the `graph`, `diff`, `unpack` and `verify` subcommands. `unpack` reads untrusted image layers.
 - `src/{cli,lint,doctor,report,config}.rs` · `tests/`: integration tests.
 
@@ -38,7 +39,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - If `audit · deny` CI fails with a RustSec advisory-db **fetch** error, that is a transient flake. Run `gh run rerun <id> --failed`. It is not a real advisory.
 - **Use `command grep` for repo-wide or negative searches**. The shimmed `grep` silently skips gitignored paths (`scratch/`, `.claude/`), so a plain `grep` cannot prove a negative. The `@claude review` agent is the exception: its workflow refuses every shell command outside its exact list, so it searches with the Grep and Glob tools. A CI checkout has no gitignored paths.
 - All GitHub Actions are **SHA-pinned** (enforced). Renovate auto-merges github-actions minor/patch/digest. Its rules live in the shared `schubydoo/renovate-config` preset, not here.
-- **Fuzz the untrusted-input boundary.** Some `pub fn` items consume untrusted external bytes, such as `resolver::parse_elf_info`, `lint::hardening_from_bytes`, `resolver::resolve_with`, `rpm::header_names` and `packages::parse_dpkg_output`. A new one gets a fuzz target added or extended under `fuzz/fuzz_targets/` in the **same PR**. Put token literals in a `fuzz/<target>.dict` for code that branches on specific strings. `fuzz/` is a **detached workspace** that the main build never compiles. So the required **`fuzz harness check`** job (`cargo check` on it) is what catches a fuzz target broken by an API change. The weekly `cflite_cron` report tracks reach. Do not gate on the percentage, because it drifts with the corpus.
+- **Fuzz the untrusted-input boundary.** Some `pub fn` items consume untrusted external bytes, such as `resolver::parse_elf_info`, `lint::hardening_from_bytes`, `resolver::resolve_with`, `rpm::header_names`, `packages::parse_dpkg_output` and `ldcache::parse`. A new one gets a fuzz target added or extended under `fuzz/fuzz_targets/` in the **same PR**. Put token literals in a `fuzz/<target>.dict` for code that branches on specific strings. `fuzz/` is a **detached workspace** that the main build never compiles. So the required **`fuzz harness check`** job (`cargo check` on it) is what catches a fuzz target broken by an API change. The weekly `cflite_cron` report tracks reach. Do not gate on the percentage, because it drifts with the corpus.
 - **Do not silently break the v1.0 contract** (`COMPATIBILITY.md`). The stable surfaces are the CLI flags (names/shorts/defaults/`multiple`/enum values), `scratchsmith.toml` keys, `--format json` fields, and exit codes. In a **minor/patch** these change **additively only**. These are **major** changes: removing or renaming a flag or key, dropping a short, changing a default, tightening validation, or removing an enum value. A flag that becomes newly required is **major** too. A **major** change starts with a **deprecation**. Keep the old surface working, warn on **stderr**, and leave the exit code unchanged. Hold that deprecation for at least the rest of the major line, then remove the surface in the next major. The **`cli_surface`** golden test flags most surface changes, but not a default set in code or a new clap `requires`/`conflicts_with` rule, so check those by hand. A needed `BLESS=1` regen is the cue to check that the change is not breaking. The Rust **library API is not a contract** (`cargo-semver-checks` runs informationally only).
 
 ## Workflow preferences

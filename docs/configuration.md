@@ -33,7 +33,7 @@ file**.
 | `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). |
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code `2`. See [Usage](usage.md#pack-against-a-sysroot). |
 | `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups: `files`, `dns`, or `none` (list). Fewer modules trim CVE surface. A mode without `files` also drops `/etc/passwd` and `/etc/group`, which glibc reads through the `files` module. Default: `files` and `dns`. glibc only: set for a musl binary, it fails the pack with exit `2`. |
-| `packages` | `--packages` | Where to record the distribution packages that own the bundled files: `report`, `sbom`, `image`, or `none` (list). Default: `report,sbom` (`report` before 2.0, see [Deprecations](deprecations.md#removed-in-200)). With the text report and no value set, scratchsmith drops `report`. `sbom` shows the packages to `--sbom` and `--scan`. If neither is on, `sbom` does nothing. A `sbom` you set then warns, and the default stays quiet. `image` adds package records and `/etc/os-release` to the image. Needs a dpkg or rpm host. On another host, `image` you set fails the pack. If `--sbom` or `--scan` is on, a `sbom` you set fails the pack too. The default stays quiet there. |
+| `packages` | `--packages` | Where to record the distribution packages that own the bundled files: `report`, `sbom`, `image`, or `none` (list). Default: `report,sbom` (`report` before 2.0, see [Deprecations](deprecations.md#removed-in-200)). With the text report and no value set, scratchsmith drops `report`. `sbom` shows the packages to `--sbom` and `--scan`. If neither is on, `sbom` does nothing. A `sbom` you set then warns, and the default stays quiet. `image` adds package records and `/etc/os-release` to the image. Needs a dpkg or rpm database on the host, or under `sysroot` when it is set, read with this host's `dpkg-query` or `rpm`. Without one, `image` you set fails the pack. If `--sbom` or `--scan` is on, a `sbom` you set fails the pack too. The default stays quiet there. |
 | `deny` | `--deny` | If this library ships, the pack fails (list). Resolved libraries, the loader, and NSS modules are all in scope, matched by soname or staged file name. This is a CI policy gate. Read library sonames from `scratchsmith graph`. It does not list the NSS modules. |
 | `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Requires a push target. |
@@ -75,6 +75,7 @@ add-binary = ["/usr/bin/bash:/bin/bash"]
 locale = ["en_US.UTF-8"]
 symlinks = "copy-all"
 include = ["libnss_myhostname.so.2"]
+# sysroot = "/srv/glibc-2.39"   # read the libraries under this root instead of /
 nss = ["files", "dns"]
 packages = ["report", "sbom"]
 deny = ["libssl.so.3"]

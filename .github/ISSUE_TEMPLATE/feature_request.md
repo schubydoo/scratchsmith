@@ -22,9 +22,10 @@ multi-stage builds, and the rest). Say why they fall short here.
 ## Scope check
 
 Scratchsmith targets **prebuilt dynamic Linux binaries**: glibc, and musl/Alpine
-on x86_64. It deliberately does not: resolve cross-arch deps, pack musl binaries
-for other architectures, or replace static linking for binaries you can rebuild
-static. Does your request fit that scope?
+on x86_64. With `--sysroot` it packs an x86_64 or aarch64 glibc binary on a host
+of the other architecture. It deliberately does not: pack musl binaries for other
+architectures or from a `--sysroot`, or replace static linking for binaries you
+can rebuild static. Does your request fit that scope?
 
 ## Additional context
 

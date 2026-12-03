@@ -593,9 +593,9 @@ pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Resul
                 continue;
             }
             warnings.push(format!(
-                "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so this host's \
-                 glibc builds it, and the root's libc may not read it. Compile it in the root \
-                 to match",
+                "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so it comes from \
+                 this host, and the root's libc may not read it. Compile it in the root to \
+                 match",
                 crate::resolver::printable(root)
             ));
         }
