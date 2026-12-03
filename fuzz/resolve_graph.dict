@@ -51,3 +51,10 @@
 "/opt/sys"
 "\x0a"
 "/opt/sys\x0a/lib"
+# Link values inside the sysroot that `canonical_in` must keep inside it: an absolute target,
+# a climb past the root, and a link back to itself.
+"/"
+".."
+"../../../.."
+"/etc/passwd"
+"/usr/lib/x86_64-linux-gnu"

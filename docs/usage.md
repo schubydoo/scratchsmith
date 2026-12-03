@@ -164,6 +164,8 @@ scratchsmith pack --format json ./app | jq -e '.interpreter == "/lib64/ld-linux-
 ```
 
 `libc` names the C library behind that loader: `"glibc"`, `"musl"`, or null with no loader.
+`sysroot` names the directory the libraries were read under, which is `/` unless
+[`--sysroot`](#pack-against-a-sysroot) is set.
 
 `--format json` also carries `timings`: the time that each phase of the pack took, in
 milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
@@ -554,6 +556,29 @@ What changes for a musl binary:
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
   The report says null there, as on any host with no dpkg or rpm database.
 
+## Pack against a sysroot
+
+By default the libraries, the loader and the NSS modules come from the host's `/`. With
+`--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a glibc
+root you keep pinned for your builds:
+
+```sh
+scratchsmith pack --sysroot /srv/glibc-2.39 ./app
+scratchsmith graph --sysroot /srv/glibc-2.39 ./app
+```
+
+- **Paths.** Search paths, `RPATH`, `RUNPATH` and the loader's `PT_INTERP` are read under
+  `DIR`, and so is every link value, so an absolute link inside `DIR` stays inside it. A file
+  read under `DIR` sits in the image at its path without the prefix. The binary, `--include`
+  and `--add-binary` paths are host paths: under `DIR` they lose the prefix too, and outside
+  it they keep their own path.
+- **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
+  `sysroot` field names the root (`/` without the flag), so a reader can map a path.
+- **Not yet covered.** With `pack`, a musl binary and a dynamic binary for another
+  architecture than the host's exit `2`. `graph` reads them. The package database under `DIR` is not read yet, so `--packages`
+  names no packages: an explicit `report` warns, and an explicit `sbom` or `image` fails the
+  pack.
+
 ## Inspect the dependency graph
 
 To see the libraries `pack` resolves for the binary, without building an image, run `graph`:
@@ -575,7 +600,8 @@ program and its libraries, which `pack` also stages. The pack report lists the N
 under its payload sizes (`size.entries` in `--format json`).
 
 `graph --format json` prints one object: `root` (the binary's real path), `interpreter` (the
-loader, or null), `libc` (`"glibc"`, `"musl"`, or null with no loader), `nodes` and `missing`
+loader, or null), `libc` (`"glibc"`, `"musl"`, or null with no loader), `sysroot` (the
+`--sysroot` directory, or `/`), `nodes` and `missing`
 (every soname that did not resolve). Each node has `id` (its real path), `name` (the soname the
 loader searched for, the loader's own file name for its node, or the binary's file name),
 `needs` (the ids of the nodes it needs) and `missing` (its own sonames that did not resolve).

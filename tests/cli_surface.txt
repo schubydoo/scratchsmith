@@ -14,6 +14,7 @@
   <binary>  value=true  multiple=false  required=true
   --format  value=true  multiple=false  required=false  default=text  values=[text,json]
   --include  value=true  multiple=true  required=false
+  --sysroot  value=true  multiple=false  required=false
 
 [index]
   --format  value=true  multiple=false  required=false  default=text  values=[text,json]
@@ -62,6 +63,7 @@
   --smoke  value=false  multiple=false  required=false
   --strip  value=false  multiple=false  required=false
   --symlinks  value=true  multiple=false  required=false  values=[copy-all,preserve,copy-unsafe,skip-unsafe]
+  --sysroot  value=true  multiple=false  required=false
   --tmp  value=false  multiple=false  required=false
   --tz  value=false  multiple=false  required=false
   --upx  value=false  multiple=false  required=false

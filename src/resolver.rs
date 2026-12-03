@@ -254,6 +254,11 @@ pub struct Sysroot {
 impl Sysroot {
     /// Build a sysroot rooted at `root`. Default dirs cover the glibc lib
     /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
+    /// The root every absolute path is read under.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         let rel = [
@@ -334,9 +339,25 @@ pub struct Resolution {
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
+    /// The target sysroot the libraries were found under, canonical. Empty for the host
+    /// root `/`. A host path under it sits in the image without the prefix (`image_path`).
+    pub sysroot: PathBuf,
 }
 
 impl Resolution {
+    /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
+    /// `host` itself when there is no sysroot or the file is outside it (a binary or an
+    /// `--include` the user named on the host).
+    pub fn image_path(&self, host: &Path) -> PathBuf {
+        if self.sysroot.as_os_str().is_empty() {
+            return host.to_path_buf();
+        }
+        match host.strip_prefix(&self.sysroot) {
+            Ok(rel) => Path::new("/").join(rel),
+            Err(_) => host.to_path_buf(),
+        }
+    }
+
     /// The loader's image path, rendered for a report. `None` when the ELF carries no
     /// `PT_INTERP`. Both the `pack` and `graph` reports publish this under the same
     /// `interpreter` JSON key, and a consumer can compare the two, so they render it once
@@ -541,6 +562,9 @@ pub fn resolve_with(
     let libs = lib_values(sysroot, &root_info, source);
 
     let mut resolution = Resolution::default();
+    if sysroot.root != Path::new("/") {
+        resolution.sysroot = sysroot.root.clone();
+    }
 
     // The loader answers to its PT_INTERP string and its DT_SONAME.
     let mut loader_names: Vec<(String, PathBuf)> = Vec::new();
@@ -846,7 +870,9 @@ pub fn resolve_with(
                     ),
                 );
             }
-            let Some(found) = found else {
+            // A walk that fails inside the sysroot is a missing library, never a host one.
+            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            let Some((real, found)) = walked else {
                 for hint in not_cached {
                     push_unique(&mut resolution.hints, hint);
                 }
@@ -889,7 +915,6 @@ pub fn resolve_with(
                 });
                 continue;
             };
-            let real = canonical(&found);
             let loads_at_start = at_start && i < declared;
             if loads_at_start {
                 loaded.entry(soname.clone()).or_insert_with(|| real.clone());
@@ -1246,6 +1271,18 @@ pub fn resolve_musl_library(
     resolve_musl_library_with(library, program, sysroot, &GoblinSource)
 }
 
+/// The ELF machine (`e_machine`) this build of scratchsmith runs on.
+pub fn host_machine() -> u16 {
+    use goblin::elf::header::{EM_AARCH64, EM_NONE, EM_X86_64};
+    if cfg!(target_arch = "x86_64") {
+        EM_X86_64
+    } else if cfg!(target_arch = "aarch64") {
+        EM_AARCH64
+    } else {
+        EM_NONE
+    }
+}
+
 /// [`resolve_musl_library`] with an explicit link-info source (the testable entry point).
 pub fn resolve_musl_library_with(
     library: &Path,
@@ -1346,6 +1383,9 @@ fn resolve_musl(
     let arch = ensure_packable_musl(root_path, root_info)?;
 
     let mut resolution = Resolution::default();
+    if sysroot.root != Path::new("/") {
+        resolution.sysroot = sysroot.root.clone();
+    }
     let path_file = musl_path_file(interp, arch);
     // Each system dir as the image names it, and as it sits under the sysroot.
     let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(&sysroot.root, &path_file)
@@ -1450,11 +1490,12 @@ fn resolve_musl(
                 (None, true) => system
                     .iter()
                     .map(|(host, image)| (host.join(name), image))
-                    .find(|(candidate, _)| candidate.exists()),
+                    .find(|(candidate, _)| exists_in(&sysroot.root, candidate)),
                 _ => None,
             };
-            let Some(found) = own_hit.or_else(|| system_hit.as_ref().map(|(c, _)| c.clone()))
-            else {
+            let found = own_hit.or_else(|| system_hit.as_ref().map(|(c, _)| c.clone()));
+            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            let Some((real, found)) = walked else {
                 crate::verbose::line(|| {
                     format!("{} needs `{name}`: not found", obj_path.display())
                 });
@@ -1462,7 +1503,6 @@ fn resolve_musl(
                 resolution.edges.push(edge(None));
                 continue;
             };
-            let real = canonical(&found);
             // The loader opens `found` by that path, and a bare name is the only kind the
             // stager does not already place there (a slash-name gets its soname link).
             if bare
@@ -1606,11 +1646,11 @@ fn find_loader(
     root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<(PathBuf, Option<ElfInfo>)>> {
-    let loader = reroot(&sysroot.root, Path::new(interp));
-    if !loader.exists() {
+    let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
+    let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
         return Ok(None);
-    }
+    };
     // PT_INTERP is a string out of the packed binary and can name any host file, which
     // would then ship in the image. Stage only a regular file that starts like an ELF.
     // `is_file` goes first, so a FIFO is never opened and cannot block the read.
@@ -2132,14 +2172,10 @@ fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSourc
     let glibc = sysroot
         .default_dirs
         .iter()
-        .map(|dir| dir.join("libc.so.6"))
+        .filter_map(|dir| canonical_in(&root, &dir.join("libc.so.6")))
         .find(|libc| libc.is_file() && arch_fits(source, libc, root_info))
         .and_then(|libc| {
-            let dir = canonical(&libc)
-                .parent()?
-                .strip_prefix(&root)
-                .ok()?
-                .to_path_buf();
+            let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
             let dir = dir.strip_prefix("usr").unwrap_or(&dir);
             (!dir.as_os_str().is_empty()).then(|| dir.to_string_lossy().into_owned())
         });
@@ -2303,12 +2339,22 @@ fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) ->
         } else {
             origin_dir.join(p)
         };
-        return candidate.exists().then_some(candidate);
+        return exists_in(root, &candidate).then_some(candidate);
     }
     search
         .iter()
         .map(|dir| dir.join(soname))
-        .find(|candidate| candidate.exists())
+        .find(|candidate| exists_in(root, candidate))
+}
+
+// Whether `path` names a file once its links are walked inside `root` (see `canonical_in`).
+// At `/` that is the host's own walk.
+fn exists_in(root: &Path, path: &Path) -> bool {
+    if root == Path::new("/") {
+        path.exists()
+    } else {
+        canonical_in(root, path).is_some_and(|real| real.exists())
+    }
 }
 
 // As `find_lib`, but a bare soname skips a file that `fits` refuses and keeps searching, and
@@ -2325,10 +2371,18 @@ fn find_fitting(
         return find_lib(soname, search, origin_dir, root);
     }
     for candidate in search.iter().map(|dir| dir.join(soname)) {
-        if !candidate.exists() {
+        let real = if root == Path::new("/") {
+            candidate.clone()
+        } else {
+            match canonical_in(root, &candidate) {
+                Some(real) => real,
+                None => continue,
+            }
+        };
+        if !real.exists() {
             continue;
         }
-        if fits(&candidate) {
+        if fits(&real) {
             return Some(candidate);
         }
         skipped.push(candidate);
@@ -2454,6 +2508,64 @@ fn has_elf_magic(path: &Path) -> bool {
 // transient error never silently drops a dependency.
 fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The real path of `path` with `root` taken as `/`, the way a `chroot` into `root` sees it:
+/// an absolute link target restarts at `root`, and `..` stops there. A sysroot is a tree the
+/// user supplied, so its link values are untrusted: none may lead the walk to a host file.
+///
+/// With `root` at `/`, or a `path` outside `root`, this is `canonical`, the host's own walk.
+/// Under another root it is `None` when a part is missing or the links loop (40 links, the
+/// kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
+/// host file through a link, so it is never a fallback.
+pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    const MAX_LINKS: usize = 40;
+    let Ok(rel) = path.strip_prefix(root) else {
+        return Some(canonical(path));
+    };
+    if root == Path::new("/") {
+        return Some(canonical(path));
+    }
+    let mut todo: Vec<std::ffi::OsString> = rel
+        .components()
+        .rev()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_os_string()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        })
+        .collect();
+    let mut done = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            done.pop();
+            continue;
+        }
+        let at = root.join(&done).join(&part);
+        let meta = std::fs::symlink_metadata(&at).ok()?;
+        if !meta.file_type().is_symlink() {
+            done.push(&part);
+            continue;
+        }
+        links += 1;
+        let target = std::fs::read_link(&at).ok()?;
+        if links > MAX_LINKS {
+            return None;
+        }
+        if target.is_absolute() {
+            done = PathBuf::new();
+        }
+        for c in target.components().rev() {
+            match c {
+                Component::Normal(n) => todo.push(n.to_os_string()),
+                Component::ParentDir => todo.push("..".into()),
+                _ => {}
+            }
+        }
+    }
+    Some(root.join(done))
 }
 
 /// The unresolved sonames, joined for an error line.
@@ -5542,6 +5654,69 @@ mod tests {
         assert_eq!(e.platform(), "x86_64");
         e.machine = 0xffff; // anything else → empty, rather than guessing wrong
         assert_eq!(e.platform(), "");
+    }
+
+    // TASK-051: a sysroot is walked as a chroot sees it. An absolute link restarts at the
+    // root, `..` stops at it, and a loop or a missing part gives the path back unchanged.
+    #[test]
+    fn canonical_in_walks_links_inside_the_root() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        let lib = root.join("usr/lib/aarch64-linux-gnu");
+        std::fs::create_dir_all(&lib).unwrap();
+        touch(&lib.join("libz.so.1.3"));
+        symlink("usr/lib", root.join("lib")).unwrap();
+        // Absolute, as Debian writes some: on the host it would name /usr/lib/....
+        symlink(
+            "/usr/lib/aarch64-linux-gnu/libz.so.1.3",
+            lib.join("libz.so.1"),
+        )
+        .unwrap();
+        symlink("../../../../../../../../etc/passwd", lib.join("escape")).unwrap();
+        symlink("loop2", lib.join("loop1")).unwrap();
+        symlink("loop1", lib.join("loop2")).unwrap();
+        let real = lib.join("libz.so.1.3");
+        for given in [
+            "lib/aarch64-linux-gnu/libz.so.1",
+            "usr/lib/aarch64-linux-gnu/libz.so.1",
+            "lib/../lib/aarch64-linux-gnu/./libz.so.1.3",
+        ] {
+            assert_eq!(
+                canonical_in(&root, &root.join(given)),
+                Some(real.clone()),
+                "{given}"
+            );
+        }
+        // `..` past the root stays at the root, so the escape names <root>/etc/passwd, which
+        // is not there yet. An absolute link to a file the host has, but the root lacks, is
+        // missing too: the host's `exists` would follow either one out of the root.
+        let escape = lib.join("escape");
+        symlink("/etc/passwd", lib.join("host")).unwrap();
+        for dangling in [&escape, &lib.join("host")] {
+            assert!(dangling.exists(), "{}", dangling.display());
+            assert_eq!(
+                canonical_in(&root, dangling),
+                None,
+                "{}",
+                dangling.display()
+            );
+            assert!(!exists_in(&root, dangling), "{}", dangling.display());
+        }
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        touch(&root.join("etc/passwd"));
+        assert_eq!(canonical_in(&root, &escape), Some(root.join("etc/passwd")));
+        assert!(exists_in(&root, &lib.join("host")));
+        assert_eq!(canonical_in(&root, &lib.join("loop1")), None);
+        // At `/`, or outside the root, it is the host's own canonical path.
+        assert_eq!(
+            canonical_in(Path::new("/"), &lib.join("libz.so.1.3")),
+            Some(real)
+        );
+        assert_eq!(
+            canonical_in(&lib, &root.join("lib")),
+            Some(root.join("usr/lib"))
+        );
     }
 
     #[test]

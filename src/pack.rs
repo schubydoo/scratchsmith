@@ -195,10 +195,12 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         warnings.push(msg);
     }
 
-    // Resolve against the host root for now; a pinned sysroot is future work.
-    let mut resolution =
-        resolver::resolve_with_includes(binary, &Sysroot::new("/"), &opts.includes)?;
-    add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries)?;
+    if let Some(root) = &opts.sysroot {
+        refuse_for_sysroot(binary, &info, root)?;
+    }
+    let sysroot = opts.sysroot();
+    let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
+    add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
@@ -263,6 +265,7 @@ fn add_binary_libs(
     main: &resolver::ElfInfo,
     resolution: &mut resolver::Resolution,
     added: &[AddFile],
+    sysroot: &Sysroot,
 ) -> Result<()> {
     for add in added {
         let shown = add.src.display().to_string().escape_debug().to_string();
@@ -283,9 +286,9 @@ fn add_binary_libs(
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
         let theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&add.src, binary, &Sysroot::new("/"))
+            resolver::resolve_musl_library(&add.src, binary, sysroot)
         } else {
-            resolver::resolve(&add.src, &Sysroot::new("/"))
+            resolver::resolve(&add.src, sysroot)
         }
         .with_context(|| format!("--add-binary {shown}"))?;
         added_libs_fit(binary, main, &add.src, &theirs, &shown)?;
@@ -469,6 +472,28 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     }
 }
 
+// What `--sysroot` does not cover yet, refused before anything is read under the root. Its
+// cause is named, so each refusal goes away with the step that lifts it.
+fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> Result<()> {
+    let bin = resolver::printable(binary);
+    let root = resolver::printable(root);
+    if info.is_musl() {
+        bail!(crate::cli::UsageError(format!(
+            "--sysroot {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
+             without --sysroot"
+        )));
+    }
+    if info.interpreter.is_some() && info.machine != resolver::host_machine() {
+        bail!(crate::cli::UsageError(format!(
+            "{bin} is built for {}, and this host is {}: packing for another architecture \
+             is not supported yet. Pack it on a host of its own architecture",
+            goblin::elf::header::machine_to_str(info.machine),
+            goblin::elf::header::machine_to_str(resolver::host_machine()),
+        )));
+    }
+    Ok(())
+}
+
 // musl has no NSS and reads no compiled glibc locale, so `--nss` and `--locale` would do
 // nothing for a musl binary. Refuse an explicit value rather than drop it without a word. The
 // set-in places come from the raw values, before `--nss` falls back to `files,dns`.
@@ -611,7 +636,7 @@ fn bundled_files(
         resolution
             .libs
             .iter()
-            .map(|lib| (lib.path.clone(), lib.path.clone())),
+            .map(|lib| (lib.path.clone(), resolution.image_path(&lib.path))),
     );
     files.extend(
         resolution
@@ -624,7 +649,7 @@ fn bundled_files(
         staged_includes
             .iter()
             .filter(|p| p.to_string_lossy().contains(".so"))
-            .map(|p| (p.clone(), p.clone())),
+            .map(|p| (p.clone(), resolution.image_path(p))),
     );
     files
 }
@@ -665,6 +690,39 @@ fn no_records_error(asked: &str, apk: bool) -> String {
              host has neither. Remove {asked} from --packages to pack without it"
         )
     }
+}
+
+// The package database under `--sysroot` is not read yet, and the host's would name the
+// host's packages for files that came from the root. So nothing is looked up: an explicit
+// `sbom` or `image` fails as on a host with no database, an explicit `report` warns, and the
+// default stays quiet, so a `--sysroot` pack with the default `--packages` still works.
+fn sysroot_packages(
+    selection: PackagesSelection,
+    warnings: &mut Vec<String>,
+) -> Result<PackagesSelection> {
+    if !selection.any() {
+        return Ok(selection);
+    }
+    if selection.requires_records() {
+        let asked = selection.records_label();
+        bail!(
+            "--packages {asked} needs the package database under --sysroot, which is not read \
+             yet. Remove {asked} from --packages to pack with --sysroot"
+        );
+    }
+    if selection.explicit {
+        warnings.push(
+            "--packages: the package database under --sysroot is not read yet, so the report \
+             names no packages"
+                .to_string(),
+        );
+    }
+    Ok(PackagesSelection {
+        report: false,
+        sbom: false,
+        image: false,
+        ..selection
+    })
 }
 
 fn no_database_warning(apk: bool) -> String {
@@ -932,6 +990,15 @@ pub struct PackOptions {
     pub nss_set_in: Option<String>,
     /// Where an explicit `--locale` value is set, as for `nss_set_in`.
     pub locale_set_in: Option<String>,
+    /// The root the libraries are read under (`--sysroot`), canonical. `None` is the host `/`.
+    pub sysroot: Option<PathBuf>,
+}
+
+impl PackOptions {
+    // The root to resolve under: `--sysroot`, or the host's.
+    fn sysroot(&self) -> Sysroot {
+        Sysroot::new(self.sysroot.as_deref().unwrap_or(Path::new("/")))
+    }
 }
 
 /// Where a pack delivers its result. Every sink shares the resolve → stage pipeline and
@@ -1026,7 +1093,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
     }?;
-    Ok(report(delivered, common))
+    Ok(report(delivered, common, opts.sysroot.as_deref()))
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
@@ -1066,7 +1133,7 @@ struct Common {
 
 // The one place a PackReport is built. The --format json shape is a v1.0 contract, so the
 // fields keep their order and meaning: the JSON for every sink is unchanged.
-fn report(delivered: Delivered, c: Common) -> PackReport {
+fn report(delivered: Delivered, c: Common, sysroot: Option<&Path>) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
     let (mut smoke_ok, mut signed) = (None, None);
     match delivered {
@@ -1092,6 +1159,7 @@ fn report(delivered: Delivered, c: Common) -> PackReport {
         entrypoint: c.entrypoint,
         interpreter: c.interpreter,
         libc: c.libc,
+        sysroot: sysroot.unwrap_or(Path::new("/")).display().to_string(),
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
@@ -1188,6 +1256,10 @@ fn finish_staging(
         };
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    let selection = match &opts.sysroot {
+        Some(_) => sysroot_packages(selection, warnings)?,
+        None => selection,
+    };
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
@@ -1674,6 +1746,61 @@ mod tests {
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
 
+    // Under `--sysroot` no package is looked up: the default stays quiet, an explicit report
+    // warns, and explicit records fail.
+    #[test]
+    fn a_sysroot_pack_looks_up_no_packages() {
+        use crate::packages::PackagesOutput::{Image, Report};
+        let mut warnings = Vec::new();
+        let quiet = sysroot_packages(PackagesSelection::default(), &mut warnings).unwrap();
+        assert!(!quiet.any() && warnings.is_empty());
+        let report = PackagesSelection::from_outputs(&[Report]).unwrap();
+        assert!(!sysroot_packages(report, &mut warnings).unwrap().any());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("under --sysroot is not read yet"));
+        let image = PackagesSelection::from_outputs(&[Image]).unwrap();
+        let err = sysroot_packages(image, &mut warnings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Remove image from --packages"), "{err}");
+    }
+
+    // `--sysroot` refuses what it does not cover yet, as a usage error that names the cause.
+    #[test]
+    fn a_sysroot_pack_refuses_musl_and_another_architecture() {
+        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let root = Path::new("/srv/root");
+        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, root);
+        assert!(refuse(&main).is_ok());
+        let musl = resolver::ElfInfo {
+            interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),
+            ..main.clone()
+        };
+        let err = refuse(&musl).unwrap_err();
+        assert!(crate::cli::is_usage(&err));
+        assert!(format!("{err:#}").contains("/app uses musl"), "{err:#}");
+        let other = resolver::ElfInfo {
+            machine: if main.machine == goblin::elf::header::EM_AARCH64 {
+                goblin::elf::header::EM_X86_64
+            } else {
+                goblin::elf::header::EM_AARCH64
+            },
+            ..main.clone()
+        };
+        let err = refuse(&other).unwrap_err();
+        assert!(crate::cli::is_usage(&err));
+        assert!(
+            format!("{err:#}").contains("another architecture"),
+            "{err:#}"
+        );
+        // A static ELF of another machine loads nothing from the root, so it packs.
+        let other_static = resolver::ElfInfo {
+            interpreter: None,
+            ..other
+        };
+        assert!(refuse(&other_static).is_ok());
+    }
+
     #[test]
     fn an_added_binary_must_match_the_packed_binarys_loader_and_machine() {
         let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
@@ -1935,7 +2062,7 @@ mod tests {
             staged_dir: "out".into(),
         };
         assert_eq!(
-            fields(report(rootfs, common())),
+            fields(report(rootfs, common(), None)),
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
@@ -1944,7 +2071,7 @@ mod tests {
                 smoked,
             };
             assert_eq!(
-                fields(report(docker, common())),
+                fields(report(docker, common(), None)),
                 (s("app:1"), None, None, None, smoke_ok, None)
             );
         }
@@ -1952,7 +2079,7 @@ mod tests {
             archive: "x.tar".into(),
         };
         assert_eq!(
-            fields(report(archive, common())),
+            fields(report(archive, common(), None)),
             (None, s("x.tar"), None, None, None, None)
         );
         let push = Delivered::Push {
@@ -1960,7 +2087,7 @@ mod tests {
             signed: s("r/x@sha256:0"),
         };
         assert_eq!(
-            fields(report(push, common())),
+            fields(report(push, common(), None)),
             (None, None, s("r/x:1"), None, None, s("r/x@sha256:0"))
         );
     }
@@ -2156,6 +2283,7 @@ mod tests {
 
     fn resolution(sonames: &[&str]) -> resolver::Resolution {
         resolver::Resolution {
+            sysroot: PathBuf::new(),
             interpreter: Some(resolver::ResolvedInterp {
                 image_path: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),

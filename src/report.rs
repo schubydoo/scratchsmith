@@ -94,6 +94,9 @@ pub struct PackReport {
     /// The C library the binary loads through: `glibc` or `musl`, from its `PT_INTERP`.
     /// `None` exactly when `interpreter` is `None`.
     pub libc: Option<crate::resolver::Libc>,
+    /// The root the libraries were read under (`--sysroot`), `/` when unset. A library under
+    /// it sits in the image at its path without this prefix.
+    pub sysroot: String,
     /// Per-file and total payload sizes.
     pub size: SizeReport,
     /// Best-effort include warnings (e.g. an absent NSS module).
@@ -321,6 +324,9 @@ pub struct DepGraphReport {
     pub interpreter: Option<String>,
     /// The C library the root loads through: `glibc` or `musl`. `None` with no PT_INTERP.
     pub libc: Option<crate::resolver::Libc>,
+    /// The root the libraries were read under (`--sysroot`), `/` when unset. Node ids are
+    /// paths read under it.
+    pub sysroot: String,
     /// The root first, then every resolved object, one entry per real path.
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
@@ -565,6 +571,7 @@ mod tests {
     fn dep_graph_text_renders_diamond_and_missing() {
         // app -> libA -> libC and app -> libB -> libC (a diamond), plus a missing dep.
         let report = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: Some("/lib64/ld.so".into()),
             libc: Some(crate::resolver::Libc::Glibc),
@@ -587,6 +594,7 @@ mod tests {
         // A soname is a raw string out of the binary. One with a newline and a terminal
         // escape must stay on its own line of the tree, as text.
         let forged = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: None,
             libc: None,
@@ -612,6 +620,7 @@ mod tests {
         // binary or the host tree; none may break a line of the tree.
         const EVIL: &str = "x\nerror: forged\x1b[2J";
         let report = DepGraphReport {
+            sysroot: "/".into(),
             root: format!("/app{EVIL}"),
             interpreter: Some(format!("/lib64/ld{EVIL}")),
             libc: Some(crate::resolver::Libc::Glibc),
@@ -640,6 +649,7 @@ mod tests {
     fn dep_graph_text_terminates_on_cycle() {
         // app -> libA -> libB -> libA. The `(*)` guard must break the cycle.
         let report = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: None,
             libc: None,
@@ -661,6 +671,7 @@ mod tests {
     #[test]
     fn dep_graph_json_schema_is_stable() {
         let report = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: Some("/lib64/ld.so".into()),
             libc: Some(crate::resolver::Libc::Glibc),
@@ -689,9 +700,11 @@ mod tests {
         };
         assert_eq!(
             sorted_keys(&v),
-            ["interpreter", "libc", "missing", "nodes", "root"]
+            ["interpreter", "libc", "missing", "nodes", "root", "sysroot"]
         );
         assert_eq!(v["libc"], "glibc");
+        // Always present, `/` when no `--sysroot` was given, so a reader can map paths.
+        assert_eq!(v["sysroot"], "/");
         assert_eq!(
             sorted_keys(&v["nodes"][0]),
             ["id", "missing", "name", "needs"]
@@ -702,6 +715,7 @@ mod tests {
         // skip_serializing_if later would drop the key from that output while the Some case
         // above kept passing, so pin the None case to the same four keys.
         let static_binary = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: None,
             libc: None,
@@ -711,7 +725,7 @@ mod tests {
         let v = serde_json::to_value(&static_binary).unwrap();
         assert_eq!(
             sorted_keys(&v),
-            ["interpreter", "libc", "missing", "nodes", "root"]
+            ["interpreter", "libc", "missing", "nodes", "root", "sysroot"]
         );
         assert!(v["interpreter"].is_null() && v["libc"].is_null(), "{v}");
     }
@@ -934,6 +948,7 @@ mod tests {
 
     fn sample_report() -> PackReport {
         PackReport {
+            sysroot: "/".into(),
             tag: Some("scratchsmith/app:packed".into()),
             archive: None,
             pushed: None,
@@ -1007,6 +1022,7 @@ mod tests {
                 "size",
                 "smoke_ok",
                 "staged_dir",
+                "sysroot",
                 "tag",
                 "timings",
                 "warnings",
@@ -1099,6 +1115,7 @@ mod tests {
     #[test]
     fn text_report_renders_a_pushed_reference() {
         let report = PackReport {
+            sysroot: "/".into(),
             tag: None,
             archive: None,
             pushed: Some("ghcr.io/you/app:latest".into()),
@@ -1187,6 +1204,7 @@ mod tests {
     #[test]
     fn text_report_renders_a_staged_dir() {
         let report = PackReport {
+            sysroot: "/".into(),
             tag: None,
             archive: None,
             pushed: None,
