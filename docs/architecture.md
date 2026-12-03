@@ -32,7 +32,11 @@
    would search it. glibc reads it as `haswell` or `xeon_phi` on some Intel CPUs,
    but those copies are optimized builds that not every CPU can run, so they never stage. A
    library missing as `x86_64` but present under such a name gets a hint, and a library that
-   ships while `ld.so` on such a CPU would load such a copy gets a note on stderr. `$LIB` takes
+   ships while `ld.so` on such a CPU would load such a copy gets a note on stderr. glibc 2.33
+   and later also try a `glibc-hwcaps/<level>` subdirectory of each directory first, such as
+   `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith stages the
+   baseline copy, so the image runs on every CPU of its arch. A library that has such a copy
+   gets a note on stderr, and a library found only as such a copy gets a hint. `$LIB` takes
    the value the glibc in the host root uses, read from the directory where the first
    `libc.so.6` of the binary's arch sits, without a leading `usr/`: `lib/x86_64-linux-gnu` on
    Debian and Ubuntu, `lib64` on Fedora, `lib` on Arch. When that value is not `lib64` (`lib`
