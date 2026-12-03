@@ -1206,7 +1206,7 @@ fn smoke_run_passes_for_a_plain_binary() {
         .unwrap();
 
     // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary.
-    let outcome = smoke_run(Runtime::Docker, &tag, &[], 15).expect("smoke run");
+    let outcome = smoke_run(Runtime::Docker, &tag, None, &[], 15).expect("smoke run");
     assert!(
         !outcome.loader_failed(),
         "loader failed: {}",
@@ -1235,7 +1235,7 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
         .tag
         .unwrap();
     let start = std::time::Instant::now();
-    let outcome = smoke_run(Runtime::Docker, &tag, &["600"], 3).expect("smoke run");
+    let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
     let left = Command::new("docker")
         .args(["ps", "-aq", "--filter", &format!("ancestor={tag}")])
@@ -1272,7 +1272,8 @@ fn smoke_run_proves_nss_lookups_work_in_image() {
         .tag
         .unwrap();
 
-    let outcome = smoke_run(Runtime::Docker, &tag, &["hosts", "localhost"], 15).expect("smoke run");
+    let outcome =
+        smoke_run(Runtime::Docker, &tag, None, &["hosts", "localhost"], 15).expect("smoke run");
     assert!(
         !outcome.loader_failed(),
         "loader failed: {}",

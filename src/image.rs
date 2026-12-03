@@ -386,6 +386,13 @@ fn image_architecture(machine: Option<u16>) -> &'static str {
     }
 }
 
+/// The `--platform` a smoke run passes, `linux/<arch>`, when the image's architecture is not
+/// the host's. The runtime then runs it under emulation, or fails with `exec format error`.
+pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
+    let arch = image_architecture(machine);
+    (arch != host_architecture()).then(|| format!("linux/{arch}"))
+}
+
 fn image_config(
     default_entrypoint: &Path,
     machine: Option<u16>,
@@ -537,6 +544,14 @@ pub struct SmokeOutcome {
 }
 
 impl SmokeOutcome {
+    /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
+    /// host with no emulator registered for that arch (binfmt_misc).
+    pub fn exec_format_failed(&self) -> bool {
+        self.stderr
+            .to_ascii_lowercase()
+            .contains("exec format error")
+    }
+
     /// True when the dynamic loader failed to start the binary — a missing library,
     /// missing interpreter, or bad exec. This is the staging failure a smoke-run
     /// exists to catch, distinct from the app's own non-zero exit.
@@ -573,6 +588,7 @@ fn exec_not_found(line: &str) -> bool {
 pub fn smoke_run(
     runtime: Runtime,
     tag: &str,
+    platform: Option<&str>,
     args: &[&str],
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
@@ -584,7 +600,11 @@ pub fn smoke_run(
         .map_or(0, |d| d.subsec_nanos());
     let name = format!("scratchsmith-smoke-{}-{nanos}", std::process::id());
     let mut cmd = Command::new(runtime.binary());
-    cmd.args(["run", "--rm", "--name", &name, tag]).args(args);
+    cmd.args(["run", "--rm", "--name", &name]);
+    if let Some(platform) = platform {
+        cmd.args(["--platform", platform]);
+    }
+    cmd.arg(tag).args(args);
     let remove = || {
         let _ = Command::new(runtime.binary())
             .args(["rm", "-f", &name])
@@ -1206,6 +1226,29 @@ mod tests {
         assert_eq!(cfg["architecture"], "arm64");
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert_eq!(cfg["architecture"], host_architecture());
+    }
+
+    // A smoke run names the platform only for an image of another architecture than the
+    // host's, and a run the kernel could not exec reads as a missing emulator.
+    #[test]
+    fn a_foreign_image_smokes_with_its_platform() {
+        use goblin::elf::header::{EM_AARCH64, EM_RISCV, EM_X86_64};
+        let host = crate::resolver::host_machine();
+        assert_eq!(smoke_platform(Some(host)), None);
+        assert_eq!(smoke_platform(None), None);
+        assert_eq!(smoke_platform(Some(EM_RISCV)), None);
+        let (other, arch) = match host {
+            EM_AARCH64 => (EM_X86_64, "linux/amd64"),
+            _ => (EM_AARCH64, "linux/arm64"),
+        };
+        assert_eq!(smoke_platform(Some(other)).as_deref(), Some(arch));
+        let outcome = |stderr: &str| SmokeOutcome {
+            code: Some(255),
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        assert!(outcome("exec /app: exec format error\n").exec_format_failed());
+        assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());
     }
 
     // TASK-051: the packed ELF names the arch, not the host, so an arm64 binary packed from a

@@ -123,6 +123,18 @@ jobs:
       # ⚠️ Required by tests/common::skip_required, like upx above.
       - name: Install musl-tools
         run: sudo apt-get install -y --no-install-recommends musl-tools binutils
+      # tests/cross_arch.rs builds an arm64 program and packs it from the cross root at
+      # /usr/aarch64-linux-gnu, then runs the staged tree with `qemu-aarch64 -L`. No binfmt
+      # handler is needed for that, and --no-install-recommends keeps qemu-user-binfmt out.
+      # ⚠️ Required by tests/common::skip_required, like upx above.
+      - name: Install the arm64 cross toolchain and qemu-user
+        run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      # Registers an arm64 emulator with binfmt_misc, so `--smoke` of an arm64 image runs here.
+      # The coverage job does not, so it runs the same test's missing-emulator path.
+      - name: Register an arm64 emulator for --smoke
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
       # syft isn't preinstalled. The `--packages sbom` test compares two real SBOMs, and
       # nothing else exercises the guard that takes the package records out of the image.
       # ⚠️ Required by tests/common::skip_required, like upx above.
@@ -182,6 +194,10 @@ jobs:
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install musl-tools
         run: sudo apt-get install -y --no-install-recommends musl-tools binutils
+      # No setup-qemu step here, so the arm64 --smoke test takes its missing-emulator path.
+      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
+      - name: Install the arm64 cross toolchain and qemu-user
+        run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install syft
         uses: $/.github/actions/install-syft
