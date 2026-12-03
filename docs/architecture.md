@@ -26,8 +26,8 @@
    `$ORIGIN_x` (expanded, where `ld.so` keeps it literal). A library found only through such an
    entry loads from the image's `ld.so.cache`, if `ldconfig` caches it under the needed name by
    the rule above. `pack` prints one note on stderr for the entry, and the note names any
-   library that the cache does not list, which the image then cannot load. On x86_64,
-   `$PLATFORM` is read as `x86_64`, and on aarch64 as `aarch64`. On any other architecture the
+   library that the cache does not list, which the image then cannot load. For an x86_64 binary,
+   `$PLATFORM` is read as `x86_64`, and for an aarch64 binary as `aarch64`. For any other architecture the
    token has no value, and a search path that holds it fails the pack wherever the loader
    would search it. glibc reads it as `haswell` or `xeon_phi` on some Intel CPUs,
    but those copies are optimized builds that not every CPU can run, so they never stage. A
@@ -48,7 +48,10 @@
    `LD_LIBRARY_PATH`, so the result is deterministic.
 2. **Stage**: copy the interpreter to its verbatim path (another path to the loader becomes a
    relative symlink to that copy), mirror the libraries, recreate versioned-soname symlinks,
-   regenerate `ld.so.cache`, and add the glibc NSS pieces. A musl binary gets no cache and no
+   regenerate `ld.so.cache`, and add the glibc NSS pieces. The host's `ldconfig` writes the
+   cache for a binary of the host's architecture. For another architecture, packed from a
+   [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes it in that format
+   itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no cache and no
    NSS (see [The musl backend](#the-musl-backend)).
 3. **Assemble**: build a non-root image with reproducible layers (sorted entries, zeroed
    mtime/uid/gid). The uncompressed `diff_id` and the gzip layer digest are computed

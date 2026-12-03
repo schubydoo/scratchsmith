@@ -26,6 +26,8 @@
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
 /// - `mkfifo` ships in `coreutils`, which is `Essential: yes`.
+/// - `ci.yml` installs `gcc-aarch64-linux-gnu` and `qemu-user` in both suite jobs, for
+///   `tests/cross_arch.rs`.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 ///

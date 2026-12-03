@@ -1627,9 +1627,28 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
     let mut smoked = false;
     if opts.smoke {
-        let (outcome, ms) =
-            timed(|| image::smoke_run(opts.runtime, &s.tag, &[], SMOKE_TIMEOUT_SECS))?;
+        let platform = image::smoke_platform(s.tree.machine);
+        let (outcome, ms) = timed(|| {
+            image::smoke_run(
+                opts.runtime,
+                &s.tag,
+                platform.as_deref(),
+                &[],
+                SMOKE_TIMEOUT_SECS,
+            )
+        })?;
         s.clock.timings.smoke_ms = Some(ms);
+        // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
+        if let (Some(platform), true) = (&platform, outcome.exec_format_failed()) {
+            bail!(
+                "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
+                 emulator registered for that architecture. Register a qemu-user emulator \
+                 for it with binfmt_misc, such as the qemu-user-binfmt package installs, or \
+                 drop --smoke.\n{}",
+                opts.runtime.binary(),
+                outcome.stderr.trim()
+            );
+        }
         if outcome.loader_failed() {
             bail!(
                 "smoke-run failed: the image could not start the binary.\n{}",

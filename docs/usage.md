@@ -588,6 +588,18 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   - `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
     lacks one, the host's is staged with a warning. A locale the root lacks is built by this
     host's `localedef`, which may not match the root's libc.
+  - `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a qemu-user
+    emulator registered for that architecture with binfmt_misc, such as the `qemu-user-binfmt`
+    package or `docker run --privileged --rm tonistiigi/binfmt --install arm64` sets up. With
+    none, the smoke run fails with exit code `1` and names the platform.
+
+  On Debian or Ubuntu, the `gcc-aarch64-linux-gnu` package installs an arm64 root at
+  `/usr/aarch64-linux-gnu`, which is enough for a program built with that compiler:
+
+  ```sh
+  aarch64-linux-gnu-gcc -o app app.c
+  scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
+  ```
 - **Not yet covered.** With `pack`, a musl binary and a dynamic binary for any other
   architecture exit `2`. `graph` reads them.
 
@@ -745,10 +757,12 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 
 ## Multi-arch images
 
-Scratchsmith resolves against the host's libraries, so it packs a dynamic binary for the
-architecture it runs on. A static x86_64 or aarch64 binary takes its own architecture (`amd64`
-or `arm64`) on any host, so one runner can pack both halves of an index for a static binary.
-To publish a multi-arch image, run `pack --push` on each architecture (a CI matrix). Then
+Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
+binary for the architecture it runs on. A static x86_64 or aarch64 binary takes its own
+architecture (`amd64` or `arm64`) on any host. With an arm64 root,
+[`--sysroot`](#pack-against-a-sysroot) packs a dynamic arm64 glibc binary on an amd64 host, and
+the other way round, so one runner can pack both halves of an index. To publish a multi-arch
+image, run `pack --push` for each architecture, on one runner or a CI matrix. Then
 combine the per-arch images into one **multi-arch OCI image index** with `index`. That is the
 daemonless equivalent of `docker manifest create`, with no Docker or buildx:
 
