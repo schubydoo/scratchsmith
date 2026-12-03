@@ -806,6 +806,25 @@ fn lookup_owners(
         let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
             .is_some_and(|db| db.exists());
         let whose = database_owner(root);
+        let unread = (!apk).then(|| packages::unread_database_at(root)).flatten();
+        if let Some((db, tool)) = unread {
+            let why =
+                format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
+            if selection.requires_records() {
+                bail!(
+                    "--packages {asked} needs a dpkg or rpm database to name the packages, and \
+                     {why}. Install {tool} on this host, or remove {asked} from --packages to \
+                     pack without it"
+                );
+            }
+            if selection.explicit {
+                warnings.push(format!(
+                    "--packages: {why}, so the report names no packages. Install {tool} on this \
+                     host"
+                ));
+            }
+            return Ok((selection, None));
+        }
         if selection.requires_records() {
             bail!("{}", no_records_error(asked, apk, &whose));
         }

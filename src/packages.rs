@@ -188,6 +188,41 @@ pub fn manager_at(root: &Path) -> Option<Manager> {
     }
 }
 
+/// The database under `root` that this host has no tool to read, as (the database, the tool
+/// to install). A `--sysroot` root brings its database but not its tools, so [`manager_at`]
+/// finds none there, and saying which tool is missing beats saying the root has no database.
+pub fn unread_database_at(root: &Path) -> Option<(&'static str, &'static str)> {
+    unread_database(root, |tool| {
+        Command::new(tool)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+// Where an rpm database sits: the old path, and the one rpm 4.16 and later default to.
+const RPM_DB_DIRS: [&str; 2] = ["var/lib/rpm", "usr/lib/sysimage/rpm"];
+
+fn unread_database(
+    root: &Path,
+    runs: impl Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
+    let under = |rel: &str| crate::resolver::canonical_in(root, &root.join(rel));
+    let dpkg = under("var/lib/dpkg/status")
+        .and_then(|status| std::fs::metadata(status).ok())
+        .is_some_and(|m| m.len() > 0);
+    if dpkg && !runs("dpkg-query") {
+        return Some(("dpkg", "dpkg-query"));
+    }
+    let rpm = RPM_DB_DIRS
+        .iter()
+        .any(|dir| under(dir).is_some_and(|d| d.is_dir()));
+    if rpm && !runs("rpm") {
+        return Some(("rpm", "rpm"));
+    }
+    None
+}
+
 /// True when this host has a dpkg database to ask.
 pub fn dpkg_available() -> bool {
     dpkg_available_at(Path::new("/"))
@@ -867,6 +902,27 @@ mod tests {
         std::fs::write(lib, b"").unwrap();
         std::fs::create_dir_all(root.join("etc")).unwrap();
         std::fs::write(root.join("etc/os-release"), "ID=fakeroot\n").unwrap();
+    }
+
+    // A root brings its database but not its tools: the tool this host lacks is named, and a
+    // database this host can read, or none, names nothing.
+    #[test]
+    fn a_root_database_this_host_cannot_read_names_the_missing_tool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(unread_database(&root, |_| false), None);
+        dpkg_root(&root);
+        assert_eq!(
+            unread_database(&root, |_| false),
+            Some(("dpkg", "dpkg-query"))
+        );
+        assert_eq!(unread_database(&root, |_| true), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("usr/lib/sysimage/rpm")).unwrap();
+        assert_eq!(unread_database(&root, |t| t != "rpm"), Some(("rpm", "rpm")));
+        assert_eq!(unread_database(&root, |_| true), None);
     }
 
     // `--sysroot`: the root's database answers by the path inside the root, a host file

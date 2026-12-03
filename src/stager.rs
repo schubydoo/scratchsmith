@@ -240,6 +240,7 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
         }
     }
     let (tini, warning) = find_tini().context(not_found)?;
+    let host = from.host_note("--init", "tini");
     let foreign = from.foreign().and_then(|machine| {
         let theirs = crate::resolver::read_elf_info(&tini).ok()?.machine;
         (theirs != machine).then(|| {
@@ -254,8 +255,8 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
     });
     Ok((
         tini,
-        warning
-            .into_iter()
+        host.into_iter()
+            .chain(warning)
             .chain(foreign)
             .reduce(|a, b| a + "; " + &b),
     ))
@@ -1818,9 +1819,9 @@ mod tests {
     }
 
     // A foreign-arch image cannot start this host's tini, so a root without one is a usage
-    // error. A root without a CA bundle takes the host's and says so.
+    // error. A same-arch image or a CA bundle takes the host's file and says so.
     #[test]
-    fn a_sysroot_without_tini_refuses_a_foreign_init_and_notes_a_host_ca_bundle() {
+    fn a_sysroot_without_tini_refuses_a_foreign_init_and_notes_host_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let foreign = match crate::resolver::host_machine() {
@@ -1841,6 +1842,19 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("has no tini"), "{err}");
+        // A same-arch image can run this host's tini, so it is staged, and the note says so.
+        if find_tini().is_ok() {
+            let native = ExtrasFrom {
+                root: &root,
+                machine: Some(crate::resolver::host_machine()),
+            };
+            let result = stage_runtime_extras_from(&tmp.path().join("c"), &init, native).unwrap();
+            assert!(
+                result.warnings[0].starts_with("--init: --sysroot"),
+                "{:?}",
+                result.warnings
+            );
+        }
         if Path::new(CA_BUNDLE).is_file() {
             let ca = RuntimeExtras {
                 ca_certs: true,

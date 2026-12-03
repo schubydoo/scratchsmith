@@ -575,8 +575,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
-  there names the distribution. A root with no database names no packages: an explicit
-  `report` warns, and an explicit `sbom` or `image` fails the pack.
+  there names the distribution. The database is read with this host's `dpkg-query` or `rpm`,
+  and the message names the one to install when it is missing. A root with no database names
+  no packages: an explicit `report` warns, and an explicit `sbom` or `image` fails the pack.
 - **Another architecture.** An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's `ldconfig` cannot read the target's libraries.
