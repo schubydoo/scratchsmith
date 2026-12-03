@@ -1858,10 +1858,22 @@ root you keep pinned for your builds:</p>
   it they keep their own path.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
-<li><strong>Not yet covered.</strong> With <code>pack</code>, a musl binary and a dynamic binary for another
-  architecture than the host's exit <code>2</code>. <code>graph</code> reads them. The package database under <code>DIR</code> is not read yet, so <code>--packages</code>
-  names no packages: an explicit <code>report</code> warns, and an explicit <code>sbom</code> or <code>image</code> fails the
-  pack.</li>
+<li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
+  there names the distribution. The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>,
+  and the message names the one to install when it is missing. A root with no database names
+  no packages: an explicit <code>report</code> warns, and an explicit <code>sbom</code> or <code>image</code> fails the pack.</li>
+<li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
+  from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
+  in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.
+  The other steps that run a program take it from the root or name what to install:</li>
+<li><code>--strip</code> runs <code>&lt;triplet&gt;-strip</code>, such as <code>aarch64-linux-gnu-strip</code>, then <code>llvm-strip</code>,
+    and exits <code>2</code> when neither is installed.</li>
+<li><code>--init</code> takes <code>tini</code> from the root, and exits <code>2</code> when the root has none.</li>
+<li><code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
+    lacks one, the host's is staged with a warning. A locale the root lacks is built by this
+    host's <code>localedef</code>, which may not match the root's libc.</li>
+<li><strong>Not yet covered.</strong> With <code>pack</code>, a musl binary and a dynamic binary for any other
+  architecture exit <code>2</code>. <code>graph</code> reads them.</li>
 </ul>
 <h2 id="inspect-the-dependency-graph">Inspect the dependency graph<a class="headerlink" href="#inspect-the-dependency-graph" title="Permanent link">&para;</a></h2>
 <p>To see the libraries <code>pack</code> resolves for the binary, without building an image, run <code>graph</code>:</p>
