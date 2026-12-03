@@ -1302,7 +1302,7 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "--add-binary {} loads glibc through",
+            "--add-binary {} loads glibc: it needs `GLIBC_",
             lib.display()
         )) && stderr.contains(&format!(
             "and {} uses musl. Pack programs and libraries of one libc in one image.",
@@ -1312,105 +1312,98 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     );
 }
 
-// A shared library names no loader, so its dependencies are walked by glibc's rules even in a
-// musl image. Those find the same files here, the pack succeeds, and a note says which rules ran.
-// An added program, or a library in a glibc image, is walked by its own rules and gets no note.
+// TASK-278 (decision-045, Option A): a shared library added to a musl image resolves by musl's
+// rules, as the program that dlopen's it sees them. Its dependency is reached only through the
+// program's RUNPATH, which musl passes down to a dlopen'd library and glibc's walk of the library
+// alone never searches. The packed image dlopen's it and calls through to the dependency.
 #[test]
-fn only_a_library_added_to_a_musl_image_gets_the_glibc_walk_note() {
+fn a_library_added_to_a_musl_image_resolves_by_musl_rules_and_loads() {
     if !tool_available("musl-gcc") {
         skip_required("no musl-gcc");
         return;
     }
-    if !tool_available("cc") {
-        skip_required("no cc");
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
-    let app = build_musl_app(&dir);
-    let libs = dir.join("libs");
-    std::fs::create_dir(&libs).unwrap();
-    std::fs::write(libs.join("qux.c"), "int qux(void){return 7;}").unwrap();
+    let deps = dir.join("deps");
+    let plug_dir = dir.join("plug");
+    std::fs::create_dir(&deps).unwrap();
+    std::fs::create_dir(&plug_dir).unwrap();
+    std::fs::write(dir.join("dep.c"), "int dep(void){return 7;}").unwrap();
     std::fs::write(
-        libs.join("bar.c"),
-        "extern int qux(void);int bar(void){return qux();}",
+        dir.join("plug.c"),
+        "extern int dep(void);int plug(void){return dep()+2;}",
     )
     .unwrap();
-    let qux = libs.join("libqux.so.1");
-    let bar = libs.join("libbar.so");
-    // `-nostdlib` keeps musl's `libc.so` out of NEEDED: glibc's walk would find the host's
-    // linker script for that name and fail the pack.
+    std::fs::write(
+        dir.join("main.c"),
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(void){void*h=dlopen(\"/plugins/libplug.so\",RTLD_NOW);\
+         if(!h){fprintf(stderr,\"%s\\n\",dlerror());return 2;}\
+         int(*f)(void)=(int(*)(void))dlsym(h,\"plug\");\
+         printf(\"%d\\n\",f());return f()==9?0:1;}",
+    )
+    .unwrap();
     musl_gcc(&[
         "-shared",
         "-fPIC",
-        "-nostdlib",
-        "-Wl,-soname,libqux.so.1",
+        "-Wl,-soname,libdep.so.1",
         "-o",
-        qux.to_str().unwrap(),
-        libs.join("qux.c").to_str().unwrap(),
+        deps.join("libdep.so.1").to_str().unwrap(),
+        dir.join("dep.c").to_str().unwrap(),
     ]);
+    let plug = plug_dir.join("libplug.so");
     musl_gcc(&[
         "-shared",
         "-fPIC",
-        "-nostdlib",
-        "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN",
         "-o",
-        bar.to_str().unwrap(),
-        libs.join("bar.c").to_str().unwrap(),
+        plug.to_str().unwrap(),
+        dir.join("plug.c").to_str().unwrap(),
         "-L",
-        libs.to_str().unwrap(),
-        "-l:libqux.so.1",
+        deps.to_str().unwrap(),
+        "-l:libdep.so.1",
     ]);
-    let glibc_lib = dir.join("libglibc.so");
-    let cc = Command::new("cc")
-        .args(["-shared", "-fPIC", "-o"])
-        .arg(&glibc_lib)
-        .arg(libs.join("qux.c"))
+    let app = dir.join("app");
+    let rpath = format!("-Wl,-rpath,{}", deps.display());
+    musl_gcc(&[
+        "-Wl,--enable-new-dtags",
+        &rpath,
+        dir.join("main.c").to_str().unwrap(),
+        "-o",
+        app.to_str().unwrap(),
+    ]);
+
+    let rootfs = dir.join("rootfs");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o"])
+        .arg(&rootfs)
+        .arg("--add-binary")
+        .arg(format!("{}:/plugins/libplug.so", plug.display()))
+        .arg(&app)
         .output()
-        .expect("run cc");
+        .expect("run scratchsmith");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    // The 2.3.0 note about glibc's rules is gone.
+    assert!(!stderr.contains("glibc's search rules"), "{stderr}");
     assert!(
-        cc.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cc.stderr)
+        walk_contains(&rootfs, "libdep.so.1"),
+        "the added library's dependency should be staged"
     );
-    let pack = |name: &str, add: &str, binary: &Path| {
-        let out_dir = dir.join(name);
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "-n", "-o"])
-            .arg(&out_dir)
-            .args(["--add-binary", add])
-            .arg(binary)
-            .output()
-            .expect("run scratchsmith");
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
-        (out_dir, stderr)
-    };
-    let note = "is a shared library, so the libraries it needs were resolved by glibc's";
-    // A program keeps its own (musl) walk: `$ORIGIN` needs its real directory.
-    let copy = format!("{}:{}", app.display(), dir.join("musl_app2").display());
-    let (_, stderr) = pack("program", &copy, &app);
-    assert!(!stderr.contains(note), "{stderr}");
-    let (_, stderr) = pack(
-        "glibc",
-        glibc_lib.to_str().unwrap(),
-        Path::new("/usr/bin/true"),
-    );
-    assert!(!stderr.contains(note), "{stderr}");
-    let (out_dir, stderr) = pack("musl", bar.to_str().unwrap(), &app);
+
+    let probe = in_rootfs(Path::new("/"), Path::new("/bin/true")).output();
+    if !probe.is_ok_and(|out| out.status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+    let out = in_rootfs(&rootfs, &app).output().expect("run unshare");
     assert!(
-        stderr.contains(&format!(
-            "note: --add-binary {} is a shared library, so the libraries it needs were resolved \
-             by glibc's search rules, not musl's.",
-            bar.display()
-        )),
-        "{stderr}"
+        out.status.success(),
+        "the packed musl program could not load its plugin: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(
-        walk_contains(&out_dir, "libqux.so.1"),
-        "the added library's own dependency should be staged"
-    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "9\n");
 }
 
 // A glibc-only option is a usage refusal (exit 2) for a musl binary, from the command line, the

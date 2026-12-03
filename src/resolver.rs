@@ -528,7 +528,15 @@ pub fn resolve_with(
     // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
     // musl walk and none of what follows.
     if root_info.is_musl() {
-        return resolve_musl(&root_path, &root_info, declared_needed, sysroot, source);
+        return resolve_musl(
+            &root_path,
+            &root_info,
+            declared_needed,
+            MuslStart::default(),
+            sysroot,
+            source,
+        )
+        .map(|(resolution, _)| resolution);
     }
     let libs = lib_values(sysroot, &root_info, source);
 
@@ -1224,15 +1232,116 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
     Ok("x86_64")
 }
 
+/// Resolve `library`, a shared library added beside the musl program `program`, by the rules
+/// musl's loader follows when the program `dlopen`s it (decision-045, Option A). A library names
+/// no loader of its own, so [`resolve`] would walk it by glibc's rules. Here it walks by musl's:
+/// the library's own search path, then the program's (musl's `needed_by` chain ends at the
+/// program for a `dlopen`), then the system dirs of the path file that the program's PT_INTERP
+/// names. The result carries the [`MuslSearch`] state to merge into the program's resolution.
+pub fn resolve_musl_library(
+    library: &Path,
+    program: &Path,
+    sysroot: &Sysroot,
+) -> Result<Resolution> {
+    resolve_musl_library_with(library, program, sysroot, &GoblinSource)
+}
+
+/// [`resolve_musl_library`] with an explicit link-info source (the testable entry point).
+pub fn resolve_musl_library_with(
+    library: &Path,
+    program: &Path,
+    sysroot: &Sysroot,
+    source: &dyn LinkInfoSource,
+) -> Result<Resolution> {
+    let read = |path: &Path| -> Result<(PathBuf, ElfInfo)> {
+        let real =
+            std::fs::canonicalize(path).with_context(|| format!("locating {}", path.display()))?;
+        let info = source
+            .read(&real)?
+            .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", real.display()))?;
+        Ok((real, info))
+    };
+    let (program_path, program_info) = read(program)?;
+    if !program_info.is_musl() {
+        bail!("{} does not load through musl", printable(&program_path));
+    }
+    let (library_path, mut library_info) = read(library)?;
+    if let Some(interp) = &library_info.interpreter {
+        bail!(
+            "{} names its own loader {}, so it is a program: resolve it on its own",
+            printable(&library_path),
+            escape_for_display(interp)
+        );
+    }
+    // By the time the program dlopen's the library, everything it loads at start is loaded, and
+    // musl answers a name it already loaded with no search. The program walk's own output is
+    // the program's resolution to report, not this one's.
+    let declared = program_info.needed.len();
+    let (_, loaded) = resolve_musl(
+        &program_path,
+        &program_info,
+        declared,
+        MuslStart::default(),
+        sysroot,
+        source,
+    )?;
+    // The program's own path notes are the program walk's to print.
+    let inherited = musl_object_dirs(
+        &program_info,
+        &program_path,
+        program_path.parent().unwrap_or(Path::new("/")),
+        &sysroot.root,
+        &mut Vec::new(),
+    );
+    // The library loads through the program's loader, which also names the path file.
+    library_info.interpreter = program_info.interpreter;
+    let declared = library_info.needed.len();
+    let start = MuslStart { inherited, loaded };
+    resolve_musl(
+        &library_path,
+        &library_info,
+        declared,
+        start,
+        sysroot,
+        source,
+    )
+    .map(|(resolution, _)| resolution)
+}
+
+// The objects musl has loaded, by the names they answer to (the last path part a search found
+// them at, never DT_SONAME) and by device and inode.
+#[derive(Default)]
+struct MuslLoaded {
+    by_name: HashMap<String, PathBuf>,
+    by_file: HashMap<(u64, u64), PathBuf>,
+}
+
+// Where a musl walk starts: the search path of the objects above its root (empty for a
+// program, the program's for a library it dlopen's), and what is already loaded.
+#[derive(Default)]
+struct MuslStart {
+    inherited: Vec<PathBuf>,
+    loaded: MuslLoaded,
+}
+
 // Resolve a musl binary the way musl's loader does. `root_info.needed` already holds the
-// --include entries after its first `declared_needed` names.
+// --include entries after its first `declared_needed` names. Returns the resolution and what
+// it loaded at start.
 fn resolve_musl(
     root_path: &Path,
     root_info: &ElfInfo,
     declared_needed: usize,
+    start: MuslStart,
     sysroot: &Sysroot,
     source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
+) -> Result<(Resolution, MuslLoaded)> {
+    let MuslStart {
+        inherited,
+        loaded: MuslLoaded {
+            mut by_name,
+            mut by_file,
+        },
+    } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
 
@@ -1266,8 +1375,6 @@ fn resolve_musl(
     visited.insert(root_path.to_path_buf());
     // The names a loaded object answers to: the last path part a search found it at (musl's
     // `shortname`), never DT_SONAME. And each loaded file by device and inode.
-    let mut by_name: HashMap<String, PathBuf> = HashMap::new();
-    let mut by_file: HashMap<(u64, u64), PathBuf> = HashMap::new();
     if let Some(real) = &loader {
         visited.insert(real.clone());
         if let Some(id) = file_id(real) {
@@ -1283,7 +1390,7 @@ fn resolve_musl(
         root_path.to_path_buf(),
         root_path.to_path_buf(),
         root_info.clone(),
-        Vec::<PathBuf>::new(),
+        inherited,
         declared_needed,
         true,
     ));
@@ -1488,7 +1595,7 @@ fn resolve_musl(
         }
     }
     resolution.musl = Some(search);
-    Ok(resolution)
+    Ok((resolution, MuslLoaded { by_name, by_file }))
 }
 
 // The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
@@ -5521,7 +5628,12 @@ mod tests {
         }
 
         // Resolve, with every touched file that has no facts of its own scripted as a leaf.
-        fn resolve(exe: &Path, root: &Path, mut infos: HashMap<PathBuf, ElfInfo>) -> Resolution {
+        fn resolve(exe: &Path, root: &Path, infos: HashMap<PathBuf, ElfInfo>) -> Resolution {
+            resolve_with(exe, &Sysroot::new(root), &[], &with_leaves(root, infos)).unwrap()
+        }
+
+        // `infos`, with every touched file under `root` that has none scripted as a leaf.
+        fn with_leaves(root: &Path, mut infos: HashMap<PathBuf, ElfInfo>) -> MapSource {
             fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
                 for entry in fs::read_dir(dir).unwrap().flatten() {
                     let path = entry.path();
@@ -5539,7 +5651,135 @@ mod tests {
                     .entry(file)
                     .or_insert_with(|| elf(&[], &[], &[], None));
             }
-            resolve_with(exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap()
+            MapSource { infos }
+        }
+
+        // TASK-278 (decision-045, Option A): a library added beside a musl program resolves by
+        // musl's rules, as the program sees it when it dlopen's the library.
+        #[test]
+        fn an_added_library_walks_by_musl_rules_with_the_programs_loader() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let plug = root.join("plug/libplug.so");
+            touch(&plug);
+            // Reached only through the program's RUNPATH, which musl's needed_by chain passes
+            // to a library the program dlopen's. glibc's walk of the library alone misses it.
+            touch(&root.join("deps/libdep.so.1"));
+            // Loaded by the program at start, through a search path the library cannot see.
+            touch(&root.join("app/own/libown.so.1"));
+            // Its DT_SONAME is `libb.so`, which musl never matches: `libb.so` is its own file.
+            touch(&root.join("lib/liba.so"));
+            touch(&root.join("real/libb.so"));
+            fs::create_dir_all(root.join("usr/lib")).unwrap();
+            std::os::unix::fs::symlink("../../real/libb.so", root.join("usr/lib/libb.so")).unwrap();
+            let mut infos = HashMap::from([
+                (
+                    canonical(&exe),
+                    bin(&["libown.so.1"], &[], &["$ORIGIN/own:/deps"]),
+                ),
+                (
+                    canonical(&plug),
+                    // A `$LIB` entry drops the library's whole search path.
+                    elf(
+                        &[
+                            "libdep.so.1",
+                            "libown.so.1",
+                            "liba.so",
+                            "libb.so",
+                            "libc.so",
+                        ],
+                        &[],
+                        &["/opt/$LIB"],
+                        None,
+                    ),
+                ),
+            ]);
+            let mut a = elf(&[], &[], &[], None);
+            a.soname = Some("libb.so".into());
+            infos.insert(canonical(&root.join("lib/liba.so")), a);
+            let source = with_leaves(root, infos);
+            let res = resolve_musl_library_with(&plug, &exe, &Sysroot::new(root), &source).unwrap();
+            assert!(res.missing.is_empty(), "{:?}", res.missing);
+            let paths: Vec<PathBuf> = res.libs.iter().map(|l| l.path.clone()).collect();
+            assert_eq!(
+                paths,
+                [
+                    canonical(&root.join("deps/libdep.so.1")),
+                    canonical(&root.join("lib/liba.so")),
+                    canonical(&root.join("real/libb.so")),
+                ]
+            );
+            // The program loaded `libown.so.1`: the edge names its copy, which the program's
+            // own resolution stages.
+            let own = res
+                .edges
+                .iter()
+                .find(|e| e.soname == "libown.so.1")
+                .unwrap();
+            assert_eq!(own.to, Some(canonical(&root.join("app/own/libown.so.1"))));
+            // `libc.so` is the program's loader.
+            assert_eq!(
+                res.interpreter.as_ref().map(|i| i.image_path.clone()),
+                Some(PathBuf::from(LOADER))
+            );
+            let libc = res.edges.iter().find(|e| e.soname == "libc.so").unwrap();
+            assert_eq!(libc.to, Some(canonical(&root.join(&LOADER[1..]))));
+            let musl = res.musl.unwrap();
+            assert_eq!(musl.path_file, PathBuf::from("/etc/ld-musl-x86_64.path"));
+            assert_eq!(
+                musl.system_dirs,
+                [PathBuf::from("/lib"), PathBuf::from("/usr/lib")]
+            );
+            assert_eq!(
+                musl.links,
+                [(
+                    root.join("usr/lib/libb.so"),
+                    canonical(&root.join("real/libb.so"))
+                )]
+            );
+            assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+            assert!(
+                res.notes[0].starts_with("musl ignores the search path \"/opt/$LIB\" in "),
+                "{}",
+                res.notes[0]
+            );
+        }
+
+        #[test]
+        fn an_added_library_needs_a_musl_program_and_no_loader_of_its_own() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let plug = root.join("plug/libplug.so");
+            touch(&plug);
+            let glibc_exe = root.join("app/gexe");
+            touch(&glibc_exe);
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&[], &[], &[])),
+                (
+                    canonical(&glibc_exe),
+                    elf(&[], &[], &[], Some("/lib64/ld.so")),
+                ),
+                (canonical(&plug), bin(&[], &[], &[])),
+            ]);
+            let source = with_leaves(root, infos);
+            let sysroot = Sysroot::new(root);
+            let err = resolve_musl_library_with(&plug, &exe, &sysroot, &source).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("names its own loader"),
+                "{err:#}"
+            );
+            let lib = root.join("app/libx.so");
+            touch(&lib);
+            let err = resolve_musl_library_with(&lib, &glibc_exe, &sysroot, &source).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("does not load through musl"),
+                "{err:#}"
+            );
+            let err = resolve_musl_library_with(&root.join("nope.so"), &exe, &sysroot, &source)
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("locating"), "{err:#}");
         }
 
         fn path_of(res: &Resolution, soname: &str) -> PathBuf {

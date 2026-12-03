@@ -252,8 +252,9 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
 }
 
 // `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
-// a library by glibc's for now (`$ORIGIN` names the added file's own directory), and its
-// libraries join the resolution. So a library both need stages once, and everything that reads the resolution
+// a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
+// naming the added file's own directory. Its libraries join the resolution. So a library both
+// need stages once, and everything that reads the resolution
 // covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
 fn add_binary_libs(
@@ -277,21 +278,17 @@ fn add_binary_libs(
         })?;
         added_binary_fits(binary, main, &info, &shown)?;
         origin_fits(&info, add, &shown)?;
-        let theirs = resolver::resolve(&add.src, &Sysroot::new("/"))
-            .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &theirs, &shown)?;
-        merge_resolution(resolution, theirs);
-        // A library names no loader, so `resolve` walks its dependencies by glibc's rules, in a
-        // musl image too. On Alpine they usually find the same files, so this is a note, not a
-        // refusal, until the walk can follow the packed binary's libc.
-        if main.is_musl() && info.interpreter.is_none() && !info.needed.is_empty() {
-            resolution.notes.push(format!(
-                "--add-binary {shown} is a shared library, so the libraries it needs were \
-                 resolved by glibc's search rules, not musl's. They usually find the same files \
-                 on Alpine. To check, run the image on a path that loads this library: --smoke \
-                 only checks that the entrypoint starts."
-            ));
+        // A library names no loader, so it loads through the packed binary's: in a musl image
+        // its dependencies follow musl's rules, as the program that dlopen's it sees them
+        // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
+        let theirs = if main.is_musl() && info.interpreter.is_none() {
+            resolver::resolve_musl_library(&add.src, binary, &Sysroot::new("/"))
+        } else {
+            resolver::resolve(&add.src, &Sysroot::new("/"))
         }
+        .with_context(|| format!("--add-binary {shown}"))?;
+        added_libs_fit(binary, main, &add.src, &theirs, &shown)?;
+        merge_resolution(resolution, theirs);
     }
     Ok(())
 }
@@ -299,15 +296,42 @@ fn add_binary_libs(
 // A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
 // shows in what the added file loads: a glibc `libc.so.6` beside a musl loader, or musl's libc
 // in a glibc image, sits in the image and never loads (D9).
+// musl's walk takes `libc.so.6` for its own libc, so a glibc build shows only in the
+// `GLIBC_*` symbol versions that the added file or a library it loads needs.
 fn added_libs_fit(
     binary: &Path,
     main: &resolver::ElfInfo,
+    added: &Path,
     theirs: &resolver::Resolution,
     shown: &str,
 ) -> Result<()> {
     let Some(ours) = main.uses_libc() else {
         return Ok(());
     };
+    if ours == resolver::Libc::Musl {
+        let objects = std::iter::once(added).chain(theirs.libs.iter().map(|l| l.path.as_path()));
+        for object in objects {
+            let Some((file, version)) = std::fs::read(object)
+                .ok()
+                .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
+                .and_then(|v| v.needed.into_iter().find(|(_, v)| v.starts_with("GLIBC_")))
+            else {
+                continue;
+            };
+            let through = if object == added {
+                String::new()
+            } else {
+                format!(" through {}", resolver::printable(object))
+            };
+            bail!(
+                "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
+                 uses musl. Pack programs and libraries of one libc in one image.",
+                resolver::escape_for_display(&version),
+                resolver::escape_for_display(&file),
+                resolver::printable(binary)
+            );
+        }
+    }
     for lib in &theirs.libs {
         let Ok(info) = resolver::read_elf_info(&lib.path) else {
             continue;
