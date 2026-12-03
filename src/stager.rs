@@ -1453,8 +1453,10 @@ fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
     let real_name = real_abs.file_name().context("library has no file name")?;
     let real_image = image_dir(root, real_dir, false)?.join(real_name);
     // `$ORIGIN/../lib` from a directory not staged yet (an added library's) is the staged
-    // file itself once its `..` is walked inside the image.
-    if dir.join(name) == real_image {
+    // file itself once its `..` is walked inside the image, or the soname link to it that
+    // staging made for a versioned file (`libx.so.1 -> libx.so.1.0`).
+    let here = under(root, &dir.join(name));
+    if dir.join(name) == real_image || same_file(&here, &under(root, &real_image)) {
         return Ok(());
     }
     let target = relative_link_value(&dir, &real_image);
@@ -1463,6 +1465,16 @@ fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
         .with_context(|| format!("linking {} -> {}", shown(at), shown(&target)))?;
     crate::verbose::line(|| format!("linked {} to {}", at.display(), real_abs.display()));
     Ok(())
+}
+
+// Whether two staged paths end at one file. Both resolve on the host, which is safe here:
+// every link staging makes is relative and stays under the staging root.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.symlink_metadata().is_ok()
+        && matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }
 
 // Where a soname link goes: `dir.join(soname)` resolved inside the image (see `image_dir`). A
@@ -1824,6 +1836,29 @@ mod tests {
         let staged = under(&dest, &lib);
         assert!(staged.symlink_metadata().unwrap().is_file());
         assert_eq!(fs::read(staged).unwrap(), b"X");
+    }
+
+    // The same walk to a versioned file ends at the soname link staging made for it, which
+    // is the file the loader opens, so it is left alone too.
+    #[test]
+    fn a_musl_found_path_through_an_unstaged_dir_to_a_soname_link_gets_no_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        let binary = make_file(&src.join("bin/app"), b"binary");
+        let lib = make_file(&src.join("opt/lib64/libx.so.1.0"), b"X");
+        fs::create_dir_all(src.join("plugins")).unwrap();
+        let mut res = musl_res(&src, &[]);
+        res.libs = vec![ResolvedLib {
+            soname: "libx.so.1".into(),
+            path: lib.clone(),
+        }];
+        let found = src.join("plugins/../opt/lib64/libx.so.1");
+        res.musl.as_mut().unwrap().links = vec![(found, lib.clone())];
+        stage(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let link = under(&dest, &src.join("opt/lib64/libx.so.1"));
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read(link).unwrap(), b"X");
     }
 
     // musl reads its path file as bytes, so a directory name that is not UTF-8 is written as

@@ -252,8 +252,9 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
 }
 
 // `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
-// a library by glibc's for now (`$ORIGIN` names the added file's own directory), and its
-// libraries join the resolution. So a library both need stages once, and everything that reads the resolution
+// a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
+// naming the added file's own directory. Its libraries join the resolution. So a library both
+// need stages once, and everything that reads the resolution
 // covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
 fn add_binary_libs(

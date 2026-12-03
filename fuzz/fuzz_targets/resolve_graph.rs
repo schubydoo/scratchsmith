@@ -6,12 +6,15 @@
 //! link-info source, so this harness scripts a dependency graph over a throwaway sysroot (mirroring
 //! the resolver's own unit tests) and asserts it never panics on an adversarial graph.
 //! With `musl` set, the binary loads through musl's loader, so the same graph drives the musl
-//! walk instead, and the bytes of musl's search path file go through its parser.
+//! walk instead, and the bytes of musl's search path file go through its parser. One of the
+//! libraries is then also resolved as an added library (`resolve_musl_library_with`), which
+//! seeds the walk from the library and inherits the program's directories.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::resolver::{
-    parse_musl_path_file, resolve_with, ElfInfo, Libc, LinkInfoSource, Sysroot, UnparsableElf,
+    parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc, LinkInfoSource,
+    Sysroot, UnparsableElf,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -169,6 +172,8 @@ struct Scenario {
     musl: bool,
     // The bytes of musl's search path file, `/etc/ld-musl-x86_64.path`. None leaves it absent.
     musl_path_file: Option<Vec<u8>>,
+    // With `musl`, which placed library to also resolve as an added one.
+    added: u8,
 }
 
 // A fixed, safe interpreter path used when `place_interp` is set — resolution reroots it under the
@@ -301,6 +306,7 @@ fuzz_target!(|scn: Scenario| {
     }
 
     // Materialise a bounded number of libraries as real files, each mapped to its facts.
+    let mut placed = Vec::new();
     for lib in scn.libs.into_iter().take(24) {
         let Some(name) = safe_name(&lib.name) else {
             continue;
@@ -314,6 +320,7 @@ fuzz_target!(|scn: Scenario| {
         if !lib.no_facts {
             infos.insert(canonical(&path), lib.facts.into_elf());
         }
+        placed.push(path.clone());
         // The library is still a real file and still resolves; only READING its facts fails.
         // That is the shape that matters: it lands in `libs` before the read, so this drives
         // the resolver's propagation out of a partially built `Resolution`.
@@ -324,7 +331,19 @@ fuzz_target!(|scn: Scenario| {
 
     let sysroot = Sysroot::new(root);
     let includes: Vec<String> = scn.includes.into_iter().take(8).collect();
-    let resolved = resolve_with(&exe, &sysroot, &includes, &MapSource { infos, unreadable });
+    let source = MapSource { infos, unreadable };
+    if scn.musl && !placed.is_empty() {
+        let library = &placed[usize::from(scn.added) % placed.len()];
+        if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
+            for line in added.hints.iter().chain(&added.notes) {
+                assert!(
+                    !line.chars().any(scratchsmith::resolver::breaks_a_line),
+                    "an added library's hint or note breaks a line: {line:?}"
+                );
+            }
+        }
+    }
+    let resolved = resolve_with(&exe, &sysroot, &includes, &source);
     // A hint or error quotes strings that came out of the packed binary and is printed to
     // the user's terminal as it is. None may carry a character that breaks or reorders a line:
     // a raw newline or escape would let the input forge a line of scratchsmith's own output.
