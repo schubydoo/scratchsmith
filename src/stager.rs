@@ -572,6 +572,17 @@ pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
 /// the root lacks comes from this host, and a warning says so: the host's glibc compiled it,
 /// and the root's libc may read another format.
 pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
+    stage_locales_with_host(dest, locales, root, Path::new("/"))
+}
+
+// The host root is a parameter so a test can stand in a fake one, and check the fallback from
+// a root that lacks a locale on every machine, not only one that ships a compiled locale.
+fn stage_locales_with_host(
+    dest: &Path,
+    locales: &[String],
+    root: &Path,
+    host: &Path,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for name in locales {
         let name = validate_locale_name(name)?;
@@ -599,7 +610,7 @@ pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Resul
                 crate::resolver::printable(root)
             ));
         }
-        let host_dir = Path::new(LOCALE_ROOT).join(name);
+        let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
         if host_dir.is_dir() {
             copy_dir_into(&host_dir, &target)
                 .with_context(|| format!("--locale: staging {name} from {}", host_dir.display()))?;
@@ -1885,26 +1896,54 @@ mod tests {
         );
     }
 
-    // A locale the root lacks comes from this host, with a warning that says so. `C.utf8` is a
-    // compiled directory on Debian and Ubuntu; elsewhere the host fallback fails instead.
+    // A locale the root lacks comes from this host, with a warning that says so. A fake host
+    // root stands in for `/`, so the warning is checked on any machine.
     #[test]
     fn a_locale_missing_from_a_sysroot_comes_from_the_host_with_a_warning() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap().join("root");
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
         fs::create_dir_all(root.join("usr/lib/locale")).unwrap();
-        let dest = tmp.path().join("dest");
-        let result = stage_locales_from(&dest, &["C.utf8".to_string()], &root);
-        if Path::new("/usr/lib/locale/C.utf8").is_dir() {
-            let warnings = result.unwrap();
-            assert_eq!(warnings.len(), 1, "{warnings:?}");
-            assert!(
-                warnings[0].contains("so it comes from this host"),
-                "{warnings:?}"
-            );
-            assert!(dest.join("usr/lib/locale/C.utf8").is_dir());
-        } else {
-            assert!(result.is_err());
-        }
+        let host = base.join("host");
+        make_file(
+            &host.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE"),
+            b"host ctype",
+        );
+        let dest = base.join("dest");
+        let warnings =
+            stage_locales_with_host(&dest, &["xx_XX.UTF-8".to_string()], &root, &host).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let expected = format!(
+            "--locale xx_XX.UTF-8: --sysroot {} has no /usr/lib/locale/xx_XX.UTF-8, so it comes \
+             from this host",
+            root.display()
+        );
+        assert!(warnings[0].starts_with(&expected), "{warnings:?}");
+        assert_eq!(
+            fs::read(dest.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE")).unwrap(),
+            b"host ctype"
+        );
+    }
+
+    // With no --sysroot there is nothing to fall back from, so a host locale stages silently.
+    #[test]
+    fn a_host_locale_with_no_sysroot_stages_without_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let host = base.join("host");
+        make_file(
+            &host.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE"),
+            b"host ctype",
+        );
+        let dest = base.join("dest");
+        let warnings =
+            stage_locales_with_host(&dest, &["xx_XX.UTF-8".to_string()], Path::new("/"), &host)
+                .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            fs::read(dest.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE")).unwrap(),
+            b"host ctype"
+        );
     }
 
     #[test]
