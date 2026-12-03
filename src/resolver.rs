@@ -2322,7 +2322,10 @@ fn entry_dir(
 fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib: &str) -> PathBuf {
     let expanded = expand_tokens_as(entry, origin_dir, platform, lib);
     let p = Path::new(&expanded);
-    if p.is_absolute() {
+    // `origin_dir` is a host path already: under the root for a file found there, or the
+    // binary's own directory outside it, which rerooting would send into the root.
+    let from_origin = entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}");
+    if p.is_absolute() && !from_origin {
         reroot(root, p)
     } else {
         origin_dir.join(p)
@@ -2853,6 +2856,37 @@ mod tests {
         infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
         infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         (exe, mid, leaf, infos)
+    }
+
+    // A binary outside `--sysroot` keeps its own directory: its `$ORIGIN` entries are read
+    // there, not under the root, while the loader still comes from the root.
+    #[test]
+    fn origin_of_a_binary_outside_the_sysroot_is_its_own_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        let exe = base.join("app/exe");
+        let mid = base.join("app/libs/libmid.so");
+        for p in [&loader, &exe, &mid] {
+            touch(p);
+        }
+        let mut infos = HashMap::new();
+        infos.insert(
+            exe.clone(),
+            elf(
+                &["libmid.so"],
+                &[],
+                &["$ORIGIN/libs"],
+                Some("/lib64/ld-linux-x86-64.so.2"),
+            ),
+        );
+        infos.insert(mid.clone(), elf(&[], &[], &[], None));
+        infos.insert(loader.clone(), elf(&[], &[], &[], None));
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        let found = res.libs.iter().find(|l| l.soname == "libmid.so").unwrap();
+        assert_eq!(found.path, mid);
     }
 
     #[test]

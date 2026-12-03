@@ -568,7 +568,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 ```
 
 - **Paths.** Search paths, `RPATH`, `RUNPATH` and the loader's `PT_INTERP` are read under
-  `DIR`, and so is every link value, so an absolute link inside `DIR` stays inside it. A file
+  `DIR`, and so is every link value, so an absolute link inside `DIR` stays inside it. An
+  entry that starts with `$ORIGIN` is read from the directory of the file that names it, so
+  a binary outside `DIR` finds its own libraries beside it. A file
   read under `DIR` sits in the image at its path without the prefix. The binary, `--include`
   and `--add-binary` paths are host paths: under `DIR` they lose the prefix too, and outside
   it they keep their own path.
