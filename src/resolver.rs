@@ -596,6 +596,9 @@ pub fn resolve_with(
     let mut gaps: Vec<(Gap, Vec<GapLib>)> = Vec::new();
     // A library that ships while ld.so loads another copy on some Intel CPUs (decision-018).
     let mut cpu_notes: Vec<String> = Vec::new();
+    // A library that ships as its baseline build while ld.so loads a glibc-hwcaps copy on a
+    // newer CPU (decision-036).
+    let mut hwcaps_notes: Vec<String> = Vec::new();
 
     while let Some((
         obj_path,
@@ -744,6 +747,17 @@ pub fn resolve_with(
         child_gaps.extend(inherited_gaps.iter().cloned());
         let mut child_cpu = own_rpath_cpu;
         child_cpu.extend(inherited_cpu.iter().cloned());
+        // The directories ld.so searches for this object's bare names, in order: every split
+        // entry it searches, then the default dirs. Whole-string dirs load only through the
+        // cache, so they are left out.
+        let searched_dirs = || {
+            search
+                .iter()
+                .zip(&search_gaps)
+                .filter(|(_, gap)| gap.is_none())
+                .map(|(dir, _)| dir.as_path())
+                .chain(sysroot.default_dirs.iter().map(PathBuf::as_path))
+        };
         for (i, soname) in obj.needed.iter().enumerate() {
             // A DT_NEEDED name in a whole-string dir loads only through the cache. An
             // --include is the operator's file, which the program may open by path or by its
@@ -831,6 +845,9 @@ pub fn resolve_with(
                 for hint in cpu_copy_hints(soname, &search, &search_cpu) {
                     push_unique(&mut resolution.hints, hint);
                 }
+                for hint in hwcaps_hints(soname, searched_dirs(), source, &root_info) {
+                    push_unique(&mut resolution.hints, hint);
+                }
                 // RUNPATH hides an ancestor's RPATH from this object. If the library sits
                 // there, say so, so the user is not told only that it is missing. The probe
                 // names the cause and nothing more: the soname stays missing. An inherited
@@ -880,6 +897,12 @@ pub fn resolve_with(
                 .flatten()
             {
                 push_unique(&mut cpu_notes, note);
+            }
+            if let Some(note) = (!matched)
+                .then(|| hwcaps_note(soname, &found, searched_dirs(), source, &root_info))
+                .flatten()
+            {
+                push_unique(&mut hwcaps_notes, note);
             }
             crate::verbose::line(|| {
                 let how = if matched { ", already loaded" } else { "" };
@@ -992,6 +1015,7 @@ pub fn resolve_with(
         .map(|(gap, sonames)| gap.note(sonames))
         .collect();
     resolution.notes.extend(cpu_notes);
+    resolution.notes.extend(hwcaps_notes);
     Ok(resolution)
 }
 
@@ -1860,6 +1884,115 @@ fn cpu_copy_note(
         None => note.push_str(". The image loads the shipped copy on every CPU"),
     }
     Some(note)
+}
+
+// glibc 2.33 and later search a `glibc-hwcaps/<level>` subdirectory of every directory before the
+// directory itself, best level the CPU supports first (`x86-64-v4` to `x86-64-v2` on x86_64,
+// `power10` and `power9` on ppc64le, `z16` to `z13` on s390x). Scratchsmith stages the baseline
+// copy only: a level copy would tie the image to the build host's CPU (decision-036). So a level
+// copy only earns a note or a hint.
+const GLIBC_HWCAPS: &str = "glibc-hwcaps";
+
+// The level copies of bare `soname` under `dir`, by level name, that fit the binary.
+fn hwcaps_copies(
+    dir: &Path,
+    soname: &str,
+    source: &dyn LinkInfoSource,
+    root_info: &ElfInfo,
+) -> Vec<PathBuf> {
+    let Ok(levels) = std::fs::read_dir(dir.join(GLIBC_HWCAPS)) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<PathBuf> = levels
+        .filter_map(Result::ok)
+        .map(|level| level.path().join(soname))
+        .filter(|copy| copy.is_file() && arch_fits(source, copy, root_info))
+        .collect();
+    copies.sort();
+    copies
+}
+
+// The level names of `copies`, for a message: `x86-64-v3` and `x86-64-v4`.
+fn hwcaps_levels(copies: &[PathBuf]) -> String {
+    let names: Vec<String> = copies
+        .iter()
+        .filter_map(|copy| copy.parent()?.file_name())
+        .map(|name| format!("`{}`", name.to_string_lossy().escape_debug()))
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+// A note when bare `soname` ships from `found` while the host's ld.so, on a CPU that supports a
+// glibc-hwcaps level, loads a level copy instead. That copy sits under the first directory ld.so
+// searches that holds one, up to and including the shipped copy's own directory.
+fn hwcaps_note<'a>(
+    soname: &str,
+    found: &Path,
+    searched: impl Iterator<Item = &'a Path>,
+    source: &dyn LinkInfoSource,
+    root_info: &ElfInfo,
+) -> Option<String> {
+    if soname.contains('/') {
+        return None;
+    }
+    let real = canonical(found);
+    let shipped_dir = found.parent().unwrap_or(Path::new("/"));
+    let (dir, copies) = searched
+        .take_while(|dir| *dir != shipped_dir)
+        .map(Path::to_path_buf)
+        .chain(std::iter::once(shipped_dir.to_path_buf()))
+        .find_map(|dir| {
+            let copies: Vec<PathBuf> = hwcaps_copies(&dir, soname, source, root_info)
+                .into_iter()
+                .filter(|copy| canonical(copy) != real)
+                .collect();
+            (!copies.is_empty()).then_some((dir, copies))
+        })?;
+    Some(format!(
+        "`{}` ships from {}, its baseline build. On a CPU that supports {}, the host's ld.so \
+         loads the copy under {} instead. The image leaves the glibc-hwcaps copies out, so it \
+         runs on every CPU of its arch, without their speedup",
+        soname.escape_debug(),
+        printable(found),
+        hwcaps_levels(&copies),
+        printable(&dir.join(GLIBC_HWCAPS)),
+    ))
+}
+
+// One hint for each directory that holds a missing bare `soname` only as glibc-hwcaps copies.
+fn hwcaps_hints<'a>(
+    soname: &str,
+    searched: impl Iterator<Item = &'a Path>,
+    source: &dyn LinkInfoSource,
+    root_info: &ElfInfo,
+) -> Vec<String> {
+    if soname.contains('/') {
+        return Vec::new();
+    }
+    let s = soname.escape_debug();
+    let mut hints = Vec::new();
+    for dir in searched {
+        let copies = hwcaps_copies(dir, soname, source, root_info);
+        if copies.is_empty() {
+            continue;
+        }
+        push_unique(
+            &mut hints,
+            format!(
+                "`{s}` is in {} only as a copy built for {}, which ld.so loads only on a CPU \
+                 that supports it. Scratchsmith stages only a baseline build, so the image runs \
+                 on every CPU of its arch. Put a baseline build of `{s}` in {}.",
+                printable(&dir.join(GLIBC_HWCAPS)),
+                hwcaps_levels(&copies),
+                printable(dir)
+            ),
+        );
+    }
+    hints
 }
 
 // Expand ld.so tokens in a search path against the object that owns it. `$ORIGIN`
@@ -4386,6 +4519,152 @@ mod tests {
             "{}",
             res.notes[0]
         );
+    }
+
+    #[test]
+    fn a_shipped_library_notes_the_glibc_hwcaps_copies_next_to_it() {
+        // TASK-244, decision-036: the baseline copy stages, and a note names the level copies.
+        let (res, root) = resolve_files(
+            "libfoo.so.1",
+            &[],
+            &["$ORIGIN/lib"],
+            &[
+                "a/lib/libfoo.so.1",
+                "a/lib/glibc-hwcaps/x86-64-v4/libfoo.so.1",
+                "a/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1",
+            ],
+        );
+        let lib = root.join("a/lib");
+        assert_eq!(res.libs.len(), 1, "{res:?}");
+        assert_eq!(res.libs[0].path, lib.join("libfoo.so.1"));
+        assert!(res.missing.is_empty() && res.hints.is_empty(), "{res:?}");
+        let want = format!(
+            "`libfoo.so.1` ships from {}, its baseline build. On a CPU that supports `x86-64-v3` \
+             and `x86-64-v4`, the host's ld.so loads the copy under {} instead. The image leaves \
+             the glibc-hwcaps copies out, so it runs on every CPU of its arch, without their \
+             speedup",
+            lib.join("libfoo.so.1").display(),
+            lib.join("glibc-hwcaps").display(),
+        );
+        assert_eq!(res.notes, [want]);
+    }
+
+    #[test]
+    fn a_glibc_hwcaps_copy_in_an_earlier_or_default_directory_is_noted() {
+        // From a default directory.
+        let (res, root) = resolve_files(
+            "libfoo.so.1",
+            &[],
+            &[],
+            &[
+                "usr/lib64/libfoo.so.1",
+                "usr/lib64/glibc-hwcaps/x86-64-v2/libfoo.so.1",
+            ],
+        );
+        assert_eq!(res.libs[0].path, root.join("usr/lib64/libfoo.so.1"));
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+        assert!(
+            res.notes[0].contains("supports `x86-64-v2`,"),
+            "{}",
+            res.notes[0]
+        );
+        // ld.so tries the level copy in /opt/lib before the baseline copy further on.
+        let (res, root) = resolve_files(
+            "libfoo.so.1",
+            &[],
+            &["/opt/lib"],
+            &[
+                "opt/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1",
+                "usr/lib64/libfoo.so.1",
+            ],
+        );
+        assert_eq!(res.libs[0].path, root.join("usr/lib64/libfoo.so.1"));
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+        assert!(
+            res.notes[0].contains(&format!(
+                "loads the copy under {} instead",
+                root.join("opt/lib/glibc-hwcaps").display()
+            )),
+            "{}",
+            res.notes[0]
+        );
+        // A directory after the shipped one is never reached.
+        let (res, _) = resolve_files(
+            "libfoo.so.1",
+            &[],
+            &["$ORIGIN/lib"],
+            &[
+                "a/lib/libfoo.so.1",
+                "usr/lib64/glibc-hwcaps/x86-64-v3/libfoo.so.1",
+            ],
+        );
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+    }
+
+    #[test]
+    fn a_library_found_only_as_a_glibc_hwcaps_copy_is_missing_with_a_hint() {
+        let (res, root) = resolve_files(
+            "libfoo.so.1",
+            &[],
+            &["$ORIGIN/lib"],
+            &["a/lib/glibc-hwcaps/x86-64-v3/libfoo.so.1"],
+        );
+        let lib = root.join("a/lib");
+        assert_eq!(res.missing, ["libfoo.so.1"]);
+        assert!(res.libs.is_empty() && res.notes.is_empty(), "{res:?}");
+        let want = format!(
+            "`libfoo.so.1` is in {} only as a copy built for `x86-64-v3`, which ld.so loads only \
+             on a CPU that supports it. Scratchsmith stages only a baseline build, so the image \
+             runs on every CPU of its arch. Put a baseline build of `libfoo.so.1` in {}.",
+            lib.join("glibc-hwcaps").display(),
+            lib.display(),
+        );
+        assert_eq!(res.hints, [want]);
+    }
+
+    #[test]
+    fn a_glibc_hwcaps_copy_that_is_the_shipped_file_or_another_arch_gets_no_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let exe = root.join("a/exe");
+        let lib = root.join("a/lib");
+        let other = lib.join("glibc-hwcaps/x86-64-v3/libfoo.so.1");
+        for f in [&exe, &lib.join("libfoo.so.1"), &other] {
+            touch(f);
+        }
+        // A link back to the baseline copy is the same file.
+        fs::create_dir_all(lib.join("glibc-hwcaps/x86-64-v4")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../libfoo.so.1",
+            lib.join("glibc-hwcaps/x86-64-v4/libfoo.so.1"),
+        )
+        .unwrap();
+        let mut infos = HashMap::new();
+        infos.insert(
+            exe.clone(),
+            elf(&["libfoo.so.1"], &[], &["$ORIGIN/lib"], None),
+        );
+        infos.insert(lib.join("libfoo.so.1"), elf(&[], &[], &[], None));
+        // ld.so skips a level copy of another machine.
+        let mut arm = elf(&[], &[], &[], None);
+        arm.machine = goblin::elf::header::EM_AARCH64;
+        infos.insert(other, arm);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.libs.len(), 1, "{res:?}");
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+    }
+
+    #[test]
+    fn glibc_hwcaps_levels_read_as_a_list() {
+        let copies: Vec<PathBuf> = ["v2", "v3", "v4"]
+            .iter()
+            .map(|v| PathBuf::from(format!("/l/glibc-hwcaps/x86-64-{v}/libfoo.so.1")))
+            .collect();
+        assert_eq!(
+            hwcaps_levels(&copies),
+            "`x86-64-v2`, `x86-64-v3` and `x86-64-v4`"
+        );
+        assert_eq!(hwcaps_levels(&[]), "");
     }
 
     #[test]
