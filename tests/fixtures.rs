@@ -1302,7 +1302,7 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "--add-binary {} loads glibc through",
+            "--add-binary {} loads glibc: it needs `GLIBC_",
             lib.display()
         )) && stderr.contains(&format!(
             "and {} uses musl. Pack programs and libraries of one libc in one image.",

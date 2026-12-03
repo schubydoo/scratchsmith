@@ -1452,6 +1452,11 @@ fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
     let real_dir = real_abs.parent().context("library has no parent dir")?;
     let real_name = real_abs.file_name().context("library has no file name")?;
     let real_image = image_dir(root, real_dir, false)?.join(real_name);
+    // `$ORIGIN/../lib` from a directory not staged yet (an added library's) is the staged
+    // file itself once its `..` is walked inside the image.
+    if dir.join(name) == real_image {
+        return Ok(());
+    }
     let target = relative_link_value(&dir, &real_image);
     let link = under(root, &dir.join(name));
     std::os::unix::fs::symlink(&target, &link)
@@ -1795,6 +1800,30 @@ mod tests {
             assert_eq!(fs::read(&link).unwrap(), body);
         }
         assert!(under(&dest, &found_copy).symlink_metadata().is_err());
+    }
+
+    // TASK-278: an added library's `$ORIGIN/../opt` path runs through its own directory,
+    // which is not staged yet when the links are made. Walked inside the image it is the
+    // staged file, so it gets no link and the staging does not fail on its own file.
+    #[test]
+    fn a_musl_found_path_through_an_unstaged_dir_to_the_staged_file_gets_no_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        let binary = make_file(&src.join("bin/app"), b"binary");
+        let lib = make_file(&src.join("opt/lib64/libx.so.1"), b"X");
+        fs::create_dir_all(src.join("plugins")).unwrap();
+        let mut res = musl_res(&src, &[]);
+        res.libs = vec![ResolvedLib {
+            soname: "libx.so.1".into(),
+            path: lib.clone(),
+        }];
+        let found = src.join("plugins/../opt/lib64/libx.so.1");
+        res.musl.as_mut().unwrap().links = vec![(found, lib.clone())];
+        stage(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let staged = under(&dest, &lib);
+        assert!(staged.symlink_metadata().unwrap().is_file());
+        assert_eq!(fs::read(staged).unwrap(), b"X");
     }
 
     // musl reads its path file as bytes, so a directory name that is not UTF-8 is written as

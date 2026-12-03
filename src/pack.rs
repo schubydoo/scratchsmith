@@ -286,7 +286,7 @@ fn add_binary_libs(
             resolver::resolve(&add.src, &Sysroot::new("/"))
         }
         .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &theirs, &shown)?;
+        added_libs_fit(binary, main, &add.src, &theirs, &shown)?;
         merge_resolution(resolution, theirs);
     }
     Ok(())
@@ -295,15 +295,42 @@ fn add_binary_libs(
 // A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
 // shows in what the added file loads: a glibc `libc.so.6` beside a musl loader, or musl's libc
 // in a glibc image, sits in the image and never loads (D9).
+// musl's walk takes `libc.so.6` for its own libc, so a glibc build shows only in the
+// `GLIBC_*` symbol versions that the added file or a library it loads needs.
 fn added_libs_fit(
     binary: &Path,
     main: &resolver::ElfInfo,
+    added: &Path,
     theirs: &resolver::Resolution,
     shown: &str,
 ) -> Result<()> {
     let Some(ours) = main.uses_libc() else {
         return Ok(());
     };
+    if ours == resolver::Libc::Musl {
+        let objects = std::iter::once(added).chain(theirs.libs.iter().map(|l| l.path.as_path()));
+        for object in objects {
+            let Some((file, version)) = std::fs::read(object)
+                .ok()
+                .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
+                .and_then(|v| v.needed.into_iter().find(|(_, v)| v.starts_with("GLIBC_")))
+            else {
+                continue;
+            };
+            let through = if object == added {
+                String::new()
+            } else {
+                format!(" through {}", resolver::printable(object))
+            };
+            bail!(
+                "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
+                 uses musl. Pack programs and libraries of one libc in one image.",
+                resolver::escape_for_display(&version),
+                resolver::escape_for_display(&file),
+                resolver::printable(binary)
+            );
+        }
+    }
     for lib in &theirs.libs {
         let Ok(info) = resolver::read_elf_info(&lib.path) else {
             continue;
