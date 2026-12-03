@@ -707,10 +707,12 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 
 ## Multi-arch images
 
-Scratchsmith resolves against the host's libraries, so it packs for the architecture it runs on.
-To publish a multi-arch image, run `pack --push` on each architecture (a CI matrix). Then combine
-the per-arch images into one **multi-arch OCI image index** with `index`. That is the daemonless
-equivalent of `docker manifest create`, with no Docker or buildx:
+Scratchsmith resolves against the host's libraries, so it packs a dynamic binary for the
+architecture it runs on. A static x86_64 or aarch64 binary takes its own architecture (`amd64`
+or `arm64`) on any host, so one runner can pack both halves of an index for a static binary.
+To publish a multi-arch image, run `pack --push` on each architecture (a CI matrix). Then
+combine the per-arch images into one **multi-arch OCI image index** with `index`. That is the
+daemonless equivalent of `docker manifest create`, with no Docker or buildx:
 
 ```sh
 # on the amd64 runner

@@ -20,6 +20,9 @@ pub struct StagedTree {
     /// Where the loader was placed *inside* the image: PT_INTERP resolved inside it, which can
     /// differ from the PT_INTERP string. `None` when the binary has no PT_INTERP.
     pub loader: Option<PathBuf>,
+    /// The packed binary's ELF machine (`e_machine`), which names the image's architecture.
+    /// `None` when it could not be read; the image then takes the host's.
+    pub machine: Option<u16>,
 }
 
 /// Optional runtime files a user can inject. Unlike the always-on NSS includes, these
@@ -1116,6 +1119,8 @@ fn stage_files(
         root: dest.to_path_buf(),
         entrypoint: binary_real,
         loader,
+        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+        machine: None,
     })
 }
 

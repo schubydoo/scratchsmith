@@ -1465,6 +1465,7 @@ mod tests {
             root,
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         let push = |answer| {
             let server = mock_registry(answer, Vec::new());
@@ -2087,6 +2088,7 @@ mod tests {
             root,
             entrypoint: "/app".into(),
             loader: None,
+            machine: None,
         };
         for answer in [ManifestAnswer::Honest, ManifestAnswer::NoLocation] {
             let server = mock_registry(answer, Vec::new());
