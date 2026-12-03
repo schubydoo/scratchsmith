@@ -17,12 +17,21 @@ so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu ru
 the `musl` package in an earlier step. See [Pack a musl binary](usage.md#pack-a-musl-binary).
 musl needs scratchsmith v2.3.0 or later.
 
-To pack an arm64 glibc binary on an amd64 runner (or the other way round), pass a root of the
-binary's architecture through `args`, such as the one the `gcc-aarch64-linux-gnu` package
-installs: `args: --sysroot /usr/aarch64-linux-gnu`. With `smoke`, the runner also needs an
-emulator for that architecture, which `docker/setup-qemu-action` registers. See
-[Pack against a sysroot](usage.md#pack-against-a-sysroot). `--sysroot` needs scratchsmith
-v2.4.0 or later.
+To pack an arm64 glibc binary on an amd64 runner (or the other way round), set `sysroot` to a
+root of the binary's architecture, such as the one the `gcc-aarch64-linux-gnu` package
+installs:
+
+```yaml
+- run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+- uses: schubydoo/scratchsmith@v<ver>
+  with:
+    binary: ./dist/app-arm64
+    sysroot: /usr/aarch64-linux-gnu
+```
+
+With `smoke`, the runner also needs an emulator for that architecture, which
+`docker/setup-qemu-action` registers. See [Pack against a sysroot](usage.md#pack-against-a-sysroot).
+`sysroot` needs scratchsmith v2.4.0 or later.
 
 To publish the built image, log in first and set `push`:
 
@@ -115,6 +124,7 @@ the `packages` input to `none`.
 | `locale` | | Compiled glibc locales to stage at `/usr/lib/locale`, one name per line, for example `en_US.UTF-8`. A name, never a path. Needs a prebuilt directory on the runner, or `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc only: set for a musl binary, it fails the pack. |
 | `symlinks` | `copy-all` | What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary's own path and each `add-file` source, never the resolved libraries. |
 | `include` | | Extra libraries to force-stage, for example `dlopen`'d plugins, one soname/path per line. |
+| `sysroot` | | Read the libraries, the loader and the NSS modules under this root directory instead of the runner's `/`, for example a pinned glibc root, or an arm64 root such as `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way round). A path may hold spaces, which `args` cannot pass. See [Usage](usage.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later. |
 | `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. |
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. `sbom` shows them to `sbom` and `scan`. `image` keeps the package records in the image. A `sbom` you set does nothing, and warns, unless the `sbom` or the `scan` input is on. The default `sbom` stays quiet. With a 1.x `version`, the default is `report`. Set `report` to keep the 1.x result. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). |
 | `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |

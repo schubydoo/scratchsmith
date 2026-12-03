@@ -110,6 +110,15 @@ inputs:
     description: Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line.
     required: false
     default: ""
+  sysroot:
+    description: >-
+      Read the libraries, the loader and the NSS modules under this root directory instead of
+      the runner's `/`, for example a pinned glibc root, or an arm64 root such as
+      `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way
+      round). A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith
+      v2.4.0 or later.
+    required: false
+    default: ""
   nss:
     description: >-
       NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer
@@ -297,6 +306,7 @@ runs:
         IN_LOCALE: ${{ inputs.locale }}
         IN_SYMLINKS: ${{ inputs.symlinks }}
         IN_INCLUDE: ${{ inputs.include }}
+        IN_SYSROOT: ${{ inputs.sysroot }}
         IN_ARGS: ${{ inputs.args }}
         IN_ENTRYPOINT: ${{ inputs.entrypoint }}
         IN_CMD: ${{ inputs.cmd }}
@@ -356,6 +366,8 @@ runs:
         [ "$IN_UPX" = "true" ] && args+=("--upx")
         [ -n "$IN_ENTRYPOINT" ] && args+=("--entrypoint" "$IN_ENTRYPOINT")
         [ -n "$IN_WORKDIR" ] && args+=("--workdir" "$IN_WORKDIR")
+        # One token, so a root path with spaces reaches the CLI whole.
+        [ -n "$IN_SYSROOT" ] && args+=("--sysroot" "$IN_SYSROOT")
         [ -n "$IN_MAX_SIZE" ] && args+=("--max-size" "$IN_MAX_SIZE")
         # --nss takes a comma-separated value; pass it through as one token.
         [ -n "$IN_NSS" ] && args+=("--nss" "$IN_NSS")
