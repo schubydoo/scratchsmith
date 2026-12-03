@@ -874,7 +874,7 @@ file</strong>.</p>
 <tr>
 <td><code>sysroot</code></td>
 <td><code>--sysroot</code></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>, for example a pinned glibc root. A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code <code>2</code>. See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code <code>2</code>. See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
