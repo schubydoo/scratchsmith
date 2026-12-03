@@ -166,7 +166,8 @@ pub enum Command {
         /// image, e.g. the packed binary). Flag-like values pass through.
         #[arg(long = "healthcheck", value_name = "CMD", allow_hyphen_values = true)]
         healthcheck: Vec<String>,
-        /// Strip symbols from the binary and libraries (strip --strip-unneeded).
+        /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
+        /// architecture, the target's binutils strip or llvm-strip).
         #[arg(long)]
         strip: bool,
         /// Compress the packed binary with UPX (it self-decompresses at runtime).
@@ -225,7 +226,8 @@ pub enum Command {
         #[arg(long = "include", value_name = "LIB")]
         include: Vec<String>,
         /// Read the libraries, the loader and the NSS modules under this root directory instead
-        /// of `/`, e.g. a pinned glibc root. A file under it sits in the image without the prefix.
+        /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
+        /// host (or the other way round). A file under it sits in the image without the prefix.
         #[arg(long = "sysroot", value_name = "DIR")]
         sysroot: Option<PathBuf>,
         /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
@@ -301,7 +303,7 @@ pub enum Command {
         #[arg(long = "include", value_name = "LIB")]
         include: Vec<String>,
         /// Read the libraries and the loader under this root directory instead
-        /// of `/`, e.g. a pinned glibc root.
+        /// of `/`, e.g. a pinned glibc root, or a root of another architecture.
         #[arg(long = "sysroot", value_name = "DIR")]
         sysroot: Option<PathBuf>,
         /// Report format.
@@ -329,7 +331,8 @@ pub enum Command {
         /// Directory to extract the image rootfs into (created if absent).
         output: PathBuf,
         /// The platform to unpack from an archive of several images, as os/arch[/variant],
-        /// e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning.
+        /// e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning when
+        /// there are several.
         #[arg(long, value_name = "OS/ARCH[/VARIANT]")]
         platform: Option<crate::platform::Platform>,
         /// Report format.

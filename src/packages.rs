@@ -7,9 +7,9 @@
 //! image itself.
 //!
 //! The SBOM and image outputs use one mechanism: distroless-style records under
-//! `var/lib/dpkg/status.d/`, plus the host's `etc/os-release`. syft and every scanner that
-//! reads a Debian image already understand both, in every SBOM format, so nothing here writes
-//! SBOM JSON. The os-release file is not optional: without it syft has no distribution, every
+//! `var/lib/dpkg/status.d/`, plus the host's (or the `--sysroot` root's) `etc/os-release`.
+//! syft and every scanner that reads a Debian image already understand both, in every SBOM
+//! format, so nothing here writes SBOM JSON. The os-release file is not optional: without it syft has no distribution, every
 //! package URL comes out empty, and a scanner has nothing to match on.
 //!
 //! dpkg and rpm. The rpm half is in `crate::rpm`: an rpm database is binary, so its records

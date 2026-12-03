@@ -12,9 +12,10 @@ use the Bug Report template. For an idea, use the Feature Request template.
 ## Scope
 
 Scratchsmith deliberately targets prebuilt **dynamic** binaries: glibc, and musl/Alpine on
-x86_64. It does **not** do cross-arch resolution, pack musl binaries for other
-architectures, or replace static linking for binaries you can rebuild static. Please check a
-proposal against that scope.
+x86_64. With `--sysroot`, it packs an x86_64 or aarch64 glibc binary on a host of the other
+architecture, from a root of the binary's own. It does **not** pack musl binaries for other
+architectures or from a `--sysroot`, or replace static linking for binaries you can rebuild
+static. Please check a proposal against that scope.
 
 ## Development setup
 

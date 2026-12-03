@@ -30,7 +30,9 @@ Scratchsmith's reason-for-existing constraints. A change that breaks one is wron
 if tests pass — flag it Important:
 
 1. **Fail loud, never silently.** A missing library, missing loader, musl binary on an
-   architecture other than x86_64, glibc and musl mixed in one image, or a missing external
+   architecture other than x86_64, glibc and musl mixed in one image, a `--sysroot` pack it
+   cannot finish (a musl binary, an unsupported foreign arch, no target strip, no tini in the
+   root, no emulator for `--smoke`), or a missing external
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —
    never a silent skip that ships a broken image. A silently-skipped step is the worst
    outcome. No swallowed errors.

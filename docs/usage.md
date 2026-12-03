@@ -137,6 +137,8 @@ exits with an error passes, unless the code is 126 or 127, which shells use for 
 that could not run. A binary still running after 15 seconds counts as started, and its
 container is removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive`
 or `--push` (or a `push` key in the configuration file) it is a usage error, exit code 2.
+An image for another architecture runs under an emulator, as
+[Pack against a sysroot](#pack-against-a-sysroot) explains.
 
 syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
@@ -312,11 +314,11 @@ The `packages` field is always in the JSON report. Its value tells you what scra
 ### The SBOM and the image
 
 For the `sbom` and `image` outputs, scratchsmith writes records that scanners already read, and
-copies the host's `/etc/os-release`. Syft, grype and other scanners read both. The scanner needs
+copies the host's `/etc/os-release` (the root's with [`--sysroot`](#pack-against-a-sysroot)). Syft, grype and other scanners read both. The scanner needs
 `os-release` to know the distribution. Without it, a scanner cannot match a package to an
 advisory.
 
-The records depend on the package manager of the build host:
+The records depend on the package manager of the build host, or of the root with `--sysroot`:
 
 | Host | Records |
 |---|---|
@@ -349,8 +351,9 @@ The records depend on the package manager of the build host:
 
 ### Hosts with no package database
 
-`--packages` works on a host with a dpkg or an rpm database. What happens on another host
-depends on what you asked for:
+`--packages` works on a host with a dpkg or an rpm database. With
+[`--sysroot`](#pack-against-a-sysroot), it reads the database under the root instead. What
+happens without one depends on what you asked for:
 
 | You set | Result on a host with neither database |
 |---|---|
@@ -506,7 +509,8 @@ scratchsmith pack --locale en_US.UTF-8 --env LANG=en_US.UTF-8 ./app
 ```
 
 Name the locale the way glibc names it, such as `en_US.UTF-8` or `de_DE.UTF-8@euro`.
-Scratchsmith takes the data from a matching directory under `/usr/lib/locale` on the host. If
+Scratchsmith takes the data from a matching directory under `/usr/lib/locale` on the host (or
+first under the root, with [`--sysroot`](#pack-against-a-sysroot)). If
 there is no such directory, it compiles the locale with `localedef`, which reads the glibc
 locale sources at `/usr/share/i18n`. If neither source is available, the pack fails and names
 what is missing.
@@ -588,8 +592,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     and exits `2` when neither is installed.
   - `--init` takes `tini` from the root, and exits `2` when the root has none.
   - `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
-    lacks one, the host's is staged with a warning. A locale the root lacks is built by this
-    host's `localedef`, which may not match the root's libc.
+    lacks one, the host's is staged with a warning. A locale the root lacks comes from this
+    host, as its compiled copy or built by its `localedef`, and may not match the root's libc.
   - `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a static
     qemu-user emulator registered for that architecture with binfmt_misc, such as the
     `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
@@ -604,8 +608,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   aarch64-linux-gnu-gcc -o app app.c
   scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
   ```
-- **Not yet covered.** With `pack`, a musl binary and a dynamic binary for any other
-  architecture exit `2`. `graph` reads them.
+- **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
+  another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them.
 
 ## Inspect the dependency graph
 
@@ -723,7 +727,8 @@ target directory as the image's `/`, so a file under Debian's `var/run -> /run` 
 `run/`. `unpack` refuses, and exits `1`, an entry or hard link that would leave the target.
 When the archive's index lists more than one manifest, `unpack` applies only the first, and
 prints a warning on standard error that names its digest, and its platform when the index gives
-one. To unpack one image of a multi-arch archive, name its platform:
+one. When that first entry is itself an image index, `unpack` exits `1` and points to
+`--platform`. To unpack one image of a multi-arch archive, name its platform:
 
 ```sh
 scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs

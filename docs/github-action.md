@@ -17,6 +17,13 @@ so the runner needs musl's loader at `/lib/ld-musl-x86_64.so.1`. On an Ubuntu ru
 the `musl` package in an earlier step. See [Pack a musl binary](usage.md#pack-a-musl-binary).
 musl needs scratchsmith v2.3.0 or later.
 
+To pack an arm64 glibc binary on an amd64 runner (or the other way round), pass a root of the
+binary's architecture through `args`, such as the one the `gcc-aarch64-linux-gnu` package
+installs: `args: --sysroot /usr/aarch64-linux-gnu`. With `smoke`, the runner also needs an
+emulator for that architecture, which `docker/setup-qemu-action` registers. See
+[Pack against a sysroot](usage.md#pack-against-a-sysroot). `--sysroot` needs scratchsmith
+v2.4.0 or later.
+
 To publish the built image, log in first and set `push`:
 
 ```yaml

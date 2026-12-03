@@ -77,9 +77,10 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Daemonless registry push**: `--push <ref>` (no daemon, and it uses your docker credentials) | ✅ |
 | **Signing the image `pack` produces**: `--push --sign` (cosign keyless, by digest) | ✅ |
 | **Verifying a signed image**: `verify <ref>` (check the signature, and with `--sbom` the SBOM attestation, against the signer you expect) | ✅ |
+| **Pack against a root**: `--sysroot DIR` (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round) | ✅ |
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
 | **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first) | ✅ |
-| **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers to audit an image you did not build) | ✅ |
+| **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->
 
