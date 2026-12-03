@@ -1934,10 +1934,12 @@ then such a directory stays open to its owner, so a failed unpack leaves a tree 
 can remove. A finished tree keeps the image's modes, so it may need <code>chmod -R u+w</code> before
 <code>rm -rf</code>.</p>
 <h2 id="multi-arch-images">Multi-arch images<a class="headerlink" href="#multi-arch-images" title="Permanent link">&para;</a></h2>
-<p>Scratchsmith resolves against the host's libraries, so it packs for the architecture it runs on.
-To publish a multi-arch image, run <code>pack --push</code> on each architecture (a CI matrix). Then combine
-the per-arch images into one <strong>multi-arch OCI image index</strong> with <code>index</code>. That is the daemonless
-equivalent of <code>docker manifest create</code>, with no Docker or buildx:</p>
+<p>Scratchsmith resolves against the host's libraries, so it packs a dynamic binary for the
+architecture it runs on. A static x86_64 or aarch64 binary takes its own architecture (<code>amd64</code>
+or <code>arm64</code>) on any host, so one runner can pack both halves of an index for a static binary.
+To publish a multi-arch image, run <code>pack --push</code> on each architecture (a CI matrix). Then
+combine the per-arch images into one <strong>multi-arch OCI image index</strong> with <code>index</code>. That is the
+daemonless equivalent of <code>docker manifest create</code>, with no Docker or buildx:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="c1"># on the amd64 runner</span>
 <a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0-amd64<span class="w"> </span>./app
 <a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="c1"># on the arm64 runner</span>
