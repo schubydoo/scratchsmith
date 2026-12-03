@@ -439,11 +439,11 @@ the detail.
 `--add-file` copies a file as it is. An ELF program added that way arrives without the shared
 libraries it needs, so it fails in the image with `error while loading shared libraries`.
 `--add-binary` takes the same `SRC[:DST]` form and also resolves the program's libraries, by the
-rules of its own loader (glibc's or musl's). An added shared library names no loader, so the
-libraries it needs are resolved by glibc's rules for now, in a musl image too. On Alpine those
-usually find the same files. In a musl image, `pack` prints a note when it does this. To check,
-run the image on a path that loads the library, such as the command that opens the plugin.
-`--smoke` only checks that the entrypoint starts.
+rules of its own loader (glibc's or musl's). An added shared library names no loader, so it
+follows the packed binary's libc. In a musl image, its libraries resolve as musl finds them when
+the packed program `dlopen`s it: the library's own search path, then the program's, then musl's
+system path, and a name the program already loaded needs no search. `--smoke` only checks that
+the entrypoint starts, so run the image on a path that loads the library to check it.
 
 `$ORIGIN` in an added file's RPATH or RUNPATH names its real directory on the host, and the
 loader reads it from the program's directory in the image. So the pack fails when a program that
@@ -544,9 +544,9 @@ What changes for a musl binary:
 - **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
   `--locale`, or a `locale` key, exits `2`.
 - **One libc per image.** An `--add-binary` program or library of the other libc fails the pack.
-- **Added libraries use glibc's search for now.** An `--add-binary` shared library is resolved by
-  glibc's rules, and `pack` prints a note. Check the image by running something that loads the
-  library, because `--smoke` only starts the entrypoint.
+- **Added libraries follow musl's rules.** An `--add-binary` shared library resolves as the
+  packed program sees it when it `dlopen`s the library, with the program's search path after the
+  library's own.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
   links the first to it, as Alpine does, so TLS works with no `--cacert` flag. A file that

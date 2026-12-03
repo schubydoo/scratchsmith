@@ -11,7 +11,9 @@
 //! - `DT_SONAME` is never read, so a library whose soname differs is still found by file name;
 //! - a name that matches an object already loaded needs no search;
 //! - a libc alias (`libpthread.so.0`, `libm.so`, ...) is the loader itself, found with no search;
-//! - a library reached through a directory link, or a file link into another directory.
+//! - a library reached through a directory link, or a file link into another directory;
+//! - a library the program dlopen's, added with `--add-binary`, which searches its own path,
+//!   then the program's, and answers to whatever the program already loaded (TASK-278).
 //!
 //! musl's system path comes from the host's `/etc/ld-musl-<arch>.path`, which a test must not
 //! touch, so the layouts never rely on it. For every case:
@@ -157,6 +159,9 @@ struct Layout {
     decoys: Vec<Vec<String>>,
     // A libc alias per object, or None.
     aliases: Vec<Option<&'static str>>,
+    // Set when the program dlopen's library 0 from this path instead of linking it. pack gets
+    // it with --add-binary, at its own path.
+    plugin: Option<PathBuf>,
 }
 
 fn dir_of(layout: &Layout, object: usize) -> &'static str {
@@ -220,6 +225,19 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
             also: None,
         });
     }
+    // Library 0 is always the program's. Sometimes the program dlopen's it by its real path
+    // instead. That path must not hold `:`, which --add-binary would split on, and must be the
+    // library's own directory, so its `$ORIGIN` entries mean what they say.
+    let plugin = rng.chance(30).then(|| {
+        let lib = &mut libs[0];
+        if matches!(lib.name, Name::LinkElsewhere) {
+            lib.name = Name::LibVersioned;
+        }
+        if lib.dir.contains(':') {
+            lib.dir = "lib";
+        }
+        root.join(lib.file())
+    });
     let objects = count + 1;
     let tags = (0..objects)
         .map(|_| match rng.below(5) {
@@ -234,6 +252,7 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
         tags,
         decoys: vec![Vec::new(); objects],
         aliases: vec![None; objects],
+        plugin,
     };
     for i in 0..count {
         let needer = layout.libs[i].parent.map_or(0, |p| p + 1);
@@ -329,11 +348,28 @@ fn s(p: &Path) -> String {
     p.display().to_string()
 }
 
+// Whether `object` links library `lib`. The program dlopen's library 0 when it is the plugin.
+fn links(layout: &Layout, lib: &Lib, object: usize) -> bool {
+    needs(lib, object) && !(object == 0 && lib.index == 0 && layout.plugin.is_some())
+}
+
 fn source(layout: &Layout, object: usize) -> String {
     let children: Vec<&Lib> = layout.libs.iter().filter(|l| needs(l, object)).collect();
     let mut src = String::new();
     for c in &children {
-        writeln!(src, "extern int f{}(void);", c.index).unwrap();
+        if links(layout, c, object) {
+            writeln!(src, "extern int f{}(void);", c.index).unwrap();
+        }
+    }
+    if let Some(path) = layout.plugin.as_ref().filter(|_| object == 0) {
+        writeln!(
+            src,
+            "#include <dlfcn.h>\nstatic int f0(void){{ void *h = dlopen(\"{}\", RTLD_NOW); \
+             if (!h) return -1000; int (*f)(void) = (int (*)(void))dlsym(h, \"f0\"); \
+             return f ? f() : -1000; }}",
+            s(path)
+        )
+        .unwrap();
     }
     let sum: String = children
         .iter()
@@ -359,7 +395,7 @@ fn source(layout: &Layout, object: usize) -> String {
 fn link_args(layout: &Layout, object: usize, root: &Path) -> Vec<String> {
     let mut args = Vec::new();
     for c in &layout.libs {
-        if !needs(c, object) {
+        if !links(layout, c, object) {
             continue;
         }
         let dir = match c.soname {
@@ -572,10 +608,12 @@ fn check(seed: u64) -> Result<bool, String> {
     let graph = run(Command::new(bin)
         .args(["graph", "--format", "json"])
         .arg(&app));
-    let pack = run(Command::new(bin)
-        .args(["pack", "-n", "-o"])
-        .arg(&rootfs)
-        .arg(&app));
+    let mut pack = Command::new(bin);
+    pack.args(["pack", "-n", "-o"]).arg(&rootfs);
+    if let Some(plugin) = &layout.plugin {
+        pack.arg("--add-binary").arg(plugin);
+    }
+    let pack = run(pack.arg(&app));
     let report = |why: &str, extra: &Output| {
         format!(
             "seed {seed:#x}: {why}\nlayout: {layout:#?}\nhost: {}\nmusl --list: {}\ngraph: {}\n\
@@ -591,7 +629,10 @@ fn check(seed: u64) -> Result<bool, String> {
     if !matches!(pack.status.code(), Some(0 | 1)) {
         return Err(report("pack crashed instead of exit 0 or 1", &pack));
     }
-    if graph.status.success() != pack.status.success() {
+    // graph sees the program alone, so with a plugin only a pack that succeeds must agree.
+    if graph.status.success() != pack.status.success()
+        && (layout.plugin.is_none() || pack.status.success())
+    {
         return Err(report("graph and pack disagree", &pack));
     }
     match (host.status.success(), pack.status.success()) {

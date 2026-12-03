@@ -277,21 +277,17 @@ fn add_binary_libs(
         })?;
         added_binary_fits(binary, main, &info, &shown)?;
         origin_fits(&info, add, &shown)?;
-        let theirs = resolver::resolve(&add.src, &Sysroot::new("/"))
-            .with_context(|| format!("--add-binary {shown}"))?;
+        // A library names no loader, so it loads through the packed binary's: in a musl image
+        // its dependencies follow musl's rules, as the program that dlopen's it sees them
+        // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
+        let theirs = if main.is_musl() && info.interpreter.is_none() {
+            resolver::resolve_musl_library(&add.src, binary, &Sysroot::new("/"))
+        } else {
+            resolver::resolve(&add.src, &Sysroot::new("/"))
+        }
+        .with_context(|| format!("--add-binary {shown}"))?;
         added_libs_fit(binary, main, &theirs, &shown)?;
         merge_resolution(resolution, theirs);
-        // A library names no loader, so `resolve` walks its dependencies by glibc's rules, in a
-        // musl image too. On Alpine they usually find the same files, so this is a note, not a
-        // refusal, until the walk can follow the packed binary's libc.
-        if main.is_musl() && info.interpreter.is_none() && !info.needed.is_empty() {
-            resolution.notes.push(format!(
-                "--add-binary {shown} is a shared library, so the libraries it needs were \
-                 resolved by glibc's search rules, not musl's. They usually find the same files \
-                 on Alpine. To check, run the image on a path that loads this library: --smoke \
-                 only checks that the entrypoint starts."
-            ));
-        }
     }
     Ok(())
 }
