@@ -163,8 +163,10 @@ fn manifest_for(
         .as_array()
         .context("index.json has no manifest descriptor")?
         .clone();
-    // Each platform seen, as archive text, for the message when none matches.
+    // Each platform seen, as archive text, for the message when none matches. The set keeps a
+    // hostile index of many labels linear; the Vec keeps the archive's order.
     let mut seen: Vec<String> = Vec::new();
+    let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut found: Vec<(String, serde_json::Value)> = Vec::new();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -213,7 +215,7 @@ fn manifest_for(
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join("/");
-            if !label.is_empty() && !seen.contains(&label) {
+            if !label.is_empty() && seen_set.insert(label.clone()) {
                 seen.push(label);
             }
             if let (Some(os), Some(arch)) = (&os, &arch) {
@@ -234,25 +236,38 @@ fn manifest_for(
         }
         0 => bail!(
             "the archive holds no image for {platform}. It holds {}",
-            seen.iter()
-                .map(|label| shown(label, SHOWN_MAX))
-                .collect::<Vec<_>>()
-                .join(", ")
+            first_few(seen.iter().map(|label| shown(label, SHOWN_MAX)))
         ),
         n => bail!(
             "{n} images in the archive match {platform}: {}. Give the variant too, or unpack \
              an archive of one image",
-            found
-                .iter()
-                .map(|(digest, _)| format!("sha256:{digest}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            first_few(found.iter().map(|(digest, _)| format!("sha256:{digest}")))
         ),
     }
 }
 
 // ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
 // when the descriptor names no platform.
+// Up to the first 16 items joined by commas, then how many more. A hostile index can name
+// any number of platforms, and the message should stay readable.
+fn first_few(items: impl Iterator<Item = String>) -> String {
+    const FEW: usize = 16;
+    let mut shown: Vec<String> = Vec::new();
+    let mut more = 0usize;
+    for item in items {
+        if shown.len() < FEW {
+            shown.push(item);
+        } else {
+            more += 1;
+        }
+    }
+    let mut text = shown.join(", ");
+    if more > 0 {
+        text.push_str(&format!(" and {more} more"));
+    }
+    text
+}
+
 fn platform_of(descriptor: &serde_json::Value) -> String {
     let p = &descriptor["platform"];
     let parts: Vec<&str> = ["os", "architecture", "variant"]
@@ -1259,6 +1274,16 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_few_lists_sixteen_then_counts_the_rest() {
+        let few = |n: usize| first_few((0..n).map(|i| i.to_string()));
+        assert_eq!(few(0), "");
+        assert_eq!(few(2), "0, 1");
+        assert_eq!(few(16).split(", ").count(), 16);
+        let many = few(20);
+        assert!(many.ends_with("14, 15 and 4 more"), "{many}");
+    }
 
     // Build a small uncompressed tar in memory from (path, bytes) entries.
     fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {

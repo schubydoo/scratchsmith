@@ -18,7 +18,9 @@ pub struct Platform {
 impl Platform {
     /// Whether an image of `os`, `architecture` and `variant` is this platform. A platform
     /// with no variant matches every variant of its arch, as `docker pull --platform` does.
+    /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
+        let variant = variant.or((architecture == "arm64").then_some("v8"));
         self.os == os
             && self.architecture == architecture
             && self.variant.as_deref().is_none_or(|v| Some(v) == variant)
@@ -112,5 +114,16 @@ mod tests {
         assert!(v7.matches("linux", "arm", Some("v7")));
         assert!(!v7.matches("linux", "arm", Some("v6")));
         assert!(!v7.matches("linux", "arm", None));
+    }
+
+    // scratchsmith's own arm64 images name no variant; Docker's `linux/arm64/v8` still finds them.
+    #[test]
+    fn arm64_v8_matches_an_arm64_image_with_no_variant() {
+        let v8: Platform = "linux/arm64/v8".parse().unwrap();
+        assert!(v8.matches("linux", "arm64", None));
+        assert!(v8.matches("linux", "arm64", Some("v8")));
+        assert!(!v8.matches("linux", "arm64", Some("v9")));
+        let arm_v8: Platform = "linux/arm/v8".parse().unwrap();
+        assert!(!arm_v8.matches("linux", "arm", None));
     }
 }
