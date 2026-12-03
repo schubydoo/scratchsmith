@@ -1,6 +1,6 @@
 #![no_main]
-//! Fuzz the OCI-archive unpacker (`unpack::run`) with STRUCTURED input. The raw-bytes
-//! `unpack` target rarely forms a valid archive, so it only exercises the outer tar/gzip/JSON
+//! Fuzz the OCI-archive unpacker (`unpack::run`, and `unpack::run_for` with a platform) with
+//! STRUCTURED input. The raw-bytes `unpack` target rarely forms a valid archive, so it only exercises the outer tar/gzip/JSON
 //! parse. This harness assembles a real OCI-layout archive from arbitrary layers — regular
 //! files, directories, symlinks (whose targets may escape), whiteouts (`.wh.` and opaque),
 //! GNU sparse entries (in a layer, and rarely a sparse `index.json` in the archive), rarely an
@@ -39,6 +39,9 @@ struct Spec {
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
     platform: Option<String>,
+    // Also unpack with `--platform` (`unpack::run_for`): the index's own platform when it
+    // parses as one, else `linux/amd64`, so both the match and the refusal run.
+    select: bool,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -456,6 +459,43 @@ fuzz_target!(|spec: Spec| {
                     "an unpack warning carries a character that breaks a line: {w:?}"
                 );
             }
+        }
+    }
+
+    if !spec.select {
+        return;
+    }
+    let named = spec.platform.as_deref().and_then(|p| {
+        format!("{p}/{p}/{p}")
+            .parse::<scratchsmith::platform::Platform>()
+            .ok()
+    });
+    let wanted = named
+        .clone()
+        .unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
+    match scratchsmith::unpack::run_for(&archive, &tmp.path().join("picked"), Some(&wanted)) {
+        Err(err) => {
+            let shown = format!("{err:#}");
+            assert!(
+                !shown.chars().any(breaks_a_line),
+                "an unpack --platform error carries a character that breaks a line: {shown:?}"
+            );
+        }
+        // A pick applies one image and names it, so it never warns.
+        Ok(report) => {
+            assert!(
+                !expect.refused,
+                "unpack --platform accepted a refused archive"
+            );
+            assert!(
+                named.is_some(),
+                "unpack --platform picked an image of another platform"
+            );
+            assert_eq!(
+                report.files, expect.extracted,
+                "unpack --platform skipped an entry"
+            );
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         }
     }
 });

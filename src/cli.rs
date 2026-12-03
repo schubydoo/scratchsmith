@@ -302,6 +302,10 @@ pub enum Command {
         archive: PathBuf,
         /// Directory to extract the image rootfs into (created if absent).
         output: PathBuf,
+        /// The platform to unpack from an archive of several images, as os/arch[/variant],
+        /// e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning.
+        #[arg(long, value_name = "OS/ARCH[/VARIANT]")]
+        platform: Option<crate::platform::Platform>,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -895,9 +899,10 @@ fn dispatch(cli: Cli) -> Result<()> {
         Command::Unpack {
             archive,
             output,
+            platform,
             format,
         } => {
-            let report = crate::unpack::run(&archive, &output)?;
+            let report = crate::unpack::run_for(&archive, &output, platform.as_ref())?;
             for warning in &report.warnings {
                 eprintln!("warning: {warning}");
             }
