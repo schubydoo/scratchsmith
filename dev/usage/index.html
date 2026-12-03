@@ -1707,11 +1707,11 @@ the detail.</p>
 <p><code>--add-file</code> copies a file as it is. An ELF program added that way arrives without the shared
 libraries it needs, so it fails in the image with <code>error while loading shared libraries</code>.
 <code>--add-binary</code> takes the same <code>SRC[:DST]</code> form and also resolves the program's libraries, by the
-rules of its own loader (glibc's or musl's). An added shared library names no loader, so the
-libraries it needs are resolved by glibc's rules for now, in a musl image too. On Alpine those
-usually find the same files. In a musl image, <code>pack</code> prints a note when it does this. To check,
-run the image on a path that loads the library, such as the command that opens the plugin.
-<code>--smoke</code> only checks that the entrypoint starts.</p>
+rules of its own loader (glibc's or musl's). An added shared library names no loader, so it
+follows the packed binary's libc. In a musl image, its libraries resolve as musl finds them when
+the packed program <code>dlopen</code>s it: the library's own search path, then the program's, then musl's
+system path, and a name the program already loaded needs no search. <code>--smoke</code> only checks that
+the entrypoint starts, so run the image on a path that loads the library to check it.</p>
 <p><code>$ORIGIN</code> in an added file's RPATH or RUNPATH names its real directory on the host, and the
 loader reads it from the program's directory in the image. So the pack fails when a program that
 uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code> to use.</p>
@@ -1809,9 +1809,9 @@ resolves the libraries by musl's rules, which
 <li><strong>No glibc locales.</strong> musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
   <code>--locale</code>, or a <code>locale</code> key, exits <code>2</code>.</li>
 <li><strong>One libc per image.</strong> An <code>--add-binary</code> program or library of the other libc fails the pack.</li>
-<li><strong>Added libraries use glibc's search for now.</strong> An <code>--add-binary</code> shared library is resolved by
-  glibc's rules, and <code>pack</code> prints a note. Check the image by running something that loads the
-  library, because <code>--smoke</code> only starts the entrypoint.</li>
+<li><strong>Added libraries follow musl's rules.</strong> An <code>--add-binary</code> shared library resolves as the
+  packed program sees it when it <code>dlopen</code>s the library, with the program's search path after the
+  library's own.</li>
 <li><strong><code>--ca-certs</code>.</strong> Alpine's OpenSSL and curl read the CA bundle at <code>/etc/ssl/cert.pem</code>, not at
   <code>/etc/ssl/certs/ca-certificates.crt</code>. <code>--ca-certs</code> stages the bundle at the second path and
   links the first to it, as Alpine does, so TLS works with no <code>--cacert</code> flag. A file that
