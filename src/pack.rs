@@ -472,9 +472,6 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     }
 }
 
-// musl has no NSS and reads no compiled glibc locale, so `--nss` and `--locale` would do
-// nothing for a musl binary. Refuse an explicit value rather than drop it without a word. The
-// set-in places come from the raw values, before `--nss` falls back to `files,dns`.
 // What `--sysroot` does not cover yet, refused before anything is read under the root. Its
 // cause is named, so each refusal goes away with the step that lifts it.
 fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> Result<()> {
@@ -497,6 +494,9 @@ fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> R
     Ok(())
 }
 
+// musl has no NSS and reads no compiled glibc locale, so `--nss` and `--locale` would do
+// nothing for a musl binary. Refuse an explicit value rather than drop it without a word. The
+// set-in places come from the raw values, before `--nss` falls back to `files,dns`.
 fn refuse_glibc_only_options(binary: &Path, opts: &PackOptions) -> Result<()> {
     let bin = resolver::printable(binary);
     let drop = |flag: &str, key: &str, set_in: &str| {

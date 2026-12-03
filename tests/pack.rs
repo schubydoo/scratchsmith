@@ -2109,6 +2109,89 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
+// Mirror into `root` the loader, the libraries and the NSS modules that `bin` loads on the
+// host, and return the host's resolution.
+fn mirror_libraries(bin: &Path, root: &Path) -> scratchsmith::resolver::Resolution {
+    let resolution = resolve(bin, &Sysroot::new("/")).unwrap();
+    let interp = resolution.interpreter.as_ref().expect("a dynamic fixture");
+    mirror(Path::new(&interp.image_path), root);
+    for lib in &resolution.libs {
+        mirror(&lib.path, root);
+        // The name the loader searches for, a link to the versioned file.
+        let soname = lib.path.parent().unwrap().join(&lib.soname);
+        if soname.exists() {
+            mirror(&soname, root);
+        }
+    }
+    for module in NSS_MODULES {
+        let path = libc_dir(&resolution).join(module);
+        if path.exists() {
+            mirror(&path, root);
+        }
+    }
+    resolution
+}
+
+const NSS_MODULES: [&str; 3] = ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"];
+
+fn libc_dir(resolution: &scratchsmith::resolver::Resolution) -> std::path::PathBuf {
+    let libc = resolution
+        .libs
+        .iter()
+        .find(|l| l.soname.starts_with("libc.so"));
+    libc.unwrap().path.parent().unwrap().to_path_buf()
+}
+
+// An absolute link under `--sysroot` whose target the root lacks is missing, even when the
+// host has a file there: the host's copy would ship without a word, and for an NSS module it
+// would not match the staged libc.
+#[test]
+fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let resolution = mirror_libraries(bin, &root);
+    // Each file moves out of the root to a host directory, and its place in the root becomes
+    // an absolute link to the new host path, which the root does not have.
+    let host_only = tmp.path().join("host-only");
+    std::fs::create_dir_all(&host_only).unwrap();
+    let relink = |host: &Path| {
+        let name = host.file_name().unwrap();
+        let in_root = root.join(host.strip_prefix("/").unwrap());
+        std::fs::rename(&in_root, host_only.join(name)).unwrap();
+        let target = std::fs::canonicalize(host_only.join(name)).unwrap();
+        std::os::unix::fs::symlink(&target, &in_root).unwrap();
+        assert!(in_root.exists(), "the host follows {}", in_root.display());
+    };
+    let opts = PackOptions {
+        sysroot: Some(root.clone()),
+        ..Default::default()
+    };
+    let module = libc_dir(&resolution).join("libnss_files.so.2");
+    if module.exists() {
+        relink(&std::fs::canonicalize(&module).unwrap());
+        let report = scratchsmith::pack::stage_only(bin, &tmp.path().join("nss"), &opts).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w == "NSS module not found: libnss_files.so.2"),
+            "{:?}",
+            report.warnings
+        );
+    }
+    let lib = resolution
+        .libs
+        .iter()
+        .find(|l| !l.soname.starts_with("libc.so"))
+        .unwrap_or(&resolution.libs[0]);
+    relink(&lib.path);
+    let err = scratchsmith::pack::stage_only(bin, &tmp.path().join("lib"), &opts).unwrap_err();
+    assert!(format!("{err:#}").contains(&lib.soname), "{err:#}");
+}
+
 // TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
 // the host itself, so every file read under the root lands at its path without the prefix.
 #[test]
@@ -2118,28 +2201,7 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
-    let resolution = resolve(bin, &Sysroot::new("/")).unwrap();
-    let interp = resolution.interpreter.as_ref().expect("a dynamic fixture");
-    mirror(Path::new(&interp.image_path), &root);
-    for lib in &resolution.libs {
-        mirror(&lib.path, &root);
-        // The name the loader searches for, a link to the versioned file.
-        let soname = lib.path.parent().unwrap().join(&lib.soname);
-        if soname.exists() {
-            mirror(&soname, &root);
-        }
-    }
-    let libc = resolution
-        .libs
-        .iter()
-        .find(|l| l.soname.starts_with("libc.so"))
-        .unwrap();
-    for module in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
-        let path = libc.path.parent().unwrap().join(module);
-        if path.exists() {
-            mirror(&path, &root);
-        }
-    }
+    mirror_libraries(bin, &root);
 
     let host = tmp.path().join("host");
     let report = scratchsmith::pack::stage_only(bin, &host, &PackOptions::default()).unwrap();

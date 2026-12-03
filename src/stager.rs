@@ -774,8 +774,14 @@ pub fn stage_default_includes(
             Some(dir) => {
                 for name in modules {
                     let src = dir.join(name);
-                    if src.exists() {
-                        copy_into(&src, dest, &resolution.image_path(&src))?;
+                    // Under --sysroot a module's links are walked inside the root: the host's
+                    // copy would not match the staged libc.
+                    let real = match resolution.sysroot.as_os_str().is_empty() {
+                        true => Some(src.clone()),
+                        false => crate::resolver::canonical_in(&resolution.sysroot, &src),
+                    };
+                    if let Some(real) = real.filter(|real| real.exists()) {
+                        copy_into(&real, dest, &resolution.image_path(&src))?;
                         crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
                         report.staged.push(src);
                     } else {

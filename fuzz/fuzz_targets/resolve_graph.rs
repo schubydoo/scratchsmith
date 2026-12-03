@@ -359,14 +359,18 @@ fuzz_target!(|scn: Scenario| {
             placed_links.push(at);
         }
     }
+    // A walk ends at a file under the root that is not a link, or fails. `at` itself is a
+    // link, and the host would follow it, so it is never the answer.
     for at in &placed_links {
-        let real = canonical_in(root, at);
-        assert!(
-            real == *at || real.starts_with(root),
-            "{} resolved outside the root to {}",
-            at.display(),
-            real.display()
-        );
+        if let Some(real) = canonical_in(root, at) {
+            assert!(
+                real.starts_with(root)
+                    && !std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()),
+                "{} resolved outside the root to {}",
+                at.display(),
+                real.display()
+            );
+        }
     }
 
     let sysroot = Sysroot::new(root);

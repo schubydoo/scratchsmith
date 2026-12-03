@@ -574,8 +574,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   it they keep their own path.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
-- **Not yet covered.** A musl binary, and a dynamic binary for another architecture than the
-  host's, exit `2`. The package database under `DIR` is not read yet, so `--packages`
+- **Not yet covered.** With `pack`, a musl binary and a dynamic binary for another
+  architecture than the host's exit `2`. `graph` reads them. The package database under `DIR` is not read yet, so `--packages`
   names no packages: an explicit `report` warns, and an explicit `sbom` or `image` fails the
   pack.
 
