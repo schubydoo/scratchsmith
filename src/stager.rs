@@ -569,8 +569,8 @@ pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
 }
 
 /// [`stage_locales`], taking a compiled locale from under a `--sysroot` root first. A locale
-/// the root lacks comes from this host, and a warning says so: the host's glibc built it, and
-/// the root's libc may read another format.
+/// the root lacks comes from this host, and a warning says so: the host's glibc compiled it,
+/// and the root's libc may read another format.
 pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for name in locales {
@@ -1883,6 +1883,28 @@ mod tests {
             fs::read(dest.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE")).unwrap(),
             b"ctype"
         );
+    }
+
+    // A locale the root lacks comes from this host, with a warning that says so. `C.utf8` is a
+    // compiled directory on Debian and Ubuntu; elsewhere the host fallback fails instead.
+    #[test]
+    fn a_locale_missing_from_a_sysroot_comes_from_the_host_with_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        fs::create_dir_all(root.join("usr/lib/locale")).unwrap();
+        let dest = tmp.path().join("dest");
+        let result = stage_locales_from(&dest, &["C.utf8".to_string()], &root);
+        if Path::new("/usr/lib/locale/C.utf8").is_dir() {
+            let warnings = result.unwrap();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("so it comes from this host"),
+                "{warnings:?}"
+            );
+            assert!(dest.join("usr/lib/locale/C.utf8").is_dir());
+        } else {
+            assert!(result.is_err());
+        }
     }
 
     #[test]
