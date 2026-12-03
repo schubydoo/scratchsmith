@@ -1642,9 +1642,9 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
         if let (Some(platform), true) = (&platform, outcome.exec_format_failed()) {
             bail!(
                 "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
-                 emulator registered for that architecture. Register a qemu-user emulator \
-                 for it with binfmt_misc, such as the qemu-user-binfmt package installs, or \
-                 drop --smoke.\n{}",
+                 emulator registered for that architecture. Register a static qemu-user \
+                 emulator for it with binfmt_misc, such as the qemu-user-static package \
+                 installs, or drop --smoke.\n{}",
                 opts.runtime.binary(),
                 outcome.stderr.trim()
             );

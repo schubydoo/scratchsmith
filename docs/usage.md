@@ -590,10 +590,12 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   - `--ca-certs`, `--tz` and `--locale` take their files from the root too. When the root
     lacks one, the host's is staged with a warning. A locale the root lacks is built by this
     host's `localedef`, which may not match the root's libc.
-  - `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a qemu-user
-    emulator registered for that architecture with binfmt_misc, such as the `qemu-user-binfmt`
-    package or `docker run --privileged --rm tonistiigi/binfmt --install arm64` sets up. With
-    none, the smoke run fails with exit code `1` and names the platform.
+  - `--smoke` runs the image with `--platform linux/<arch>`, so the runtime needs a static
+    qemu-user emulator registered for that architecture with binfmt_misc, such as the
+    `qemu-user-static` package or `docker run --privileged --rm tonistiigi/binfmt --install arm64`
+    sets up. A `FROM scratch` image holds no emulator, so a dynamic one (as some
+    `qemu-user-binfmt` packages register) cannot start in it. With none, the smoke run fails
+    with exit code `1` and names the platform.
 
   On Debian or Ubuntu, the `gcc-aarch64-linux-gnu` package installs an arm64 root at
   `/usr/aarch64-linux-gnu`, which is enough for a program built with that compiler:
