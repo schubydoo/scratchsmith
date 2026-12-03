@@ -1115,14 +1115,12 @@ fn stage_files(
         }
     }
 
-    let machine = crate::resolver::read_elf_info(&binary_real)
-        .ok()
-        .map(|info| info.machine);
     Ok(StagedTree {
         root: dest.to_path_buf(),
         entrypoint: binary_real,
         loader,
-        machine,
+        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+        machine: None,
     })
 }
 

@@ -373,8 +373,8 @@ fn host_architecture() -> &'static str {
     oci_arch(std::env::consts::ARCH)
 }
 
-// The image's architecture is the packed binary's (TASK-051): a target sysroot lets an arm64
-// ELF pack on an amd64 host. Only the two arches Scratchsmith targets are named. Any other
+// The image's architecture is the packed binary's (TASK-051): a static arm64 ELF packed on an
+// amd64 host is an arm64 image. Only the two arches Scratchsmith targets are named. Any other
 // machine keeps the host's, as before: a static i386 ELF on amd64 still runs there, and
 // 32-bit ARM would need a variant.
 fn image_architecture(machine: Option<u16>) -> &'static str {
