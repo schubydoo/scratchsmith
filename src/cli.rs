@@ -3,7 +3,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
 /// clap cannot see, because it needs the config or the other flags. `main` exits 2 for it, the
@@ -18,6 +18,24 @@ impl std::fmt::Display for UsageError {
 }
 
 impl std::error::Error for UsageError {}
+
+// `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
+// prefix. `/` is the host root and the default, so it reads as unset.
+fn sysroot_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let real = std::fs::canonicalize(&dir)
+        .ok()
+        .filter(|real| real.is_dir())
+        .ok_or_else(|| {
+            UsageError(format!(
+                "--sysroot {} is not a directory",
+                crate::resolver::printable(&dir)
+            ))
+        })?;
+    Ok((real != Path::new("/")).then_some(real))
+}
 
 /// Mark an error from a value check as a usage error. The text, cause chain included, is kept.
 pub fn usage(err: anyhow::Error) -> anyhow::Error {
@@ -206,6 +224,10 @@ pub enum Command {
         /// repeatable.
         #[arg(long = "include", value_name = "LIB")]
         include: Vec<String>,
+        /// Read the libraries, the loader and the NSS modules under this root directory instead
+        /// of `/`, e.g. a pinned glibc root. A file under it sits in the image without the prefix.
+        #[arg(long = "sysroot", value_name = "DIR")]
+        sysroot: Option<PathBuf>,
         /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
         /// files, dns; or none). Fewer modules trim CVE surface. Default: files,dns.
         #[arg(
@@ -278,6 +300,10 @@ pub enum Command {
         /// repeatable — e.g. a `dlopen`'d plugin.
         #[arg(long = "include", value_name = "LIB")]
         include: Vec<String>,
+        /// Read the libraries and the loader under this root directory instead
+        /// of `/`, e.g. a pinned glibc root.
+        #[arg(long = "sysroot", value_name = "DIR")]
+        sysroot: Option<PathBuf>,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -417,6 +443,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             locale,
             symlinks,
             include,
+            sysroot,
             nss,
             packages,
             deny,
@@ -515,6 +542,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 locale: file_locale,
                 symlinks: file_symlinks,
                 include: file_include,
+                sysroot: file_sysroot,
                 nss: file_nss,
                 packages: file_packages,
                 deny: file_deny,
@@ -623,6 +651,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                     &nss
                 })
                 .map_err(usage)?,
+                sysroot: sysroot_dir(sysroot.or(file_sysroot))?,
                 deny: if deny.is_empty() { file_deny } else { deny },
                 require: if require.is_empty() {
                     file_require
@@ -868,9 +897,11 @@ fn dispatch(cli: Cli) -> Result<()> {
         Command::Graph {
             binary,
             include,
+            sysroot,
             format,
         } => {
-            let report = crate::graph::build(&binary, &include)?;
+            let root = sysroot_dir(sysroot)?;
+            let report = crate::graph::build(&binary, &include, root.as_deref())?;
             match format {
                 Format::Text => println!("{}", report.to_text()),
                 Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
@@ -1084,6 +1115,7 @@ mod tests {
                 binary,
                 include,
                 format,
+                ..
             }) => {
                 assert_eq!(binary, PathBuf::from("/bin/ls"));
                 assert_eq!(include, vec!["libz.so.1".to_string()]);

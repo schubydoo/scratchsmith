@@ -2044,3 +2044,137 @@ fn index_assembles_a_pushed_image_into_an_index() {
         "got: {err}"
     );
 }
+
+// Copy `path` from the host into `root` at the same path, recreating every link on the way
+// with its own value, so the copy resolves the way the host does. An absolute link value is
+// kept as it is: `--sysroot` must resolve it inside the root.
+fn mirror(path: &Path, root: &Path) {
+    use std::path::{Component, PathBuf};
+    let mut at = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => at.push(name),
+            // `at` is a real directory here, so `..` is its parent.
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => continue,
+        }
+        let copy = root.join(at.strip_prefix("/").unwrap());
+        let md = std::fs::symlink_metadata(&at).unwrap();
+        if md.file_type().is_symlink() {
+            let value = std::fs::read_link(&at).unwrap();
+            if std::fs::symlink_metadata(&copy).is_err() {
+                std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&value, &copy).unwrap();
+            }
+            mirror(&at.parent().unwrap().join(&value), root);
+            // The rest of the walk goes on through the link's target.
+            at = std::fs::canonicalize(&at).unwrap();
+        } else if md.is_dir() {
+            std::fs::create_dir_all(&copy).unwrap();
+        } else if std::fs::symlink_metadata(&copy).is_err() {
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::copy(&at, &copy).unwrap();
+        }
+    }
+}
+
+// Every entry under `dir`: its path, and a link's value or a file's bytes.
+fn tree(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let md = std::fs::symlink_metadata(&path).unwrap();
+            let what = if md.file_type().is_symlink() {
+                format!("-> {}", std::fs::read_link(&path).unwrap().display())
+            } else if md.is_dir() {
+                todo.push(path.clone());
+                "dir".to_string()
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                format!(
+                    "{} bytes, sum {}",
+                    bytes.len(),
+                    bytes.iter().map(|&b| b as u64).sum::<u64>()
+                )
+            };
+            out.push((path.strip_prefix(dir).unwrap().display().to_string(), what));
+        }
+    }
+    out.sort();
+    out
+}
+
+// TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
+// the host itself, so every file read under the root lands at its path without the prefix.
+#[test]
+fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let resolution = resolve(bin, &Sysroot::new("/")).unwrap();
+    let interp = resolution.interpreter.as_ref().expect("a dynamic fixture");
+    mirror(Path::new(&interp.image_path), &root);
+    for lib in &resolution.libs {
+        mirror(&lib.path, &root);
+        // The name the loader searches for, a link to the versioned file.
+        let soname = lib.path.parent().unwrap().join(&lib.soname);
+        if soname.exists() {
+            mirror(&soname, &root);
+        }
+    }
+    let libc = resolution
+        .libs
+        .iter()
+        .find(|l| l.soname.starts_with("libc.so"))
+        .unwrap();
+    for module in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
+        let path = libc.path.parent().unwrap().join(module);
+        if path.exists() {
+            mirror(&path, &root);
+        }
+    }
+
+    let host = tmp.path().join("host");
+    let report = scratchsmith::pack::stage_only(bin, &host, &PackOptions::default()).unwrap();
+    assert_eq!(report.sysroot, "/");
+    let under = tmp.path().join("under");
+    let opts = PackOptions {
+        sysroot: Some(std::fs::canonicalize(&root).unwrap()),
+        ..Default::default()
+    };
+    let report = scratchsmith::pack::stage_only(bin, &under, &opts).unwrap();
+    assert_eq!(
+        report.sysroot,
+        std::fs::canonicalize(&root).unwrap().display().to_string()
+    );
+    assert_eq!(tree(&under), tree(&host));
+}
+
+// `--sysroot` takes a directory, and anything else is a usage error before any pack.
+#[test]
+fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    for root in [file.clone(), tmp.path().join("missing")] {
+        for cmd in ["pack", "graph"] {
+            let mut args = vec![cmd, "--sysroot", root.to_str().unwrap()];
+            if cmd == "pack" {
+                args.extend(["-n", "-o", "/nonexistent/out"]);
+            }
+            args.push(bin);
+            let out = Command::new(bin).args(&args).output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{cmd} {}", root.display());
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("is not a directory"), "{err}");
+        }
+    }
+}

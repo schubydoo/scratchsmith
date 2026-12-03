@@ -9,12 +9,14 @@
 //! walk instead, and the bytes of musl's search path file go through its parser. One of the
 //! libraries is then also resolved as an added library (`resolve_musl_library_with`), which
 //! seeds the walk from the library and inherits the program's directories.
+//! The throwaway sysroot is a `--sysroot`, so every lookup goes through `canonical_in`. Links
+//! with arbitrary values drive its walk, and each one must resolve inside the root.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::resolver::{
-    parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc, LinkInfoSource,
-    Sysroot, UnparsableElf,
+    canonical_in, parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc,
+    LinkInfoSource, Sysroot, UnparsableElf,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -174,6 +176,16 @@ struct Scenario {
     musl_path_file: Option<Vec<u8>>,
     // With `musl`, which placed library to also resolve as an added one.
     added: u8,
+    // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
+    // the root, or a loop. The resolver must read every one inside the root.
+    links: Vec<Link>,
+}
+
+#[derive(Arbitrary, Debug)]
+struct Link {
+    dir: LibDir,
+    name: String,
+    value: String,
 }
 
 // A fixed, safe interpreter path used when `place_interp` is set — resolution reroots it under the
@@ -327,6 +339,34 @@ fuzz_target!(|scn: Scenario| {
         if lib.unreadable {
             unreadable.insert(canonical(&path));
         }
+    }
+
+    // Links are placed before the walk, so a library name can resolve through one.
+    let mut placed_links = Vec::new();
+    for link in scn.links.into_iter().take(16) {
+        let Some(name) = safe_name(&link.name) else {
+            continue;
+        };
+        if link.value.is_empty() || link.value.len() > 256 || link.value.contains('\0') {
+            continue;
+        }
+        let at = root.join(link.dir.abs().trim_start_matches('/')).join(name);
+        if at
+            .parent()
+            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::os::unix::fs::symlink(&link.value, &at).is_ok()
+        {
+            placed_links.push(at);
+        }
+    }
+    for at in &placed_links {
+        let real = canonical_in(root, at);
+        assert!(
+            real == *at || real.starts_with(root),
+            "{} resolved outside the root to {}",
+            at.display(),
+            real.display()
+        );
     }
 
     let sysroot = Sysroot::new(root);

@@ -86,6 +86,8 @@ pub struct Config {
     /// Force-stage extra libraries (sonames or paths), e.g. dlopen'd plugins.
     #[serde(default)]
     pub include: Vec<String>,
+    /// Read the libraries under this root directory instead of `/` (`--sysroot`).
+    pub sysroot: Option<PathBuf>,
     /// Name-service (NSS) modules to stage (`files`, `dns`, or `none`); empty = files + dns.
     #[serde(default)]
     pub nss: Vec<crate::stager::NssModule>,
@@ -255,6 +257,7 @@ impl Config {
             locale: vec_or(self.locale, over.locale),
             symlinks: over.symlinks.or(self.symlinks),
             include: vec_or(self.include, over.include),
+            sysroot: over.sysroot.or(self.sysroot),
             nss: if over.nss.is_empty() {
                 self.nss
             } else {
@@ -310,6 +313,7 @@ mod tests {
             locale = ["en_US.UTF-8"]
             symlinks = "preserve"
             include = ["libfoo.so"]
+            sysroot = "/srv/glibc-root"
             nss = ["files", "dns"]
             packages = ["report", "sbom", "image"]
             deny = ["libssl.so.3"]
@@ -342,6 +346,7 @@ mod tests {
         assert_eq!(cfg.locale, vec!["en_US.UTF-8".to_string()]);
         assert_eq!(cfg.symlinks, Some(crate::stager::SymlinkMode::Preserve));
         assert_eq!(cfg.include, vec!["libfoo.so".to_string()]);
+        assert_eq!(cfg.sysroot, Some(PathBuf::from("/srv/glibc-root")));
         assert_eq!(
             cfg.nss,
             vec![

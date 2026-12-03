@@ -12,8 +12,9 @@ use std::path::Path;
 /// its dependency graph: one node per resolved object, keyed by real path, with edges
 /// pointing at real paths. Keying by path (not soname) means every edge resolves to a
 /// node and two objects never collide on one key.
-pub fn build(binary: &Path, includes: &[String]) -> Result<DepGraphReport> {
-    let resolution = resolver::resolve_with_includes(binary, &Sysroot::new("/"), includes)?;
+pub fn build(binary: &Path, includes: &[String], sysroot: Option<&Path>) -> Result<DepGraphReport> {
+    let root = sysroot.unwrap_or(Path::new("/"));
+    let resolution = resolver::resolve_with_includes(binary, &Sysroot::new(root), includes)?;
     resolution.print_hints();
     Ok(report(binary, resolution))
 }
@@ -77,6 +78,10 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         root: root_id,
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
+        sysroot: match resolution.sysroot.as_os_str().is_empty() {
+            true => "/".to_string(),
+            false => resolution.sysroot.display().to_string(),
+        },
         nodes,
         missing: resolution.missing,
     }
@@ -189,7 +194,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(built.success());
-        let report = build(&exe, &[]).unwrap();
+        let report = build(&exe, &[], None).unwrap();
         let root = &report.nodes[0];
         assert_eq!(root.needs.len(), 1, "{:?}", report.nodes);
         let loader = report
@@ -204,6 +209,7 @@ mod tests {
     #[test]
     fn check_complete_fails_only_when_missing() {
         let mut report = DepGraphReport {
+            sysroot: "/".into(),
             root: "/app".into(),
             interpreter: None,
             libc: None,

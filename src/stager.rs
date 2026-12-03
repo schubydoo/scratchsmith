@@ -775,7 +775,7 @@ pub fn stage_default_includes(
                 for name in modules {
                     let src = dir.join(name);
                     if src.exists() {
-                        copy_into(&src, dest, &src)?;
+                        copy_into(&src, dest, &resolution.image_path(&src))?;
                         crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
                         report.staged.push(src);
                     } else {
@@ -914,8 +914,9 @@ pub fn strip_and_measure_with(
         if tree.loader.is_some() && is_loader_alias(resolution, lib) {
             continue;
         }
-        let staged = staged_path(dest, &lib.path, false)?;
-        targets.push((staged, display_image_path(dest, &under(dest, &lib.path))));
+        let image = resolution.image_path(&lib.path);
+        let staged = staged_path(dest, &image, false)?;
+        targets.push((staged, display_image_path(dest, &under(dest, &image))));
     }
     let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
     for module in extra {
@@ -923,8 +924,9 @@ pub fn strip_and_measure_with(
             .file_name()
             .is_some_and(|n| n.to_string_lossy().contains(".so"));
         if shared && !is_lib(module) {
-            let staged = staged_path(dest, module, false)?;
-            targets.push((staged, display_image_path(dest, &under(dest, module))));
+            let image = resolution.image_path(module);
+            let staged = staged_path(dest, &image, false)?;
+            targets.push((staged, display_image_path(dest, &under(dest, &image))));
         }
     }
 
@@ -1035,10 +1037,12 @@ fn stage_files(
 
     // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
     // that same absolute path is the default entrypoint.
-    let binary_real =
+    let binary_host =
         std::fs::canonicalize(binary).with_context(|| format!("locating {}", binary.display()))?;
-    copy_into(&binary_real, dest, &binary_real)?;
-    crate::verbose::line(|| format!("staged the binary {}", binary_real.display()));
+    // A binary under `--sysroot` sits in the image without the prefix, as its libraries do.
+    let binary_real = resolution.image_path(&binary_host);
+    copy_into(&binary_host, dest, &binary_real)?;
+    crate::verbose::line(|| format!("staged the binary {}", binary_host.display()));
 
     // The path the USER named is not always the real one. `pack /usr/bin/python3` follows a
     // link to python3.13, and the image then has no /usr/bin/python3 at all, which is a
@@ -1050,7 +1054,7 @@ fn stage_files(
     // resolves against the host root whenever the tree is not mounted as `/`, which is the
     // whole of the `--no-build --output DIR` case.
     if symlinks != SymlinkMode::CopyAll {
-        let named = named_binary_path(binary)?;
+        let named = resolution.image_path(&named_binary_path(binary)?);
         if named != binary_real && !is_staged(dest, &named) {
             let dir = named.parent().unwrap_or(Path::new("/"));
             place_symlink(dest, &named, &relative_link_value(dir, &binary_real))?;
@@ -1084,22 +1088,23 @@ fn stage_files(
     // Each library: place the real file, then recreate the soname symlink the loader
     // looks up when the real file name differs (the versioned-soname case).
     for lib in &resolution.libs {
+        let image = resolution.image_path(&lib.path);
         // On a merged-/usr host the loader has two names: PT_INTERP (`/lib64/...`) and the
         // real path libc's DT_NEEDED resolves to. One host file stays one file in the image.
         match loader.as_ref().filter(|_| is_loader_alias(resolution, lib)) {
             Some(loader) => {
-                link_to_loader(dest, &lib.path, loader)?;
+                link_to_loader(dest, &image, loader)?;
                 crate::verbose::line(|| {
                     format!("linked {} to the interpreter", lib.path.display())
                 });
             }
             None => {
-                copy_into(&lib.path, dest, &lib.path)?;
+                copy_into(&lib.path, dest, &image)?;
                 crate::verbose::line(|| format!("staged {}", lib.path.display()));
             }
         }
         if lib.path.file_name() != Some(OsStr::new(&lib.soname)) {
-            symlink_soname(dest, &lib.path, &lib.soname)?;
+            symlink_soname(dest, &image, &lib.soname)?;
             crate::verbose::line(|| {
                 format!(
                     "linked the soname `{}` to {}",
@@ -1111,7 +1116,8 @@ fn stage_files(
     }
     if let Some(search) = &resolution.musl {
         for (at, real) in &search.links {
-            link_found_path(dest, at, real)?;
+            let at = resolution.image_path(at);
+            link_found_path(dest, &at, &resolution.image_path(real))?;
         }
     }
 
@@ -1283,7 +1289,7 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
-        if let Some(dir) = lib.path.parent() {
+        if let Some(dir) = resolution.image_path(&lib.path).parent() {
             dirs.insert(dir.to_path_buf());
         }
     }
@@ -1706,6 +1712,7 @@ mod tests {
         let loader = make_file(&src.join("real-ld.so"), b"LOADER");
 
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
@@ -2200,6 +2207,7 @@ mod tests {
         let real = make_file(&src.join("libfoo.so.1.2.3"), b"FOO");
 
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libfoo.so.1".into(),
@@ -2595,6 +2603,7 @@ mod tests {
         let binary = make_file(&tmp.path().join("app"), b"binary");
 
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: None,
             libs: vec![],
             missing: vec!["libmissing.so".into()],
@@ -2620,6 +2629,7 @@ mod tests {
         }
 
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -2660,6 +2670,7 @@ mod tests {
         let libc = make_file(&tmp.path().join("usr/lib/libc.so.6"), b"LIBC");
 
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -2691,6 +2702,7 @@ mod tests {
             make_file(&libdir.join(m), b"NSS");
         }
         let res = Resolution {
+            sysroot: PathBuf::new(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
