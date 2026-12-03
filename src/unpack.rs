@@ -7,6 +7,7 @@
 //! setgid bits are never applied.
 
 use crate::image::hex;
+use crate::platform::Platform;
 use crate::report::UnpackReport;
 use crate::resolver::escape_for_display;
 use anyhow::{bail, Context, Result};
@@ -44,39 +45,59 @@ const TAR_ERR_MAX: usize = 64 * 1024;
 
 /// Extract the OCI archive at `archive` into `dest`, applying every layer in order.
 pub fn run(archive: &Path, dest: &Path) -> Result<UnpackReport> {
-    run_within(archive, dest, MAX_TOTAL_BYTES)
+    run_for(archive, dest, None)
 }
 
-// As `run`, with `total` as the most all layers may hold once decompressed, so a test can reach
-// the limit without 16 GiB of layers.
-fn run_within(archive: &Path, dest: &Path, total: u64) -> Result<UnpackReport> {
+/// As [`run`], applying the image for `platform` when the archive holds more than one. With no
+/// platform, the index's first manifest is applied, with a warning when it lists more.
+pub fn run_for(archive: &Path, dest: &Path, platform: Option<&Platform>) -> Result<UnpackReport> {
+    run_within(archive, dest, platform, MAX_TOTAL_BYTES)
+}
+
+// As `run_for`, with `total` as the most all layers may hold once decompressed, so a test can
+// reach the limit without 16 GiB of layers.
+fn run_within(
+    archive: &Path,
+    dest: &Path,
+    platform: Option<&Platform>,
+    total: u64,
+) -> Result<UnpackReport> {
     let (blobs, index) = read_archive(archive)?;
 
-    let manifest_digest = strip_sha256(
-        index["manifests"][0]["digest"]
-            .as_str()
-            .context("index.json has no manifest descriptor")?,
-    )?;
-    let manifest: serde_json::Value =
-        serde_json::from_slice(blob(&blobs, manifest_digest)?).context("parsing image manifest")?;
     let mut warnings = Vec::new();
-    // Only the first manifest is applied. With more, say which, so an audit of a multi-platform
-    // image does not pass for every platform. The digest named a verified blob, so it is hex.
-    if let Some(n) = index["manifests"]
-        .as_array()
-        .map(Vec::len)
-        .filter(|&n| n > 1)
-    {
-        warnings.push(format!(
-            "the archive's index lists {n} manifests; unpack applied only the first, \
-             sha256:{manifest_digest}{}",
-            platform_of(&index["manifests"][0])
-        ));
-    }
+    let manifest = match platform {
+        Some(platform) => manifest_for(&blobs, &index, platform)?,
+        None => {
+            let manifest_digest = strip_sha256(
+                index["manifests"][0]["digest"]
+                    .as_str()
+                    .context("index.json has no manifest descriptor")?,
+            )?;
+            // Only the first manifest is applied. With more, say which, so an audit of a
+            // multi-platform image does not pass for every platform. The digest named a
+            // verified blob, so it is hex.
+            if let Some(n) = index["manifests"]
+                .as_array()
+                .map(Vec::len)
+                .filter(|&n| n > 1)
+            {
+                warnings.push(format!(
+                    "the archive's index lists {n} manifests; unpack applied only the first, \
+                     sha256:{manifest_digest}{}",
+                    platform_of(&index["manifests"][0])
+                ));
+            }
+            serde_json::from_slice(blob(&blobs, manifest_digest)?)
+                .context("parsing image manifest")?
+        }
+    };
     // A multi-arch index (what `scratchsmith index` composes) has `manifests`, not `layers`.
     let Some(layers) = manifest["layers"].as_array() else {
         if manifest.get("manifests").is_some() {
-            bail!("archive holds a multi-arch image index; unpack a single-arch manifest instead");
+            bail!(
+                "archive holds a multi-arch image index; pass --platform to unpack one of its \
+                 images"
+            );
         }
         bail!("image manifest has no layers");
     };
@@ -127,6 +148,107 @@ fn run_within(archive: &Path, dest: &Path, total: u64) -> Result<UnpackReport> {
             .collect(),
         warnings,
     })
+}
+
+// The image manifest for `platform` among the index's manifests, and one level down in an image
+// index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
+// `platform` decides when it has one, and the image config's `os`, `architecture` and `variant`
+// otherwise, which is all `pack --oci-archive` writes. Exactly one image must match.
+fn manifest_for(
+    blobs: &HashMap<String, Vec<u8>>,
+    index: &serde_json::Value,
+    platform: &Platform,
+) -> Result<serde_json::Value> {
+    let mut level: Vec<serde_json::Value> = index["manifests"]
+        .as_array()
+        .context("index.json has no manifest descriptor")?
+        .clone();
+    // Each platform seen, as archive text, for the message when none matches.
+    let mut seen: Vec<String> = Vec::new();
+    let mut found: Vec<(String, serde_json::Value)> = Vec::new();
+    // A hostile index can list one large manifest many times. Parse each digest once.
+    let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for depth in 0..2 {
+        let mut next = Vec::new();
+        for descriptor in &level {
+            let digest = strip_sha256(
+                descriptor["digest"]
+                    .as_str()
+                    .context("manifest descriptor has no digest")?,
+            )?;
+            if !handled.insert(digest.to_owned()) {
+                continue;
+            }
+            let manifest: serde_json::Value =
+                serde_json::from_slice(blob(blobs, digest)?).context("parsing image manifest")?;
+            if let Some(children) = manifest["manifests"].as_array() {
+                // One level of nesting is what a multi-arch archive holds. Deeper is no image.
+                if depth > 0 {
+                    bail!("archive nests an image index more than one level deep");
+                }
+                next.extend(children.iter().cloned());
+                continue;
+            }
+            let (os, arch, variant) = match descriptor["platform"].as_object() {
+                Some(p) => {
+                    let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+                    (field("os"), field("architecture"), field("variant"))
+                }
+                None => {
+                    let config_digest = strip_sha256(
+                        manifest["config"]["digest"]
+                            .as_str()
+                            .context("image manifest has no config descriptor")?,
+                    )?;
+                    let config: serde_json::Value =
+                        serde_json::from_slice(blob(blobs, config_digest)?)
+                            .context("parsing image config")?;
+                    let field = |key: &str| config[key].as_str().map(str::to_owned);
+                    (field("os"), field("architecture"), field("variant"))
+                }
+            };
+            let label = [&os, &arch, &variant]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("/");
+            if !label.is_empty() && !seen.contains(&label) {
+                seen.push(label);
+            }
+            if let (Some(os), Some(arch)) = (&os, &arch) {
+                if platform.matches(os, arch, variant.as_deref()) {
+                    found.push((digest.to_owned(), manifest));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    match found.len() {
+        1 => Ok(found.remove(0).1),
+        0 if seen.is_empty() => {
+            bail!("the archive holds no image for {platform}: none of its images names a platform")
+        }
+        0 => bail!(
+            "the archive holds no image for {platform}. It holds {}",
+            seen.iter()
+                .map(|label| shown(label, SHOWN_MAX))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        n => bail!(
+            "{n} images in the archive match {platform}: {}. Give the variant too, or unpack \
+             an archive of one image",
+            found
+                .iter()
+                .map(|(digest, _)| format!("sha256:{digest}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 // ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
@@ -2513,6 +2635,183 @@ mod tests {
         oci_archive(dir, &index, &all)
     }
 
+    // TASK-248: three images, one file each, so the file shows which one unpacked. amd64 names
+    // its platform on the descriptor, arm64/v8 only in its config (as `pack --oci-archive`
+    // writes), and arm/v7 sits one level down in an image index (as skopeo writes).
+    fn multi_platform_archive(dir: &Path) -> PathBuf {
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let image = |name: &str, config: serde_json::Value| -> (String, Vec<Vec<u8>>) {
+            let layer = tar_of(&[(name, name.as_bytes())]);
+            let config = serde_json::to_vec(&config).unwrap();
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
+                "layers": [{
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+                }],
+            }))
+            .unwrap();
+            let digest = format!("sha256:{}", hex(Sha256::digest(&manifest)));
+            (digest, vec![manifest, config, layer])
+        };
+        let (amd64, b) = image("amd64", serde_json::json!({}));
+        blobs.extend(b);
+        let (arm64, b) = image(
+            "arm64",
+            serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+        );
+        blobs.extend(b);
+        let (armv7, b) = image("armv7", serde_json::json!({}));
+        blobs.extend(b);
+        let inner = serde_json::to_vec(&serde_json::json!({
+            "manifests": [{
+                "digest": armv7,
+                "platform": { "os": "linux", "architecture": "arm", "variant": "v7" },
+            }],
+        }))
+        .unwrap();
+        let inner_digest = format!("sha256:{}", hex(Sha256::digest(&inner)));
+        blobs.push(inner);
+        let index = serde_json::json!({ "manifests": [
+            { "digest": amd64, "platform": { "os": "linux", "architecture": "amd64" } },
+            { "digest": arm64 },
+            { "digest": inner_digest },
+        ]});
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        oci_archive(dir, &index, &refs)
+    }
+
+    #[test]
+    fn a_platform_picks_its_image_from_the_index_a_config_or_a_nested_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = multi_platform_archive(tmp.path());
+        for (platform, file) in [
+            ("linux/amd64", "amd64"),
+            ("linux/arm64", "arm64"),
+            ("linux/arm64/v8", "arm64"),
+            ("linux/arm/v7", "armv7"),
+        ] {
+            let dest = tmp.path().join(platform.replace('/', "-"));
+            let report = run_for(&archive, &dest, Some(&platform.parse().unwrap())).unwrap();
+            assert!(
+                report.warnings.is_empty(),
+                "{platform}: {:?}",
+                report.warnings
+            );
+            let files: Vec<_> = std::fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(files, [file], "{platform}");
+        }
+        // Without a platform, the first image, with the 2.0.2 warning.
+        let report = run(&archive, &tmp.path().join("first")).unwrap();
+        assert!(tmp.path().join("first/amd64").exists());
+        assert!(
+            report.warnings[0].contains("lists 3 manifests"),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_platform_that_no_image_or_several_images_match_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = multi_platform_archive(tmp.path());
+        let p: Platform = "linux/riscv64".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the archive holds no image for linux/riscv64. It holds \"linux/amd64\", \
+             \"linux/arm64/v8\", \"linux/arm/v7\""
+        );
+        let p: Platform = "linux/arm64/v9".parse().unwrap();
+        assert!(run_for(&archive, &tmp.path().join("y"), Some(&p)).is_err());
+
+        // Two images of one platform, and an image that names none.
+        let layer = tar_of(&[("a", b"a")]);
+        let config = br#"{"os":"linux","architecture":"amd64"}"#.to_vec();
+        let manifest = |extra: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
+                "layers": [{
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+                }],
+                "annotations": { "x": extra },
+            }))
+            .unwrap()
+        };
+        let (one, two) = (manifest("1"), manifest("2"));
+        let digest = |b: &[u8]| format!("sha256:{}", hex(Sha256::digest(b)));
+        let index = serde_json::json!({ "manifests": [
+            { "digest": digest(&one) }, { "digest": digest(&two) },
+        ]});
+        let archive = oci_archive(tmp.path(), &index, &[&one, &two, &config, &layer]);
+        let p: Platform = "linux/amd64".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("z"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("2 images in the archive match linux/amd64: sha256:"),
+            "{err}"
+        );
+
+        let bare = br#"{}"#.to_vec();
+        let lone = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": digest(&bare) },
+            "layers": [],
+        }))
+        .unwrap();
+        let index = serde_json::json!({ "manifests": [{ "digest": digest(&lone) }] });
+        let archive = oci_archive(tmp.path(), &index, &[&lone, &bare]);
+        let err = run_for(&archive, &tmp.path().join("w"), Some(&p)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the archive holds no image for linux/amd64: none of its images names a platform"
+        );
+    }
+
+    #[test]
+    fn platform_text_from_the_archive_is_escaped_and_nesting_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = tar_of(&[("a", b"a")]);
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+            }],
+        }))
+        .unwrap();
+        let digest = format!("sha256:{}", hex(Sha256::digest(&manifest)));
+        let index = serde_json::json!({ "manifests": [
+            { "digest": digest, "platform": { "os": EVIL, "architecture": "amd64" } },
+        ]});
+        let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
+        let p: Platform = "linux/amd64".parse().unwrap();
+        assert_escaped(&run_for(&archive, &tmp.path().join("out"), Some(&p)).unwrap_err());
+
+        // An index inside an index inside index.json.
+        let inner = serde_json::to_vec(&serde_json::json!({ "manifests": [{ "digest": digest }] }))
+            .unwrap();
+        let middle = serde_json::to_vec(&serde_json::json!({
+            "manifests": [{ "digest": format!("sha256:{}", hex(Sha256::digest(&inner))) }],
+        }))
+        .unwrap();
+        let index = serde_json::json!({ "manifests": [
+            { "digest": format!("sha256:{}", hex(Sha256::digest(&middle))) },
+        ]});
+        let archive = oci_archive(tmp.path(), &index, &[&middle, &inner, &manifest, &layer]);
+        let err = run_for(&archive, &tmp.path().join("deep"), Some(&p)).unwrap_err();
+        assert!(
+            err.to_string().contains("more than one level deep"),
+            "{err}"
+        );
+        // Without --platform, a nested index points at the flag.
+        let archive = oci_archive(tmp.path(), &index, &[&middle, &inner, &manifest, &layer]);
+        let err = run(&archive, &tmp.path().join("plain")).unwrap_err();
+        assert!(err.to_string().contains("pass --platform"), "{err}");
+    }
+
     #[test]
     fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
         // TASK-240. Only the first manifest is applied, so say which.
@@ -2880,14 +3179,14 @@ mod tests {
         let archive = archive_listing_one_layer(tmp.path(), GZIP_LAYER, &blob, 4);
 
         // Room for exactly three listings: each one is counted again.
-        let err = run_within(&archive, &tmp.path().join("out"), 3 * len).unwrap_err();
+        let err = run_within(&archive, &tmp.path().join("out"), None, 3 * len).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains(&format!("decompress past {} bytes", 3 * len)) && msg.contains("in all"),
             "{msg}"
         );
         // With room for all four, it unpacks.
-        let report = run_within(&archive, &tmp.path().join("ok"), 4 * len).unwrap();
+        let report = run_within(&archive, &tmp.path().join("ok"), None, 4 * len).unwrap();
         assert_eq!((report.layers, report.files), (4, 4));
     }
 
@@ -2897,10 +3196,10 @@ mod tests {
         let tar = tar_of(&[("a", b"x")]);
         let len = tar.len() as u64;
         let archive = archive_listing_one_layer(tmp.path(), TAR, &tar, 2);
-        let err = run_within(&archive, &tmp.path().join("out"), 2 * len - 1).unwrap_err();
+        let err = run_within(&archive, &tmp.path().join("out"), None, 2 * len - 1).unwrap_err();
         assert!(format!("{err:#}").contains("in all"), "{err:#}");
         assert_eq!(
-            run_within(&archive, &tmp.path().join("ok"), 2 * len)
+            run_within(&archive, &tmp.path().join("ok"), None, 2 * len)
                 .unwrap()
                 .layers,
             2

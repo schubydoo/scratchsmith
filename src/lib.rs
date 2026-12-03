@@ -14,6 +14,7 @@ pub mod image;
 pub mod lint;
 pub mod pack;
 pub mod packages;
+pub mod platform;
 pub mod registry;
 pub mod report;
 pub mod resolver;

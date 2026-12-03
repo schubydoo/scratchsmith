@@ -73,6 +73,7 @@
   <archive>  value=true  multiple=false  required=true
   --format  value=true  multiple=false  required=false  default=text  values=[text,json]
   <output>  value=true  multiple=false  required=true
+  --platform  value=true  multiple=false  required=false
 
 [verify]
   --certificate-identity  value=true  multiple=false  required=false

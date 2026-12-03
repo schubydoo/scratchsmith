@@ -669,7 +669,17 @@ target directory as the image's `/`, so a file under Debian's `var/run -> /run` 
 `run/`. `unpack` refuses, and exits `1`, an entry or hard link that would leave the target.
 When the archive's index lists more than one manifest, `unpack` applies only the first, and
 prints a warning on standard error that names its digest, and its platform when the index gives
-one.
+one. To unpack one image of a multi-arch archive, name its platform:
+
+```sh
+scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
+```
+
+`--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
+index, or from the image's config when the index gives none (as `pack --oci-archive` writes),
+and looks one level into a nested image index (as skopeo writes). Without a variant it matches
+any variant. `unpack` exits `1` when no image matches, naming the platforms the archive holds,
+or when more than one does.
 
 `unpack` reads every gzip member of a layer, as Docker does. It refuses a layer that is cut
 short, has data after its end, or holds a sparse entry, an entry with a `..` part, a hard link
