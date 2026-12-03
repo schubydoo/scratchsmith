@@ -769,6 +769,12 @@ runner, verifies it against the release checksums, and runs <code>pack</code>:</
 so the runner needs musl's loader at <code>/lib/ld-musl-x86_64.so.1</code>. On an Ubuntu runner, install
 the <code>musl</code> package in an earlier step. See <a href="../usage/#pack-a-musl-binary">Pack a musl binary</a>.
 musl needs scratchsmith v2.3.0 or later.</p>
+<p>To pack an arm64 glibc binary on an amd64 runner (or the other way round), pass a root of the
+binary's architecture through <code>args</code>, such as the one the <code>gcc-aarch64-linux-gnu</code> package
+installs: <code>args: --sysroot /usr/aarch64-linux-gnu</code>. With <code>smoke</code>, the runner also needs an
+emulator for that architecture, which <code>docker/setup-qemu-action</code> registers. See
+<a href="../usage/#pack-against-a-sysroot">Pack against a sysroot</a>. <code>--sysroot</code> needs scratchsmith
+v2.4.0 or later.</p>
 <p>To publish the built image, log in first and set <code>push</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">docker/login-action@v4</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>

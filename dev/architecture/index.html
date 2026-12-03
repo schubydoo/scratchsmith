@@ -813,7 +813,7 @@
    <code>glibc-hwcaps/x86-64-v3</code>, on a CPU that supports that level. Scratchsmith stages the
    baseline copy, so the image runs on every CPU of its arch. A library that has such a copy
    gets a note on stderr, and a library found only as such a copy gets a hint. <code>$LIB</code> takes
-   the value the glibc in the host root uses, read from the directory where the first
+   the value the glibc in the host root (or the <code>--sysroot</code> root) uses, read from the directory where the first
    <code>libc.so.6</code> of the binary's arch sits, without a leading <code>usr/</code>: <code>lib/x86_64-linux-gnu</code> on
    Debian and Ubuntu, <code>lib64</code> on Fedora, <code>lib</code> on Arch. When that value is not <code>lib64</code> (<code>lib</code>
    for a 32-bit binary), that old fixed value is searched next, so a library found there before
@@ -854,7 +854,7 @@ one:</p>
    inherited by every dependency below it.</li>
 <li><strong>Only <code>$ORIGIN</code> expands.</strong> A search path that holds any other <code>$</code> token, such as <code>$LIB</code>,
    is dropped whole for that object, and <code>pack</code> prints a note.</li>
-<li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root, split on
+<li><strong>The system path</strong> comes from <code>&lt;prefix&gt;/etc/ld-musl-&lt;arch&gt;.path</code> in the host root (for <code>graph</code>, the <code>--sysroot</code> root), split on
    <code>:</code> and on newlines. The prefix is the <code>PT_INTERP</code> path less its last two parts. With no such
    file, it is <code>/lib:/usr/local/lib:/usr/lib</code>. When a library came from a directory outside
    those defaults, the image gets its own path file that lists those directories and the

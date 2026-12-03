@@ -928,6 +928,10 @@ report, a non-root image, and no Dockerfile, it is equally handy. More:
 <td>✅</td>
 </tr>
 <tr>
+<td><strong>Pack against a root</strong>: <code>--sysroot DIR</code> (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round)</td>
+<td>✅</td>
+</tr>
+<tr>
 <td><strong>Multi-arch image index</strong>: <code>index</code> (combine per-arch pushes into one tag, daemonless)</td>
 <td>✅</td>
 </tr>
@@ -936,7 +940,7 @@ report, a non-root image, and no Dockerfile, it is equally handy. More:
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Unpack an OCI image</strong>: <code>unpack &lt;archive&gt; &lt;dir&gt;</code> (extract the layers to audit an image you did not build)</td>
+<td><strong>Unpack an OCI image</strong>: <code>unpack &lt;archive&gt; &lt;dir&gt;</code> (extract the layers to audit an image you did not build; <code>--platform</code> picks one image of a multi-arch archive)</td>
 <td>✅</td>
 </tr>
 </tbody>
