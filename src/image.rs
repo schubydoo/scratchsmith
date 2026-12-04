@@ -93,8 +93,18 @@ pub fn write_oci_archive(
     let manifest_digest = hex(Sha256::digest(&manifest_bytes));
 
     let mut manifest_desc = descriptor(OCI_MANIFEST, &manifest_digest, manifest_bytes.len());
-    // The ref name lets `docker load` / `skopeo` tag the imported image.
-    manifest_desc["annotations"] = serde_json::json!({ "org.opencontainers.image.ref.name": tag });
+    manifest_desc["platform"] = serde_json::json!({
+        "architecture": image_architecture(staged.machine),
+        "os": "linux",
+    });
+    // The ref name lets `skopeo` and `podman load` tag the imported image. Docker's containerd
+    // image store ignores a ref name that is a full name and reads only its own key, which must
+    // be the normalized name (`docker.io/...`). Without it the loaded image has no tag.
+    let mut annotations = serde_json::json!({ "org.opencontainers.image.ref.name": tag });
+    if let Some(name) = containerd_name(tag) {
+        annotations["io.containerd.image.name"] = name.into();
+    }
+    manifest_desc["annotations"] = annotations;
     let index = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": OCI_INDEX,
@@ -163,6 +173,13 @@ pub fn write_oci_archive(
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", out.display()))?;
     Ok(())
+}
+
+// The name `docker load` gives an image on the containerd store: `app` becomes
+// `docker.io/library/app:latest`, and a registry host is kept. `None` for a tag that is not a
+// valid reference, which then keeps only the ref name.
+fn containerd_name(tag: &str) -> Option<String> {
+    tag.parse::<oci_client::Reference>().ok().map(|r| r.whole())
 }
 
 // Crate-visible, for the four `registry` sites that spell the same strings. Only one of them
@@ -943,6 +960,23 @@ mod tests {
     }
 
     #[test]
+    fn containerd_name_is_the_normalized_docker_name() {
+        for (tag, want) in [
+            (
+                "scratchsmith/app:packed",
+                Some("docker.io/scratchsmith/app:packed"),
+            ),
+            ("app:1", Some("docker.io/library/app:1")),
+            ("app", Some("docker.io/library/app:latest")),
+            ("ghcr.io/o/app:1", Some("ghcr.io/o/app:1")),
+            ("localhost:5000/app:1", Some("localhost:5000/app:1")),
+            ("Not A Ref", None),
+        ] {
+            assert_eq!(containerd_name(tag).as_deref(), want, "{tag}");
+        }
+    }
+
+    #[test]
     fn oci_archive_is_a_well_formed_layout() {
         use std::collections::HashMap;
         use std::io::Read;
@@ -999,6 +1033,12 @@ mod tests {
             mdesc["annotations"]["org.opencontainers.image.ref.name"],
             "scratchsmith/app:packed"
         );
+        assert_eq!(
+            mdesc["annotations"]["io.containerd.image.name"],
+            "docker.io/scratchsmith/app:packed"
+        );
+        assert_eq!(mdesc["platform"]["os"], "linux");
+        assert_eq!(mdesc["platform"]["architecture"], host_architecture());
 
         // The index points to a manifest blob that exists and references a present
         // config + layer, with descriptor sizes matching the actual blob lengths.
