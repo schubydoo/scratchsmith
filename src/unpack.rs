@@ -152,8 +152,9 @@ fn run_within(
 
 // The image manifest for `platform` among the index's manifests, and one level down in an image
 // index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
-// `platform` decides when it has one, and the image config's `os`, `architecture` and `variant`
-// otherwise, which is all `pack --oci-archive` writes. Exactly one image must match.
+// `platform` decides when it has one, as `pack --oci-archive` writes it, and the image config's
+// `os`, `architecture` and `variant` otherwise, which is all an archive from 2.3.0 or earlier has.
+// Exactly one image must match.
 fn manifest_for(
     blobs: &HashMap<String, Vec<u8>>,
     index: &serde_json::Value,
@@ -2662,8 +2663,8 @@ mod tests {
     }
 
     // TASK-248: three images, one file each, so the file shows which one unpacked. amd64 names
-    // its platform on the descriptor, arm64/v8 only in its config (as `pack --oci-archive`
-    // writes), and arm/v7 sits one level down in an image index (as skopeo writes).
+    // its platform on the descriptor, arm64/v8 only in its config (as `pack --oci-archive` wrote
+    // up to 2.3.0), and arm/v7 sits one level down in an image index (as skopeo writes).
     fn multi_platform_archive(dir: &Path) -> PathBuf {
         let mut blobs: Vec<Vec<u8>> = Vec::new();
         let image = |name: &str, config: serde_json::Value| -> (String, Vec<Vec<u8>>) {
