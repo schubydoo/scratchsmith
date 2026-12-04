@@ -1984,8 +1984,9 @@ one. When that first entry is itself an image index, <code>unpack</code> exits <
 <div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs
 </code></pre></div>
 <p><code>--platform</code> takes <code>os/arch</code> or <code>os/arch/variant</code>. It reads each image's platform from the
-index, or from the image's config when the index gives none (as <code>pack --oci-archive</code> writes),
-and looks one level into a nested image index (as skopeo writes). Without a variant it matches
+index (as <code>pack --oci-archive</code> writes), or from the image's config when the index gives none
+(as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
+index (as skopeo writes). Without a variant it matches
 any variant, and an arm64 image that names no variant counts as <code>arm64/v8</code>, as in Docker.
 <code>unpack</code> exits <code>1</code> when no image matches, naming the platforms the archive holds, or when more
 than one does.</p>
