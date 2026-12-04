@@ -5,6 +5,40 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.4.0 (2026-12-04)
+
+### Features
+
+#### The GitHub Action gains a `sysroot` input ([#667](https://github.com/schubydoo/scratchsmith/pull/667))
+
+The Action's new `sysroot` input passes `--sysroot`, so a CI job can pack against a pinned root, or pack an arm64 binary on an amd64 runner from an arm64 root such as `/usr/aarch64-linux-gnu`. Before, `--sysroot` went through the `args` input, which splits on whitespace, so a root path with a space could not work. Needs scratchsmith v2.4.0 or later.
+
+#### `pack --sysroot` and `graph --sysroot` read the libraries under a root directory ([#663](https://github.com/schubydoo/scratchsmith/pull/663))
+
+`--sysroot DIR`, or the `sysroot` key in `scratchsmith.toml`, reads the libraries, the loader and the NSS modules under `DIR` instead of the host's `/`, for example a glibc root kept pinned for your builds. Every link value is read inside `DIR`, so an absolute link there cannot reach a host file. A file read under `DIR` sits in the image at its path without the prefix. The `pack` and `graph` JSON reports have a new `sysroot` field, `/` when the flag is not set. `--packages` reads the dpkg or rpm database under `DIR`. An x86_64 or aarch64 binary packs on a host of the other architecture from a root of its own: scratchsmith writes the loader cache in the target's format, `--strip` uses the target's binutils strip or `llvm-strip`, `--init` takes the root's `tini`, and `--smoke` runs the image with `--platform linux/<arch>`, failing with exit code 1 and the platform named when the host has no emulator registered for it. With `pack`, a musl binary, or a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64, is refused with `--sysroot` and exit code 2. `--ca-certs`, `--tz` and `--locale` take their files from the root, and fall back to the host's with a warning.
+
+#### `unpack --platform` picks one image of a multi-arch archive ([#661](https://github.com/schubydoo/scratchsmith/pull/661))
+
+`scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs` unpacks the image for that platform from an archive of several, such as a multi-arch image index. The platform is `os/arch` or `os/arch/variant`, read from the index or from each image's config, one nested index deep. With no match, `unpack` names the platforms the archive holds. Without the flag, `unpack` still applies the first image, with a warning, and a nested index now points to `--platform`.
+
+### Fixes
+
+#### `pack` notes a library's `glibc-hwcaps` copies ([#658](https://github.com/schubydoo/scratchsmith/pull/658))
+
+glibc 2.33 and later load a copy from a `glibc-hwcaps/<level>` subdirectory, such as `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith still stages the baseline copy, so the image runs on every CPU of its arch, and `pack` now says so in a note on stderr when such a copy exists. A library found only as such a copy stays missing, with a hint that says to put a baseline build on the search path.
+
+#### The image architecture comes from the packed binary ([#662](https://github.com/schubydoo/scratchsmith/pull/662))
+
+The image config's `architecture` is now taken from the packed ELF when it is x86_64 (`amd64`) or aarch64 (`arm64`), not from the host. Every image that packed before keeps its architecture, except one case: a static binary of the other of those two arches, such as a static aarch64 binary packed on an amd64 host, was stamped with the host's architecture and is now stamped with its own. Any other machine keeps the host's architecture, as before.
+
+#### An `--add-binary` library in a musl image resolves by musl's rules ([#660](https://github.com/schubydoo/scratchsmith/pull/660))
+
+A shared library added with `--add-binary` to a musl image used to have its own libraries resolved by glibc's search rules, with a note saying so. They now resolve as musl finds them when the packed program `dlopen`s the library: the library's search path, then the program's, then musl's system path, and a name the program already loaded needs no search. The note is gone.
+
+#### `docker load` of an `--oci-archive` keeps the image name ([#669](https://github.com/schubydoo/scratchsmith/pull/669))
+
+On Docker's containerd image store, an image loaded from an `--oci-archive` had no name, so `docker run scratchsmith/app:packed` failed. The archive now also carries the name in Docker's own form, `docker.io/scratchsmith/app:packed`, and names the image's platform. skopeo reads the archive as before. `podman load` now names the image `docker.io/...` instead of `localhost/...`, and the short name still runs.
+
 ## 2.3.0 (2026-11-28)
 
 ### Features
