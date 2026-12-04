@@ -24,7 +24,7 @@ runs:
       with:
         # Pinned, not `stable`: a rebuild must use the exact compiler that built the release.
         # renovate: datasource=github-releases depName=rust-lang/rust
-        toolchain: 1.100.0
+        toolchain: 1.100.1
         target: ${{ inputs.target }}
         cache: false
         # build-warnings: warn clears v2's default CARGO_BUILD_WARNINGS=deny, so a stray
@@ -39,7 +39,7 @@ runs:
         use-cache: false
     # Pinned prebuilt (not `cargo install`): cargo-zigbuild tracks zig's breaking CLI, so a
     # skew would only surface at release time. Renovate bumps the pin.
-    - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
         tool: cargo-zigbuild@0.24.0
     - name: Build (static musl via zig)
