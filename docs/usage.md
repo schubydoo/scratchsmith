@@ -700,10 +700,11 @@ there is none.
 
 ### Build with cgo
 
-A Go program that uses cgo links against glibc: for the glibc DNS resolver and NSS, for user
-lookups, or for a C library. That is the program a static image cannot run, and the one
-Scratchsmith is built for. `--cgo` builds it with cgo on, and the pack stages the loader, the
-libraries and the NSS modules it needs, as for any dynamic binary:
+A Go program that uses cgo links against the host's C library, glibc on most hosts: for the
+glibc DNS resolver and NSS, for user lookups, or for a C library. That is the program a static
+image cannot run, and the one Scratchsmith is built for. `--cgo` builds it with cgo on, and the
+pack stages the loader and the libraries it needs, and on a glibc host the NSS modules, as for
+any dynamic binary:
 
 ```sh
 scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
@@ -711,8 +712,8 @@ scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
 
 - **A C compiler.** cgo runs the compiler that Go uses, `gcc` unless `CC` names another, on
   the module's C files. `scratchsmith doctor` shows whether `gcc` is there.
-- **The host's libc.** The program links against this host's glibc, and the image gets the
-  same glibc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
+- **The host's libc.** The program links against this host's libc, and the image gets the
+  same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
 - **musl hosts.** On x86_64 Alpine, `--cgo` gives a dynamic musl program, which packs by
   musl's rules. On a musl host of another architecture, such as arm64 Alpine, the program

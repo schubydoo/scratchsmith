@@ -110,7 +110,7 @@ push = "ghcr.io/you/tool:1.4.2"
 [fetch]
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
-# cgo = true                    # build with cgo on: a dynamic glibc program
+# cgo = true                    # build with cgo on: a dynamic program on the host's libc
 ```
 
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
