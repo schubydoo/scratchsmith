@@ -787,7 +787,7 @@ linking <em>cannot</em> help:</p>
 <li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
   breaks these quietly, often only in production.</li>
 <li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for its DNS
-  resolver, user lookups or a C library. <code>pack go --cgo</code> builds one from its module and packs it
+  resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module and packs it
   with its libraries.</li>
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>

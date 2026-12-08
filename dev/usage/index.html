@@ -2089,10 +2089,10 @@ there is none.</p>
 </ul>
 <h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>
 <p>A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
-glibc's DNS resolver and NSS, for user lookups, or for other C code. That is the program a static
-image cannot run, and the one Scratchsmith is built for. <code>--cgo</code> builds it with cgo on, and the
-pack stages the loader and the libraries it needs, and on a glibc host the NSS modules, as for
-any dynamic binary:</p>
+the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
+program a static image cannot run, and the one Scratchsmith is built for. <code>--cgo</code> builds it
+with cgo on, and the pack stages the loader and the libraries it needs, and on a glibc host the
+NSS modules, as for any dynamic binary:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2<span class="w"> </span>--cgo
 </code></pre></div>
 <ul>
