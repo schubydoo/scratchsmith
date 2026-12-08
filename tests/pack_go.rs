@@ -154,6 +154,16 @@ fn other_refusals_exit_2_before_any_build() {
             ],
             "--sysroot",
         ),
+        (
+            vec![
+                "pack".into(),
+                "go".into(),
+                "a.com/b@v1.0.0".into(),
+                "--locale".into(),
+                "../x".into(),
+            ],
+            "not a path",
+        ),
     ];
     for (args, says) in cases {
         let out = scratchsmith().args(&args).env("PATH", "").output().unwrap();
@@ -414,7 +424,9 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
     assert_eq!(report["libc"], "glibc", "{report}");
     let warnings = report["warnings"].to_string();
     assert!(
-        warnings.contains("CGO_ENABLED=0 is ignored: --cgo builds with cgo on"),
+        warnings.contains(
+            "CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"
+        ),
         "{warnings}"
     );
     // The staged program runs with the staged loader and libc, not the host's, and its C

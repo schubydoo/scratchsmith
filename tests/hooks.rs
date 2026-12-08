@@ -66,7 +66,7 @@ post-pack = [["sh", "-c", "echo post-pack on stdout; cp \"$SCRATCHSMITH_REPORT\"
     let stderr = text(&out.stderr);
     assert!(stderr.contains("post-pack on stdout"), "{stderr}");
     assert!(
-        stderr.contains("scratchsmith: running the pre-pack hook [\"cp\""),
+        stderr.contains("running the pre-pack hook [\"cp\""),
         "{stderr}"
     );
     let app = std::path::absolute(tmp.path().join("app")).unwrap();
@@ -112,7 +112,7 @@ fn a_failed_post_pack_hook_still_prints_the_report_and_exits_1() {
     assert!(report["staged_dir"].is_string());
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("the image was staged in rootfs, but a post-pack hook failed"),
+        stderr.contains("after the rootfs was staged in rootfs: the post-pack hook"),
         "{stderr}"
     );
     assert!(
@@ -215,7 +215,7 @@ fn no_hooks_and_enabled_false_skip_them() {
 #[test]
 fn bad_values_and_conflicts_exit_2_before_anything_runs() {
     let tmp = tempfile::tempdir().unwrap();
-    let cases: [(&str, &[&str], &str); 5] = [
+    let cases: [(&str, &[&str], &str); 7] = [
         (
             "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\ntimeout-secs = 0\n",
             &["/usr/bin/id"],
@@ -241,6 +241,17 @@ fn bad_values_and_conflicts_exit_2_before_anything_runs() {
             "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
             &["go", "example.com/m@v1.0.0"],
             "[hooks] cannot run with a program built from a source",
+        ),
+        // A locale name needs no file to check, so it is refused before the hook too.
+        (
+            "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
+            &["--locale", "../x", "/usr/bin/id"],
+            "name a locale such as en_US.UTF-8, not a path",
+        ),
+        (
+            "locale = [\"\"]\n\n[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
+            &["/usr/bin/id"],
+            "the locale name must not be empty",
         ),
     ];
     for (toml, extra, want) in cases {

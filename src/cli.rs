@@ -38,12 +38,16 @@ fn pack_target(
     config: Option<&Path>,
     profile: Option<&str>,
 ) -> Result<Target> {
-    if let (Some(path), Some(_)) = (&file_binary, &file_fetch) {
+    // Where a config value came from: the file, and the profile layered over it.
+    let at = || {
         let at = config.map(|c| c.display().to_string()).unwrap_or_default();
-        let at = match profile {
+        match profile {
             Some(name) => format!("{at} with [profile.{name}]"),
             None => at,
-        };
+        }
+    };
+    if let (Some(path), Some(_)) = (&file_binary, &file_fetch) {
+        let at = at();
         bail!(UsageError(format!(
             "{at} sets both `binary` ({}) and `[fetch]`, so it names two things to pack. Keep \
              one of them",
@@ -80,8 +84,15 @@ fn pack_target(
             (None, Some(fetch)) => match fetch.ecosystem {
                 crate::fetch::Ecosystem::Go => {
                     let spec = crate::fetch::parse_source_spec(&fetch.source).map_err(|e| {
-                        let at = config.map(|c| c.display().to_string()).unwrap_or_default();
-                        UsageError(format!("`[fetch] source` in {at}: {e}"))
+                        // The user typed no `pack go`, so the message doesn't say it.
+                        let e = match e.strip_prefix("pack go: ") {
+                            Some(rest) => rest.to_string(),
+                            None => match e.strip_prefix("pack go ") {
+                                Some(rest) => format!("the source {rest}"),
+                                None => e,
+                            },
+                        };
+                        UsageError(format!("`[fetch] source` in {}: {e}", at()))
                     })?;
                     Ok(Target::Fetch(spec, cgo || fetch.cgo))
                 }
@@ -97,7 +108,7 @@ fn pack_target(
 
 fn cgo_without_source(path: &Path) -> anyhow::Error {
     UsageError(format!(
-        "--cgo builds a Go program with cgo on, and {} is a file to pack, not a source. Drop \
+        "--cgo builds a Go program with cgo on, and {:?} is a file to pack, not a source. Drop \
          --cgo, or build from the module: pack go <package>@<version> --cgo",
         path.display()
     ))
@@ -192,10 +203,12 @@ pub enum Command {
         /// ecosystem to build SOURCE with instead: `go`.
         binary: Option<PathBuf>,
         /// A program to build and pack, after the ecosystem word: for `go`, a Go package and an
-        /// exact version, `<package>@<version>` (or set `[fetch]` in --config). Needs `go`.
+        /// exact version, `<package>@<version>`. Needs `go`. To build the `[fetch]` source in
+        /// --config instead, pass no positional.
         #[arg(value_name = "SOURCE")]
         source: Option<String>,
-        /// Read defaults from a scratchsmith.toml; CLI flags override it.
+        /// Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands
+        /// run on this host: pass only a file you trust.
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
         /// Apply a named `[profile.<name>]` from the config (layered over its base). Needs --config.
@@ -319,6 +332,7 @@ pub enum Command {
         /// Read the libraries, the loader and the NSS modules under this root directory instead
         /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
         /// host (or the other way round). A file under it sits in the image without the prefix.
+        /// Not with --cgo.
         #[arg(long = "sysroot", value_name = "DIR")]
         sysroot: Option<PathBuf>,
         /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
@@ -348,11 +362,12 @@ pub enum Command {
         #[arg(long = "require", value_name = "SONAME")]
         require: Vec<String>,
         /// Pack again each time the binary changes, until interrupted. For the default load
-        /// and --oci-archive only.
+        /// and --oci-archive only. Not with a program built from a source, or with `[hooks]`.
         #[arg(long, conflicts_with_all = ["push", "no_build"])]
         watch: bool,
-        /// Build the Go program with cgo on (pack go only). Needs the C compiler Go uses, and
-        /// gives a dynamic binary linked against this host's libc, packed with its libraries.
+        /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
+        /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
+        /// libc, packed with its libraries.
         #[arg(long)]
         cgo: bool,
         /// Skip the `[hooks]` commands of the config file for this pack.
@@ -674,20 +689,22 @@ fn dispatch(cli: Cli) -> Result<()> {
                 && (sysroot.is_some() || file_sysroot.is_some())
             {
                 bail!(UsageError(
-                    "--cgo links the program against this host's libc, and --sysroot would \
-                     stage another root's libraries beside it. Drop --sysroot, or pack a \
-                     program built against that root by its path"
+                    "--cgo (or `cgo = true` in [fetch]) links the program against this host's \
+                     libc, and --sysroot (or the `sysroot` key) would stage another root's \
+                     libraries beside it. Drop the sysroot, or pack a program built against \
+                     that root by its path"
                         .into()
                 ));
             }
-            let hooks = crate::hooks::Plan::new(
-                file_hooks,
-                no_hooks,
-                &config
-                    .as_deref()
-                    .map_or("the config".into(), |p| p.display().to_string()),
-            )
-            .map_err(UsageError)?;
+            let hooks_from = config
+                .as_deref()
+                .map_or("the config".into(), |p| p.display().to_string());
+            let hooks_from = match &profile {
+                Some(name) => format!("{hooks_from} with [profile.{name}]"),
+                None => hooks_from,
+            };
+            let hooks =
+                crate::hooks::Plan::new(file_hooks, no_hooks, &hooks_from).map_err(UsageError)?;
             if !hooks.is_empty() {
                 // A hook after the build could change the program after its source was
                 // checked, and the report, labels and SBOM would still name that source.
@@ -860,6 +877,10 @@ fn dispatch(cli: Cli) -> Result<()> {
             // Refuse here, not in a sink path: the effective config is complete and every sink
             // is still ahead. clap checked the flags, so this catches the config-file keys.
             crate::image::require_pairs(&opts.image, &label_from, &env_from).map_err(usage)?;
+            // A name check needs no file, so it comes before the build and the hooks too.
+            for name in &opts.locales {
+                crate::stager::validate_locale_name(name)?;
+            }
             let mut seen = std::collections::HashSet::new();
             if let Some(dup) = opts.locales.iter().find(|l| !seen.insert(l.as_str())) {
                 bail!(UsageError(format!(
@@ -986,7 +1007,8 @@ fn dispatch(cli: Cli) -> Result<()> {
                     other => other.to_string(),
                 }));
             }
-            // Build last, after every refusal: a build can take minutes.
+            // Build last, after every flag and config refusal: a build can take minutes. The
+            // checks that read the binary or the --sysroot root come after it.
             let (binary, _fetched) = match target {
                 Target::Path(path) => (path, None),
                 Target::Fetch(spec, cgo) => {
@@ -1161,17 +1183,31 @@ fn bool_set_in(
     }
 }
 
-// Where a pack put its image, for an error after delivery.
+// Where a pack put its image, for an error after delivery. The hook's own error follows and
+// says that it failed.
 fn delivered(report: &crate::report::PackReport) -> String {
     let at = [
-        report.pushed.as_ref().map(|r| format!("pushed as {r}")),
-        report.archive.as_ref().map(|a| format!("written to {a}")),
-        report.tag.as_ref().map(|t| format!("loaded as {t}")),
-        report.staged_dir.as_ref().map(|d| format!("staged in {d}")),
+        report
+            .pushed
+            .as_ref()
+            .map(|r| format!("the image was pushed as {r}")),
+        report
+            .archive
+            .as_ref()
+            .map(|a| format!("the image was written to {a}")),
+        report
+            .tag
+            .as_ref()
+            .map(|t| format!("the image was loaded as {t}")),
+        // --no-build builds no image.
+        report
+            .staged_dir
+            .as_ref()
+            .map(|d| format!("the rootfs was staged in {d}")),
     ];
     match at.into_iter().flatten().next() {
-        Some(at) => format!("the image was {at}, but a post-pack hook failed"),
-        None => "the pack finished, but a post-pack hook failed".into(),
+        Some(at) => format!("after {at}"),
+        None => "after the pack finished".into(),
     }
 }
 

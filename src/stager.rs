@@ -622,8 +622,9 @@ fn stage_locales_with_host(
 }
 
 // The name is joined under the staging root, so anything that could escape it, or that names
-// a path rather than a locale, is refused before it reaches the filesystem.
-fn validate_locale_name(name: &str) -> Result<&str> {
+// a path rather than a locale, is refused before it reaches the filesystem. `pack` also runs it
+// before the build and the hooks, so a bad name runs nothing.
+pub(crate) fn validate_locale_name(name: &str) -> Result<&str> {
     if name.is_empty() {
         bail!(crate::cli::UsageError(
             "--locale: the locale name must not be empty".into()
@@ -942,9 +943,12 @@ pub fn stage_default_includes(
                     }
                 }
             }
-            None => report
-                .warnings
-                .push("no libc in resolution; skipped NSS modules".into()),
+            // Said plainly, not as a fault: a default `pack go` program is static.
+            None => report.warnings.push(
+                "no NSS modules staged: the binary links no libc, as a static program such as a \
+                 Go program built without cgo does"
+                    .into(),
+            ),
         }
     }
 
@@ -1211,7 +1215,13 @@ fn stage_files_at(
         None => resolution.image_path(&binary_host),
     };
     copy_into(&binary_host, dest, &binary_real)?;
-    crate::verbose::line(|| format!("staged the binary {}", binary_host.display()));
+    crate::verbose::line(|| {
+        format!(
+            "staged the binary {} at {}",
+            binary_host.display(),
+            binary_real.display()
+        )
+    });
 
     // The path the USER named is not always the real one. `pack /usr/bin/python3` follows a
     // link to python3.13, and the image then has no /usr/bin/python3 at all, which is a
@@ -2352,7 +2362,11 @@ mod tests {
                 .unwrap();
         assert_eq!(
             report.warnings,
-            vec!["no libc in resolution; skipped NSS modules".to_string()]
+            vec![
+                "no NSS modules staged: the binary links no libc, as a static program such as a \
+                 Go program built without cgo does"
+                    .to_string()
+            ]
         );
         assert!(report.staged.iter().all(|p| !p.starts_with("/lib")));
     }

@@ -49,7 +49,9 @@ pub fn run_streaming(
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{what} not found; {hint}"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("{what} not found, or its #! interpreter is missing; {hint}")
+        }
         Err(e) => return Err(e).with_context(|| format!("running {what}")),
     };
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
@@ -124,7 +126,10 @@ mod tests {
             Duration::from_secs(5),
         )
         .unwrap_err();
-        assert_eq!(err.to_string(), "the tool not found; install it");
+        assert_eq!(
+            err.to_string(),
+            "the tool not found, or its #! interpreter is missing; install it"
+        );
     }
 
     #[test]
