@@ -23,6 +23,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/supplychain.rs`: SBOM (syft), scan (grype) + image signing/attestation and `verify`'s checks (cosign), shelled out.
 - `src/packages.rs` + `src/rpm.rs`: `--packages`, which package owns each bundled file (dpkg, rpm), and the records for the SBOM and the image.
 - `src/watch.rs`: `pack --watch`.
+- `src/hooks.rs`: `[hooks]`, the user's commands before and after `pack`, run through `proc::run_streaming`.
 - `src/fetch.rs`: `pack go`, which builds a Go program with the host's `go install` before the pack. `src/proc.rs` runs a child in its own process group, streams its output to stderr, and kills the group at a time limit.
 - `src/verbose.rs`: the global `--verbose` decision lines (used by the resolver and stager).
 - `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate.

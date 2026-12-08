@@ -117,6 +117,9 @@ pub struct Config {
     pub runtime: Option<crate::image::Runtime>,
     /// A program to build and pack instead of `binary` (`pack go <source>`).
     pub fetch: Option<Fetch>,
+    /// Commands to run before and after the pack (`[hooks]`).
+    #[serde(default)]
+    pub hooks: Hooks,
     /// Named profiles — `[profile.<name>]` sections that layer over the base config.
     #[serde(default)]
     pub profile: HashMap<String, Config>,
@@ -134,6 +137,22 @@ pub struct Fetch {
     /// Build with cgo on (`--cgo`).
     #[serde(default)]
     pub cgo: bool,
+}
+
+/// The `[hooks]` table: the user's own commands, each an argv run with no shell.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Hooks {
+    /// Run in order before the pack reads the binary.
+    #[serde(default)]
+    pub pre_pack: Vec<Vec<String>>,
+    /// Run in order after the image is delivered, when the pack succeeded.
+    #[serde(default)]
+    pub post_pack: Vec<Vec<String>>,
+    /// The time limit for each command, in seconds (default 600).
+    pub timeout_secs: Option<u64>,
+    /// `false` turns the hooks off, so a profile can turn off the base's.
+    pub enabled: Option<bool>,
 }
 
 impl Config {
@@ -293,6 +312,22 @@ impl Config {
             runtime: over.runtime.or(self.runtime),
             // A profile's table replaces the base's whole, since its keys go together.
             fetch: over.fetch.or(self.fetch),
+            // Each key on its own, as for the top-level keys. An empty list keeps the base's,
+            // so `enabled = false` is how a profile turns the base's hooks off.
+            hooks: Hooks {
+                pre_pack: if over.hooks.pre_pack.is_empty() {
+                    self.hooks.pre_pack
+                } else {
+                    over.hooks.pre_pack
+                },
+                post_pack: if over.hooks.post_pack.is_empty() {
+                    self.hooks.post_pack
+                } else {
+                    over.hooks.post_pack
+                },
+                timeout_secs: over.hooks.timeout_secs.or(self.hooks.timeout_secs),
+                enabled: over.hooks.enabled.or(self.hooks.enabled),
+            },
             profile: HashMap::new(), // the effective config no longer carries nested profiles
         }
     }
@@ -597,6 +632,47 @@ mod tests {
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\nasset = \"x\"",
+        ] {
+            assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_hooks_table_parses_and_a_profile_layers_each_key() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [hooks]
+            pre-pack = [["go", "build", "-o", "app", "."], ["true"]]
+            post-pack = [["./notify.sh"]]
+            timeout-secs = 60
+
+            [profile.quiet.hooks]
+            enabled = false
+
+            [profile.slow.hooks]
+            timeout-secs = 900
+            post-pack = []
+        "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.hooks.pre_pack.len(), 2);
+        assert_eq!(cfg.hooks.pre_pack[0][0], "go");
+        assert_eq!(cfg.hooks.timeout_secs, Some(60));
+        assert_eq!(cfg.hooks.enabled, None);
+        let quiet = cfg.clone().select_profile("quiet").unwrap().hooks;
+        assert_eq!(quiet.enabled, Some(false));
+        assert_eq!(quiet.pre_pack, cfg.hooks.pre_pack);
+        // An empty list keeps the base's, as for every list key.
+        let slow = cfg.clone().select_profile("slow").unwrap().hooks;
+        assert_eq!(slow.timeout_secs, Some(900));
+        assert_eq!(slow.post_pack, cfg.hooks.post_pack);
+        for bad in [
+            "[hooks]\npre-pack = [\"true\"]",
+            "[hooks]\npre-pack = \"true\"",
+            "[hooks]\ntimeout-secs = -1",
+            "[hooks]\ntimeout-secs = 1.5",
+            "[hooks]\nenabled = \"no\"",
+            "[hooks]\npre_pack = [[\"true\"]]",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }

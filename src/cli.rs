@@ -355,6 +355,9 @@ pub enum Command {
         /// gives a dynamic binary linked against this host's libc, packed with its libraries.
         #[arg(long)]
         cgo: bool,
+        /// Skip the [hooks] commands of the config file for this pack.
+        #[arg(long)]
+        no_hooks: bool,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -549,6 +552,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             require,
             watch,
             cgo,
+            no_hooks,
             format,
         } => {
             // Load the config file (if any), apply a selected profile, then let CLI flags win.
@@ -653,6 +657,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 max_size: file_max_size,
                 runtime: file_runtime,
                 fetch: file_fetch,
+                hooks: file_hooks,
                 // Already applied: select_profile layered the chosen profile over the base.
                 profile: _,
             } = file;
@@ -674,6 +679,35 @@ fn dispatch(cli: Cli) -> Result<()> {
                      program built against that root by its path"
                         .into()
                 ));
+            }
+            let hooks = crate::hooks::Plan::new(
+                file_hooks,
+                no_hooks,
+                &config
+                    .as_deref()
+                    .map_or("the config".into(), |p| p.display().to_string()),
+            )
+            .map_err(UsageError)?;
+            if !hooks.is_empty() {
+                // A hook after the build could change the program after its source was
+                // checked, and the report, labels and SBOM would still name that source.
+                if matches!(target, Target::Fetch(..)) {
+                    bail!(UsageError(
+                        "[hooks] cannot run with a program built from a source yet: a hook \
+                         could change the program after scratchsmith checked where it came \
+                         from. Pass --no-hooks, or set `enabled = false` in [hooks]"
+                            .into()
+                    ));
+                }
+                // A pre-pack hook that rebuilds the binary would set off the watch again.
+                if watch {
+                    bail!(UsageError(
+                        "[hooks] cannot run with --watch: a hook that writes the binary would \
+                         start the next pack, and the next. Pass --no-hooks, or set \
+                         `enabled = false` in [hooks]"
+                            .into()
+                    ));
+                }
             }
             if watch && matches!(target, Target::Fetch(..)) {
                 bail!(UsageError(
@@ -961,11 +995,22 @@ fn dispatch(cli: Cli) -> Result<()> {
                     (fetched.binary.clone(), Some(fetched))
                 }
             };
+            // After every refusal, so a refused pack runs nothing.
+            hooks.run(crate::hooks::Stage::PrePack, &binary, None)?;
             let pack_once = || -> Result<()> {
                 let report = crate::pack::pack(&binary, &opts, sink.clone())?;
+                // The report prints first, so a failed post-pack hook still leaves CI the
+                // digest of what was delivered.
                 match format {
                     Format::Text => println!("{}", report.to_text()),
                     Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                }
+                if hooks.has(crate::hooks::Stage::PostPack) {
+                    let mut file = tempfile::NamedTempFile::new()?;
+                    serde_json::to_writer_pretty(&mut file, &report)?;
+                    hooks
+                        .run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
+                        .with_context(|| delivered(&report))?;
                 }
                 Ok(())
             };
@@ -1113,6 +1158,20 @@ fn bool_set_in(
 }
 
 // The --sign refusal when a CLI sink flag took the place of a config `push`.
+// Where a pack put its image, for an error after delivery.
+fn delivered(report: &crate::report::PackReport) -> String {
+    let at = [
+        report.pushed.as_ref().map(|r| format!("pushed as {r}")),
+        report.archive.as_ref().map(|a| format!("written to {a}")),
+        report.tag.as_ref().map(|t| format!("loaded as {t}")),
+        report.staged_dir.as_ref().map(|d| format!("staged in {d}")),
+    ];
+    match at.into_iter().flatten().next() {
+        Some(at) => format!("the image was {at}, but a post-pack hook failed"),
+        None => "the pack finished, but a post-pack hook failed".into(),
+    }
+}
+
 fn cli_sink_sign(flag: &str, drop: &str, set_in: &str) -> String {
     format!(
         "--sign needs a push target, and {flag} on the command line takes the place of any \

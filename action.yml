@@ -194,7 +194,7 @@ inputs:
     required: false
     default: ""
   args:
-    description: Extra raw `pack` flags, split on whitespace (no quoting) and appended (escape hatch for anything not mapped above).
+    description: Extra raw `pack` flags, split on whitespace (no quoting) and appended (escape hatch for anything not mapped above). A `--config` file passed here runs its `[hooks]` commands on the runner.
     required: false
     default: ""
   push:

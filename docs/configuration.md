@@ -44,6 +44,10 @@ file**.
 | `push` | `--push` | Push the image straight to this registry reference, daemonless. A sink on the command line (`--push`, `--oci-archive` or `--no-build`) replaces this key. If the file also sets `sign`, `--oci-archive` or `--no-build` leaves it no push target, and the pack fails with exit code 2. |
 | `max-size` | `--max-size` | If the packed image exceeds this size, the pack fails. The packed image is the fully-staged rootfs: payload + NSS includes + runtime extras + added files + locales + the `--packages image` records. Write the size as `12MB`, `512KiB`, or a bare byte count (K/M/G are ×1000, Ki/Mi/Gi are ×1024). |
 | `runtime` | `--runtime` | Container engine for the default load sink and the `--smoke` run: `docker` (default), `podman`, or `nerdctl`. The daemonless sinks (`--oci-archive`, `--push`) never invoke a runtime, so this is ignored there. |
+| `hooks.pre-pack` | *(none; `--no-hooks` skips it)* | In the `[hooks]` table: commands to run in order before the pack reads the binary (a list of lists). Each command is a list that starts with the program, run with no shell. An empty command `[]` fails the pack with exit code 2. See [Hooks](#hooks). |
+| `hooks.post-pack` | *(none; `--no-hooks` skips it)* | In the `[hooks]` table: commands to run in order after the image is delivered, when the pack succeeded. Same form as `hooks.pre-pack`. See [Hooks](#hooks). |
+| `hooks.timeout-secs` | *(none)* | In the `[hooks]` table: the time limit for each hook command, in seconds. Default `600`. `0` fails the pack with exit code 2. |
+| `hooks.enabled` | *(none; `--no-hooks` turns hooks off for one pack)* | In the `[hooks]` table: `false` turns the hooks off. A profile sets it to turn off the base's hooks. |
 
 A key that is not in this table, or a value of the wrong type, fails the pack with exit code 1.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
@@ -110,7 +114,7 @@ source = "github.com/owner/repo/cmd/tool@v1.4.2"
 ```
 
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
-`--format`, and `--watch` stay command-line-only. They are not config keys.
+`--format`, `--watch` and `--no-hooks` stay command-line-only. They are not config keys.
 
 ## Profiles
 
@@ -137,6 +141,30 @@ builds with cgo off. No flag turns off a `cgo = true`. A profile cannot swap a b
 for `[fetch]`: the two together fail the pack with exit code 2, so keep `binary` out of the
 base when a profile fetches.
 
+A `[profile.<name>.hooks]` table layers key by key, as the top level does: an empty
+`pre-pack = []` keeps the base's commands, so set `enabled = false` in the profile to turn
+the base's hooks off. `--no-hooks` turns them off for one pack.
+
 Profiles do not nest. A table such as `[profile.a.profile.b]` fails the pack with exit code 1,
 and the error names each nested table by its full path. Move each one to a top-level
 `[profile.<name>]` table. See [Deprecations](deprecations.md#removed-in-200).
+
+## Hooks
+
+The `[hooks]` table runs your own commands around a pack: a build step before it, or a notice
+after it. Each command is a list that starts with the program, and it runs with no shell:
+
+```toml
+binary = "./app"
+
+[hooks]
+pre-pack = [["go", "build", "-o", "app", "."]]
+post-pack = [["./scripts/notify.sh", "--channel", "builds"]]
+timeout-secs = 900
+```
+
+A relative program path, such as `./scripts/notify.sh`, is read from the directory where you
+run scratchsmith, not from the directory of the file. A bare name, such as `go`, is looked up
+in `PATH`. A config file with hooks makes this host run its commands, so pass `--config` only
+for a file you trust. [Usage](usage.md#run-your-own-steps-before-and-after-a-pack) says when
+each hook runs, what it is given, and what a failure does.
