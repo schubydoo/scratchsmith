@@ -9,8 +9,9 @@ linking *cannot* help:
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
   breaks these quietly, often only in production.
-- **Go programs built with cgo**, which link glibc for its DNS resolver, user lookups or a C
-  library. `pack go --cgo` builds one from its module and packs it with its libraries.
+- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for its DNS
+  resolver, user lookups or a C library. `pack go --cgo` builds one from its module and packs it
+  with its libraries.
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
