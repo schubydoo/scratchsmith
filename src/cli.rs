@@ -355,7 +355,7 @@ pub enum Command {
         /// gives a dynamic binary linked against this host's libc, packed with its libraries.
         #[arg(long)]
         cgo: bool,
-        /// Skip the [hooks] commands of the config file for this pack.
+        /// Skip the `[hooks]` commands of the config file for this pack.
         #[arg(long)]
         no_hooks: bool,
         /// Report format.
