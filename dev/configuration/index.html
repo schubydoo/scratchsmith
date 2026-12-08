@@ -791,7 +791,7 @@ file</strong>.</p>
 <tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
-<td>Image <code>ENTRYPOINT</code> (defaults to the packed binary's path). The binary keeps its real host path in the image, so an entrypoint that runs it must name that path.</td>
+<td>Image <code>ENTRYPOINT</code> (defaults to the packed binary's path). The binary keeps its real host path in the image (a program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>), so an entrypoint that runs it must name that path.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -1054,12 +1054,14 @@ command-line flag. Booleans OR together, so a profile or a flag can switch somet
 not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
 layer. A non-empty list replaces the one beneath it. A <code>[profile.&lt;name&gt;.fetch]</code> table replaces
 the base <code>[fetch]</code> table whole, so give it every key it needs: a profile table with no <code>cgo</code>
-builds with cgo off. No flag turns off a <code>cgo = true</code>. A profile cannot swap a base <code>binary</code>
-for <code>[fetch]</code>: the two together fail the pack with exit code 2, so keep <code>binary</code> out of the
-base when a profile fetches.</p>
-<p>A <code>[profile.&lt;name&gt;.hooks]</code> table layers key by key, as the top level does: an empty
-<code>pre-pack = []</code> keeps the base's commands, so set <code>enabled = false</code> in the profile to turn
-the base's hooks off. <code>--no-hooks</code> turns them off for one pack.</p>
+builds with cgo off. No flag turns off a <code>cgo = true</code>. A profile cannot swap one of <code>binary</code>
+and <code>[fetch]</code> for the other: the two together fail the pack with exit code 2, even with a path
+on the command line, so keep the one a profile swaps in out of the base.</p>
+<p>A <code>[profile.&lt;name&gt;.hooks]</code> table layers key by key. A non-empty <code>pre-pack</code> or <code>post-pack</code>
+replaces the base's list, and an empty <code>[]</code> keeps it, so a profile cannot drop one stage
+alone. <code>timeout-secs</code> and <code>enabled</code> take the profile's value, unlike a top-level boolean, so
+<code>enabled = false</code> in a profile turns off both of the base's stages, and <code>enabled = true</code> turns
+them back on. <code>--no-hooks</code> turns them off for one pack.</p>
 <p>Profiles do not nest. A table such as <code>[profile.a.profile.b]</code> fails the pack with exit code 1,
 and the error names each nested table by its full path. Move each one to a top-level
 <code>[profile.&lt;name&gt;]</code> table. See <a href="../deprecations/#removed-in-200">Deprecations</a>.</p>
