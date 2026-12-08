@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod common;
-use common::{fake_tools, skip_required};
+use common::{cc_available, fake_tools, skip_required};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -376,6 +376,10 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
         skip_required("no go to build a module with");
         return;
     }
+    if !cc_available() {
+        skip_required("no C compiler for a cgo build");
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let proxy = file_proxy(&tmp.path().join("proxy"));
     let modcache = tmp.path().join("modcache");
@@ -413,11 +417,32 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
         warnings.contains("CGO_ENABLED=0 is ignored: --cgo builds with cgo on"),
         "{warnings}"
     );
-    // The staged program runs, and its C function answers.
-    let ran = Command::new(out_dir.join("usr/local/bin/hellocgo"))
+    // The staged program runs with the staged loader and libc, not the host's, and its C
+    // function answers.
+    let loader = out_dir.join(
+        report["interpreter"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches('/'),
+    );
+    assert!(loader.is_file(), "no staged loader at {}", loader.display());
+    let libc = walkdir::WalkDir::new(&out_dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name() == "libc.so.6")
+        .expect("no staged libc.so.6");
+    let ran = Command::new(&loader)
+        .arg("--library-path")
+        .arg(libc.path().parent().unwrap())
+        .arg(out_dir.join("usr/local/bin/hellocgo"))
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "cgo says 42\n",
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
 }
 
 // `go` has no `--version`, so the shared probe does not fit.
@@ -426,4 +451,127 @@ fn tool_available_go() -> bool {
         .arg("version")
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+// A killed scratchsmith takes `go install` with it: the build runs in its own process group,
+// out of reach of a terminal's Ctrl-C, so the kernel's parent-death signal has to stop it. A
+// fake `go` stands in, so the test needs no Go.
+#[test]
+fn a_killed_pack_stops_the_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("pid");
+    let go = dir.path().join("go");
+    std::fs::write(
+        &go,
+        format!(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+             env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+             install) echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; exec sleep 60 ;;\n\
+             esac\n",
+            pid = pidfile.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&go).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&go, perms).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut pack = scratchsmith()
+        .args(["pack", "go", "example.com/m@v1.0.0"])
+        .env("PATH", &path)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !pidfile.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the fake go never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    pack.kill().unwrap();
+    pack.wait().unwrap();
+    // Gone, or a zombie that init has yet to reap.
+    let gone = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
+            .unwrap_or(true)
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        gone(),
+        "the build {pid} still runs after scratchsmith was killed"
+    );
+}
+
+// The layer digests of an OCI archive's first image, in order.
+fn layer_digests(archive: &Path) -> Vec<String> {
+    let mut blobs = std::collections::HashMap::new();
+    let mut tar = tar::Archive::new(std::fs::File::open(archive).unwrap());
+    for entry in tar.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().to_string_lossy().into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        blobs.insert(name.trim_start_matches("./").to_string(), bytes);
+    }
+    let json = |name: &str| -> serde_json::Value { serde_json::from_slice(&blobs[name]).unwrap() };
+    let blob = |digest: &serde_json::Value| {
+        format!("blobs/{}", digest.as_str().unwrap().replacen(':', "/", 1))
+    };
+    let manifest = json(&blob(&json("index.json")["manifests"][0]["digest"]));
+    manifest["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["digest"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// TASK-066.01: one source packed twice, each time from a fresh build in a fresh directory,
+// module cache and build cache, gives the same layer.
+#[test]
+fn two_packs_of_one_source_give_the_same_layer() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let mut layers = Vec::new();
+    for run in ["one", "two"] {
+        let modcache = tmp.path().join(format!("modcache-{run}"));
+        let archive = tmp.path().join(format!("{run}.oci.tar"));
+        let out = scratchsmith()
+            .args(["pack", "go", "example.com/hello@v1.0.0", "--oci-archive"])
+            .arg(&archive)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", &modcache)
+            .env("GOCACHE", tmp.path().join(format!("gocache-{run}")))
+            .output()
+            .unwrap();
+        let _ = Command::new("go")
+            .args(["clean", "-modcache"])
+            .env("GOMODCACHE", &modcache)
+            .status();
+        assert!(out.status.success(), "{run}: {}", stderr(&out));
+        layers.push(layer_digests(&archive));
+    }
+    assert!(!layers[0].is_empty());
+    assert_eq!(layers[0], layers[1]);
 }

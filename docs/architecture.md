@@ -3,7 +3,7 @@
 ## How it works
 
 With `pack go`, a step comes first. **Fetch**: `go install <package>@<version>` builds the
-program into a temporary directory with cgo off, for Linux on the host's architecture. The
+program into a temporary directory with cgo off (on with `--cgo`), for Linux on the host's architecture. The
 build is then packed like any other binary, and only its image path and records differ (see
 [Usage](usage.md#fetch-and-pack-a-go-module)).
 

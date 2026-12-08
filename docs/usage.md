@@ -647,7 +647,9 @@ there is none.
   rest of your Go environment applies, so `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GOSUMDB`,
   `GOMODCACHE` and your Git credentials work as they do for `go install`. Go's own output goes
   to standard error, so `--format json` stays clean on standard output. A build that runs
-  longer than 30 minutes is stopped, with every process it started.
+  longer than 30 minutes is stopped, with every process it started. When scratchsmith ends
+  early, by Ctrl-C, a CI cancel or a kill, `go install` is stopped too, but the temporary
+  directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind.
 - **The checksum database.** Go checks a module against its public checksum database unless
   `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When the module you named
   was not checked, the report carries a warning, and `source.verified` is empty. A

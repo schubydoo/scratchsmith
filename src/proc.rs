@@ -27,6 +27,26 @@ pub fn run_streaming(
         .stdout(Stdio::from(stderr))
         .stderr(Stdio::inherit())
         .process_group(0);
+    // Its own group keeps a terminal's Ctrl-C from reaching the step, so the kernel stops it
+    // when scratchsmith ends instead, however it ends. The signal is sent when the thread that
+    // spawned the child exits, so this must run on a thread that waits for the child, as the
+    // loop below does. It reaches the direct child only: what that child started runs on.
+    let parent = rustix::process::getpid();
+    // SAFETY: the closure runs in the child between fork and exec, and makes only two raw
+    // system calls (prctl and getppid), which allocate nothing and take no lock.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+            // A parent that ended before the call above left the child to init, and no signal
+            // will come: stop now rather than run on unwatched.
+            if rustix::process::getppid() != Some(parent) {
+                return Err(std::io::Error::other(
+                    "scratchsmith exited before the step started",
+                ));
+            }
+            Ok(())
+        });
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{what} not found; {hint}"),

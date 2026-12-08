@@ -352,7 +352,7 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["push", "no_build"])]
         watch: bool,
         /// Build the Go program with cgo on (pack go only). Needs the C compiler Go uses, and
-        /// gives a dynamic glibc binary, packed with its libraries.
+        /// gives a dynamic binary linked against this host's libc, packed with its libraries.
         #[arg(long)]
         cgo: bool,
         /// Report format.
