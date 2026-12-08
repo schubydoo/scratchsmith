@@ -778,7 +778,7 @@
 <h1 id="architecture">Architecture<a class="headerlink" href="#architecture" title="Permanent link">&para;</a></h1>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <p>With <code>pack go</code>, a step comes first. <strong>Fetch</strong>: <code>go install &lt;package&gt;@&lt;version&gt;</code> builds the
-program into a temporary directory with cgo off, for Linux on the host's architecture. The
+program into a temporary directory with cgo off (on with <code>--cgo</code>), for Linux on the host's architecture. The
 build is then packed like any other binary, and only its image path and records differ (see
 <a href="../usage/#fetch-and-pack-a-go-module">Usage</a>).</p>
 <ol>

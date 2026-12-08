@@ -798,6 +798,8 @@ linking <em>cannot</em> help:</p>
 <li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
 <li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
   breaks these quietly, often only in production.</li>
+<li><strong>Go programs built with cgo</strong>, which link glibc for its DNS resolver, user lookups or a C
+  library. <code>pack go --cgo</code> builds one from its module and packs it with its libraries.</li>
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>
 <p>That is the wedge, and it is not a fence. Scratchsmith <strong>already packs a static binary too</strong>,
@@ -945,7 +947,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;module&gt;@&lt;version&gt;</code> (build it with the host's Go, cgo off, for the host's architecture; exact versions only)</td>
+<td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;module&gt;@&lt;version&gt;</code> (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless <code>--cgo</code>, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS)</td>
 <td>✅</td>
 </tr>
 <tr>

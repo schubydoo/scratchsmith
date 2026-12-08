@@ -757,6 +757,11 @@ file</strong>.</p>
 <td>In the <code>[fetch]</code> table: build the program from a source instead of packing a file. <code>go</code> is the one value. Needs <code>fetch.source</code>. A file that sets both <code>binary</code> and <code>[fetch]</code> (after any profile layers over it) fails the pack with exit code 2. See <a href="../usage/#fetch-and-pack-a-go-module">Usage</a>.</td>
 </tr>
 <tr>
+<td><code>fetch.cgo</code></td>
+<td><code>--cgo</code></td>
+<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. With <code>sysroot</code> it fails the pack with exit code 2. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+</tr>
+<tr>
 <td><code>fetch.source</code></td>
 <td><em>(second positional arg)</em></td>
 <td>In the <code>[fetch]</code> table: the source to build, <code>&lt;package&gt;@&lt;version&gt;</code> with an exact version, such as <code>github.com/owner/repo/cmd/tool@v1.4.2</code>. A version that is not exact fails the pack with exit code 2. Needs <code>fetch.ecosystem</code>.</td>
@@ -986,6 +991,7 @@ place of <code>binary</code>. A path or <code>pack go &lt;source&gt;</code> on t
 <a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">[fetch]</span>
 <a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">ecosystem</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"go"</span>
 <a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">source</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"github.com/owner/repo/cmd/tool@v1.4.2"</span>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic glibc program</span>
 </code></pre></div>
 <p>The delivery sinks <code>--oci-archive &lt;file&gt;</code> and <code>--no-build</code> / <code>--output &lt;dir&gt;</code>, the display-only
 <code>--format</code>, and <code>--watch</code> stay command-line-only. They are not config keys.</p>
@@ -1005,9 +1011,10 @@ per-environment overrides go in the profile:</p>
 command-line flag. Booleans OR together, so a profile or a flag can switch something <strong>on</strong> but
 not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
 layer. A non-empty list replaces the one beneath it. A <code>[profile.&lt;name&gt;.fetch]</code> table replaces
-the base <code>[fetch]</code> table whole, so give it both keys. A profile cannot swap a base <code>binary</code> for
-<code>[fetch]</code>: the two together fail the pack with exit code 2, so keep <code>binary</code> out of the base
-when a profile fetches.</p>
+the base <code>[fetch]</code> table whole, so give it every key it needs: a profile table with no <code>cgo</code>
+builds with cgo off. No flag turns off a <code>cgo = true</code>. A profile cannot swap a base <code>binary</code>
+for <code>[fetch]</code>: the two together fail the pack with exit code 2, so keep <code>binary</code> out of the
+base when a profile fetches.</p>
 <p>Profiles do not nest. A table such as <code>[profile.a.profile.b]</code> fails the pack with exit code 1,
 and the error names each nested table by its full path. Move each one to a top-level
 <code>[profile.&lt;name&gt;]</code> table. See <a href="../deprecations/#removed-in-200">Deprecations</a>.</p>
