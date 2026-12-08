@@ -2088,8 +2088,8 @@ there is none.</p>
   until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
 </ul>
 <h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>
-<p>A Go program that uses cgo links against the host's C library, glibc on most hosts: for the
-glibc DNS resolver and NSS, for user lookups, or for a C library. That is the program a static
+<p>A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
+glibc's DNS resolver and NSS, for user lookups, or for other C code. That is the program a static
 image cannot run, and the one Scratchsmith is built for. <code>--cgo</code> builds it with cgo on, and the
 pack stages the loader and the libraries it needs, and on a glibc host the NSS modules, as for
 any dynamic binary:</p>
