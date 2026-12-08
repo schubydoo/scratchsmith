@@ -86,7 +86,8 @@ cargo build --release
 ```
 
 Run `scratchsmith doctor` to see which optional external tools (syft, strip, tini, …) are present.
-It also checks for `go`, which `pack go` uses to build a Go program from its module.
+It also checks for `go`, which `pack go` uses to build a Go program from its module, and `gcc`,
+which `pack go --cgo` runs on the module's C code.
 
 ## Shell completions
 

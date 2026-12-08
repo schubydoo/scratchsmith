@@ -8,6 +8,7 @@ file**.
 |---|---|---|
 | `binary` | *(positional arg)* | The ELF binary to pack. |
 | `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: build the program from a source instead of packing a file. `go` is the one value. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See [Usage](usage.md#fetch-and-pack-a-go-module). |
+| `fetch.cgo` | `--cgo` | In the `[fetch]` table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default `false`. Needs a C compiler. With `sysroot` it fails the pack with exit code 2. A source on the command line replaces the whole `[fetch]` table, this key included, so pass `--cgo` with it. See [Usage](usage.md#build-with-cgo). |
 | `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source to build, `<package>@<version>` with an exact version, such as `github.com/owner/repo/cmd/tool@v1.4.2`. A version that is not exact fails the pack with exit code 2. Needs `fetch.ecosystem`. |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's path). The binary keeps its real host path in the image, so an entrypoint that runs it must name that path. |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
@@ -105,6 +106,7 @@ push = "ghcr.io/you/tool:1.4.2"
 [fetch]
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
+# cgo = true                    # build with cgo on: a dynamic glibc program
 ```
 
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
@@ -130,9 +132,10 @@ Values layer in this order, **last wins**: base config → the selected `[profil
 command-line flag. Booleans OR together, so a profile or a flag can switch something **on** but
 not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
 layer. A non-empty list replaces the one beneath it. A `[profile.<name>.fetch]` table replaces
-the base `[fetch]` table whole, so give it both keys. A profile cannot swap a base `binary` for
-`[fetch]`: the two together fail the pack with exit code 2, so keep `binary` out of the base
-when a profile fetches.
+the base `[fetch]` table whole, so give it every key it needs: a profile table with no `cgo`
+builds with cgo off. No flag turns off a `cgo = true`. A profile cannot swap a base `binary`
+for `[fetch]`: the two together fail the pack with exit code 2, so keep `binary` out of the
+base when a profile fetches.
 
 Profiles do not nest. A table such as `[profile.a.profile.b]` fails the pack with exit code 1,
 and the error names each nested table by its full path. Move each one to a top-level

@@ -22,7 +22,8 @@ impl std::error::Error for UsageError {}
 /// What a pack packs: a file, or a program to build first.
 enum Target {
     Path(PathBuf),
-    Fetch(crate::fetch::SourceSpec),
+    /// The spec, and whether to build with cgo on.
+    Fetch(crate::fetch::SourceSpec, bool),
 }
 
 // Pick the pack target. A path on the command line wins over the config, and so does a source;
@@ -31,6 +32,7 @@ enum Target {
 fn pack_target(
     binary: Option<PathBuf>,
     source: Option<String>,
+    cgo: bool,
     file_binary: Option<PathBuf>,
     file_fetch: Option<crate::config::Fetch>,
     config: Option<&Path>,
@@ -59,8 +61,9 @@ fn pack_target(
                 )));
             };
             let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-            Ok(Target::Fetch(spec))
+            Ok(Target::Fetch(spec, cgo))
         }
+        (Some(path), None) if cgo => Err(cgo_without_source(&path)),
         (Some(path), None) => {
             if path == Path::new("go") && !path.exists() {
                 bail!(
@@ -72,6 +75,7 @@ fn pack_target(
         }
         (None, Some(_)) => unreachable!("clap fills the first positional first"),
         (None, None) => match (file_binary, file_fetch) {
+            (Some(path), _) if cgo => Err(cgo_without_source(&path)),
             (Some(path), _) => Ok(Target::Path(path)),
             (None, Some(fetch)) => match fetch.ecosystem {
                 crate::fetch::Ecosystem::Go => {
@@ -79,7 +83,7 @@ fn pack_target(
                         let at = config.map(|c| c.display().to_string()).unwrap_or_default();
                         UsageError(format!("`[fetch] source` in {at}: {e}"))
                     })?;
-                    Ok(Target::Fetch(spec))
+                    Ok(Target::Fetch(spec, cgo || fetch.cgo))
                 }
             },
             (None, None) => bail!(UsageError(
@@ -89,6 +93,15 @@ fn pack_target(
             )),
         },
     }
+}
+
+fn cgo_without_source(path: &Path) -> anyhow::Error {
+    UsageError(format!(
+        "--cgo builds a Go program with cgo on, and {} is a file to pack, not a source. Drop \
+         --cgo, or build from the module: pack go <package>@<version> --cgo",
+        path.display()
+    ))
+    .into()
 }
 
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
@@ -338,6 +351,10 @@ pub enum Command {
         /// and --oci-archive only.
         #[arg(long, conflicts_with_all = ["push", "no_build"])]
         watch: bool,
+        /// Build the Go program with cgo on (pack go only). Needs the C compiler Go uses, and
+        /// gives a dynamic binary linked against this host's libc, packed with its libraries.
+        #[arg(long)]
+        cgo: bool,
         /// Report format.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -531,6 +548,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             deny,
             require,
             watch,
+            cgo,
             format,
         } => {
             // Load the config file (if any), apply a selected profile, then let CLI flags win.
@@ -641,12 +659,23 @@ fn dispatch(cli: Cli) -> Result<()> {
             let target = pack_target(
                 binary,
                 source,
+                cgo,
                 file_binary,
                 file_fetch,
                 config.as_deref(),
                 profile.as_deref(),
             )?;
-            if watch && matches!(target, Target::Fetch(_)) {
+            if matches!(target, Target::Fetch(_, true))
+                && (sysroot.is_some() || file_sysroot.is_some())
+            {
+                bail!(UsageError(
+                    "--cgo links the program against this host's libc, and --sysroot would \
+                     stage another root's libraries beside it. Drop --sysroot, or pack a \
+                     program built against that root by its path"
+                        .into()
+                ));
+            }
+            if watch && matches!(target, Target::Fetch(..)) {
                 bail!(UsageError(
                     "--watch packs again each time the binary file changes, and a program built \
                      from a source has no file to watch. Drop --watch, or pack the built binary \
@@ -926,8 +955,8 @@ fn dispatch(cli: Cli) -> Result<()> {
             // Build last, after every refusal: a build can take minutes.
             let (binary, _fetched) = match target {
                 Target::Path(path) => (path, None),
-                Target::Fetch(spec) => {
-                    let fetched = crate::fetch::fetch_go(&spec)?;
+                Target::Fetch(spec, cgo) => {
+                    let fetched = crate::fetch::fetch_go(&spec, cgo)?;
                     fetched.apply(&mut opts);
                     (fetched.binary.clone(), Some(fetched))
                 }

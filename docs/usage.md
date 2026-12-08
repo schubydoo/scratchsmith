@@ -640,13 +640,16 @@ there is none.
   (`go list -m <module>@<query>`). A package pattern with `...`, a relative path, and a path
   whose first element has no dot exit `2` as well.
 - **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary
-  directory, with `GOOS=linux`, `GOARCH` set to this host's architecture, `CGO_ENABLED=0`,
-  `GOFLAGS=-trimpath -mod=readonly` and `GOTOOLCHAIN=local`. A `GOOS`, `GOARCH`, `GOFLAGS`,
-  `GOTOOLCHAIN` or `CGO_ENABLED=1` of yours is ignored, with a warning in the report. The
+  directory, with `GOOS=linux`, `GOARCH` set to this host's architecture, `CGO_ENABLED=0`
+  (`1` with `--cgo`), `GOFLAGS=-trimpath -mod=readonly` and `GOTOOLCHAIN=local`. A `GOOS`,
+  `GOARCH`, `GOFLAGS` or `GOTOOLCHAIN` of yours is ignored, with a warning in the report, and
+  so is a `CGO_ENABLED` that differs from what `--cgo` sets. The
   rest of your Go environment applies, so `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GOSUMDB`,
   `GOMODCACHE` and your Git credentials work as they do for `go install`. Go's own output goes
   to standard error, so `--format json` stays clean on standard output. A build that runs
-  longer than 30 minutes is stopped, with every process it started.
+  longer than 30 minutes is stopped, with every process it started. When scratchsmith ends
+  early, by Ctrl-C, a CI cancel or a kill, `go install` is stopped too, but the temporary
+  directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind.
 - **The checksum database.** Go checks a module against its public checksum database unless
   `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When the module you named
   was not checked, the report carries a warning, and `source.verified` is empty. A
@@ -665,9 +668,32 @@ there is none.
 - **Not with `--watch`.** A program built from a source has no file to watch, so `--watch`
   with `pack go` exits `2`.
 
-The `[fetch]` table of `scratchsmith.toml` sets the same thing (see
+### Build with cgo
+
+A Go program that uses cgo links against glibc: for the glibc DNS resolver and NSS, for user
+lookups, or for a C library. That is the program a static image cannot run, and the one
+Scratchsmith is built for. `--cgo` builds it with cgo on, and the pack stages the loader, the
+libraries and the NSS modules it needs, as for any dynamic binary:
+
+```sh
+scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
+```
+
+- **A C compiler.** cgo runs the compiler that Go uses, `gcc` unless `CC` names another, on
+  the module's C files. `scratchsmith doctor` shows whether `gcc` is there.
+- **The host's libc.** The program links against this host's glibc, and the image gets the
+  same glibc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
+  stages another root's libraries: the pair exits `2`.
+- **musl hosts.** On x86_64 Alpine, `--cgo` gives a dynamic musl program, which packs by
+  musl's rules. On a musl host of another architecture, such as arm64 Alpine, the program
+  would be one that Scratchsmith cannot pack, so `--cgo` is refused before the build, with
+  exit code `1`.
+- **Only with a source.** `--cgo` with a path to a file exits `2`, since there is nothing to
+  build.
+
+The `[fetch]` table of `scratchsmith.toml` sets the same things, `cgo` included (see
 [Configuration](configuration.md)). `pack go` builds for Linux on the host's architecture
-only, and cgo is off. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
+only. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
 
 ## Inspect the dependency graph
 
