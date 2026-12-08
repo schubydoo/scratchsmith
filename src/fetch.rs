@@ -201,6 +201,15 @@ fn exec_name(package: &str) -> &str {
     }
 }
 
+// The repository a module lives in, for the source label: a `/vN` major-version suffix is a
+// path element of the module, not of the repository.
+fn source_url(module: &str) -> String {
+    match module.rsplit_once('/') {
+        Some((repo, last)) if is_version_element(last) => format!("https://{repo}"),
+        _ => format!("https://{module}"),
+    }
+}
+
 fn is_version_element(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() < 2 || b[0] != b'v' || b[1] == b'0' || (b[1] == b'1' && b.len() == 2) {
@@ -383,6 +392,7 @@ pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
             info.module, info.version
         ));
     }
+    warnings.extend(unchecked_deps(&env, &info.module, &info.deps));
     let report = SourceReport {
         ecosystem: Ecosystem::Go,
         spec: spec.spec.clone(),
@@ -397,7 +407,10 @@ pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
         },
     };
     let labels = vec![
-        format!("org.opencontainers.image.source=https://{}", info.module),
+        format!(
+            "org.opencontainers.image.source={}",
+            source_url(&info.module)
+        ),
         format!("org.opencontainers.image.version={}", info.version),
     ];
     Ok(Fetched {
@@ -445,6 +458,31 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>) -> Vec<St
         ));
     }
     warnings
+}
+
+// A warning for the dependencies the checksum database did not check: Go applies the same
+// patterns to each one. With GOSUMDB off, the warning on the main module covers them all.
+fn unchecked_deps(env: &GoEnv, module: &str, deps: &[String]) -> Option<String> {
+    if env.gosumdb.trim() == "off" {
+        return None;
+    }
+    let unchecked: Vec<&str> = deps
+        .iter()
+        .filter(|dep| !sumdb_checks(env, dep))
+        .map(String::as_str)
+        .collect();
+    match unchecked.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "the Go checksum database did not check {one}, a module that {module} uses \
+             (GONOSUMDB or GOPRIVATE matches it)"
+        )),
+        many => Some(format!(
+            "the Go checksum database did not check these modules that {module} uses \
+             (GONOSUMDB or GOPRIVATE matches them): {}",
+            many.join(", ")
+        )),
+    }
 }
 
 // Whether the Go command checks `module` against the checksum database. A glob this cannot
@@ -509,6 +547,8 @@ struct BuildInfo {
     module: String,
     version: String,
     sum: Option<String>,
+    /// The module paths of the dependencies built in.
+    deps: Vec<String>,
 }
 
 fn build_info(binary: &Path) -> Result<BuildInfo> {
@@ -538,7 +578,7 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
         .map(|(_, v)| v.trim().to_string())
         .filter(|v| v.starts_with("go"))
         .context("no Go version")?;
-    let (mut path, mut module) = (None, None);
+    let (mut path, mut module, mut deps) = (None, None, Vec::new());
     for line in lines {
         let fields: Vec<&str> = line.trim_start_matches('\t').split('\t').collect();
         match fields.as_slice() {
@@ -550,6 +590,7 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
                     rest.first().map(|s| s.to_string()),
                 ))
             }
+            ["dep", d, ..] => deps.push(d.to_string()),
             _ => {}
         }
     }
@@ -561,6 +602,7 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
         module,
         version,
         sum: sum.filter(|s| !s.is_empty()),
+        deps,
     })
 }
 
@@ -706,6 +748,20 @@ mod tests {
     }
 
     #[test]
+    fn the_source_label_names_the_repository() {
+        assert_eq!(
+            source_url("github.com/owner/repo/v2"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            source_url("github.com/owner/repo"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(source_url("gopkg.in/yaml.v3"), "https://gopkg.in/yaml.v3");
+        assert_eq!(source_url("example.com/m/v1"), "https://example.com/m/v1");
+    }
+
+    #[test]
     fn the_ecosystem_word_is_an_exact_match() {
         assert_eq!(Ecosystem::from_word("go"), Some(Ecosystem::Go));
         assert_eq!(Ecosystem::from_word("Go"), None);
@@ -727,6 +783,7 @@ mod tests {
                 module: "golang.org/x/example/hello".into(),
                 version: "v0.0.0-20250915201037-7f05d217867b".into(),
                 sum: Some("h1:+gZE=".into()),
+                deps: vec!["golang.org/x/text".into()],
             }
         );
         let no_sum = "/b: go1.24.7\n\tpath\tex.com/m\n\tmod\tex.com/m\tv1.0.0\n";
@@ -794,6 +851,38 @@ mod tests {
             &env("", "other.com", "github.com/o"),
             "github.com/o/r"
         ));
+        // The same patterns apply to each dependency.
+        let deps = |list: &[&str]| list.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let corp = env("", "corp.com", "");
+        assert_eq!(
+            unchecked_deps(&corp, "ex.com/m", &deps(&["golang.org/x/text"])),
+            None
+        );
+        assert_eq!(
+            unchecked_deps(
+                &corp,
+                "ex.com/m",
+                &deps(&["corp.com/a", "golang.org/x/text"])
+            ),
+            Some(
+                "the Go checksum database did not check corp.com/a, a module that ex.com/m uses \
+                 (GONOSUMDB or GOPRIVATE matches it)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            unchecked_deps(&corp, "ex.com/m", &deps(&["corp.com/a", "corp.com/b"])),
+            Some(
+                "the Go checksum database did not check these modules that ex.com/m uses \
+                 (GONOSUMDB or GOPRIVATE matches them): corp.com/a, corp.com/b"
+                    .into()
+            )
+        );
+        // With GOSUMDB off, the warning on the main module says it for all of them.
+        assert_eq!(
+            unchecked_deps(&env("off", "", ""), "ex.com/m", &deps(&["corp.com/a"])),
+            None
+        );
     }
 
     #[test]

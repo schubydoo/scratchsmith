@@ -228,7 +228,8 @@ The other fields of the pack report:
 - `source`: with `pack go`, where the program came from, otherwise null. Its fields are
   `ecosystem` (`go`), `spec` (the source as given), `name` (the module), `version`, `digest`
   (the module's `h1:` hash, or null), `builder` (`host:` and the Go version that built it) and
-  `verified` (`["go-sumdb"]` when the Go checksum database checked the module, else empty).
+  `verified` (`["go-sumdb"]` when the Go checksum database checked the module you named, else
+  empty).
 
 ## Name the packages behind the bundled files
 
@@ -647,14 +648,17 @@ there is none.
   to standard error, so `--format json` stays clean on standard output. A build that runs
   longer than 30 minutes is stopped, with every process it started.
 - **The checksum database.** Go checks a module against its public checksum database unless
-  `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When it was not checked,
-  the report carries a warning, and `source.verified` is empty.
+  `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When the module you named
+  was not checked, the report carries a warning, and `source.verified` is empty. A
+  dependency that `GONOSUMDB` or `GOPRIVATE` matches gets a warning too, and leaves
+  `source.verified` as it is, since that field is about the module you named.
 - **Where the program goes.** The program sits at `/usr/local/bin/<name>` in the image, where
   `<name>` is the name `go install` gives it (the last path element, or the one before a
   `/vN` major-version suffix). `--entrypoint` still overrides the entrypoint. The default
   image name is `scratchsmith/<name>:packed`.
 - **What the image and report record.** The image gets the labels
-  `org.opencontainers.image.source=https://<module>` and
+  `org.opencontainers.image.source=https://<module>` (without a `/vN` major-version suffix,
+  so it names the repository) and
   `org.opencontainers.image.version=<version>`, unless you set those keys with `--label`. With
   `--sbom`, the SBOM names the module and version as its subject. The JSON report gains a
   `source` object, and `timings.fetch_ms` counts the build.
