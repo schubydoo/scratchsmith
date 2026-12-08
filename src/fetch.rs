@@ -30,12 +30,19 @@ pub enum Ecosystem {
 }
 
 impl Ecosystem {
+    /// Every ecosystem, for the CLI surface test: each word is a stable value.
+    pub const ALL: &'static [Ecosystem] = &[Ecosystem::Go];
+
+    /// The word that names it on the command line, in `[fetch] ecosystem` and in the report.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Go => "go",
+        }
+    }
+
     /// The ecosystem a command-line word names: an exact, lower-case match.
     pub fn from_word(word: &str) -> Option<Self> {
-        match word {
-            "go" => Some(Self::Go),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|e| e.word() == word)
     }
 }
 

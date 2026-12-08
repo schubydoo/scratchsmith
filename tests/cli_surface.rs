@@ -82,7 +82,31 @@ fn dump() -> String {
         out.push_str(&format!("\n[{}]\n", sub.get_name()));
         render(sub, &mut out);
     }
+    // The ecosystem word of `pack <ecosystem> <source>` and `[fetch] ecosystem`. A free
+    // positional has no clap values, so the words are listed here.
+    out.push_str("\n[pack ecosystems]\n");
+    for ecosystem in scratchsmith::fetch::Ecosystem::ALL {
+        out.push_str(&format!("  {}\n", ecosystem.word()));
+    }
     out
+}
+
+// The word is the same in all three places, so one golden line covers them.
+#[test]
+fn each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report() {
+    for &ecosystem in scratchsmith::fetch::Ecosystem::ALL {
+        let word = ecosystem.word();
+        assert_eq!(
+            scratchsmith::fetch::Ecosystem::from_word(word),
+            Some(ecosystem)
+        );
+        assert_eq!(serde_json::to_value(ecosystem).unwrap(), word);
+        let fetch: scratchsmith::config::Fetch = toml::from_str(&format!(
+            "ecosystem = \"{word}\"\nsource = \"a.com/b@v1.0.0\"\n"
+        ))
+        .unwrap();
+        assert_eq!(fetch.ecosystem, ecosystem);
+    }
 }
 
 #[test]

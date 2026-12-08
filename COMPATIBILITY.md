@@ -15,8 +15,10 @@ A breaking change to any of these requires a new **major** version. This page is
   `--verbose`.
   The contract also covers their short aliases, their defaults, and whether they take a value
   or are repeatable. It covers the accepted **enum values** too (for example
-  `--sbom-format cyclonedx-json`, `--scan-fail-on high`).
-- **`scratchsmith.toml`**: the config keys and their types.
+  `--sbom-format cyclonedx-json`, `--scan-fail-on high`), and the ecosystem word of
+  `pack <ecosystem> <source>`, which is `go`.
+- **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key
+  that takes a fixed set, such as `[fetch] ecosystem = "go"`.
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`,
   `diff`, `unpack`, and `lint` reports (the schema CI gates consume). A field added in a minor
   joins the contract when it ships, as `libc` did in the `pack`, `graph` and `lint` reports, and
@@ -101,7 +103,9 @@ change:
   that the code sets, such as the `--packages` default, does not change the golden, so review
   such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
   a flag's `global` setting. A new rule of that kind tightens validation without changing the
-  golden, so review it by hand too.
+  golden, so review it by hand too. The golden also lists the ecosystem words of `pack`, and
+  `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
+  that each word reads the same in all three places.
 - **Config keys**: `parses_a_full_config` exercises every top-level key,
   `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
   `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,

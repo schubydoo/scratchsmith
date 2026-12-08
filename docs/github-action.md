@@ -82,13 +82,15 @@ pass its path as `binary`:
   with:
     go-version: stable
 - run: |
-    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh \
+    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v<ver>/install.sh \
       | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
     echo "$RUNNER_TEMP/scratchsmith" >> "$GITHUB_PATH"
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
+The script comes from that release's tag too, not `main`, so a later change to it cannot
+change what the job runs.
 
 Pin `@v<ver>` to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. `version:` overrides which scratchsmith release the action runs (defaults to
