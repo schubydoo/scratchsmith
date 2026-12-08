@@ -618,6 +618,32 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
   another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them.
 
+### A root from a distro image
+
+A distro's container image makes a good root: it is pinned by digest, and it holds the
+distro's loader, libraries, NSS modules and package database. Copy one architecture of it
+to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
+[`unpack`](#unpack-an-image), and pack against the result:
+
+```sh
+skopeo --override-arch arm64 copy \
+  docker://docker.io/library/debian@sha256:<digest> oci-archive:debian-arm64.oci.tar
+scratchsmith unpack debian-arm64.oci.tar ./debian-arm64
+scratchsmith pack --sysroot ./debian-arm64 --oci-archive app-arm64.tar ./app
+```
+
+- **The digest.** `skopeo inspect --format '{{.Digest}}' docker://docker.io/library/debian:bookworm`
+  prints the digest of the image's index, which lists every architecture. With
+  `--override-arch`, `skopeo copy` picks one image from that index, so the archive holds a
+  single image and `unpack` needs no flag. Leave out `--override-arch` for the host's own
+  architecture.
+- **Every architecture in one archive.** `skopeo copy --multi-arch all` copies the whole
+  index. Then name the image to extract with `unpack --platform linux/arm64`.
+- **The root's own programs.** A program inside the root packs at its path in the root, such
+  as `scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id`.
+- **Packages.** The image's dpkg or rpm database comes with it, so `--packages` reads it as
+  the Packages point above says.
+
 ## Fetch and pack a Go module
 
 `pack go` builds a Go program from its module with your Go toolchain, then packs it like any
@@ -804,8 +830,9 @@ scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 
 `unpack` reads an OCI-layout archive (what `pack --oci-archive` writes, or a skopeo/buildah
 export), applies each layer in order, and honors whiteouts. Combine it with `diff` to
-compare two images: unpack both, then run `scratchsmith diff old new`. When a later layer holds
-an entry for a path that exists, `unpack` replaces that path, as a container runtime does. A
+compare two images: unpack both, then run `scratchsmith diff old new`. To pack against the
+root of a distro image, see [A root from a distro image](#a-root-from-a-distro-image). When a
+later layer holds an entry for a path that exists, `unpack` replaces that path, as a container runtime does. A
 directory over a directory keeps its contents. A symlink inside the image resolves against the
 target directory as the image's `/`, so a file under Debian's `var/run -> /run` lands in
 `run/`. `unpack` refuses, and exits `1`, an entry or hard link that would leave the target.

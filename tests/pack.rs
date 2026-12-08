@@ -2220,6 +2220,122 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
     assert_eq!(tree(&under), tree(&host));
 }
 
+// TASK-286: the recipe in docs/usage.md ("A root from a distro image") without the network.
+// An image stands in for the distro image: `pack --oci-archive` writes one that holds this
+// host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
+// as a pack against the host.
+#[test]
+fn a_root_unpacked_from_an_image_packs_like_the_host() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let archive = tmp.path().join("distro.oci.tar");
+    let root = tmp.path().join("root");
+    let host = tmp.path().join("host");
+    let under = tmp.path().join("under");
+    run(&[
+        "pack".as_ref(),
+        "--oci-archive".as_ref(),
+        archive.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    run(&["unpack".as_ref(), archive.as_os_str(), root.as_os_str()]);
+    run(&[
+        "pack".as_ref(),
+        "-n".as_ref(),
+        "-o".as_ref(),
+        host.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    run(&[
+        "pack".as_ref(),
+        "--sysroot".as_ref(),
+        root.as_os_str(),
+        "-n".as_ref(),
+        "-o".as_ref(),
+        under.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    // The image root holds only what the first pack staged, so the host's alias of the
+    // loader under the library directory is not in it, and ld.so.cache lists one entry
+    // less. Every other file and soname link comes out the same.
+    let staged = |dir: &Path| {
+        tree(dir)
+            .into_iter()
+            .filter(|(path, kind)| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                path != "etc/ld.so.cache" && !(kind.starts_with("->") && name.starts_with("ld-"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(staged(&under), staged(&host));
+}
+
+// The same recipe against a real distro image: needs skopeo and the network, so it runs only
+// by hand (`cargo test --test pack -- --ignored a_root_from_a_distro_image`).
+#[test]
+#[ignore = "pulls a distro image with skopeo"]
+fn a_root_from_a_distro_image_packs_its_own_program() {
+    if Command::new("skopeo").arg("--version").output().is_err() {
+        return skip_optional("no skopeo");
+    }
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("debian.oci.tar");
+    let root = tmp.path().join("debian");
+    let out = tmp.path().join("out");
+    let id = root.join("usr/bin/id");
+    let copy = Command::new("skopeo")
+        .arg("copy")
+        .arg("docker://docker.io/library/debian:bookworm-slim")
+        .arg(format!("oci-archive:{}", archive.display()))
+        .output()
+        .unwrap();
+    assert!(
+        copy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copy.stderr)
+    );
+    for args in [
+        vec!["unpack".as_ref(), archive.as_os_str(), root.as_os_str()],
+        vec![
+            "pack".as_ref(),
+            "--sysroot".as_ref(),
+            root.as_os_str(),
+            "-n".as_ref(),
+            "-o".as_ref(),
+            out.as_os_str(),
+            id.as_os_str(),
+        ],
+    ] {
+        let run = Command::new(bin).args(&args).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    // The program lands at its path inside the root, and its libc comes from the root.
+    assert!(out.join("usr/bin/id").is_file());
+    let libc = std::fs::read(out.join("usr/lib/x86_64-linux-gnu/libc.so.6"))
+        .or_else(|_| std::fs::read(out.join("usr/lib/aarch64-linux-gnu/libc.so.6")))
+        .unwrap();
+    let root_libc = std::fs::read(root.join("usr/lib/x86_64-linux-gnu/libc.so.6"))
+        .or_else(|_| std::fs::read(root.join("usr/lib/aarch64-linux-gnu/libc.so.6")))
+        .unwrap();
+    assert_eq!(libc, root_libc);
+}
+
 // `--sysroot` takes a directory, and anything else is a usage error before any pack.
 #[test]
 fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
