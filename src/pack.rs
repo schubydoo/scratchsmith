@@ -16,10 +16,15 @@ use std::time::Instant;
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
 // Generate the SBOM of the staged rootfs if requested, returning its path.
-fn maybe_sbom(rootfs: &Path, sbom: Option<&SbomRequest>) -> Result<Option<PathBuf>> {
+fn maybe_sbom(
+    rootfs: &Path,
+    sbom: Option<&SbomRequest>,
+    source: Option<&crate::fetch::PackedSource>,
+) -> Result<Option<PathBuf>> {
     match sbom {
         Some(req) => {
-            supplychain::generate_sbom(rootfs, req.format, &req.path)?;
+            let named = source.map(|s| (s.report.name.as_str(), s.report.version.as_str()));
+            supplychain::generate_sbom(rootfs, req.format, &req.path, named)?;
             Ok(Some(req.path.clone()))
         }
         None => Ok(None),
@@ -228,8 +233,14 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     }
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
-    let (mut tree, default_includes) =
-        stager::stage_with_includes(binary, &resolution, dest, opts.symlinks, &opts.nss)?;
+    let (mut tree, default_includes) = stager::stage_with_includes(
+        binary,
+        &resolution,
+        dest,
+        opts.symlinks,
+        &opts.nss,
+        opts.source.as_ref().map(|s| s.image_path.as_path()),
+    )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
     // Gate on the library policy over everything staged (resolved libs, the loader, and the
@@ -1066,6 +1077,8 @@ pub struct PackOptions {
     pub locale_set_in: Option<String>,
     /// The root the libraries are read under (`--sysroot`), canonical. `None` is the host `/`.
     pub sysroot: Option<PathBuf>,
+    /// Where a fetched binary came from (`pack go`): its image path, and the report's `source`.
+    pub source: Option<crate::fetch::PackedSource>,
 }
 
 impl PackOptions {
@@ -1167,7 +1180,12 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
     }?;
-    Ok(report(delivered, common, opts.sysroot.as_deref()))
+    Ok(report(
+        delivered,
+        common,
+        opts.sysroot.as_deref(),
+        opts.source.as_ref(),
+    ))
 }
 
 /// What a sink delivered, with only the fields that sink sets. The report's four delivery
@@ -1207,7 +1225,12 @@ struct Common {
 
 // The one place a PackReport is built. The --format json shape is a v1.0 contract, so the
 // fields keep their order and meaning: the JSON for every sink is unchanged.
-fn report(delivered: Delivered, c: Common, sysroot: Option<&Path>) -> PackReport {
+fn report(
+    delivered: Delivered,
+    c: Common,
+    sysroot: Option<&Path>,
+    source: Option<&crate::fetch::PackedSource>,
+) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
     let (mut smoke_ok, mut signed) = (None, None);
     match delivered {
@@ -1240,8 +1263,17 @@ fn report(delivered: Delivered, c: Common, sysroot: Option<&Path>) -> PackReport
         sbom: c.sbom,
         scan: c.scan,
         signed,
-        timings: c.clock.finish(),
+        timings: {
+            let mut timings = c.clock.finish();
+            // The fetch ran before the pack's clock started, and the total counts it.
+            if let Some(source) = source {
+                timings.fetch_ms = Some(source.fetch_ms);
+                timings.total_ms += source.fetch_ms;
+            }
+            timings
+        },
         packages: c.packages,
+        source: source.map(|s| s.report.clone()),
     }
 }
 
@@ -1404,7 +1436,7 @@ fn finish_staging(
         }
         _ => None,
     };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref()))?;
+    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     let (scan, ms) = timed(|| maybe_scan(dest, sbom.as_deref(), opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
@@ -2223,7 +2255,7 @@ mod tests {
             staged_dir: "out".into(),
         };
         assert_eq!(
-            fields(report(rootfs, common(), None)),
+            fields(report(rootfs, common(), None, None)),
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
@@ -2232,7 +2264,7 @@ mod tests {
                 smoked,
             };
             assert_eq!(
-                fields(report(docker, common(), None)),
+                fields(report(docker, common(), None, None)),
                 (s("app:1"), None, None, None, smoke_ok, None)
             );
         }
@@ -2240,7 +2272,7 @@ mod tests {
             archive: "x.tar".into(),
         };
         assert_eq!(
-            fields(report(archive, common(), None)),
+            fields(report(archive, common(), None, None)),
             (None, s("x.tar"), None, None, None, None)
         );
         let push = Delivered::Push {
@@ -2248,7 +2280,7 @@ mod tests {
             signed: s("r/x@sha256:0"),
         };
         assert_eq!(
-            fields(report(push, common(), None)),
+            fields(report(push, common(), None, None)),
             (None, None, s("r/x:1"), None, None, s("r/x@sha256:0"))
         );
     }

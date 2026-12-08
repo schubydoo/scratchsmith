@@ -179,6 +179,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 
 ```json
 {
+  "fetch_ms": null,
   "resolve_ms": 19,
   "stage_ms": 9,
   "sbom_ms": 1569,
@@ -192,6 +193,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 
 | Field | Phase |
 |---|---|
+| `fetch_ms` | Build the program from its source (`pack go`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
 | `stage_ms` | Build the root filesystem: libraries, loader, NSS, extras, added files, locales, strip and UPX, and the package lookup |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
@@ -199,7 +201,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
 | `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
-| `total_ms` | The whole pack |
+| `total_ms` | The whole pack, from the start of the build with `pack go` |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
 is built. The phases add up to a little less than `total_ms`. The text report does not show the
@@ -223,6 +225,10 @@ The other fields of the pack report:
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
 - `packages`: see the next section.
+- `source`: with `pack go`, where the program came from, otherwise null. Its fields are
+  `ecosystem` (`go`), `spec` (the source as given), `name` (the module), `version`, `digest`
+  (the module's `h1:` hash, or null), `builder` (`host:` and the Go version that built it) and
+  `verified` (`["go-sumdb"]` when the Go checksum database checked the module, else empty).
 
 ## Name the packages behind the bundled files
 
@@ -611,6 +617,54 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
   another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them.
 
+## Fetch and pack a Go module
+
+`pack go` builds a Go program from its module with your Go toolchain, then packs it like any
+other binary. Name the package to build and an exact version:
+
+```sh
+scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2
+scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
+```
+
+You need `go` on your PATH (`scratchsmith doctor` shows whether it is there). The first word
+after `pack` is the ecosystem and the second is the source. With one word, `pack` reads it as a
+file path as before, so `pack go` alone packs a file named `go`, and says how to build when
+there is none.
+
+- **Exact versions only.** The version is a full semver tag (`v1.4.2`, `v2.0.0-rc.1`) or a Go
+  pseudo-version (`v0.0.0-20250915201037-7f05d217867b`), so the same command builds the same
+  code each time. `latest`, a branch, a partial version such as `v1.4`, a query such as
+  `<v2`, and a commit hash all exit `2`, and the message says how to get the exact version
+  (`go list -m <module>@<query>`). A package pattern with `...`, a relative path, and a path
+  whose first element has no dot exit `2` as well.
+- **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary
+  directory, with `GOOS=linux`, `GOARCH` set to this host's architecture, `CGO_ENABLED=0`,
+  `GOFLAGS=-trimpath -mod=readonly` and `GOTOOLCHAIN=local`. A `GOOS`, `GOARCH`, `GOFLAGS`,
+  `GOTOOLCHAIN` or `CGO_ENABLED=1` of yours is ignored, with a warning in the report. The
+  rest of your Go environment applies, so `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GOSUMDB`,
+  `GOMODCACHE` and your Git credentials work as they do for `go install`. Go's own output goes
+  to standard error, so `--format json` stays clean on standard output. A build that runs
+  longer than 30 minutes is stopped, with every process it started.
+- **The checksum database.** Go checks a module against its public checksum database unless
+  `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When it was not checked,
+  the report carries a warning, and `source.verified` is empty.
+- **Where the program goes.** The program sits at `/usr/local/bin/<name>` in the image, where
+  `<name>` is the name `go install` gives it (the last path element, or the one before a
+  `/vN` major-version suffix). `--entrypoint` still overrides the entrypoint. The default
+  image name is `scratchsmith/<name>:packed`.
+- **What the image and report record.** The image gets the labels
+  `org.opencontainers.image.source=https://<module>` and
+  `org.opencontainers.image.version=<version>`, unless you set those keys with `--label`. With
+  `--sbom`, the SBOM names the module and version as its subject. The JSON report gains a
+  `source` object, and `timings.fetch_ms` counts the build.
+- **Not with `--watch`.** A program built from a source has no file to watch, so `--watch`
+  with `pack go` exits `2`.
+
+The `[fetch]` table of `scratchsmith.toml` sets the same thing (see
+[Configuration](configuration.md)). `pack go` builds for Linux on the host's architecture
+only, and cgo is off. The `:toolbox` image has no Go, so run `pack go` on a host that has it.
+
 ## Inspect the dependency graph
 
 To see the libraries `pack` resolves for the binary, without building an image, run `graph`:
@@ -816,7 +870,8 @@ scratchsmith pack /opt/app/bin/app \
 ```
 
 The packed binary keeps its host path in the image (its real path, after symlinks), and that path
-is the default entrypoint. So an `--entrypoint` or `--healthcheck` that runs the binary must name
+is the default entrypoint. A program that `pack go` built sits at `/usr/local/bin/<name>`
+instead. So an `--entrypoint` or `--healthcheck` that runs the binary must name
 that path. Scratchsmith does not check either one.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
@@ -853,13 +908,15 @@ If the first pack fails, the command exits with an error, the same as a pack wit
 If a later pack fails, scratchsmith prints the error and continues to watch. A build that fails
 halfway does not end the watch.
 
-`--watch` works with the default load and with `--oci-archive`. It refuses three things:
+`--watch` works with the default load and with `--oci-archive`. It refuses four things:
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
   registry is not the place for an image from every save.
 - `--no-build`. That sink stages into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
+- A program built from a source, with `pack go` or the `[fetch]` table. It has no file on the
+  host to watch.
 
 `--watch` is a command-line flag only. It has no key in the configuration file and no input on
 the GitHub Action.
@@ -904,7 +961,9 @@ upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only.
 That image has no dpkg and no rpm database, so `--packages` has no data there. The `packages`
 field is `null`. An `image` output that you set fails. If `--sbom` or `--scan` is on, a `sbom`
-output that you set fails too. The default stays quiet.
+output that you set fails too. The default stays quiet. It has no Go either, so `pack go` exits
+`1` there and names the missing `go`. Build the program on a host with Go and pack its path, or
+run `pack go` on that host.
 
 ```sh
 # Daemonless — no socket needed; write an OCI archive or push straight to a registry.

@@ -72,6 +72,17 @@ the size:
 The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
 
+The action packs a file. It has no input for a source, so it does not run `pack go`. To pack a
+Go program from its module in a workflow, set up Go and run the CLI in a `run` step, or build
+the program first and pass its path as `binary`:
+
+```yaml
+- uses: actions/setup-go@<sha>    # pin it, as with every action
+  with:
+    go-version: stable
+- run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
+```
+
 Pin `@v<ver>` to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. `version:` overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else `latest`). The action only reads a version from a `vX.Y.Z` tag ref, so if you

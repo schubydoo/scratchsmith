@@ -115,9 +115,22 @@ pub struct Config {
     /// Container engine for the default load + smoke-run: `docker` (default), `podman`, or
     /// `nerdctl`. Ignored by the daemonless sinks.
     pub runtime: Option<crate::image::Runtime>,
+    /// A program to build and pack instead of `binary` (`pack go <source>`).
+    pub fetch: Option<Fetch>,
     /// Named profiles — `[profile.<name>]` sections that layer over the base config.
     #[serde(default)]
     pub profile: HashMap<String, Config>,
+}
+
+/// The `[fetch]` table: the program to build, given as on the command line,
+/// `pack <ecosystem> <source>`. Both keys are required, so the table says what it builds.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetch {
+    /// `go`.
+    pub ecosystem: crate::fetch::Ecosystem,
+    /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3`.
+    pub source: String,
 }
 
 impl Config {
@@ -275,6 +288,8 @@ impl Config {
             push: over.push.or(self.push),
             max_size: over.max_size.or(self.max_size),
             runtime: over.runtime.or(self.runtime),
+            // A profile's table replaces the base's whole, since its keys go together.
+            fetch: over.fetch.or(self.fetch),
             profile: HashMap::new(), // the effective config no longer carries nested profiles
         }
     }
@@ -544,5 +559,38 @@ mod tests {
         // With no profiles defined at all, the message says so rather than listing nothing.
         let err = Config::default().select_profile("prod").unwrap_err();
         assert!(err.to_string().contains("(none)"), "got: {err}");
+    }
+
+    #[test]
+    fn a_fetch_table_parses_and_a_profile_replaces_it_whole() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [fetch]
+            ecosystem = "go"
+            source = "github.com/o/r@v1.0.0"
+
+            [profile.next.fetch]
+            ecosystem = "go"
+            source = "github.com/o/r@v1.1.0"
+        "#,
+        )
+        .unwrap();
+        let base = cfg.fetch.clone().unwrap();
+        assert_eq!(base.ecosystem, crate::fetch::Ecosystem::Go);
+        assert_eq!(base.source, "github.com/o/r@v1.0.0");
+        let next = cfg.clone().select_profile("next").unwrap().fetch.unwrap();
+        assert_eq!(next.source, "github.com/o/r@v1.1.0");
+        // Dotted keys are the same table, as the configuration page writes them.
+        let dotted: Config =
+            toml::from_str("fetch.ecosystem = \"go\"\nfetch.source = \"a.com/b@v1.0.0\"").unwrap();
+        assert_eq!(dotted.fetch.unwrap().source, "a.com/b@v1.0.0");
+        for bad in [
+            "[fetch]\nsource = \"a.com/b@v1.0.0\"",
+            "[fetch]\necosystem = \"go\"",
+            "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
+            "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = true",
+        ] {
+            assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
+        }
     }
 }

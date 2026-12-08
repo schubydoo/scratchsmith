@@ -2,8 +2,9 @@
 
 ## Why not just static-link + `FROM scratch`?
 
-If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**. You
-need no packer. Scratchsmith is built for the binaries that static linking *cannot* help:
+If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking *cannot* help:
 
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
@@ -11,7 +12,8 @@ need no packer. Scratchsmith is built for the binaries that static linking *cann
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
-because the resolver detects it and stages the single file. When you want an SBOM, a hardening
+because the resolver detects it and stages the single file. For a Go program, `pack go` does
+the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
 report, a non-root image, and no Dockerfile, it is equally handy. You hand-write no multi-stage
 build. It is purpose-built for the hard case and useful for the easy one.
 
@@ -21,7 +23,7 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 
 | | Input | No Dockerfile | Prebuilt **dynamic glibc or musl** binaries | Built-in SBOM + hardening | Daemonless build |
 |---|---|---|---|---|---|
-| **Scratchsmith** | a prebuilt dynamic ELF binary | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
+| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go module and version (`pack go`) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
 | Static + `FROM scratch` | source you can static-link | ✅ (`COPY`) | ❌ must be static | ❌ | ✅ |
 | Docker multi-stage | a Dockerfile + source | ❌ | ✅ (you hand-craft it) | ❌ | ❌ needs daemon / BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs apk packaging | ✅ | ✅ |
@@ -29,6 +31,9 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 | [slim](https://github.com/slimtoolkit/slim) | an already-built image | ✅ | ✅ (minifies) | security profiles | ❌ needs a built image first |
 
 Scratchsmith owns the one input the others do not serve: **an arbitrary prebuilt dynamic binary**.
+For a Go program, `pack go` overlaps with ko: both build from a module with cgo off. ko builds
+from your source tree and publishes; `pack go` builds a published module at an exact version
+and gives it the same SBOM, lint and non-root image as any other pack.
 
 <sub>*Snapshot as of 2026-08. The other tools evolve, so read their own docs for current behavior. Only Scratchsmith's row is kept current here.*</sub>
 
@@ -56,3 +61,8 @@ Scratchsmith owns the one input the others do not serve: **an arbitrary prebuilt
   attaches the SBOM as a signed attestation. Both apply only to the registry-push sink, because
   cosign signs a registry image. Release *artifacts* are separately cosign-signed with SLSA
   provenance ([Verifying releases](verifying.md)).
+- **`pack go` builds Go only, for the host's architecture, with the host's Go.** It needs
+  `go` on your PATH, builds with cgo off, and takes exact versions only (a semver tag or a
+  pseudo-version). It builds for the architecture the host runs, so an arm64 image needs an
+  arm64 host. The `:toolbox` image has no Go, so `pack go` does not work inside it; build the
+  program on the host and pack its path instead. Other languages are not fetched yet.

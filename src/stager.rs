@@ -875,14 +875,18 @@ pub fn stage(
 /// beside libc, a directory the cache already scans, so building it after they are copied is
 /// what lists them. glibc loads them by name, so a module in a directory that only the
 /// binary's RUNPATH reaches is found through the cache alone.
+///
+/// `at` places the binary at that image path instead of its own, for a program built in a
+/// temporary directory (`pack go`). Its libraries are found as before.
 pub fn stage_with_includes(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     symlinks: SymlinkMode,
     nss: &NssSelection,
+    at: Option<&Path>,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files(binary, resolution, dest, symlinks)?;
+    let tree = stage_files_at(binary, resolution, dest, symlinks, at)?;
     let includes = stage_default_includes(resolution, dest, nss)?;
     configure_loader(dest, resolution)?;
     Ok((tree, includes))
@@ -1179,6 +1183,16 @@ fn stage_files(
     dest: &Path,
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
+    stage_files_at(binary, resolution, dest, symlinks, None)
+}
+
+fn stage_files_at(
+    binary: &Path,
+    resolution: &Resolution,
+    dest: &Path,
+    symlinks: SymlinkMode,
+    at: Option<&Path>,
+) -> Result<StagedTree> {
     // Never build an image known to be broken; the caller must fix the deps first.
     if !resolution.missing.is_empty() {
         bail!(
@@ -1192,7 +1206,10 @@ fn stage_files(
     let binary_host =
         std::fs::canonicalize(binary).with_context(|| format!("locating {}", binary.display()))?;
     // A binary under `--sysroot` sits in the image without the prefix, as its libraries do.
-    let binary_real = resolution.image_path(&binary_host);
+    let binary_real = match at {
+        Some(at) => at.to_path_buf(),
+        None => resolution.image_path(&binary_host),
+    };
     copy_into(&binary_host, dest, &binary_real)?;
     crate::verbose::line(|| format!("staged the binary {}", binary_host.display()));
 
@@ -1205,7 +1222,8 @@ fn stage_files(
     // The value is RELATIVE, like every other link the stager writes. An absolute value
     // resolves against the host root whenever the tree is not mounted as `/`, which is the
     // whole of the `--no-build --output DIR` case.
-    if symlinks != SymlinkMode::CopyAll {
+    // A binary placed with `at` has no name of its own in the image to link back.
+    if symlinks != SymlinkMode::CopyAll && at.is_none() {
         let named = resolution.image_path(&named_binary_path(binary)?);
         if named != binary_real && !is_staged(dest, &named) {
             let dir = named.parent().unwrap_or(Path::new("/"));
@@ -2249,6 +2267,36 @@ mod tests {
             );
             assert!(!dest.join("etc/nsswitch.conf").exists());
         }
+    }
+
+    #[test]
+    fn at_places_the_binary_at_a_fixed_image_path() {
+        // `pack go` builds in a temporary directory, which must not reach the image.
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("build/bin");
+        let dest = tmp.path().join("dest");
+        let binary = make_file(&src.join("tool"), b"binary");
+        let link = src.join("tool-link");
+        std::os::unix::fs::symlink("tool", &link).unwrap();
+        let loader = make_file(&tmp.path().join("ld.so"), b"LOADER");
+        let res = with_interp("/lib64/ld-linux-x86-64.so.2", &loader);
+        let tree = stage_files_at(
+            &link,
+            &res,
+            &dest,
+            SymlinkMode::Preserve,
+            Some(Path::new("/usr/local/bin/tool")),
+        )
+        .unwrap();
+        assert_eq!(tree.entrypoint, Path::new("/usr/local/bin/tool"));
+        assert_eq!(
+            fs::read(dest.join("usr/local/bin/tool")).unwrap(),
+            b"binary"
+        );
+        // Nothing under the build directory, not even the name the caller passed.
+        assert!(!under(&dest, &binary).exists());
+        assert!(!under(&dest, &link).exists());
+        assert!(!dest.join(tmp.path().strip_prefix("/").unwrap()).exists());
     }
 
     #[test]

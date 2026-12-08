@@ -1,0 +1,836 @@
+//! `pack go <package>@<version>`: build a Go program from its module with the host Go
+//! toolchain, then hand the binary to the pack pipeline. The source spec is user input that
+//! decides what code is fetched, so it is parsed strictly here and fuzzed.
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// How long `go install` may run before it is stopped. A cold module cache on a slow link can
+/// take minutes; a build still running after this has hung.
+const GO_INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// `GOFLAGS` for every build: no host paths in the binary, and no change to a `go.mod`.
+const GO_FLAGS: &str = "-trimpath -mod=readonly";
+
+const GO_HINT: &str = "pack go needs the Go toolchain on PATH: https://go.dev/dl/";
+
+/// Where a fetched program sits in the image. Its host path is a temporary directory, so it
+/// cannot keep that path as a packed file does.
+pub const IMAGE_BIN_DIR: &str = "/usr/local/bin";
+
+/// A source of programs with its own build tool. Today only Go modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive] // another ecosystem is a later, additive change
+pub enum Ecosystem {
+    Go,
+}
+
+impl Ecosystem {
+    /// The ecosystem a command-line word names: an exact, lower-case match.
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "go" => Some(Self::Go),
+            _ => None,
+        }
+    }
+}
+
+/// A parsed Go source spec, `<package>@<version>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSpec {
+    /// The spec as given.
+    pub spec: String,
+    /// The Go package path to build.
+    pub package: String,
+    /// The exact version: a semver tag or a pseudo-version.
+    pub version: String,
+    /// The program's file name, as `go install` names it.
+    pub name: String,
+}
+
+impl SourceSpec {
+    /// Where the program sits in the image.
+    pub fn image_path(&self) -> PathBuf {
+        Path::new(IMAGE_BIN_DIR).join(&self.name)
+    }
+}
+
+/// Parse a Go source spec: a package path, `@`, and an exact version. The command line and
+/// the config decide it, so each refusal is a usage error, worded to say what to pass instead.
+pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> {
+    // A Go package path and version are printable ASCII. Refusing the rest first also keeps a
+    // control character or line break out of every message below, which quote the spec.
+    if let Some(c) = spec.chars().find(|c| !c.is_ascii_graphic()) {
+        return Err(format!(
+            "pack go: {spec:?} is not a Go source: it has the character {c:?}. Pass \
+             <package>@<version>, such as github.com/owner/repo/cmd/tool@v1.2.3"
+        ));
+    }
+    let Some((package, version)) = spec.split_once('@') else {
+        return Err(format!(
+            "pack go needs a version: pass {spec}@<version>, such as {spec}@v1.2.3"
+        ));
+    };
+    check_package(package)?;
+    check_version(package, version)?;
+    let name = exec_name(package);
+    // A package path element is already a safe file name; this guards the rule itself.
+    if !is_safe_name(name) {
+        return Err(format!(
+            "pack go cannot name the program {name:?}: its file name must be one plain path \
+             element"
+        ));
+    }
+    Ok(SourceSpec {
+        spec: spec.to_string(),
+        package: package.to_string(),
+        version: version.to_string(),
+        name: name.to_string(),
+    })
+}
+
+fn path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '+')
+}
+
+fn is_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(path_char)
+        && !name.starts_with('.')
+        && !name.starts_with('-')
+}
+
+fn check_package(package: &str) -> std::result::Result<(), String> {
+    let bad = |why: &str| {
+        Err(format!(
+            "pack go: {package:?} is not a Go package path ({why}). Name the package as \
+             `go install` does, such as github.com/owner/repo/cmd/tool"
+        ))
+    };
+    if package.is_empty() {
+        return bad("it is empty");
+    }
+    if package.contains("...") {
+        return bad("a pattern with ... builds several programs; name one package");
+    }
+    let elements: Vec<&str> = package.split('/').collect();
+    for element in &elements {
+        if element.is_empty() {
+            return bad("it has an empty path element");
+        }
+        if *element == "." || *element == ".." {
+            return bad("a relative path is not a module source");
+        }
+        if element.starts_with('-') || element.starts_with('.') {
+            return bad("a path element starts with - or .");
+        }
+        if let Some(c) = element.chars().find(|c| !path_char(*c)) {
+            return bad(&format!("it has the character {c:?}"));
+        }
+    }
+    if !elements[0].contains('.') {
+        return bad("its first element has no dot, so it names no module host");
+    }
+    Ok(())
+}
+
+fn check_version(package: &str, version: &str) -> std::result::Result<(), String> {
+    if is_exact_version(version) {
+        return Ok(());
+    }
+    let hint = format!(
+        "`go list -m <module>@{}` prints the exact version it resolves to",
+        if version.is_empty() {
+            "latest"
+        } else {
+            version
+        }
+    );
+    if version.len() >= 7 && version.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "pack go: {package}@{version} names a commit hash. Pass the commit's pseudo-version \
+             instead, such as v0.0.0-20250915201037-7f05d217867b: {hint}"
+        ));
+    }
+    Err(format!(
+        "pack go: {package}@{version} is not an exact version, so the build could change from \
+         one run to the next. Pass a full semver tag such as v1.2.3, or a pseudo-version: {hint}"
+    ))
+}
+
+/// A canonical semver version with a `v`: `vMAJOR.MINOR.PATCH`, an optional pre-release (which
+/// covers Go pseudo-versions), and `+incompatible` as the only build suffix, as Go writes it.
+pub fn is_exact_version(version: &str) -> bool {
+    let Some(rest) = version.strip_prefix('v') else {
+        return false;
+    };
+    let rest = rest.strip_suffix("+incompatible").unwrap_or(rest);
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let numeric = |s: &str| {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 || !parts.iter().all(|p| numeric(p)) {
+        return false;
+    }
+    match pre {
+        None => true,
+        Some(pre) => pre.split('.').all(|id| {
+            !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (!id.bytes().all(|b| b.is_ascii_digit()) || numeric(id))
+        }),
+    }
+}
+
+// The file name `go install` gives the program: the last element of the package path, or the
+// one before it when the last is a major-version suffix such as `v2` (Go's DefaultExecName).
+fn exec_name(package: &str) -> &str {
+    let mut elements = package.rsplit('/');
+    let last = elements.next().unwrap_or(package);
+    match elements.next() {
+        Some(before) if is_version_element(last) => before,
+        _ => last,
+    }
+}
+
+fn is_version_element(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 2 || b[0] != b'v' || b[1] == b'0' || (b[1] == b'1' && b.len() == 2) {
+        return false;
+    }
+    b[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// The `source` object of the pack report: where a fetched program came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceReport {
+    /// `go`.
+    pub ecosystem: Ecosystem,
+    /// The source spec as given.
+    pub spec: String,
+    /// The module the program was built from.
+    pub name: String,
+    /// The module version that was built.
+    pub version: String,
+    /// The module's hash, as the Go checksum database records it (`h1:...`).
+    pub digest: Option<String>,
+    /// What built it: `host:<go version>`.
+    pub builder: String,
+    /// The integrity checks that applied: `go-sumdb` when the Go command checked the module
+    /// against the checksum database.
+    pub verified: Vec<String>,
+}
+
+/// What the pack needs to know about a fetched program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedSource {
+    /// Where the program sits in the image.
+    pub image_path: PathBuf,
+    /// The report's `source` object.
+    pub report: SourceReport,
+    /// The fetch and build, in milliseconds.
+    pub fetch_ms: u64,
+}
+
+/// A program built from a source, ready to pack. The temporary directory that holds it is
+/// removed when this drops.
+#[derive(Debug)]
+pub struct Fetched {
+    /// The built program on the host.
+    pub binary: PathBuf,
+    pub source: PackedSource,
+    /// Environment settings that were ignored, and a checksum database that did not apply.
+    pub warnings: Vec<String>,
+    /// Labels for the image, `KEY=VALUE`: the module and its version.
+    pub labels: Vec<String>,
+    _dir: tempfile::TempDir,
+}
+
+impl Fetched {
+    /// Hand what the build learned to the pack: the image path and the report's `source`, the
+    /// warnings first among the report's, and the labels that the user did not set.
+    pub fn apply(&self, opts: &mut crate::pack::PackOptions) {
+        let key = |label: &str| label.split_once('=').map(|(k, _)| k.to_string());
+        let set: Vec<_> = opts.image.labels.iter().filter_map(|l| key(l)).collect();
+        for label in &self.labels {
+            if !key(label).is_some_and(|k| set.contains(&k)) {
+                opts.image.labels.push(label.clone());
+            }
+        }
+        opts.notes.splice(0..0, self.warnings.iter().cloned());
+        opts.source = Some(self.source.clone());
+    }
+}
+
+// The settings `go env` reports, as the user's environment and go env file set them.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct GoEnv {
+    #[serde(default)]
+    gohostos: String,
+    #[serde(default)]
+    gohostarch: String,
+    #[serde(default)]
+    goos: String,
+    #[serde(default)]
+    goarch: String,
+    #[serde(default)]
+    goflags: String,
+    #[serde(default)]
+    gosumdb: String,
+    #[serde(default)]
+    gonosumdb: String,
+    #[serde(default)]
+    goprivate: String,
+}
+
+fn go_env() -> Result<GoEnv> {
+    let out = match Command::new("go")
+        .args([
+            "env",
+            "-json",
+            "GOHOSTOS",
+            "GOHOSTARCH",
+            "GOOS",
+            "GOARCH",
+            "GOFLAGS",
+            "GOSUMDB",
+            "GONOSUMDB",
+            "GOPRIVATE",
+        ])
+        .env("GOTOOLCHAIN", "local")
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("go not found; {GO_HINT}"),
+        Err(e) => return Err(e).context("running go env"),
+    };
+    if !out.status.success() {
+        bail!(
+            "go env failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&out.stdout).context("reading the output of go env -json")
+}
+
+/// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
+/// host's architecture, with cgo off, and with the local toolchain only.
+pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
+    let started = Instant::now();
+    let env = go_env()?;
+    if env.gohostos != "linux" {
+        bail!(
+            "pack go builds for Linux, and this Go toolchain runs on {}",
+            env.gohostos
+        );
+    }
+    let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok());
+    let dir = tempfile::Builder::new()
+        .prefix("scratchsmith-go-")
+        .tempdir()
+        .context("creating a directory for the Go build")?;
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).with_context(|| format!("creating {}", bin.display()))?;
+    let target = format!("{}@{}", spec.package, spec.version);
+    eprintln!("building {target} with go install");
+    let mut command = Command::new("go");
+    command
+        .args(["install", &target])
+        .env("GOBIN", &bin)
+        .env("GOOS", "linux")
+        .env("GOARCH", &env.gohostarch)
+        .env("CGO_ENABLED", "0")
+        .env("GOFLAGS", GO_FLAGS)
+        .env("GOTOOLCHAIN", "local");
+    let status = crate::proc::run_streaming(&mut command, "go install", GO_HINT, GO_INSTALL_LIMIT)?;
+    if !status.success() {
+        bail!("go install {target} failed ({status}); its messages are above");
+    }
+    let binary = bin.join(&spec.name);
+    let built: Vec<_> = std::fs::read_dir(&bin)
+        .with_context(|| format!("reading {}", bin.display()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    if built.len() != 1 || !binary.is_file() {
+        bail!(
+            "go install {target} did not build one program named {}: it wrote {built:?}",
+            spec.name
+        );
+    }
+    let info = build_info(&binary)?;
+    if info.path != spec.package {
+        bail!(
+            "go install {target} built the package {}, not {}",
+            info.path,
+            spec.package
+        );
+    }
+    let sumdb = sumdb_checks(&env, &info.module);
+    if !sumdb {
+        warnings.push(format!(
+            "the Go checksum database did not check {}@{} (GOSUMDB is off, or GONOSUMDB or \
+             GOPRIVATE matches it), so nothing checked the module against a public record",
+            info.module, info.version
+        ));
+    }
+    let report = SourceReport {
+        ecosystem: Ecosystem::Go,
+        spec: spec.spec.clone(),
+        name: info.module.clone(),
+        version: info.version.clone(),
+        digest: info.sum,
+        builder: format!("host:{}", info.go),
+        verified: if sumdb {
+            vec!["go-sumdb".to_string()]
+        } else {
+            Vec::new()
+        },
+    };
+    let labels = vec![
+        format!("org.opencontainers.image.source=https://{}", info.module),
+        format!("org.opencontainers.image.version={}", info.version),
+    ];
+    Ok(Fetched {
+        binary,
+        source: PackedSource {
+            image_path: spec.image_path(),
+            report,
+            fetch_ms: started.elapsed().as_millis() as u64,
+        },
+        warnings,
+        labels,
+        _dir: dir,
+    })
+}
+
+// The settings a build ignores, each with a warning. `GOOS`, `GOARCH` and `GOFLAGS` are read
+// from `go env`, so a go env file counts too. `CGO_ENABLED` is read from the environment:
+// `go env` reports 1 whenever a C compiler exists.
+fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !env.goos.is_empty() && env.goos != "linux" {
+        warnings.push(format!(
+            "GOOS={} is ignored: pack go builds for linux",
+            env.goos
+        ));
+    }
+    if !env.goarch.is_empty() && env.goarch != env.gohostarch {
+        warnings.push(format!(
+            "GOARCH={} is ignored: pack go builds for this host's architecture, {}",
+            env.goarch, env.gohostarch
+        ));
+    }
+    if var("CGO_ENABLED").as_deref() == Some("1") {
+        warnings.push("CGO_ENABLED=1 is ignored: pack go builds with cgo off".to_string());
+    }
+    if !env.goflags.trim().is_empty() {
+        warnings.push(format!(
+            "GOFLAGS={} is ignored: pack go sets GOFLAGS={GO_FLAGS}",
+            env.goflags.trim()
+        ));
+    }
+    if let Some(toolchain) = var("GOTOOLCHAIN").filter(|t| !t.is_empty() && t != "local") {
+        warnings.push(format!(
+            "GOTOOLCHAIN={toolchain} is ignored: pack go uses the local Go toolchain only"
+        ));
+    }
+    warnings
+}
+
+// Whether the Go command checks `module` against the checksum database. A glob this cannot
+// read for sure (a `[` class or a `\` escape) counts as a match, so the answer errs to "no".
+fn sumdb_checks(env: &GoEnv, module: &str) -> bool {
+    if env.gosumdb.trim() == "off" {
+        return false;
+    }
+    // Go reads GONOSUMDB, and GOPRIVATE when GONOSUMDB is unset.
+    let globs = if env.gonosumdb.is_empty() {
+        &env.goprivate
+    } else {
+        &env.gonosumdb
+    };
+    !match_prefix_patterns(globs, module)
+}
+
+// Go's `module.MatchPrefixPatterns`: a comma-separated list of globs, each matched against the
+// leading path elements of `target`, as many as the glob has.
+fn match_prefix_patterns(globs: &str, target: &str) -> bool {
+    for glob in globs.split(',') {
+        let glob = glob.trim().trim_end_matches('/');
+        if glob.is_empty() {
+            continue;
+        }
+        if glob.contains(['[', '\\']) {
+            return true;
+        }
+        let n = glob.matches('/').count();
+        let elements: Vec<&str> = target.split('/').collect();
+        if elements.len() <= n {
+            continue;
+        }
+        if glob_match(glob, &elements[..=n].join("/")) {
+            return true;
+        }
+    }
+    false
+}
+
+// `path.Match` for `*` and `?`, which never match a `/`.
+fn glob_match(glob: &str, name: &str) -> bool {
+    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
+    fn go(g: &[char], n: &[char]) -> bool {
+        match g.split_first() {
+            None => n.is_empty(),
+            Some(('*', rest)) => (0..=n.len())
+                .take_while(|&i| i == 0 || n[i - 1] != '/')
+                .any(|i| go(rest, &n[i..])),
+            Some(('?', rest)) => n.first().is_some_and(|c| *c != '/') && go(rest, &n[1..]),
+            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+        }
+    }
+    go(&g, &n)
+}
+
+// What `go version -m` reports for the built program.
+#[derive(Debug, PartialEq, Eq)]
+struct BuildInfo {
+    go: String,
+    path: String,
+    module: String,
+    version: String,
+    sum: Option<String>,
+}
+
+fn build_info(binary: &Path) -> Result<BuildInfo> {
+    let out = Command::new("go")
+        .args(["version", "-m"])
+        .arg(binary)
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .context("running go version -m")?;
+    if !out.status.success() {
+        bail!(
+            "go version -m failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    parse_build_info(&String::from_utf8_lossy(&out.stdout))
+        .context("reading the Go build information of the built program")
+}
+
+// `<file>: go1.24.7`, then tab-separated `path`, `mod` and other lines.
+fn parse_build_info(text: &str) -> Result<BuildInfo> {
+    let mut lines = text.lines();
+    let go = lines
+        .next()
+        .and_then(|l| l.rsplit_once(": "))
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| v.starts_with("go"))
+        .context("no Go version")?;
+    let (mut path, mut module) = (None, None);
+    for line in lines {
+        let fields: Vec<&str> = line.trim_start_matches('\t').split('\t').collect();
+        match fields.as_slice() {
+            ["path", p] => path = Some(p.to_string()),
+            ["mod", m, v, rest @ ..] => {
+                module = Some((
+                    m.to_string(),
+                    v.to_string(),
+                    rest.first().map(|s| s.to_string()),
+                ))
+            }
+            _ => {}
+        }
+    }
+    let path = path.context("no package path")?;
+    let (module, version, sum) = module.context("no main module")?;
+    Ok(BuildInfo {
+        go,
+        path,
+        module,
+        version,
+        sum: sum.filter(|s| !s.is_empty()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_exact_versions() {
+        for spec in [
+            "github.com/owner/repo@v1.2.3",
+            "github.com/owner/repo/cmd/tool@v1.2.3-rc.1",
+            "github.com/owner/repo@v2.0.0+incompatible",
+            "golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b",
+            "example.com/m@v1.2.4-0.20250101000000-abcdefabcdef",
+            "example.com/m@v1.2.3-pre.0.20250101000000-abcdefabcdef",
+        ] {
+            let parsed = parse_source_spec(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+            assert_eq!(parsed.spec, spec);
+        }
+    }
+
+    #[test]
+    fn refuses_everything_that_is_not_an_exact_version() {
+        for (spec, says) in [
+            ("github.com/owner/repo@latest", "not an exact version"),
+            ("github.com/owner/repo@upgrade", "not an exact version"),
+            ("github.com/owner/repo@patch", "not an exact version"),
+            ("github.com/owner/repo@none", "not an exact version"),
+            ("github.com/owner/repo@main", "not an exact version"),
+            ("github.com/owner/repo@v1", "not an exact version"),
+            ("github.com/owner/repo@v1.2", "not an exact version"),
+            ("github.com/owner/repo@<v1.2.0", "not an exact version"),
+            ("github.com/owner/repo@>=v1", "not an exact version"),
+            ("github.com/owner/repo@1.2.3", "not an exact version"),
+            ("github.com/owner/repo@v01.2.3", "not an exact version"),
+            ("github.com/owner/repo@v1.2.3+build", "not an exact version"),
+            ("github.com/owner/repo@v1.2.3-", "not an exact version"),
+            ("github.com/owner/repo@v1.2.3-01", "not an exact version"),
+            ("github.com/owner/repo@", "not an exact version"),
+            ("github.com/owner/repo@3f2a9c1", "commit hash"),
+            (
+                "github.com/owner/repo@7f05d217867b2af52b0a28c6d1c91df97e1b5b39",
+                "commit hash",
+            ),
+            ("github.com/owner/repo", "needs a version"),
+            ("./...@v1.0.0", "not a Go package path"),
+            ("github.com/owner/repo/...@v1.0.0", "several programs"),
+            ("./cmd/tool@v1.0.0", "not a Go package path"),
+            ("-toolexec=x@v1.0.0", "not a Go package path"),
+            ("github.com//x@v1.0.0", "empty path element"),
+            ("github.com/a/../b@v1.0.0", "relative path"),
+            ("example/tool@v1.0.0", "no dot"),
+            ("github.com/a b/c@v1.0.0", "character"),
+            ("@v1.0.0", "it is empty"),
+            ("github.com/owner/repo@v1.0.0\n", "character '\\n'"),
+            ("github.com/owner/repo\n@v1.0.0", "character '\\n'"),
+            (
+                "github.com/owner/repo@v1.0.0\u{1b}[2J",
+                "character '\\u{1b}'",
+            ),
+            (
+                "github.com/owner/repo@v1.0.0\u{2028}",
+                "character '\\u{2028}'",
+            ),
+            ("github.com/owner/r\u{e9}po@v1.0.0", "character"),
+        ] {
+            let err = parse_source_spec(spec).expect_err(spec);
+            assert!(err.contains(says), "{spec}: {err}");
+            // The message quotes the spec, so it must stay on one line, whatever the input.
+            assert!(!err.chars().any(char::is_control), "{spec:?}: {err}");
+            assert!(!err.contains('\u{2028}'), "{spec:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn names_the_program_as_go_install_does() {
+        for (spec, name) in [
+            ("github.com/owner/repo@v1.0.0", "repo"),
+            ("github.com/owner/repo/cmd/tool@v1.0.0", "tool"),
+            ("github.com/owner/repo/v2@v2.0.0", "repo"),
+            ("github.com/owner/repo/v2/cmd/tool@v2.0.0", "tool"),
+            ("github.com/owner/v1@v1.0.0", "v1"),
+            ("github.com/owner/v0@v0.1.0", "v0"),
+            ("github.com/owner/repo/v10@v10.0.0", "repo"),
+        ] {
+            let parsed = parse_source_spec(spec).unwrap();
+            assert_eq!(parsed.name, name, "{spec}");
+            assert_eq!(
+                parsed.image_path(),
+                Path::new("/usr/local/bin").join(name),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
+        let source = PackedSource {
+            image_path: "/usr/local/bin/hello".into(),
+            report: SourceReport {
+                ecosystem: Ecosystem::Go,
+                spec: "example.com/hello@v1.0.0".into(),
+                name: "example.com/hello".into(),
+                version: "v1.0.0".into(),
+                digest: None,
+                builder: "host:go1.24.7".into(),
+                verified: vec![],
+            },
+            fetch_ms: 7,
+        };
+        let fetched = Fetched {
+            binary: "/tmp/x/bin/hello".into(),
+            source: source.clone(),
+            warnings: vec!["GOOS=windows is ignored: pack go builds for linux".into()],
+            labels: vec![
+                "org.opencontainers.image.source=https://example.com/hello".into(),
+                "org.opencontainers.image.version=v1.0.0".into(),
+            ],
+            _dir: tempfile::tempdir().unwrap(),
+        };
+        let mut opts = crate::pack::PackOptions {
+            notes: vec!["a note from the pack".into()],
+            ..Default::default()
+        };
+        opts.image.labels = vec!["org.opencontainers.image.version=1.0".into()];
+        fetched.apply(&mut opts);
+        assert_eq!(
+            opts.image.labels,
+            [
+                "org.opencontainers.image.version=1.0",
+                "org.opencontainers.image.source=https://example.com/hello",
+            ]
+        );
+        assert_eq!(
+            opts.notes,
+            [
+                "GOOS=windows is ignored: pack go builds for linux",
+                "a note from the pack",
+            ]
+        );
+        assert_eq!(opts.source, Some(source));
+    }
+
+    #[test]
+    fn the_ecosystem_word_is_an_exact_match() {
+        assert_eq!(Ecosystem::from_word("go"), Some(Ecosystem::Go));
+        assert_eq!(Ecosystem::from_word("Go"), None);
+        assert_eq!(Ecosystem::from_word("cargo"), None);
+    }
+
+    #[test]
+    fn reads_go_version_m() {
+        let text = "/tmp/b/hello: go1.24.7\n\
+                    \tpath\tgolang.org/x/example/hello\n\
+                    \tmod\tgolang.org/x/example/hello\tv0.0.0-20250915201037-7f05d217867b\th1:+gZE=\n\
+                    \tdep\tgolang.org/x/text\tv0.1.0\th1:x=\n\
+                    \tbuild\t-trimpath=true\n";
+        assert_eq!(
+            parse_build_info(text).unwrap(),
+            BuildInfo {
+                go: "go1.24.7".into(),
+                path: "golang.org/x/example/hello".into(),
+                module: "golang.org/x/example/hello".into(),
+                version: "v0.0.0-20250915201037-7f05d217867b".into(),
+                sum: Some("h1:+gZE=".into()),
+            }
+        );
+        let no_sum = "/b: go1.24.7\n\tpath\tex.com/m\n\tmod\tex.com/m\tv1.0.0\n";
+        assert_eq!(parse_build_info(no_sum).unwrap().sum, None);
+        assert!(parse_build_info("").is_err());
+        assert!(parse_build_info("/b: go1.24.7\n\tpath\tex.com/m\n").is_err());
+        assert!(parse_build_info("/b: go1.24.7\n\tmod\tex.com/m\tv1.0.0\n").is_err());
+    }
+
+    #[test]
+    fn matches_go_prefix_patterns() {
+        assert!(match_prefix_patterns(
+            "github.com/corp",
+            "github.com/corp/x"
+        ));
+        assert!(match_prefix_patterns(
+            "*.corp.example",
+            "git.corp.example/x/y"
+        ));
+        assert!(match_prefix_patterns(
+            "a.com/x, github.com/*",
+            "github.com/o/r"
+        ));
+        assert!(match_prefix_patterns(
+            "github.com/c?rp/",
+            "github.com/corp/r"
+        ));
+        assert!(!match_prefix_patterns(
+            "github.com/corp",
+            "github.com/corpx/r"
+        ));
+        assert!(!match_prefix_patterns(
+            "github.com/corp/x/y",
+            "github.com/corp/x"
+        ));
+        assert!(!match_prefix_patterns("", "github.com/corp"));
+        assert!(!match_prefix_patterns("github.com/*x", "github.com/a/bx"));
+        // A class this does not read counts as a match.
+        assert!(match_prefix_patterns("github.com/[ab]", "github.com/zzz"));
+    }
+
+    #[test]
+    fn says_when_the_checksum_database_does_not_apply() {
+        let env = |sumdb: &str, nosumdb: &str, private: &str| GoEnv {
+            gosumdb: sumdb.into(),
+            gonosumdb: nosumdb.into(),
+            goprivate: private.into(),
+            ..GoEnv::default()
+        };
+        assert!(sumdb_checks(
+            &env("sum.golang.org", "", ""),
+            "github.com/o/r"
+        ));
+        assert!(!sumdb_checks(&env("off", "", ""), "github.com/o/r"));
+        assert!(!sumdb_checks(
+            &env("", "", "github.com/o"),
+            "github.com/o/r"
+        ));
+        assert!(!sumdb_checks(
+            &env("", "github.com/o", ""),
+            "github.com/o/r"
+        ));
+        // GONOSUMDB, when set, is read instead of GOPRIVATE.
+        assert!(sumdb_checks(
+            &env("", "other.com", "github.com/o"),
+            "github.com/o/r"
+        ));
+    }
+
+    #[test]
+    fn warns_about_each_ignored_setting() {
+        let env = GoEnv {
+            gohostarch: "amd64".into(),
+            goos: "darwin".into(),
+            goarch: "arm64".into(),
+            goflags: "-tags=netgo".into(),
+            ..GoEnv::default()
+        };
+        let var = |key: &str| match key {
+            "CGO_ENABLED" => Some("1".to_string()),
+            "GOTOOLCHAIN" => Some("go1.30.0".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            ignored_settings(&env, var),
+            [
+                "GOOS=darwin is ignored: pack go builds for linux",
+                "GOARCH=arm64 is ignored: pack go builds for this host's architecture, amd64",
+                "CGO_ENABLED=1 is ignored: pack go builds with cgo off",
+                "GOFLAGS=-tags=netgo is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
+                "GOTOOLCHAIN=go1.30.0 is ignored: pack go uses the local Go toolchain only",
+            ]
+        );
+        let quiet = GoEnv {
+            gohostarch: "amd64".into(),
+            goos: "linux".into(),
+            goarch: "amd64".into(),
+            ..GoEnv::default()
+        };
+        let var = |key: &str| match key {
+            "CGO_ENABLED" => Some("0".to_string()),
+            "GOTOOLCHAIN" => Some("local".to_string()),
+            _ => None,
+        };
+        assert!(ignored_settings(&quiet, var).is_empty());
+    }
+}

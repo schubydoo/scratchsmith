@@ -19,6 +19,78 @@ impl std::fmt::Display for UsageError {
 
 impl std::error::Error for UsageError {}
 
+/// What a pack packs: a file, or a program to build first.
+enum Target {
+    Path(PathBuf),
+    Fetch(crate::fetch::SourceSpec),
+}
+
+// Pick the pack target. A path on the command line wins over the config, and so does a source;
+// with neither, the config's `binary` or `[fetch]`, which cannot both be set. One positional
+// is always a path, so `pack go` still packs a file named `go`.
+fn pack_target(
+    binary: Option<PathBuf>,
+    source: Option<String>,
+    file_binary: Option<PathBuf>,
+    file_fetch: Option<crate::config::Fetch>,
+    config: Option<&Path>,
+    profile: Option<&str>,
+) -> Result<Target> {
+    if let (Some(path), Some(_)) = (&file_binary, &file_fetch) {
+        let at = config.map(|c| c.display().to_string()).unwrap_or_default();
+        let at = match profile {
+            Some(name) => format!("{at} with [profile.{name}]"),
+            None => at,
+        };
+        bail!(UsageError(format!(
+            "{at} sets both `binary` ({}) and `[fetch]`, so it names two things to pack. Keep \
+             one of them",
+            path.display()
+        )));
+    }
+    match (binary, source) {
+        (Some(word), Some(spec)) => {
+            let ecosystem = word.to_str().and_then(crate::fetch::Ecosystem::from_word);
+            let Some(crate::fetch::Ecosystem::Go) = ecosystem else {
+                bail!(UsageError(format!(
+                    "{:?} is not an ecosystem to build from: the one ecosystem is `go`. To pack \
+                     a file, pass only its path",
+                    word.display().to_string()
+                )));
+            };
+            let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
+            Ok(Target::Fetch(spec))
+        }
+        (Some(path), None) => {
+            if path == Path::new("go") && !path.exists() {
+                bail!(
+                    "no file named go to pack. To build and pack a Go program, pass a source \
+                     after it: pack go <package>@<version>"
+                );
+            }
+            Ok(Target::Path(path))
+        }
+        (None, Some(_)) => unreachable!("clap fills the first positional first"),
+        (None, None) => match (file_binary, file_fetch) {
+            (Some(path), _) => Ok(Target::Path(path)),
+            (None, Some(fetch)) => match fetch.ecosystem {
+                crate::fetch::Ecosystem::Go => {
+                    let spec = crate::fetch::parse_source_spec(&fetch.source).map_err(|e| {
+                        let at = config.map(|c| c.display().to_string()).unwrap_or_default();
+                        UsageError(format!("`[fetch] source` in {at}: {e}"))
+                    })?;
+                    Ok(Target::Fetch(spec))
+                }
+            },
+            (None, None) => bail!(UsageError(
+                "no binary to pack: pass one on the command line, or set `binary` or `[fetch]` in \
+                 --config"
+                    .into()
+            )),
+        },
+    }
+}
+
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
 // prefix. `/` is the host root and the default, so it reads as unset.
 fn sysroot_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>> {
@@ -100,10 +172,16 @@ pub struct Cli {
 // subcommands land in minor releases — marking it so keeps that a non-breaking library change.
 #[non_exhaustive]
 pub enum Command {
-    /// Pack a dynamic ELF binary into a minimal scratch image.
+    /// Pack a dynamic ELF binary, or a Go program built from its module, into a minimal
+    /// scratch image.
     Pack {
-        /// Path to the dynamically linked binary to pack (or set `binary` in --config).
+        /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
+        /// ecosystem to build SOURCE with instead: `go`.
         binary: Option<PathBuf>,
+        /// A program to build and pack, after the ecosystem word: for `go`, a Go package and an
+        /// exact version, `<package>@<version>` (or set `[fetch]` in --config). Needs `go`.
+        #[arg(value_name = "SOURCE")]
+        source: Option<String>,
         /// Read defaults from a scratchsmith.toml; CLI flags override it.
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
@@ -412,6 +490,7 @@ fn dispatch(cli: Cli) -> Result<()> {
     match command {
         Command::Pack {
             binary,
+            source,
             config,
             profile,
             smoke,
@@ -555,15 +634,26 @@ fn dispatch(cli: Cli) -> Result<()> {
                 push: file_push,
                 max_size: file_max_size,
                 runtime: file_runtime,
+                fetch: file_fetch,
                 // Already applied: select_profile layered the chosen profile over the base.
                 profile: _,
             } = file;
-            let Some(binary) = binary.or(file_binary) else {
+            let target = pack_target(
+                binary,
+                source,
+                file_binary,
+                file_fetch,
+                config.as_deref(),
+                profile.as_deref(),
+            )?;
+            if watch && matches!(target, Target::Fetch(_)) {
                 bail!(UsageError(
-                    "no binary to pack: pass one on the command line or set `binary` in --config"
+                    "--watch packs again each time the binary file changes, and a program built \
+                     from a source has no file to watch. Drop --watch, or pack the built binary \
+                     by its path"
                         .into()
                 ));
-            };
+            }
 
             // An SBOM path or format with no --sbom is dropped. Say so in the report rather than
             // refuse: a refusal would tighten validation, and a config can set them once for
@@ -598,7 +688,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 }
             }
 
-            let opts = crate::pack::PackOptions {
+            let mut opts = crate::pack::PackOptions {
                 smoke: smoke || file_smoke,
                 strip: strip || file_strip, // either source enabling an option is enough
                 upx: upx || file_upx,
@@ -700,6 +790,8 @@ fn dispatch(cli: Cli) -> Result<()> {
                         Format::Json => selection,
                     }
                 },
+                // Set after the build below, once every refusal has run.
+                source: None,
             };
 
             // Refuse here, not in a sink path: the effective config is complete and every sink
@@ -831,6 +923,15 @@ fn dispatch(cli: Cli) -> Result<()> {
                     other => other.to_string(),
                 }));
             }
+            // Build last, after every refusal: a build can take minutes.
+            let (binary, _fetched) = match target {
+                Target::Path(path) => (path, None),
+                Target::Fetch(spec) => {
+                    let fetched = crate::fetch::fetch_go(&spec)?;
+                    fetched.apply(&mut opts);
+                    (fetched.binary.clone(), Some(fetched))
+                }
+            };
             let pack_once = || -> Result<()> {
                 let report = crate::pack::pack(&binary, &opts, sink.clone())?;
                 match format {

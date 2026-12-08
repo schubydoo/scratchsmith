@@ -2,6 +2,11 @@
 
 ## How it works
 
+With `pack go`, a step comes first. **Fetch**: `go install <package>@<version>` builds the
+program into a temporary directory with cgo off, for Linux on the host's architecture. The
+build is then packed like any other binary, and only its image path and records differ (see
+[Usage](usage.md#fetch-and-pack-a-go-module)).
+
 1. **Resolve**: emulate the `ld.so` search order from the ELF itself (RPATH is transitive,
    RUNPATH is not, `$ORIGIN` is per-object). An object that has RUNPATH searches no RPATH,
    neither its own nor one it inherits. A name that an object loaded earlier already carries,
@@ -103,9 +108,9 @@ the other libc fails the pack.
 Scratchsmith follows [Semantic Versioning](https://semver.org/). As of **1.0**, these surfaces are a
 stable contract. A breaking change to any of them requires a new major version:
 
-- **CLI flags**: the names and meaning of `pack` / `lint` / `doctor` / `index` / `graph` / `diff` /
-  `unpack` / `verify` flags, and the top-level `--completions` and `--verbose`. New flags arrive in
-  minor releases. A removed or renamed flag, or a changed default, is a major change.
+- **CLI flags and positionals**: the names and meaning of `pack` / `lint` / `doctor` / `index` /
+  `graph` / `diff` / `unpack` / `verify` flags and positional arguments, and the top-level
+  `--completions` and `--verbose`. New flags arrive in minor releases. A removed or renamed flag, or a changed default, is a major change.
 - **`scratchsmith.toml`**: the configuration keys and their types (the [Configuration](configuration.md) reference).
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`, `diff`,
   `unpack`, and `lint` reports (the schema CI gates consume). Each is pinned by a golden test, so a
