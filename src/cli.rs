@@ -207,7 +207,7 @@ pub enum Command {
         /// --config instead, pass no positional.
         #[arg(value_name = "SOURCE")]
         source: Option<String>,
-        /// Read defaults from a scratchsmith.toml; CLI flags override it. Its [hooks] commands
+        /// Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands
         /// run on this host: pass only a file you trust.
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
@@ -362,12 +362,12 @@ pub enum Command {
         #[arg(long = "require", value_name = "SONAME")]
         require: Vec<String>,
         /// Pack again each time the binary changes, until interrupted. For the default load
-        /// and --oci-archive only. Not with a program built from a source, or with [hooks].
+        /// and --oci-archive only. Not with a program built from a source, or with `[hooks]`.
         #[arg(long, conflicts_with_all = ["push", "no_build"])]
         watch: bool,
-        /// Build the Go program with cgo on (pack go or [fetch] only; not with --sysroot). Needs
-        /// the C compiler Go uses, and gives a dynamic binary linked against this host's libc,
-        /// packed with its libraries.
+        /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
+        /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
+        /// libc, packed with its libraries.
         #[arg(long)]
         cgo: bool,
         /// Skip the `[hooks]` commands of the config file for this pack.
