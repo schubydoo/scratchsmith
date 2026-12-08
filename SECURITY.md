@@ -50,14 +50,17 @@ not exact and is still built, a module that the Go checksum database did not che
 warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS`, `GOTOOLCHAIN` or `CGO_ENABLED` setting
 of yours that reaches the build, or a program that lands anywhere in the image but
 `/usr/local/bin/<name>`.
-With `--cgo`, the host's C compiler also runs on the module's C files, within the compiler
-flags Go lets a module set, and your `CC` and `CGO_*` flags apply on purpose. Report a build
-that runs host code beyond that, or a cgo build that starts without `--cgo` or `cgo = true`.
+With `--cgo`, the host's C compiler also runs on the build's cgo code, the module's, its
+dependencies' and Go's own, within the compiler flags Go lets a module set, and your `CC` and
+cgo flag variables (`CGO_CFLAGS`, `CGO_LDFLAGS` and the like, not `CGO_ENABLED`) apply on
+purpose. Report a build that runs host code beyond that, or a cgo build that starts without
+`--cgo` or `cgo = true`.
 
-A configuration file with a `[hooks]` table runs its commands on this host, as you, before
-and after the pack. Treat a `--config` file like a script: pass only a file you trust, and in
-CI not one from a pull request you have not read. Report a hook that runs without `--config`,
-runs after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that
-was refused for its flags or its configuration file. The checks that read the binary, such as
-`--nss` for a musl binary, and the check that the `-o` directory is empty come after `pre-pack`
-by design (see [Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).
+A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
+after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI
+not one from a pull request you have not read. Report a hook that runs without `--config`, runs
+after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that was
+refused for its flags or its configuration file. The checks that read the binary or the
+`--sysroot` root, such as `--nss` for a musl binary, and the check that the `-o` directory is
+empty come after `pre-pack` by design (see
+[Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).

@@ -88,6 +88,8 @@ pass its path as `binary`:
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
+`pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
+
 Pin `@v<ver>` to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. `version:` overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else `latest`). The action only reads a version from a `vX.Y.Z` tag ref, so if you
@@ -107,10 +109,11 @@ needs `permissions: id-token: write`). With `--push` or `--oci-archive` in `args
 output is empty, because only the default docker-load sink sets it. Note that `push` publishes with
 `docker tag`/`docker push`, **not** pack's daemonless, cosign-signable `--push`.
 
-`--config <file>` in `args` also runs that file's [hooks](usage.md#run-your-own-steps-before-and-after-a-pack)
-on the runner, and their output goes to the job log. Point it only at a file you trust: a
-workflow that runs on pull requests from forks would run the fork's commands. `--no-hooks` in
-`args` skips them.
+`--config <file>` in `args` also runs that file's
+[hooks](usage.md#run-your-own-steps-before-and-after-a-pack) on the runner, and their output goes
+to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
+forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
+need scratchsmith v2.5.0 or later.
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set

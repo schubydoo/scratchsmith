@@ -73,8 +73,10 @@ The commands above verify Scratchsmith's own **release artifacts**. To sign an i
 sink, since cosign signs a registry image. See [Usage](usage.md).
 
 For an image of a program that `pack go` built, the signature says who packed it, not who wrote
-the module. The `org.opencontainers.image.source` and `version` labels and the SBOM's subject
-are what the packer recorded: the module and version it asked Go to build. Go's checksum
+the module. The `org.opencontainers.image.source` and `org.opencontainers.image.version` labels
+and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
+`/v2`-style suffix, for the source label) and the version Go built. A `--label` you set for
+either one wins over it. Go's checksum
 database checks the module's contents when it applies (the report's `source.verified`), but
 nothing here proves that the module's publisher signed off on the build.
 

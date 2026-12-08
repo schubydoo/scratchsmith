@@ -22,7 +22,9 @@ A breaking change to any of these requires a new **major** version. This page is
   joins the contract when it ships, as `libc` did in the `pack`, `graph` and `lint` reports, and
   `fortify_detectable` in the `lint` report. `libc` is `"glibc"`, `"musl"` or null, and a new
   value would be an additive enum value. The `verify` report's `kind` is `"image"` or
-  `"index"`, held to the same rule.
+  `"index"`, held to the same rule. v2.5 added the `pack` report's `source` object (null for a
+  file) and `timings.fetch_ms`. `source.ecosystem` is `"go"` and `source.verified` lists
+  `"go-sumdb"` or nothing, each an enum held to the same rule.
 - **Hook environment**: the variables a `[hooks]` command gets beside scratchsmith's own
   environment, `SCRATCHSMITH_BINARY` (the absolute path of the binary to pack) and
   `SCRATCHSMITH_REPORT` (a file with the `pack` report as JSON, for `post-pack`), and what
@@ -101,8 +103,10 @@ change:
   a flag's `global` setting. A new rule of that kind tightens validation without changing the
   golden, so review it by hand too.
 - **Config keys**: `parses_a_full_config` exercises every top-level key,
-  `a_profile_layers_over_the_base` and its siblings cover the `[profile.<name>]` tables, and `#[serde(deny_unknown_fields)]`
-  rejects a renamed/removed key.
+  `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
+  `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,
+  `a_profile_layers_over_the_base` and its siblings cover the `[profile.<name>]` tables, and
+  `#[serde(deny_unknown_fields)]` rejects a renamed/removed key.
 - **`--format json`**: `json_report_schema_is_stable`, `index_report_schema_is_stable`,
   `verify_report_schema_is_stable`, `dep_graph_json_schema_is_stable`,
   `diff_report_schema_is_stable`, `unpack_report_schema_is_stable`, and
@@ -113,7 +117,10 @@ change:
 - **Exit codes**: the exit-code tests in `tests/cli.rs` pin `0` / `2` / `1`.
   `post_parse_usage_refusals_exit_2` covers the refusals made after the parse, and the musl
   refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and
-  `tests/verify.rs`.
+  `tests/verify.rs`. The `pack go` refusals are pinned by
+  `a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config` and
+  `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, and the `[hooks]` refusals by
+  `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`.
 - **Library API**: a non-blocking `cargo-semver-checks` CI job surfaces `pub`-API changes as a
   heads-up. It is not a gate, because the library is out of contract.
 
