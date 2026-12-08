@@ -131,6 +131,9 @@ pub struct Fetch {
     pub ecosystem: crate::fetch::Ecosystem,
     /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3`.
     pub source: String,
+    /// Build with cgo on (`--cgo`).
+    #[serde(default)]
+    pub cgo: bool,
 }
 
 impl Config {
@@ -568,6 +571,7 @@ mod tests {
             [fetch]
             ecosystem = "go"
             source = "github.com/o/r@v1.0.0"
+            cgo = true
 
             [profile.next.fetch]
             ecosystem = "go"
@@ -580,6 +584,9 @@ mod tests {
         assert_eq!(base.source, "github.com/o/r@v1.0.0");
         let next = cfg.clone().select_profile("next").unwrap().fetch.unwrap();
         assert_eq!(next.source, "github.com/o/r@v1.1.0");
+        // The profile's table replaces the base one whole, so its unset `cgo` is off.
+        assert!(base.cgo);
+        assert!(!next.cgo);
         // Dotted keys are the same table, as the configuration page writes them.
         let dotted: Config =
             toml::from_str("fetch.ecosystem = \"go\"\nfetch.source = \"a.com/b@v1.0.0\"").unwrap();
@@ -588,7 +595,8 @@ mod tests {
             "[fetch]\nsource = \"a.com/b@v1.0.0\"",
             "[fetch]\necosystem = \"go\"",
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
-            "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = true",
+            "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
+            "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\nasset = \"x\"",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }

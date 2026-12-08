@@ -32,6 +32,7 @@
   --add-file  value=true  multiple=true  required=false
   <binary>  value=true  multiple=false  required=false
   --ca-certs  value=false  multiple=false  required=false
+  --cgo  value=false  multiple=false  required=false
   --cmd  value=true  multiple=true  required=false
   --config  value=true  multiple=false  required=false
   --deny  value=true  multiple=true  required=false

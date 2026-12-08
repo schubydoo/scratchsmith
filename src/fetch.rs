@@ -299,6 +299,8 @@ struct GoEnv {
     gonosumdb: String,
     #[serde(default)]
     goprivate: String,
+    #[serde(default)]
+    cc: String,
 }
 
 fn go_env() -> Result<GoEnv> {
@@ -314,6 +316,7 @@ fn go_env() -> Result<GoEnv> {
             "GOSUMDB",
             "GONOSUMDB",
             "GOPRIVATE",
+            "CC",
         ])
         .env("GOTOOLCHAIN", "local")
         .output()
@@ -333,8 +336,8 @@ fn go_env() -> Result<GoEnv> {
 }
 
 /// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
-/// host's architecture, with cgo off, and with the local toolchain only.
-pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
+/// host's architecture, with the local toolchain only, and with cgo on only when `cgo` is set.
+pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
     if env.gohostos != "linux" {
@@ -343,7 +346,14 @@ pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
             env.gohostos
         );
     }
-    let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok());
+    if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
+        bail!(
+            "pack go --cgo on this {} host builds a musl program, and scratchsmith packs musl \
+             programs on x86_64 only. Build without --cgo, or on a glibc host",
+            env.gohostarch
+        );
+    }
+    let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
     let dir = tempfile::Builder::new()
         .prefix("scratchsmith-go-")
         .tempdir()
@@ -358,7 +368,7 @@ pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
         .env("GOBIN", &bin)
         .env("GOOS", "linux")
         .env("GOARCH", &env.gohostarch)
-        .env("CGO_ENABLED", "0")
+        .env("CGO_ENABLED", if cgo { "1" } else { "0" })
         .env("GOFLAGS", GO_FLAGS)
         .env("GOTOOLCHAIN", "local");
     let status = crate::proc::run_streaming(&mut command, "go install", GO_HINT, GO_INSTALL_LIMIT)?;
@@ -429,7 +439,7 @@ pub fn fetch_go(spec: &SourceSpec) -> Result<Fetched> {
 // The settings a build ignores, each with a warning. `GOOS`, `GOARCH` and `GOFLAGS` are read
 // from `go env`, so a go env file counts too. `CGO_ENABLED` is read from the environment:
 // `go env` reports 1 whenever a C compiler exists.
-fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     if !env.goos.is_empty() && env.goos != "linux" {
         warnings.push(format!(
@@ -443,8 +453,15 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>) -> Vec<St
             env.goarch, env.gohostarch
         ));
     }
-    if var("CGO_ENABLED").as_deref() == Some("1") {
-        warnings.push("CGO_ENABLED=1 is ignored: pack go builds with cgo off".to_string());
+    match var("CGO_ENABLED").as_deref() {
+        Some("1") if !cgo => warnings.push(
+            "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo"
+                .to_string(),
+        ),
+        Some("0") if cgo => {
+            warnings.push("CGO_ENABLED=0 is ignored: --cgo builds with cgo on".to_string())
+        }
+        _ => {}
     }
     if !env.goflags.trim().is_empty() {
         warnings.push(format!(
@@ -483,6 +500,27 @@ fn unchecked_deps(env: &GoEnv, module: &str, deps: &[String]) -> Option<String> 
             many.join(", ")
         )),
     }
+}
+
+// Whether the C compiler Go would use targets musl, as on Alpine: its `-dumpmachine` triplet
+// ends in `musl`. A compiler that cannot be asked counts as not musl, and `go install` then
+// says what is wrong with it.
+fn host_cc_is_musl(cc: &str) -> bool {
+    let cc = cc.split_whitespace().next().unwrap_or("gcc");
+    Command::new(cc)
+        .arg("-dumpmachine")
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && triplet_is_musl(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+
+fn triplet_is_musl(triplet: &str) -> bool {
+    triplet
+        .trim()
+        .rsplit('-')
+        .next()
+        .is_some_and(|abi| abi.starts_with("musl"))
 }
 
 // Whether the Go command checks `module` against the checksum database. A glob this cannot
@@ -900,11 +938,11 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            ignored_settings(&env, var),
+            ignored_settings(&env, var, false),
             [
                 "GOOS=darwin is ignored: pack go builds for linux",
                 "GOARCH=arm64 is ignored: pack go builds for this host's architecture, amd64",
-                "CGO_ENABLED=1 is ignored: pack go builds with cgo off",
+                "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo",
                 "GOFLAGS=-tags=netgo is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
                 "GOTOOLCHAIN=go1.30.0 is ignored: pack go uses the local Go toolchain only",
             ]
@@ -920,6 +958,29 @@ mod tests {
             "GOTOOLCHAIN" => Some("local".to_string()),
             _ => None,
         };
-        assert!(ignored_settings(&quiet, var).is_empty());
+        assert!(ignored_settings(&quiet, var, false).is_empty());
+        // With --cgo the two CGO_ENABLED values swap roles.
+        assert_eq!(
+            ignored_settings(&quiet, var, true),
+            ["CGO_ENABLED=0 is ignored: --cgo builds with cgo on"]
+        );
+        let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
+        assert!(ignored_settings(&quiet, on, true).is_empty());
+    }
+
+    #[test]
+    fn a_musl_triplet_is_told_from_a_glibc_one() {
+        for (triplet, musl) in [
+            ("aarch64-alpine-linux-musl\n", true),
+            ("x86_64-linux-musl", true),
+            ("arm-linux-musleabihf", true),
+            ("aarch64-linux-gnu\n", false),
+            ("x86_64-pc-linux-gnu", false),
+            ("x86_64-redhat-linux", false),
+            ("", false),
+        ] {
+            assert_eq!(triplet_is_musl(triplet), musl, "{triplet:?}");
+        }
+        assert!(!host_cc_is_musl("/nonexistent/cc"));
     }
 }

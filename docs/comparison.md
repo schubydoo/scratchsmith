@@ -9,6 +9,8 @@ linking *cannot* help:
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
   breaks these quietly, often only in production.
+- **Go programs built with cgo**, which link glibc for its DNS resolver, user lookups or a C
+  library. `pack go --cgo` builds one from its module and packs it with its libraries.
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
@@ -23,7 +25,7 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 
 | | Input | No Dockerfile | Prebuilt **dynamic glibc or musl** binaries | Built-in SBOM + hardening | Daemonless build |
 |---|---|---|---|---|---|
-| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go module and version (`pack go`) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
+| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go module and version (`pack go`, with or without cgo) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
 | Static + `FROM scratch` | source you can static-link | ✅ (`COPY`) | ❌ must be static | ❌ | ✅ |
 | Docker multi-stage | a Dockerfile + source | ❌ | ✅ (you hand-craft it) | ❌ | ❌ needs daemon / BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs apk packaging | ✅ | ✅ |
@@ -33,7 +35,9 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 Scratchsmith owns the one input the others do not serve: **an arbitrary prebuilt dynamic binary**.
 For a Go program, `pack go` overlaps with ko: both build from a module with cgo off. ko builds
 from your source tree and publishes; `pack go` builds a published module at an exact version
-and gives it the same SBOM, lint and non-root image as any other pack.
+and gives it the same SBOM, lint and non-root image as any other pack. With `--cgo`, `pack go`
+builds a dynamic glibc program and stages its loader, libraries and NSS modules, which a
+static image cannot run.
 
 <sub>*Snapshot as of 2026-08. The other tools evolve, so read their own docs for current behavior. Only Scratchsmith's row is kept current here.*</sub>
 
@@ -62,7 +66,9 @@ and gives it the same SBOM, lint and non-root image as any other pack.
   cosign signs a registry image. Release *artifacts* are separately cosign-signed with SLSA
   provenance ([Verifying releases](verifying.md)).
 - **`pack go` builds Go only, for the host's architecture, with the host's Go.** It needs
-  `go` on your PATH, builds with cgo off, and takes exact versions only (a semver tag or a
-  pseudo-version). It builds for the architecture the host runs, so an arm64 image needs an
+  `go` on your PATH, builds with cgo off unless you pass `--cgo`, and takes exact versions only
+  (a semver tag or a pseudo-version). `--cgo` links against the host's libc, so it cannot go
+  with `--sysroot` (exit `2`), and on a musl host other than x86_64, such as arm64 Alpine, it
+  is refused before the build (exit `1`), because Scratchsmith packs musl on x86_64 only. It builds for the architecture the host runs, so an arm64 image needs an
   arm64 host. The `:toolbox` image has no Go, so `pack go` does not work inside it; build the
   program on the host and pack its path instead. Other languages are not fetched yet.

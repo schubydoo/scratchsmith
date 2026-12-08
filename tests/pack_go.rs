@@ -119,6 +119,41 @@ fn other_refusals_exit_2_before_any_build() {
             ],
             "sets both `binary`",
         ),
+        (
+            vec!["pack".into(), "./app".into(), "--cgo".into()],
+            "--cgo builds a Go program",
+        ),
+        (
+            vec![
+                "pack".into(),
+                "--config".into(),
+                cfg("binary.toml", "binary = \"./app\"\n"),
+                "--cgo".into(),
+            ],
+            "--cgo builds a Go program",
+        ),
+        (
+            vec![
+                "pack".into(),
+                "go".into(),
+                "a.com/b@v1.0.0".into(),
+                "--cgo".into(),
+                "--sysroot".into(),
+                "/".into(),
+            ],
+            "--sysroot",
+        ),
+        (
+            vec![
+                "pack".into(),
+                "--config".into(),
+                cfg(
+                    "cgo-sysroot.toml",
+                    &format!("sysroot = \"/\"\n{fetch}cgo = true\n"),
+                ),
+            ],
+            "--sysroot",
+        ),
     ];
     for (args, says) in cases {
         let out = scratchsmith().args(&args).env("PATH", "").output().unwrap();
@@ -234,10 +269,12 @@ fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-// A file proxy that serves `example.com/hello@v1.0.0`, a program that prints a greeting.
+// A file proxy that serves `example.com/hello@v1.0.0`: a program that prints a greeting, and
+// in `hellocgo` one that calls a C function, so it builds only with cgo on.
 fn file_proxy(root: &Path) -> String {
     let gomod = "module example.com/hello\n\ngo 1.21\n";
     let main = "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hello from go\") }\n";
+    let cgo_main = "package main\n\n// int answer(void) { return 42; }\nimport \"C\"\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"cgo says\", C.answer()) }\n";
     let dir = root.join("example.com/hello/@v");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("list"), "v1.0.0\n").unwrap();
@@ -251,7 +288,11 @@ fn file_proxy(root: &Path) -> String {
         dir.join("v1.0.0.zip"),
         module_zip(
             "example.com/hello@v1.0.0",
-            &[("go.mod", gomod), ("main.go", main)],
+            &[
+                ("go.mod", gomod),
+                ("main.go", main),
+                ("hellocgo/main.go", cgo_main),
+            ],
         ),
     )
     .unwrap();
@@ -327,6 +368,56 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         syft_args.contains("--source-name\nexample.com/hello\n--source-version\nv1.0.0"),
         "{syft_args}"
     );
+}
+
+#[test]
+fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let modcache = tmp.path().join("modcache");
+    let out_dir = tmp.path().join("rootfs");
+    let out = scratchsmith()
+        .args([
+            "pack",
+            "go",
+            "example.com/hello/hellocgo@v1.0.0",
+            "--cgo",
+            "-n",
+            "-o",
+        ])
+        .arg(&out_dir)
+        .args(["--format", "json"])
+        .env("GOPROXY", &proxy)
+        .env("GOSUMDB", "off")
+        .env("GOMODCACHE", &modcache)
+        .env("GOFLAGS", "")
+        .env("CGO_ENABLED", "0")
+        .output()
+        .unwrap();
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["entrypoint"], "/usr/local/bin/hellocgo");
+    // cgo on: a dynamic glibc program, staged with its loader and libc.
+    assert!(report["interpreter"].is_string(), "{report}");
+    assert_eq!(report["libc"], "glibc", "{report}");
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("CGO_ENABLED=0 is ignored: --cgo builds with cgo on"),
+        "{warnings}"
+    );
+    // The staged program runs, and its C function answers.
+    let ran = Command::new(out_dir.join("usr/local/bin/hellocgo"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
 }
 
 // `go` has no `--version`, so the shared probe does not fit.

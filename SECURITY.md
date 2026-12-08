@@ -48,4 +48,7 @@ tar entry such as a setuid bit.
 toolchain on code you named, as you. It does not sandbox that build. Report a version that is
 not exact and is still built, a module that the Go checksum database did not check with no
 warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS` or cgo setting of yours that reaches the
-build, or a program that lands anywhere in the image but `/usr/local/bin/<name>`.
+build, or a program that lands anywhere in the image but `/usr/local/bin/<name>`. With
+`--cgo`, the host's C compiler also runs on the module's C files, within the compiler flags
+Go lets a module set. Report a build that runs host code beyond that, or a cgo build that
+starts without `--cgo` or `cgo = true`.
