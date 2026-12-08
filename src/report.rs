@@ -139,9 +139,13 @@ impl PackReport {
             ));
         }
         if let Some(source) = &self.source {
+            let builder = match source.builder.strip_prefix("host:") {
+                Some(go) => format!("{go} on this host"),
+                None => source.builder.clone(),
+            };
             out.push_str(&format!(
-                "built {}@{} with {}\n",
-                source.name, source.version, source.builder
+                "built {} (module {}) with {builder}\n",
+                source.spec, source.name
             ));
         }
         out.push_str("payload size:\n");
@@ -985,6 +989,32 @@ mod tests {
         }
     }
 
+    fn sample_source() -> crate::fetch::SourceReport {
+        crate::fetch::SourceReport {
+            ecosystem: crate::fetch::Ecosystem::Go,
+            spec: "example.com/hello/cmd/hi@v1.0.0".into(),
+            name: "example.com/hello".into(),
+            version: "v1.0.0".into(),
+            digest: Some("h1:abc=".into()),
+            builder: "host:go1.24.7".into(),
+            verified: vec!["go-sumdb".into()],
+        }
+    }
+
+    #[test]
+    fn the_text_report_names_what_was_built() {
+        let mut r = sample_report();
+        r.source = Some(sample_source());
+        assert!(
+            r.to_text().contains(
+                "built example.com/hello/cmd/hi@v1.0.0 (module example.com/hello) with go1.24.7 \
+                 on this host\n"
+            ),
+            "{}",
+            r.to_text()
+        );
+    }
+
     #[test]
     fn json_report_has_stable_fields() {
         let json = serde_json::to_value(sample_report()).unwrap();
@@ -1055,6 +1085,23 @@ mod tests {
             sorted_keys(&package),
             ["arch", "files", "name", "source", "type", "version"]
         );
+        // `source` is null in the sample too (a file was packed); a built program's is pinned
+        // from the type, with the values a consumer matches on.
+        let source = serde_json::to_value(sample_source()).unwrap();
+        assert_eq!(
+            sorted_keys(&source),
+            [
+                "builder",
+                "digest",
+                "ecosystem",
+                "name",
+                "spec",
+                "verified",
+                "version",
+            ]
+        );
+        assert_eq!(source["ecosystem"], "go");
+        assert_eq!(source["verified"], serde_json::json!(["go-sumdb"]));
         assert_eq!(
             sorted_keys(&json["timings"]),
             [

@@ -1242,14 +1242,14 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
     };
     if arch != "x86_64" {
         bail!(
-            "{} uses musl on {}. v2.3 packs x86_64 musl binaries only.",
+            "{} uses musl on {}. scratchsmith packs x86_64 musl binaries only.",
             printable(path),
             escape_for_display(arch)
         );
     }
     if !info.is_64 || info.machine != goblin::elf::header::EM_X86_64 {
         bail!(
-            "{} uses musl on {}. v2.3 packs x86_64 musl binaries only.",
+            "{} uses musl on {}. scratchsmith packs x86_64 musl binaries only.",
             printable(path),
             arch_label(info.is_64, info.machine)
         );
@@ -6488,7 +6488,9 @@ mod tests {
             let shown = canonical(&exe).display().to_string();
             assert_eq!(
                 err(elf(&[], &[], &[], Some("/lib/ld-musl-aarch64.so.1"))),
-                format!("{shown} uses musl on aarch64. v2.3 packs x86_64 musl binaries only.")
+                format!(
+                    "{shown} uses musl on aarch64. scratchsmith packs x86_64 musl binaries only."
+                )
             );
             assert_eq!(
                 err(elf(&[], &[], &[], Some("/lib/libc.musl-x86_64.so.1"))),
@@ -6503,7 +6505,7 @@ mod tests {
             assert_eq!(
                 err(arm),
                 format!(
-                    "{shown} uses musl on 64-bit AARCH64. v2.3 packs x86_64 musl binaries only."
+                    "{shown} uses musl on 64-bit AARCH64. scratchsmith packs x86_64 musl binaries only."
                 )
             );
         }

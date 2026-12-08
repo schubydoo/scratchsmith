@@ -71,6 +71,8 @@ pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> 
         ));
     }
     let Some((package, version)) = spec.split_once('@') else {
+        // A bad path first, so the hint below never suggests one.
+        check_package(spec)?;
         return Err(format!(
             "pack go needs a version: pass {spec}@<version>, such as {spec}@v1.2.3"
         ));
@@ -150,15 +152,16 @@ fn check_version(package: &str, version: &str) -> std::result::Result<(), String
             version
         }
     );
+    let source = format!("{package}@{version}");
     if version.len() >= 7 && version.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!(
-            "pack go: {package}@{version} names a commit hash. Pass the commit's pseudo-version \
-             instead, such as v0.0.0-20250915201037-7f05d217867b: {hint}"
+            "pack go: {source:?} names a commit hash. Pass the commit's pseudo-version instead, \
+             such as v0.0.0-20250915201037-7f05d217867b: {hint}"
         ));
     }
     Err(format!(
-        "pack go: {package}@{version} is not an exact version, so the build could change from \
-         one run to the next. Pass a full semver tag such as v1.2.3, or a pseudo-version: {hint}"
+        "pack go: {source:?} is not an exact version, so the build could change from one run \
+         to the next. Pass a full semver tag such as v1.2.3, or a pseudo-version: {hint}"
     ))
 }
 
@@ -342,14 +345,16 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let env = go_env()?;
     if env.gohostos != "linux" {
         bail!(
-            "pack go builds for Linux, and this Go toolchain runs on {}",
+            "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
+             host",
             env.gohostos
         );
     }
     if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
         bail!(
-            "pack go --cgo on this {} host builds a musl program, and scratchsmith packs musl \
-             programs on x86_64 only. Build without --cgo, or on a glibc host",
+            "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
+             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
+             on a glibc host",
             env.gohostarch
         );
     }
@@ -398,7 +403,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     if !sumdb {
         warnings.push(format!(
             "the Go checksum database did not check {}@{} (GOSUMDB is off, or GONOSUMDB or \
-             GOPRIVATE matches it), so nothing checked the module against a public record",
+             GOPRIVATE matches it or holds a pattern scratchsmith cannot read), so nothing \
+             checked the module against a public record",
             info.module, info.version
         ));
     }
@@ -443,7 +449,7 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: bool
     let mut warnings = Vec::new();
     if !env.goos.is_empty() && env.goos != "linux" {
         warnings.push(format!(
-            "GOOS={} is ignored: pack go builds for linux",
+            "GOOS={} is ignored: pack go builds for Linux",
             env.goos
         ));
     }
@@ -455,12 +461,14 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: bool
     }
     match var("CGO_ENABLED").as_deref() {
         Some("1") if !cgo => warnings.push(
-            "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo"
+            "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo or set \
+             `cgo = true` in [fetch]"
                 .to_string(),
         ),
-        Some("0") if cgo => {
-            warnings.push("CGO_ENABLED=0 is ignored: --cgo builds with cgo on".to_string())
-        }
+        Some("0") if cgo => warnings.push(
+            "CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"
+                .to_string(),
+        ),
         _ => {}
     }
     if !env.goflags.trim().is_empty() {
@@ -492,11 +500,11 @@ fn unchecked_deps(env: &GoEnv, module: &str, deps: &[String]) -> Option<String> 
         [] => None,
         [one] => Some(format!(
             "the Go checksum database did not check {one}, a module that {module} uses \
-             (GONOSUMDB or GOPRIVATE matches it)"
+             (GONOSUMDB or GOPRIVATE matches it, or holds a pattern scratchsmith cannot read)"
         )),
         many => Some(format!(
             "the Go checksum database did not check these modules that {module} uses \
-             (GONOSUMDB or GOPRIVATE matches them): {}",
+             (GONOSUMDB or GOPRIVATE matches them, or holds a pattern scratchsmith cannot read): {}",
             many.join(", ")
         )),
     }
@@ -687,6 +695,8 @@ mod tests {
                 "commit hash",
             ),
             ("github.com/owner/repo", "needs a version"),
+            // Without a version, a bad path is still named first.
+            ("tool", "no dot"),
             ("./...@v1.0.0", "not a Go package path"),
             ("github.com/owner/repo/...@v1.0.0", "several programs"),
             ("./cmd/tool@v1.0.0", "not a Go package path"),
@@ -755,7 +765,7 @@ mod tests {
         let fetched = Fetched {
             binary: "/tmp/x/bin/hello".into(),
             source: source.clone(),
-            warnings: vec!["GOOS=windows is ignored: pack go builds for linux".into()],
+            warnings: vec!["GOOS=windows is ignored: pack go builds for Linux".into()],
             labels: vec![
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
@@ -778,7 +788,7 @@ mod tests {
         assert_eq!(
             opts.notes,
             [
-                "GOOS=windows is ignored: pack go builds for linux",
+                "GOOS=windows is ignored: pack go builds for Linux",
                 "a note from the pack",
             ]
         );
@@ -904,7 +914,7 @@ mod tests {
             ),
             Some(
                 "the Go checksum database did not check corp.com/a, a module that ex.com/m uses \
-                 (GONOSUMDB or GOPRIVATE matches it)"
+                 (GONOSUMDB or GOPRIVATE matches it, or holds a pattern scratchsmith cannot read)"
                     .into()
             )
         );
@@ -912,7 +922,7 @@ mod tests {
             unchecked_deps(&corp, "ex.com/m", &deps(&["corp.com/a", "corp.com/b"])),
             Some(
                 "the Go checksum database did not check these modules that ex.com/m uses \
-                 (GONOSUMDB or GOPRIVATE matches them): corp.com/a, corp.com/b"
+                 (GONOSUMDB or GOPRIVATE matches them, or holds a pattern scratchsmith cannot read): corp.com/a, corp.com/b"
                     .into()
             )
         );
@@ -940,9 +950,10 @@ mod tests {
         assert_eq!(
             ignored_settings(&env, var, false),
             [
-                "GOOS=darwin is ignored: pack go builds for linux",
+                "GOOS=darwin is ignored: pack go builds for Linux",
                 "GOARCH=arm64 is ignored: pack go builds for this host's architecture, amd64",
-                "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo",
+                "CGO_ENABLED=1 is ignored: pack go builds with cgo off unless you pass --cgo or \
+                 set `cgo = true` in [fetch]",
                 "GOFLAGS=-tags=netgo is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
                 "GOTOOLCHAIN=go1.30.0 is ignored: pack go uses the local Go toolchain only",
             ]
@@ -962,7 +973,7 @@ mod tests {
         // With --cgo the two CGO_ENABLED values swap roles.
         assert_eq!(
             ignored_settings(&quiet, var, true),
-            ["CGO_ENABLED=0 is ignored: --cgo builds with cgo on"]
+            ["CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"]
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
         assert!(ignored_settings(&quiet, on, true).is_empty());

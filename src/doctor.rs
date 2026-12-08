@@ -101,8 +101,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "gcc",
         version_args: &["--version"],
-        purpose: "pack go --cgo (compile a module's C code)",
-        hint: "install gcc, or set CC to the C compiler Go should run",
+        purpose: "pack go --cgo (the C compiler Go uses, unless CC names another)",
+        hint: "install gcc (pack go --cgo runs $CC instead when CC is set; doctor checks gcc only)",
     },
     // The rpm half of --packages. `rpmdb` ships in the same package as `rpm`.
     Tool {
