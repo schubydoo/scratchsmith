@@ -2281,8 +2281,9 @@ fn a_root_unpacked_from_an_image_packs_like_the_host() {
     assert_eq!(staged(&under), staged(&host));
 }
 
-// The same recipe against a real distro image: needs skopeo and the network, so it runs only
-// by hand (`cargo test --test pack -- --ignored a_root_from_a_distro_image`).
+// The same recipe against a real distro image: needs skopeo and the network, so it runs weekly
+// in distro-image.yml, or by hand with
+// `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 #[test]
 #[ignore = "pulls a distro image with skopeo"]
 fn a_root_from_a_distro_image_packs_its_own_program() {
@@ -2296,7 +2297,8 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
     let out = tmp.path().join("out");
     let id = root.join("usr/bin/id");
     let copy = Command::new("skopeo")
-        .arg("copy")
+        // The image is public. A stale stored login would only make the pull fail.
+        .args(["copy", "--src-no-creds"])
         .arg("docker://docker.io/library/debian:bookworm-slim")
         .arg(format!("oci-archive:{}", archive.display()))
         .output()

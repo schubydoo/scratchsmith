@@ -73,13 +73,18 @@ The binary is staged at its real absolute path on the runner, and that path is a
 entrypoint. So a healthcheck or `entrypoint` has to name that path, not a short one like `/app`.
 
 The action packs a file. It has no input for a source, so it does not run `pack go`. To pack a
-Go program from its module in a workflow, set up Go and run the CLI in a `run` step, or build
-the program first and pass its path as `binary`:
+Go program from its module in a workflow, set up Go, install the CLI (see
+[Installation](installation.md)) and run it in a `run` step, or build the program first and
+pass its path as `binary`:
 
 ```yaml
 - uses: actions/setup-go@<sha>    # pin it, as with every action
   with:
     go-version: stable
+- run: |
+    curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh \
+      | VERSION=v<ver> BIN_DIR="$RUNNER_TEMP/scratchsmith" bash
+    echo "$RUNNER_TEMP/scratchsmith" >> "$GITHUB_PATH"
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 

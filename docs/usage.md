@@ -660,25 +660,26 @@ file path as before, so `pack go` alone packs a file named `go`, and says how to
 there is none.
 
 - **Exact versions only.** The version is a full semver tag (`v1.4.2`, `v2.0.0-rc.1`) or a Go
-  pseudo-version (`v0.0.0-20250915201037-7f05d217867b`), so the same command builds the same
-  code each time. `latest`, a branch, a partial version such as `v1.4`, a query such as
+  pseudo-version (`v0.0.0-20250915201037-7f05d217867b`), with no build metadata other than
+  Go's `+incompatible`, so the same command builds the same code each time. `latest`, a branch, a partial version such as `v1.4`, a query such as
   `<v2`, and a commit hash all exit `2`, and the message says how to get the exact version
   (`go list -m <module>@<query>`). A package pattern with `...`, a relative path, and a path
   whose first element has no dot exit `2` as well.
 - **How it builds.** `pack go` runs `go install <package>@<version>` into a temporary
-  directory, with `GOOS=linux`, `GOARCH` set to this host's architecture, `CGO_ENABLED=0`
-  (`1` with `--cgo`), `GOFLAGS=-trimpath -mod=readonly` and `GOTOOLCHAIN=local`. A `GOOS`,
-  `GOARCH`, `GOFLAGS` or `GOTOOLCHAIN` of yours is ignored, with a warning in the report, and
-  so is a `CGO_ENABLED` that differs from what `--cgo` sets. The
+  directory (so your `GOBIN` is not used), with `GOOS=linux`, `GOARCH` set to this host's
+  architecture, `CGO_ENABLED=0` (`1` with `--cgo`), `GOFLAGS=-trimpath -mod=readonly` and
+  `GOTOOLCHAIN=local`. A `GOOS`, `GOARCH`, `GOFLAGS` or `GOTOOLCHAIN` of yours is ignored, with
+  a warning in the report, and so is a `CGO_ENABLED` that differs from what `--cgo` sets. The
   rest of your Go environment applies, so `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GOSUMDB`,
   `GOMODCACHE` and your Git credentials work as they do for `go install`. Go's own output goes
   to standard error, so `--format json` stays clean on standard output. A build that runs
   longer than 30 minutes is stopped, with every process it started. When scratchsmith ends
-  early, by Ctrl-C, a CI cancel or a kill, `go install` is stopped too, but the temporary
+  early, by Ctrl-C, a CI cancel or a kill, the `go` command is stopped too, but a process it
+  started, such as a compiler or `git`, runs on until it finishes, and the temporary
   directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind.
 - **The checksum database.** Go checks a module against its public checksum database unless
-  `GOSUMDB=off`, or `GONOSUMDB` or `GOPRIVATE` matches the module. When the module you named
-  was not checked, the report carries a warning, and `source.verified` is empty. A
+  `GOSUMDB=off`, or `GONOSUMDB` (or, when it is unset, `GOPRIVATE`) matches the module. When
+  the module you named was not checked, the report carries a warning, and `source.verified` is empty. A
   dependency that `GONOSUMDB` or `GOPRIVATE` matches gets a warning too, and leaves
   `source.verified` as it is, since that field is about the module you named.
 - **Where the program goes.** The program sits at `/usr/local/bin/<name>` in the image, where
@@ -687,9 +688,9 @@ there is none.
   image name is `scratchsmith/<name>:packed`.
 - **What the image and report record.** The image gets the labels
   `org.opencontainers.image.source=https://<module>` (without a `/vN` major-version suffix,
-  so it names the repository) and
-  `org.opencontainers.image.version=<version>`, unless you set those keys with `--label`. With
-  `--sbom`, the SBOM names the module and version as its subject. The JSON report gains a
+  so every major version points at the same path) and
+  `org.opencontainers.image.version=<version>`, unless you set those keys with `--label` or
+  the `label` key. With `--sbom`, the SBOM names the module and version as its subject. The JSON report gains a
   `source` object, and `timings.fetch_ms` counts the build.
 - **Not with `--watch`.** A program built from a source has no file to watch, so `--watch`
   with `pack go` exits `2`.
@@ -1002,7 +1003,8 @@ post-pack = [["./scripts/notify.sh"]]
 - **When.** `pre-pack` runs after every check of the flags and the file, before the pack reads
   the binary, so a hook can write the binary. A pack refused for its flags or its
   configuration file runs no hook. The checks that read the binary, such as a musl binary with
-  `--nss`, come after `pre-pack`, so `pre-pack` has run when one of them refuses the pack.
+  `--nss`, and the check that the `-o` directory is empty come after `pre-pack`, so `pre-pack`
+  has run when one of them refuses the pack.
   `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
   the archive, the signature and the smoke run.
 - **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
@@ -1010,7 +1012,8 @@ post-pack = [["./scripts/notify.sh"]]
   binary to pack, for both hooks. `SCRATCHSMITH_REPORT` is a file that holds the pack report
   as `--format json` prints it, for `post-pack` only. With the text report,
   the `packages` field of that file is `null` unless `--packages` or the `packages` key names
-  `report`, because the text report skips that lookup.
+  `report`, because the text report leaves `report` out unless you name it. The file is
+  removed when the `post-pack` hooks finish, so copy it to keep it.
 - **Output.** A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
   command on standard error before it runs.
@@ -1024,7 +1027,8 @@ post-pack = [["./scripts/notify.sh"]]
   After a failed `post-pack` hook the image is already delivered: the report still prints,
   and the error says where the image went.
 - **Turning them off.** `--no-hooks` skips the hooks for one pack. `enabled = false` in
-  `[hooks]` turns them off in the file, and in a profile it turns off the base's.
+  `[hooks]` turns them off in the file, and in a profile it turns off the base's. The values
+  are still checked: `timeout-secs = 0` or an empty command exits `2` even with the hooks off.
 - **Not yet.** Hooks run only for `pack`, and in this version not with a program built from a
   source (`pack go` or `[fetch]`) or with `--watch`. Each of those fails with exit code `2`
   until you pass `--no-hooks` or set `enabled = false`.

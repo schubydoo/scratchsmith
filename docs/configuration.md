@@ -10,7 +10,7 @@ file**.
 | `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: build the program from a source instead of packing a file. `go` is the one value. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See [Usage](usage.md#fetch-and-pack-a-go-module). |
 | `fetch.cgo` | `--cgo` | In the `[fetch]` table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default `false`. Needs a C compiler. With `sysroot` it fails the pack with exit code 2. A source on the command line replaces the whole `[fetch]` table, this key included, so pass `--cgo` with it. See [Usage](usage.md#build-with-cgo). |
 | `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source to build, `<package>@<version>` with an exact version, such as `github.com/owner/repo/cmd/tool@v1.4.2`. A version that is not exact fails the pack with exit code 2. Needs `fetch.ecosystem`. |
-| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's path). The binary keeps its real host path in the image, so an entrypoint that runs it must name that path. |
+| `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's path). The binary keeps its real host path in the image (a program that `pack go` built sits at `/usr/local/bin/<name>`), so an entrypoint that runs it must name that path. |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
@@ -137,13 +137,15 @@ command-line flag. Booleans OR together, so a profile or a flag can switch somet
 not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
 layer. A non-empty list replaces the one beneath it. A `[profile.<name>.fetch]` table replaces
 the base `[fetch]` table whole, so give it every key it needs: a profile table with no `cgo`
-builds with cgo off. No flag turns off a `cgo = true`. A profile cannot swap a base `binary`
-for `[fetch]`: the two together fail the pack with exit code 2, so keep `binary` out of the
-base when a profile fetches.
+builds with cgo off. No flag turns off a `cgo = true`. A profile cannot swap one of `binary`
+and `[fetch]` for the other: the two together fail the pack with exit code 2, even with a path
+on the command line, so keep the one a profile swaps in out of the base.
 
-A `[profile.<name>.hooks]` table layers key by key, as the top level does: an empty
-`pre-pack = []` keeps the base's commands, so set `enabled = false` in the profile to turn
-the base's hooks off. `--no-hooks` turns them off for one pack.
+A `[profile.<name>.hooks]` table layers key by key. A non-empty `pre-pack` or `post-pack`
+replaces the base's list, and an empty `[]` keeps it, so a profile cannot drop one stage
+alone. `timeout-secs` and `enabled` take the profile's value, unlike a top-level boolean, so
+`enabled = false` in a profile turns off both of the base's stages, and `enabled = true` turns
+them back on. `--no-hooks` turns them off for one pack.
 
 Profiles do not nest. A table such as `[profile.a.profile.b]` fails the pack with exit code 1,
 and the error names each nested table by its full path. Move each one to a top-level

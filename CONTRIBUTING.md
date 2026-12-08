@@ -77,6 +77,11 @@ alias like `libpthread.so.0`, and a search path dropped for a `$LIB` token. On e
 musl runs, `graph` must also resolve exactly the files that `ld-musl-x86_64.so.1 --list` maps.
 The nightly workflow sweeps it too, and the same two variables repeat a case.
 
+`a_root_from_a_distro_image_packs_its_own_program` in `tests/pack.rs` follows the distro-image
+recipe in `docs/usage.md`. It needs `skopeo` and the network, so it is ignored in the PR suite and
+runs weekly in `distro-image.yml`. Run it by hand with
+`cargo test --test pack -- --ignored a_root_from_a_distro_image`.
+
 ```sh
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
