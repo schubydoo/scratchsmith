@@ -620,7 +620,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 ### A root from a distro image
 
-A distro's container image makes a good root: it is pinned by digest, and it holds the
+A distro's container image makes a good root: you can pin it by digest, and it holds the
 distro's loader, libraries, NSS modules and package database. Copy one architecture of it
 to an OCI archive with [skopeo](https://github.com/containers/skopeo), extract it with
 [`unpack`](#unpack-an-image), and pack against the result:
@@ -832,8 +832,8 @@ scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 export), applies each layer in order, and honors whiteouts. Combine it with `diff` to
 compare two images: unpack both, then run `scratchsmith diff old new`. To pack against the
 root of a distro image, see [A root from a distro image](#a-root-from-a-distro-image). When a
-later layer holds an entry for a path that exists, `unpack` replaces that path, as a container runtime does. A
-directory over a directory keeps its contents. A symlink inside the image resolves against the
+later layer holds an entry for a path that exists, `unpack` replaces that path, as a container
+runtime does. A directory over a directory keeps its contents. A symlink inside the image resolves against the
 target directory as the image's `/`, so a file under Debian's `var/run -> /run` lands in
 `run/`. `unpack` refuses, and exits `1`, an entry or hard link that would leave the target.
 When the archive's index lists more than one manifest, `unpack` applies only the first, and
