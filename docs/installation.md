@@ -66,8 +66,9 @@ docker pull ghcr.io/schubydoo/scratchsmith:latest
 `:latest` is a minimal `FROM scratch` image. It runs every subcommand that needs no external
 tool, `index` included. It does **not** run `pack`, because a scratch image carries none of the
 tools `pack` needs. To run `pack` inside a container, pull
-the **`:toolbox`** image instead (Wolfi base + the full toolchain). The
-[toolbox section in Usage](usage.md) lists which subcommands run where.
+the **`:toolbox`** image instead (Wolfi base + the tools `pack` uses, without Go, so not
+`pack go`). The [toolbox section in Usage](usage.md#run-pack-in-a-container-the-toolbox-image)
+lists which subcommands run where.
 
 To pin a release, use `:X.Y.Z` or `:X.Y` (for example `:2.2.0` or `:2.2`). The toolbox
 equivalents are `:X.Y.Z-toolbox` and `:X.Y-toolbox`. There is no major-only tag. Both images are
@@ -87,7 +88,7 @@ cargo build --release
 
 Run `scratchsmith doctor` to see which optional external tools (syft, strip, tini, …) are present.
 It also checks for `go`, which `pack go` uses to build a Go program from its module, and `gcc`,
-which `pack go --cgo` runs on the module's C code.
+the C compiler that `pack go --cgo` runs on the program's cgo code, Go's own included.
 
 ## Shell completions
 

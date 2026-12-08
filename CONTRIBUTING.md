@@ -1,8 +1,9 @@
 # Contributing to Scratchsmith
 
 Thanks for your interest! Scratchsmith is a Rust CLI that packs a prebuilt **dynamic
-glibc or musl Linux** ELF binary (plus its resolved shared libraries) into a minimal
-`FROM scratch` OCI image. This guide covers how to propose changes.
+glibc or musl Linux** ELF binary (plus its resolved shared libraries), or a Go program it builds
+from its module (`pack go`), into a minimal `FROM scratch` OCI image. This guide covers how to
+propose changes.
 
 Report bugs and request features through the [issue tracker][issues] first. For a bug,
 use the Bug Report template. For an idea, use the Feature Request template.
@@ -14,9 +15,9 @@ use the Bug Report template. For an idea, use the Feature Request template.
 Scratchsmith deliberately targets prebuilt **dynamic** binaries: glibc, and musl/Alpine on
 x86_64. With `--sysroot`, it packs an x86_64 or aarch64 glibc binary on a host of the other
 architecture, from a root of the binary's own. `pack go` also builds a Go program from its
-module, with cgo off (on with `--cgo`), and packs it. It does **not** pack musl binaries for other architectures
-or from a `--sysroot`, or build programs from source beyond that one Go path. Please check a
-proposal against that scope.
+module, with cgo off (on with `--cgo`), and packs it. It does **not** pack musl binaries for
+other architectures or from a `--sysroot`, or build programs from source beyond that one Go
+path. Please check a proposal against that scope.
 
 ## Development setup
 
@@ -38,17 +39,19 @@ and `cargo test` still passes:
 - `tini`: the `--init` test. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests
+- `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
 
 **In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
 that loses a tool then reports a green suite having run nothing.
 
-These are strict in CI: `cc`, `musl-gcc` and musl's loader at `/lib`, `strip`, `upx`, Docker,
-`getent`, `localedef`, `mkfifo`, `sleep`, `syft`, `unshare -r`, the binaries `/usr/bin/id`,
-`/usr/bin/bash` and `/usr/bin/touch`, a host `libc.so.6`, a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`), and a non-root
-user. A missing one **fails** the test instead of skipping it. The workflow
-installs or guarantees all of them, so a miss there is a broken runner. If the `CI` environment variable holds
-anything other than an opt-out word, the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty
-string, in any case.
+These are strict in CI: `cc`, `go`, `musl-gcc` and musl's loader at `/lib`, `strip`, `upx`,
+Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft`, `unshare -r`, the binaries
+`/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, a host `libc.so.6`, a dpkg database
+(`dpkg-query` with `/var/lib/dpkg/status`), and a non-root user. A missing one **fails** the
+test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
+is a broken runner. If the `CI` environment variable holds anything other than an opt-out word,
+the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
+in any case.
 
 `tini`, the `registry:2` pull, the host locale sources, the host's `os-release`, the host
 timezone (`/etc/localtime`) and the host CA bundle stay optional everywhere. The
@@ -103,8 +106,9 @@ A change that breaks one of these is wrong, even with every test green:
 - **Non-root + reproducible by default.** Images default to a non-root user, and layers are
   built deterministically.
 - **Do not overstate.** Docs must not claim a capability the code does not have.
-- **Do not break the contract silently.** The CLI flags, `scratchsmith.toml` keys, `--format
-  json` fields, and exit codes are SemVer-stable within a major version. Change them
+- **Do not break the contract silently.** The CLI flags and positionals, `scratchsmith.toml`
+  keys, `--format json` fields, the `[hooks]` environment variables, and exit codes are
+  SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
   first goes through the deprecation cycle (keep it working, warn on stderr). See
   **[COMPATIBILITY.md](COMPATIBILITY.md)**.

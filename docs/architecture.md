@@ -2,10 +2,14 @@
 
 ## How it works
 
-With `pack go`, a step comes first. **Fetch**: `go install <package>@<version>` builds the
-program into a temporary directory with cgo off (on with `--cgo`), for Linux on the host's architecture. The
-build is then packed like any other binary, and only its image path and records differ (see
-[Usage](usage.md#fetch-and-pack-a-go-module)).
+With `pack go` or a `[fetch]` table, a step comes first. **Fetch**: `go install
+<package>@<version>` builds the program into a temporary directory with cgo off (on with
+`--cgo`), for Linux on the host's architecture. The build is then packed like any other binary.
+Only its image path (`/usr/local/bin/<name>`), its two OCI labels, the SBOM's subject and the
+report's `source` differ (see [Usage](usage.md#fetch-and-pack-a-go-module)).
+
+A `[hooks]` `pre-pack` command runs before Resolve, and a `post-pack` command after the image is
+delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
 
 1. **Resolve**: emulate the `ld.so` search order from the ELF itself (RPATH is transitive,
    RUNPATH is not, `$ORIGIN` is per-object). An object that has RUNPATH searches no RPATH,
@@ -110,7 +114,8 @@ stable contract. A breaking change to any of them requires a new major version:
 
 - **CLI flags and positionals**: the names and meaning of `pack` / `lint` / `doctor` / `index` /
   `graph` / `diff` / `unpack` / `verify` flags and positional arguments, and the top-level
-  `--completions` and `--verbose`. New flags arrive in minor releases. A removed or renamed flag, or a changed default, is a major change.
+  `--completions` and `--verbose`. New flags arrive in minor releases. A removed or renamed
+  flag, or a changed default, is a major change.
 - **`scratchsmith.toml`**: the configuration keys and their types (the [Configuration](configuration.md) reference).
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`, `diff`,
   `unpack`, and `lint` reports (the schema CI gates consume). Each is pinned by a golden test, so a

@@ -9,9 +9,9 @@ linking *cannot* help:
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
   breaks these quietly, often only in production.
-- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for its DNS
-  resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it
-  with its libraries.
+- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module
+  and packs it with its libraries.
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
@@ -26,7 +26,7 @@ Every tool here builds smaller and safer images. They differ mainly in **what yo
 
 | | Input | No Dockerfile | Prebuilt **dynamic glibc or musl** binaries | Built-in SBOM + hardening | Daemonless build |
 |---|---|---|---|---|---|
-| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go module and version (`pack go`, with or without cgo) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
+| **Scratchsmith** | a prebuilt dynamic ELF binary, or a Go package and exact version (`pack go`, with or without cgo) | ✅ | ✅ *(the whole point; musl on x86_64)* | ✅ SBOM (via syft) + built-in ELF hardening lint | ✅ `--push` / `--oci-archive` (the *default* sink uses `docker load`) |
 | Static + `FROM scratch` | source you can static-link | ✅ (`COPY`) | ❌ must be static | ❌ | ✅ |
 | Docker multi-stage | a Dockerfile + source | ❌ | ✅ (you hand-craft it) | ❌ | ❌ needs daemon / BuildKit |
 | [apko](https://github.com/chainguard-dev/apko) | apk packages | ✅ | ❌ needs apk packaging | ✅ | ✅ |
@@ -37,8 +37,9 @@ Scratchsmith owns the one input the others do not serve: **an arbitrary prebuilt
 For a Go program, `pack go` overlaps with ko: both build from a module with cgo off. ko builds
 from your source tree and publishes; `pack go` builds a published module at an exact version
 and gives it the same SBOM, lint and non-root image as any other pack. With `--cgo`, `pack go`
-builds a dynamic glibc program and stages its loader, libraries and NSS modules, which a
-static image cannot run.
+links the program against the host's libc and stages its loader and libraries: on a glibc host
+a dynamic glibc program with its NSS modules, on x86_64 Alpine a musl program. A static image
+cannot hold such a program.
 
 <sub>*Snapshot as of 2026-08. The other tools evolve, so read their own docs for current behavior. Only Scratchsmith's row is kept current here.*</sub>
 
@@ -69,7 +70,10 @@ static image cannot run.
 - **`pack go` builds Go only, for the host's architecture, with the host's Go.** It needs
   `go` on your PATH, builds with cgo off unless you pass `--cgo`, and takes exact versions only
   (a semver tag or a pseudo-version). `--cgo` links against the host's libc, so it cannot go
-  with `--sysroot` (exit `2`), and on a musl host other than x86_64, such as arm64 Alpine, it
-  is refused before the build (exit `1`), because Scratchsmith packs musl on x86_64 only. It builds for the architecture the host runs, so an arm64 image needs an
-  arm64 host. The `:toolbox` image has no Go, so `pack go` does not work inside it; build the
-  program on the host and pack its path instead. Other languages are not fetched yet.
+  with `--sysroot` (exit `2`), and when the C compiler targets musl on a host other than
+  x86_64, such as arm64 Alpine, it is refused before the build (exit `1`), because Scratchsmith
+  packs musl on x86_64 only. It builds for the architecture the host runs, so an arm64 image
+  needs an arm64 host. It cannot run with `[hooks]` that list a command (pass `--no-hooks`) or
+  with `--watch` (exit `2`). The `:toolbox` image has no Go, so `pack go` does not work inside
+  it; build the program on the host and pack its path instead. Other languages are not fetched
+  yet.

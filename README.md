@@ -23,7 +23,7 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 pieces nothing else remembers (NSS modules, a working `nsswitch.conf`, minimal
 `passwd`/`group`). Then it assembles a **non-root** image with reproducible layers.
 
-For a Go program you have only as source, name its module and an exact version instead:
+For a Go program published as a module, name its package and an exact version instead:
 `scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
 packs the result the same way.
 
@@ -40,9 +40,9 @@ linking cannot help:
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
   breaks these quietly, often only in production.
-- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for its DNS
-  resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it
-  with its libraries.
+- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module
+  and packs it with its libraries.
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
@@ -78,10 +78,10 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Pluggable runtime**: `--runtime` (docker / podman / nerdctl) for the default load sink | ✅ |
 | **Package provenance**: `--packages` (name the distribution package behind each bundled library, in the report, the SBOM, or the image) | ✅ |
 | **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
-| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them) | ✅ |
+| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with `pack go` or `--watch` yet) | ✅ |
 | Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
 | **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch GHCR image | ✅ |
-| **`:toolbox` image**: a runnable image (Wolfi + the full toolchain) that runs `pack` *inside* a container | ✅ |
+| **`:toolbox` image**: a runnable image (Wolfi + the tools `pack` uses; no Go, so not `pack go`) that runs `pack` *inside* a container | ✅ |
 | **Dynamic musl/Alpine binaries**: x86_64, by musl's own loader rules (no NSS and no glibc locales; `lint` cannot read fortify) | ✅ |
 | **Daemonless OCI archive**: `--oci-archive <file>` (no daemon, and skopeo/buildah/registry-ready) | ✅ |
 | **Daemonless registry push**: `--push <ref>` (no daemon, and it uses your docker credentials) | ✅ |
@@ -90,13 +90,13 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Pack against a root**: `--sysroot DIR` (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round) | ✅ |
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
 | **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first) | ✅ |
-| **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS) | ✅ |
+| **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program) | ✅ |
 | **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->
 
 For a release's signatures and provenance, see [Verifying releases](docs/verifying.md).
-To run `pack` inside a container, see the `:toolbox` section of [Usage](docs/usage.md).
+To run `pack` inside a container, see the [`:toolbox` section of Usage](docs/usage.md#run-pack-in-a-container-the-toolbox-image).
 
 ## Install
 
@@ -172,7 +172,7 @@ rebuild one from its tag and compare it byte for byte.
 - **[Deprecations](docs/deprecations.md)**: what a warning means, what 2.0 removed, and what to write instead.
 - **[Verifying releases](docs/verifying.md)**: cosign signatures, SLSA provenance, and the SBOM.
 - **[Comparison & limitations](docs/comparison.md)**: how Scratchsmith compares, and what it does not do.
-- **[Architecture](docs/architecture.md)**: how resolve → stage → assemble works, and the 1.0 stability contract.
+- **[Architecture](docs/architecture.md)**: how (fetch →) resolve → stage → assemble works, and the 1.0 stability contract.
 - **[Contributing](CONTRIBUTING.md)** · **[Compatibility](COMPATIBILITY.md)** · **[Security](SECURITY.md)** · **[Code of Conduct](CODE_OF_CONDUCT.md)**
 
 ## Contributing

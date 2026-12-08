@@ -16,7 +16,7 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 pieces nothing else remembers (NSS modules, a working `nsswitch.conf`, minimal
 `passwd`/`group`). Then it assembles a **non-root** image with reproducible layers.
 
-For a Go program you have only as source, name its module and an exact version instead:
+For a Go program published as a module, name its package and an exact version instead:
 `scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
 packs the result the same way.
 
@@ -31,9 +31,9 @@ linking *cannot* help:
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
   breaks these quietly, often only in production.
-- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for its DNS
-  resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it
-  with its libraries.
+- **Go programs built with cgo**, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module
+  and packs it with its libraries.
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
@@ -56,4 +56,4 @@ limitations](comparison.md).
 - [Deprecations](deprecations.md): what a warning means, what 2.0 removed, and what to write instead.
 - [Verifying releases](verifying.md): cosign signatures, SLSA provenance, and the SBOM.
 - [Comparison & limitations](comparison.md): how it compares, and what it does not do.
-- [Architecture](architecture.md): how resolve → stage → assemble works, and the 1.0 stability contract.
+- [Architecture](architecture.md): how (fetch →) resolve → stage → assemble works, and the 1.0 stability contract.
