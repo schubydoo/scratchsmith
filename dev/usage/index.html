@@ -2088,17 +2088,18 @@ there is none.</p>
   until you pass <code>--no-hooks</code> or set <code>enabled = false</code>.</li>
 </ul>
 <h3 id="build-with-cgo">Build with cgo<a class="headerlink" href="#build-with-cgo" title="Permanent link">&para;</a></h3>
-<p>A Go program that uses cgo links against glibc: for the glibc DNS resolver and NSS, for user
-lookups, or for a C library. That is the program a static image cannot run, and the one
-Scratchsmith is built for. <code>--cgo</code> builds it with cgo on, and the pack stages the loader, the
-libraries and the NSS modules it needs, as for any dynamic binary:</p>
+<p>A Go program that uses cgo links against the host's C library, glibc on most hosts: for the
+glibc DNS resolver and NSS, for user lookups, or for a C library. That is the program a static
+image cannot run, and the one Scratchsmith is built for. <code>--cgo</code> builds it with cgo on, and the
+pack stages the loader and the libraries it needs, and on a glibc host the NSS modules, as for
+any dynamic binary:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>go<span class="w"> </span>github.com/owner/repo/cmd/tool@v1.4.2<span class="w"> </span>--cgo
 </code></pre></div>
 <ul>
 <li><strong>A C compiler.</strong> cgo runs the compiler that Go uses, <code>gcc</code> unless <code>CC</code> names another, on
   the module's C files. <code>scratchsmith doctor</code> shows whether <code>gcc</code> is there.</li>
-<li><strong>The host's libc.</strong> The program links against this host's glibc, and the image gets the
-  same glibc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
+<li><strong>The host's libc.</strong> The program links against this host's libc, and the image gets the
+  same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
   stages another root's libraries: the pair exits <code>2</code>.</li>
 <li><strong>musl hosts.</strong> On x86_64 Alpine, <code>--cgo</code> gives a dynamic musl program, which packs by
   musl's rules. On a musl host of another architecture, such as arm64 Alpine, the program
