@@ -757,8 +757,8 @@
 
 <h1 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h1>
 <p>Instead of a long command line, put the defaults for <code>pack</code> in a <code>scratchsmith.toml</code> and load it
-with <code>--config</code>. Every key below maps to a <code>pack</code> flag, and <strong>a command-line flag overrides the
-file</strong>.</p>
+with <code>--config</code>. Most keys below map to a <code>pack</code> flag or positional argument (the <code>[hooks]</code> keys
+have none), and <strong>a command-line value overrides the file</strong>.</p>
 <table>
 <thead>
 <tr>
@@ -779,14 +779,14 @@ file</strong>.</p>
 <td>In the <code>[fetch]</code> table: build the program from a source instead of packing a file. <code>go</code> is the one value. Needs <code>fetch.source</code>. A file that sets both <code>binary</code> and <code>[fetch]</code> (after any profile layers over it) fails the pack with exit code 2. See <a href="../usage/#fetch-and-pack-a-go-module">Usage</a>.</td>
 </tr>
 <tr>
-<td><code>fetch.cgo</code></td>
-<td><code>--cgo</code></td>
-<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. With <code>sysroot</code> it fails the pack with exit code 2. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
-</tr>
-<tr>
 <td><code>fetch.source</code></td>
 <td><em>(second positional arg)</em></td>
 <td>In the <code>[fetch]</code> table: the source to build, <code>&lt;package&gt;@&lt;version&gt;</code> with an exact version, such as <code>github.com/owner/repo/cmd/tool@v1.4.2</code>. A version that is not exact fails the pack with exit code 2. Needs <code>fetch.ecosystem</code>.</td>
+</tr>
+<tr>
+<td><code>fetch.cgo</code></td>
+<td><code>--cgo</code></td>
+<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. With <code>sysroot</code> it fails the pack with exit code 2. When the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the pack with exit code 1 before the build. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>entrypoint</code></td>
@@ -816,7 +816,7 @@ file</strong>.</p>
 <tr>
 <td><code>label</code></td>
 <td><code>--label</code></td>
-<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). An entry with no <code>=</code> fails the pack with exit code 2. Write <code>KEY=</code> for an empty value.</td>
+<td>OCI image label <code>KEY=VALUE</code> (list, and <code>--label</code> is repeatable). An entry with no <code>=</code> fails the pack with exit code 2. Write <code>KEY=</code> for an empty value. A program that <code>pack go</code> built also gets <code>org.opencontainers.image.source</code> and <code>org.opencontainers.image.version</code> labels unless you set them.</td>
 </tr>
 <tr>
 <td><code>healthcheck</code></td>
@@ -911,7 +911,7 @@ file</strong>.</p>
 <tr>
 <td><code>sysroot</code></td>
 <td><code>--sysroot</code></td>
-<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code <code>2</code>. See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
+<td>Read the libraries, the loader and the NSS modules under this directory instead of <code>/</code>, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code <code>2</code>. Not with <code>fetch.cgo</code> or <code>--cgo</code> (exit code <code>2</code>). See <a href="../usage/#pack-against-a-sysroot">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
@@ -960,30 +960,31 @@ file</strong>.</p>
 </tr>
 <tr>
 <td><code>hooks.pre-pack</code></td>
-<td><em>(none; <code>--no-hooks</code> skips it)</em></td>
-<td>In the <code>[hooks]</code> table: commands to run in order before the pack reads the binary (a list of lists). Each command is a list that starts with the program, run with no shell. An empty command <code>[]</code> fails the pack with exit code 2. See <a href="#hooks">Hooks</a>.</td>
+<td><em>(none; <code>--no-hooks</code> skips the hooks)</em></td>
+<td>In the <code>[hooks]</code> table: commands to run in order before the pack reads the binary (a list of lists). Each command is a list that starts with the program, run with no shell. An empty command, as in <code>pre-pack = [[]]</code>, fails the pack with exit code 2, even with the hooks off. A command to run, with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>, fails the pack with exit code 2 in this release. See <a href="#hooks">Hooks</a>.</td>
 </tr>
 <tr>
 <td><code>hooks.post-pack</code></td>
-<td><em>(none; <code>--no-hooks</code> skips it)</em></td>
+<td><em>(none; <code>--no-hooks</code> skips the hooks)</em></td>
 <td>In the <code>[hooks]</code> table: commands to run in order after the image is delivered, when the pack succeeded. Same form as <code>hooks.pre-pack</code>. See <a href="#hooks">Hooks</a>.</td>
 </tr>
 <tr>
 <td><code>hooks.timeout-secs</code></td>
 <td><em>(none)</em></td>
-<td>In the <code>[hooks]</code> table: the time limit for each hook command, in seconds. Default <code>600</code>. <code>0</code> fails the pack with exit code 2.</td>
+<td>In the <code>[hooks]</code> table: the time limit for each hook command, in seconds. Default <code>600</code>. <code>0</code> fails the pack with exit code 2, even with the hooks off.</td>
 </tr>
 <tr>
 <td><code>hooks.enabled</code></td>
-<td><em>(none; <code>--no-hooks</code> turns hooks off for one pack)</em></td>
+<td><em>(none; <code>--no-hooks</code> skips the hooks)</em></td>
 <td>In the <code>[hooks]</code> table: <code>false</code> turns the hooks off. A profile sets it to turn off the base's hooks.</td>
 </tr>
 </tbody>
 </table>
-<p>A key that is not in this table, or a value of the wrong type, fails the pack with exit code 1.
+<p>A key that is not in this table, a value of the wrong type, or a <code>[fetch]</code> table without both
+<code>ecosystem</code> and <code>source</code> fails the pack with exit code 1.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file.</p>
-<p>A full config file, and how to run it:</p>
+<p>A config file with every top-level key, and how to run it (<code>[fetch]</code> and <code>[hooks]</code> follow below):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="n">entrypoint</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span><span class="w">   </span><span class="c1"># the default; the binary keeps its host path in the image</span>
@@ -1025,8 +1026,9 @@ directory of the file.</p>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--config<span class="w"> </span>scratchsmith.toml<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:dev<span class="w"> </span>./other<span class="w">   </span><span class="c1"># CLI overrides binary + push</span>
 </code></pre></div>
 <p>To build a Go program from its module instead of packing a file, set the <code>[fetch]</code> table in
-place of <code>binary</code>. A path or <code>pack go &lt;source&gt;</code> on the command line replaces both:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># scratchsmith.toml — `scratchsmith pack --config scratchsmith.toml` builds and packs the tool.</span>
+place of <code>binary</code>. A path or <code>pack go &lt;source&gt;</code> on the command line replaces whichever of the two
+the file sets:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/tool:1.4.2"</span>
 <a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
@@ -1054,8 +1056,9 @@ command-line flag. Booleans OR together, so a profile or a flag can switch somet
 not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
 layer. A non-empty list replaces the one beneath it. A <code>[profile.&lt;name&gt;.fetch]</code> table replaces
 the base <code>[fetch]</code> table whole, so give it every key it needs: a profile table with no <code>cgo</code>
-builds with cgo off. No flag turns off a <code>cgo = true</code>. A profile cannot swap one of <code>binary</code>
-and <code>[fetch]</code> for the other: the two together fail the pack with exit code 2, even with a path
+builds with cgo off. No flag turns off a <code>cgo = true</code>, but a source on the command line
+replaces the whole table, <code>cgo</code> included. A profile cannot swap one of <code>binary</code> and <code>[fetch]</code>
+for the other: the two together fail the pack with exit code 2, even with a path
 on the command line, so keep the one a profile swaps in out of the base.</p>
 <p>A <code>[profile.&lt;name&gt;.hooks]</code> table layers key by key. A non-empty <code>pre-pack</code> or <code>post-pack</code>
 replaces the base's list, and an empty <code>[]</code> keeps it, so a profile cannot drop one stage
@@ -1078,8 +1081,11 @@ after it. Each command is a list that starts with the program, and it runs with 
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you
 run scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up
 in <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only
-for a file you trust. <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Usage</a> says when
-each hook runs, what it is given, and what a failure does.</p>
+for a file you trust. In this release, a <code>[hooks]</code> table that lists a command fails the pack
+with exit code 2 together with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>; pass <code>--no-hooks</code> or set
+<code>enabled = false</code> for those packs.
+<a href="../usage/#run-your-own-steps-before-and-after-a-pack">Usage</a> says when each hook runs, what it
+is given, and what a failure does.</p>
 
 
 

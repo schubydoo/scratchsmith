@@ -908,8 +908,9 @@ and provenance first (see <a href="../verifying/">Verifying releases</a>):</p>
 <p><code>:latest</code> is a minimal <code>FROM scratch</code> image. It runs every subcommand that needs no external
 tool, <code>index</code> included. It does <strong>not</strong> run <code>pack</code>, because a scratch image carries none of the
 tools <code>pack</code> needs. To run <code>pack</code> inside a container, pull
-the <strong><code>:toolbox</code></strong> image instead (Wolfi base + the full toolchain). The
-<a href="../usage/">toolbox section in Usage</a> lists which subcommands run where.</p>
+the <strong><code>:toolbox</code></strong> image instead (Wolfi base + the tools <code>pack</code> uses, without Go, so not
+<code>pack go</code>). The <a href="../usage/#run-pack-in-a-container-the-toolbox-image">toolbox section in Usage</a>
+lists which subcommands run where.</p>
 <p>To pin a release, use <code>:X.Y.Z</code> or <code>:X.Y</code> (for example <code>:2.2.0</code> or <code>:2.2</code>). The toolbox
 equivalents are <code>:X.Y.Z-toolbox</code> and <code>:X.Y-toolbox</code>. There is no major-only tag. Both images are
 multi-arch (amd64 and arm64) and signed. Verify them with the <code>cosign verify</code> command in
@@ -923,7 +924,7 @@ multi-arch (amd64 and arm64) and signed. Verify them with the <code>cosign verif
 </code></pre></div>
 <p>Run <code>scratchsmith doctor</code> to see which optional external tools (syft, strip, tini, …) are present.
 It also checks for <code>go</code>, which <code>pack go</code> uses to build a Go program from its module, and <code>gcc</code>,
-which <code>pack go --cgo</code> runs on the module's C code.</p>
+the C compiler that <code>pack go --cgo</code> runs on the program's cgo code, Go's own included.</p>
 <h2 id="shell-completions">Shell completions<a class="headerlink" href="#shell-completions" title="Permanent link">&para;</a></h2>
 <p>Generate a script for your shell and drop it where the shell looks:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>bash<span class="w"> </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>tee<span class="w"> </span>/etc/bash_completion.d/scratchsmith

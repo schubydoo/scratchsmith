@@ -891,8 +891,10 @@ yourself, follow <a href="https://github.com/schubydoo/scratchsmith/blob/main/RE
 <code>--sbom --sign</code> attaches the SBOM as a signed attestation. Both only apply to the registry-push
 sink, since cosign signs a registry image. See <a href="../usage/">Usage</a>.</p>
 <p>For an image of a program that <code>pack go</code> built, the signature says who packed it, not who wrote
-the module. The <code>org.opencontainers.image.source</code> and <code>version</code> labels and the SBOM's subject
-are what the packer recorded: the module and version it asked Go to build. Go's checksum
+the module. The <code>org.opencontainers.image.source</code> and <code>org.opencontainers.image.version</code> labels
+and the SBOM's subject are what the packer recorded: the module (its repository URL, without a
+<code>/v2</code>-style suffix, for the source label) and the version Go built. A <code>--label</code> you set for
+either one wins over it. Go's checksum
 database checks the module's contents when it applies (the report's <code>source.verified</code>), but
 nothing here proves that the module's publisher signed off on the build.</p>
 <p>Scratchsmith runs <code>cosign sign</code> and <code>cosign attest</code> with no key, so the signature carries the

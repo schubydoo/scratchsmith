@@ -786,7 +786,7 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 (RPATH/RUNPATH/<code>$ORIGIN</code>, the interpreter, versioned soname symlinks). For glibc it stages the
 pieces nothing else remembers (NSS modules, a working <code>nsswitch.conf</code>, minimal
 <code>passwd</code>/<code>group</code>). Then it assembles a <strong>non-root</strong> image with reproducible layers.</p>
-<p>For a Go program you have only as source, name its module and an exact version instead:
+<p>For a Go program published as a module, name its package and an exact version instead:
 <code>scratchsmith pack go example.com/tool@v1.2.3</code> builds it with your Go toolchain, cgo off, and
 packs the result the same way.</p>
 <p><img src="demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it"></p>
@@ -798,9 +798,9 @@ linking <em>cannot</em> help:</p>
 <li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
 <li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
   breaks these quietly, often only in production.</li>
-<li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for its DNS
-  resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module and packs it
-  with its libraries.</li>
+<li><strong>Go programs built with cgo</strong>, which link the host's libc (glibc on most hosts) for the
+  libc's DNS resolver, user lookups or other C code. <code>pack go --cgo</code> builds one from its module
+  and packs it with its libraries.</li>
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>
 <p>That is the wedge, and it is not a fence. Scratchsmith <strong>already packs a static binary too</strong>,
@@ -904,7 +904,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Hooks</strong>: a <code>[hooks]</code> table runs your own commands before and after <code>pack</code> (argv lists, no shell; <code>--no-hooks</code> skips them)</td>
+<td><strong>Hooks</strong>: a <code>[hooks]</code> table runs your own commands before and after <code>pack</code> (argv lists, no shell; <code>--no-hooks</code> skips them; not with <code>pack go</code> or <code>--watch</code> yet)</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -916,7 +916,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong><code>:toolbox</code> image</strong>: a runnable image (Wolfi + the full toolchain) that runs <code>pack</code> <em>inside</em> a container</td>
+<td><strong><code>:toolbox</code> image</strong>: a runnable image (Wolfi + the tools <code>pack</code> uses; no Go, so not <code>pack go</code>) that runs <code>pack</code> <em>inside</em> a container</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -952,7 +952,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;package&gt;@&lt;version&gt;</code> (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless <code>--cgo</code>, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS)</td>
+<td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;package&gt;@&lt;version&gt;</code> (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless <code>--cgo</code>, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program)</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -970,7 +970,7 @@ limitations</a>.</p>
 <li><a href="deprecations/">Deprecations</a>: what a warning means, what 2.0 removed, and what to write instead.</li>
 <li><a href="verifying/">Verifying releases</a>: cosign signatures, SLSA provenance, and the SBOM.</li>
 <li><a href="comparison/">Comparison &amp; limitations</a>: how it compares, and what it does not do.</li>
-<li><a href="architecture/">Architecture</a>: how resolve → stage → assemble works, and the 1.0 stability contract.</li>
+<li><a href="architecture/">Architecture</a>: how (fetch →) resolve → stage → assemble works, and the 1.0 stability contract.</li>
 </ul>
 
 
