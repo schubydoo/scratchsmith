@@ -52,3 +52,9 @@ reaches the build, or a program that lands anywhere in the image but `/usr/local
 With `--cgo`, the host's C compiler also runs on the module's C files, within the compiler
 flags Go lets a module set, and your `CC` and `CGO_*` flags apply on purpose. Report a build
 that runs host code beyond that, or a cgo build that starts without `--cgo` or `cgo = true`.
+
+A configuration file with a `[hooks]` table runs its commands on this host, as you, before
+and after the pack. Treat a `--config` file like a script: pass only a file you trust, and in
+CI not one from a pull request you have not read. Report a hook that runs without `--config`,
+runs after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that
+was refused for its flags or its configuration.

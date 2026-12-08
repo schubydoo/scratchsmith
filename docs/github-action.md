@@ -102,6 +102,11 @@ needs `permissions: id-token: write`). With `--push` or `--oci-archive` in `args
 output is empty, because only the default docker-load sink sets it. Note that `push` publishes with
 `docker tag`/`docker push`, **not** pack's daemonless, cosign-signable `--push`.
 
+`--config <file>` in `args` also runs that file's [hooks](usage.md#run-your-own-steps-before-and-after-a-pack)
+on the runner, and their output goes to the job log. Point it only at a file you trust: a
+workflow that runs on pull requests from forks would run the fork's commands. `--no-hooks` in
+`args` skips them.
+
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set
 the `packages` input to `none`.
@@ -142,7 +147,7 @@ the `packages` input to `none`.
 | `deny` | | If a listed library ships, fail the pack (soname or staged file name), one per line. |
 | `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not compatible with `output`. |
-| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. |
+| `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
 ## Outputs
 

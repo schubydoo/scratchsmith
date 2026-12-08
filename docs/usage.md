@@ -693,6 +693,9 @@ there is none.
   `source` object, and `timings.fetch_ms` counts the build.
 - **Not with `--watch`.** A program built from a source has no file to watch, so `--watch`
   with `pack go` exits `2`.
+- **Not with hooks yet.** A [hook](#run-your-own-steps-before-and-after-a-pack) could change
+  the program after its source was checked, so a config with `[hooks]` and `pack go` exits `2`
+  until you pass `--no-hooks` or set `enabled = false`.
 
 ### Build with cgo
 
@@ -965,7 +968,7 @@ If the first pack fails, the command exits with an error, the same as a pack wit
 If a later pack fails, scratchsmith prints the error and continues to watch. A build that fails
 halfway does not end the watch.
 
-`--watch` works with the default load and with `--oci-archive`. It refuses four things:
+`--watch` works with the default load and with `--oci-archive`. It refuses five things:
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
   registry is not the place for an image from every save.
@@ -974,9 +977,60 @@ halfway does not end the watch.
 - `--format json`. Each pack prints a text report.
 - A program built from a source, with `pack go` or the `[fetch]` table. It has no file on the
   host to watch.
+- [Hooks](#run-your-own-steps-before-and-after-a-pack) from the configuration file. A hook that
+  writes the binary would start the next pack. Pass `--no-hooks`, or set `enabled = false` in
+  `[hooks]`.
 
 `--watch` is a command-line flag only. It has no key in the configuration file and no input on
 the GitHub Action.
+
+## Run your own steps before and after a pack
+
+The `[hooks]` table of the [configuration file](configuration.md#hooks) runs your own
+commands around `pack`: `pre-pack` before it, such as a build, and `post-pack` after it, such
+as a notice or an upload. Each command is a list that starts with the program, run with no
+shell, in the order the list gives:
+
+```toml
+binary = "./app"
+
+[hooks]
+pre-pack = [["go", "build", "-o", "app", "."]]
+post-pack = [["./scripts/notify.sh"]]
+```
+
+- **When.** `pre-pack` runs after every check of the flags and the file, before the pack reads
+  the binary, so a hook can write the binary. A pack refused for its flags or its
+  configuration file runs no hook. The checks that read the binary, such as a musl binary with
+  `--nss`, come after `pre-pack`, so `pre-pack` has run when one of them refuses the pack.
+  `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
+  the archive, the signature and the smoke run.
+- **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
+  environment and two more variables. `SCRATCHSMITH_BINARY` is the absolute path of the
+  binary to pack, for both hooks. `SCRATCHSMITH_REPORT` is a file that holds the pack report
+  as `--format json` prints it, for `post-pack` only. With the text report,
+  the `packages` field of that file is `null` unless `--packages` or the `packages` key names
+  `report`, because the text report skips that lookup.
+- **Output.** A hook reads no input. Its output goes to standard error, so standard output
+  stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
+  command on standard error before it runs.
+- **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
+  its limit is stopped with every process it started, and the pack exits `1`. A hook runs in
+  a process group of its own, so a terminal's Ctrl-C does not reach it. When scratchsmith
+  ends early, by Ctrl-C, a CI cancel or a kill, the running command is stopped too, but a
+  process that it started runs on.
+- **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
+  after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
+  After a failed `post-pack` hook the image is already delivered: the report still prints,
+  and the error says where the image went.
+- **Turning them off.** `--no-hooks` skips the hooks for one pack. `enabled = false` in
+  `[hooks]` turns them off in the file, and in a profile it turns off the base's.
+- **Not yet.** Hooks run only for `pack`, and in this version not with a program built from a
+  source (`pack go` or `[fetch]`) or with `--watch`. Each of those fails with exit code `2`
+  until you pass `--no-hooks` or set `enabled = false`.
+
+A config file with hooks makes this host run its commands. Pass `--config` only for a file you
+trust, and in CI, not for a file from a pull request you have not read.
 
 ## In CI
 

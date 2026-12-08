@@ -115,6 +115,8 @@ stable contract. A breaking change to any of them requires a new major version:
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`, `diff`,
   `unpack`, and `lint` reports (the schema CI gates consume). Each is pinned by a golden test, so a
   change is always deliberate.
+- **Hook environment**: `SCRATCHSMITH_BINARY` and `SCRATCHSMITH_REPORT`, the two variables a
+  `[hooks]` command gets, and what they hold.
 - **Exit codes**: `0` on success. `2` on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as `--watch --format json` or `pack` with no
   binary. `1` on any other failure, such as a failed pack. Before 2.0.0, a refusal made after the

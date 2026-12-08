@@ -23,6 +23,10 @@ A breaking change to any of these requires a new **major** version. This page is
   `fortify_detectable` in the `lint` report. `libc` is `"glibc"`, `"musl"` or null, and a new
   value would be an additive enum value. The `verify` report's `kind` is `"image"` or
   `"index"`, held to the same rule.
+- **Hook environment**: the variables a `[hooks]` command gets beside scratchsmith's own
+  environment, `SCRATCHSMITH_BINARY` (the absolute path of the binary to pack) and
+  `SCRATCHSMITH_REPORT` (a file with the `pack` report as JSON, for `post-pack`), and what
+  they hold.
 - **Exit codes**: `0` on success. `2` on a usage error, which is any refusal of the command
   line. That is an argument-parse error from clap, or a refusal made after the parse. Examples
   are `--watch --format json`, `pack` with no binary, and a config value that conflicts with a
@@ -103,6 +107,9 @@ change:
   `verify_report_schema_is_stable`, `dep_graph_json_schema_is_stable`,
   `diff_report_schema_is_stable`, `unpack_report_schema_is_stable`, and
   `lint_report_schema_is_stable` pin the exact key sets.
+- **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
+  `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
+  holds.
 - **Exit codes**: the exit-code tests in `tests/cli.rs` pin `0` / `2` / `1`.
   `post_parse_usage_refusals_exit_2` covers the refusals made after the parse, and the musl
   refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and

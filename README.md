@@ -77,6 +77,7 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Pluggable runtime**: `--runtime` (docker / podman / nerdctl) for the default load sink | ✅ |
 | **Package provenance**: `--packages` (name the distribution package behind each bundled library, in the report, the SBOM, or the image) | ✅ |
 | **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
+| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them) | ✅ |
 | Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
 | **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch GHCR image | ✅ |
 | **`:toolbox` image**: a runnable image (Wolfi + the full toolchain) that runs `pack` *inside* a container | ✅ |

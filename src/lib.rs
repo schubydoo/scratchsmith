@@ -11,6 +11,7 @@ pub mod diff;
 pub mod doctor;
 pub mod fetch;
 pub mod graph;
+pub mod hooks;
 pub mod image;
 pub mod ldcache;
 pub mod lint;
