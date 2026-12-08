@@ -58,6 +58,6 @@ A configuration file with a `[hooks]` table runs its commands on this host, as y
 and after the pack. Treat a `--config` file like a script: pass only a file you trust, and in
 CI not one from a pull request you have not read. Report a hook that runs without `--config`,
 runs after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that
-was refused before it read the binary. A check that reads the binary, such as `--nss` for a
-musl binary, comes after `pre-pack` by design (see
-[Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).
+was refused for its flags or its configuration file. The checks that read the binary, such as
+`--nss` for a musl binary, and the check that the `-o` directory is empty come after `pre-pack`
+by design (see [Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).

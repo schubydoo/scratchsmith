@@ -1003,7 +1003,8 @@ post-pack = [["./scripts/notify.sh"]]
 - **When.** `pre-pack` runs after every check of the flags and the file, before the pack reads
   the binary, so a hook can write the binary. A pack refused for its flags or its
   configuration file runs no hook. The checks that read the binary, such as a musl binary with
-  `--nss`, come after `pre-pack`, so `pre-pack` has run when one of them refuses the pack.
+  `--nss`, and the check that the `-o` directory is empty come after `pre-pack`, so `pre-pack`
+  has run when one of them refuses the pack.
   `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
   the archive, the signature and the smoke run.
 - **Where.** A hook runs in the directory where you run scratchsmith, with scratchsmith's
