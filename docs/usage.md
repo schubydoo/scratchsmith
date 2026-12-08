@@ -679,11 +679,13 @@ exits `1` and says how to build a Go program instead.
   `GOMODCACHE` and your Git credentials work as they do for `go install`. Go's own output goes
   to standard error, so `--format json` stays clean on standard output. A build that runs
   longer than 30 minutes is killed, with every process it started, and the pack exits `1`.
-  When scratchsmith ends early, by Ctrl-C, a CI cancel or a kill, the `go` command is killed
-  too (with SIGKILL, so it cannot clean up), but a process it started, such as a compiler or
-  `git`, runs on until it finishes. The temporary directory it built into, `scratchsmith-go-*`
-  in `$TMPDIR` (or `/tmp`), stays behind after such an end, during the build or the pack
-  after it.
+  When scratchsmith ends early, by Ctrl-C or a kill, the `go` command is killed too (with
+  SIGKILL, so it cannot clean up), but a process it started, such as a compiler or `git`, runs
+  on until it finishes. The temporary directory it built into, `scratchsmith-go-*` in
+  `$TMPDIR` (or `/tmp`), stays behind after such an end, during the build or the pack after
+  it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
+  and the build go on until they finish, unless the runner's end-of-job cleanup stops them
+  first.
 - **The checksum database.** Go checks a module against its checksum database
   (`sum.golang.org` unless `GOSUMDB` names another) unless `GOSUMDB=off`, or `GONOSUMDB` (or,
   when it is unset, `GOPRIVATE`) matches the module. When the module you named was not checked,
@@ -1036,9 +1038,11 @@ post-pack = [["./scripts/notify.sh"]]
   command on standard error before it runs.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C, a CI
-  cancel or a kill, the running command is killed too (with SIGKILL, so it cannot clean up),
-  but a process that it started runs on.
+  own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
+  kill, the running command is killed too (with SIGKILL, so it cannot clean up), but a process
+  that it started runs on. Cancelling a GitHub Actions run stops the step's shell, not
+  scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
+  end-of-job cleanup stops them first.
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
   After a failed `post-pack` hook the image is already delivered (or, with `--no-build`,
