@@ -786,10 +786,14 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 (RPATH/RUNPATH/<code>$ORIGIN</code>, the interpreter, versioned soname symlinks). For glibc it stages the
 pieces nothing else remembers (NSS modules, a working <code>nsswitch.conf</code>, minimal
 <code>passwd</code>/<code>group</code>). Then it assembles a <strong>non-root</strong> image with reproducible layers.</p>
+<p>For a Go program you have only as source, name its module and an exact version instead:
+<code>scratchsmith pack go example.com/tool@v1.2.3</code> builds it with your Go toolchain, cgo off, and
+packs the result the same way.</p>
 <p><img src="demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it"></p>
 <h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
-<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>. You
-need no packer. Scratchsmith is built for the binaries that static linking <em>cannot</em> help:</p>
+<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking <em>cannot</em> help:</p>
 <ul>
 <li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
 <li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
@@ -797,9 +801,10 @@ need no packer. Scratchsmith is built for the binaries that static linking <em>c
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>
 <p>That is the wedge, and it is not a fence. Scratchsmith <strong>already packs a static binary too</strong>,
-because the resolver detects it and stages the single file. When you want an SBOM, a hardening
-report, a non-root image, and no Dockerfile, it is equally handy. More:
-<a href="comparison/">Comparison &amp; limitations</a>.</p>
+because the resolver detects it and stages the single file. For a Go program, <code>pack go</code> does
+the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
+report, a non-root image, and no Dockerfile, it is equally handy. More: <a href="comparison/">Comparison &amp;
+limitations</a>.</p>
 <h2 id="what-works-today">What works today<a class="headerlink" href="#what-works-today" title="Permanent link">&para;</a></h2>
 <!-- The capability table lives in README.md; mkdocs pulls it in via pymdownx.snippets. -->
 
@@ -937,6 +942,10 @@ report, a non-root image, and no Dockerfile, it is equally handy. More:
 </tr>
 <tr>
 <td><strong>Rootfs diff</strong>: <code>diff &lt;a&gt; &lt;b&gt;</code> (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and <code>--exit-code</code> gates CI. To compare images, <code>unpack</code> them first)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>Fetch and pack a Go program</strong>: <code>pack go &lt;module&gt;@&lt;version&gt;</code> (build it with the host's Go, cgo off, for the host's architecture; exact versions only)</td>
 <td>✅</td>
 </tr>
 <tr>

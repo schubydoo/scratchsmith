@@ -813,6 +813,14 @@ the size:</p>
 </code></pre></div>
 <p>The binary is staged at its real absolute path on the runner, and that path is also the default
 entrypoint. So a healthcheck or <code>entrypoint</code> has to name that path, not a short one like <code>/app</code>.</p>
+<p>The action packs a file. It has no input for a source, so it does not run <code>pack go</code>. To pack a
+Go program from its module in a workflow, set up Go and run the CLI in a <code>run</code> step, or build
+the program first and pass its path as <code>binary</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">actions/setup-go@&lt;sha&gt;</span><span class="w">    </span><span class="c1"># pin it, as with every action</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">go-version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">stable</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
+</code></pre></div>
 <p>Pin <code>@v&lt;ver&gt;</code> to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. <code>version:</code> overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else <code>latest</code>). The action only reads a version from a <code>vX.Y.Z</code> tag ref, so if you

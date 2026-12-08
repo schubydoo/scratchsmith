@@ -779,8 +779,9 @@
 
 <h1 id="comparison-limitations">Comparison &amp; limitations<a class="headerlink" href="#comparison-limitations" title="Permanent link">&para;</a></h1>
 <h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
-<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>. You
-need no packer. Scratchsmith is built for the binaries that static linking <em>cannot</em> help:</p>
+<p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking <em>cannot</em> help:</p>
 <ul>
 <li><strong>Closed-source or vendor binaries</strong> you cannot recompile.</li>
 <li><strong>glibc binaries</strong> that rely on <strong>NSS</strong>, <strong><code>dlopen</code></strong>, or <strong>locale</strong> behavior. Static glibc
@@ -788,7 +789,8 @@ need no packer. Scratchsmith is built for the binaries that static linking <em>c
 <li>Anything where "just rebuild it static" is not on the table.</li>
 </ul>
 <p>That is the wedge, and it is not a fence. Scratchsmith <strong>already packs a static binary too</strong>,
-because the resolver detects it and stages the single file. When you want an SBOM, a hardening
+because the resolver detects it and stages the single file. For a Go program, <code>pack go</code> does
+the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
 report, a non-root image, and no Dockerfile, it is equally handy. You hand-write no multi-stage
 build. It is purpose-built for the hard case and useful for the easy one.</p>
 <h2 id="how-scratchsmith-compares">How Scratchsmith compares<a class="headerlink" href="#how-scratchsmith-compares" title="Permanent link">&para;</a></h2>
@@ -807,7 +809,7 @@ build. It is purpose-built for the hard case and useful for the easy one.</p>
 <tbody>
 <tr>
 <td><strong>Scratchsmith</strong></td>
-<td>a prebuilt dynamic ELF binary</td>
+<td>a prebuilt dynamic ELF binary, or a Go module and version (<code>pack go</code>)</td>
 <td>✅</td>
 <td>✅ <em>(the whole point; musl on x86_64)</em></td>
 <td>✅ SBOM (via syft) + built-in ELF hardening lint</td>
@@ -855,7 +857,10 @@ build. It is purpose-built for the hard case and useful for the easy one.</p>
 </tr>
 </tbody>
 </table>
-<p>Scratchsmith owns the one input the others do not serve: <strong>an arbitrary prebuilt dynamic binary</strong>.</p>
+<p>Scratchsmith owns the one input the others do not serve: <strong>an arbitrary prebuilt dynamic binary</strong>.
+For a Go program, <code>pack go</code> overlaps with ko: both build from a module with cgo off. ko builds
+from your source tree and publishes; <code>pack go</code> builds a published module at an exact version
+and gives it the same SBOM, lint and non-root image as any other pack.</p>
 <p><sub><em>Snapshot as of 2026-08. The other tools evolve, so read their own docs for current behavior. Only Scratchsmith's row is kept current here.</em></sub></p>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <ul>
@@ -881,6 +886,11 @@ build. It is purpose-built for the hard case and useful for the easy one.</p>
   attaches the SBOM as a signed attestation. Both apply only to the registry-push sink, because
   cosign signs a registry image. Release <em>artifacts</em> are separately cosign-signed with SLSA
   provenance (<a href="../verifying/">Verifying releases</a>).</li>
+<li><strong><code>pack go</code> builds Go only, for the host's architecture, with the host's Go.</strong> It needs
+  <code>go</code> on your PATH, builds with cgo off, and takes exact versions only (a semver tag or a
+  pseudo-version). It builds for the architecture the host runs, so an arm64 image needs an
+  arm64 host. The <code>:toolbox</code> image has no Go, so <code>pack go</code> does not work inside it; build the
+  program on the host and pack its path instead. Other languages are not fetched yet.</li>
 </ul>
 
 
