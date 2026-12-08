@@ -120,6 +120,13 @@ printf 'diversion by dash from: /bin/sh\ndiversion by dash to: /bin/sh.distrib\n
 printf 'libc6:amd64\tlibc6\t2.41-12\tamd64\tglibc\nlibc6:amd64\tinstalled\n' > "$dpkg_seed/show.txt"
 printf 'Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.41-12\n\nPackage: libc6\nArchitecture: i386\n' > "$dpkg_seed/status.txt"
 
+# Text seeds for source_spec: a module root at a tag, a major-version package at a pre-release,
+# and a pseudo-version, so the engine starts past the package checks and into the version rule.
+spec_seed="$(mktemp -d)"
+printf 'github.com/owner/repo@v1.2.3' > "$spec_seed/tag.txt"
+printf 'github.com/owner/repo/v2/cmd/tool@v2.0.0-rc.1' > "$spec_seed/prerelease.txt"
+printf 'golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b' > "$spec_seed/pseudo.txt"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -128,6 +135,7 @@ seed_dir_for() {
   registry_parse) printf '%s' "$json_seed" ;;
   rpm_headers) printf '%s' "$rpm_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
+  source_spec) printf '%s' "$spec_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -139,4 +147,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed" "$spec_seed"

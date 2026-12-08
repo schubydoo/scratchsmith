@@ -92,3 +92,11 @@ fn replay_glibc_versions() {
         }
     }
 }
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_source_spec() {
+    for b in corpus("source_spec") {
+        let _ = scratchsmith::fetch::parse_source_spec(&String::from_utf8_lossy(&b));
+    }
+}

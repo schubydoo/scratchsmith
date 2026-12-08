@@ -90,6 +90,13 @@ const TOOLS: &[Tool] = &[
         purpose: "--packages (name the package that owns each bundled library)",
         hint: "present on Debian and Ubuntu; an rpm host uses rpm, below",
     },
+    // `pack go` builds with the host's Go, and only that one: it sets GOTOOLCHAIN=local.
+    Tool {
+        name: "go",
+        version_args: &["version"],
+        purpose: "pack go (build a Go program from its module)",
+        hint: "https://go.dev/dl/",
+    },
     // The rpm half of --packages. `rpmdb` ships in the same package as `rpm`.
     Tool {
         name: "rpm",
@@ -216,7 +223,13 @@ fn locate(name: &str, version_args: &[&str]) -> Option<String> {
 }
 
 fn run_version(path: &std::path::Path, args: &[&str]) -> Option<String> {
-    let out = Command::new(path).args(args).output().ok()?;
+    // GOTOOLCHAIN=local: in a module that asks for a newer Go, `go version` would otherwise
+    // download that toolchain and report it instead of the one `pack go` uses.
+    let out = Command::new(path)
+        .args(args)
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

@@ -50,6 +50,8 @@ pub fn human_size(bytes: u64) -> String {
 /// `total_ms`; the rest is the work between them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Timings {
+    /// Fetching and building the program (`pack go`). `null` for a binary on disk.
+    pub fetch_ms: Option<u64>,
     /// Reading the ELF and resolving its dependency graph.
     pub resolve_ms: u64,
     /// Building the rootfs: libraries, loader, NSS, runtime extras, added files, locales,
@@ -66,7 +68,8 @@ pub struct Timings {
     pub smoke_ms: Option<u64>,
     /// Signing, and attesting the SBOM (`--sign`).
     pub sign_ms: Option<u64>,
-    /// The whole pack, from the first read of the binary to the finished report.
+    /// The whole pack, from the first read of the binary to the finished report. For a
+    /// fetched program, from the start of the fetch.
     pub total_ms: u64,
 }
 
@@ -116,6 +119,8 @@ pub struct PackReport {
     /// database, or the lookup failed. An empty list is an answer: the package manager was
     /// asked and owns none of them. Not shown in the text report.
     pub packages: Option<Vec<crate::packages::Package>>,
+    /// Where a fetched program came from (`pack go`). `None` for a binary on disk.
+    pub source: Option<crate::fetch::SourceReport>,
 }
 
 impl PackReport {
@@ -131,6 +136,12 @@ impl PackReport {
             out.push_str(&format!(
                 "loader {}\n",
                 crate::resolver::escape_if_line_breaking(interp)
+            ));
+        }
+        if let Some(source) = &self.source {
+            out.push_str(&format!(
+                "built {}@{} with {}\n",
+                source.name, source.version, source.builder
             ));
         }
         out.push_str("payload size:\n");
@@ -949,6 +960,7 @@ mod tests {
     fn sample_report() -> PackReport {
         PackReport {
             sysroot: "/".into(),
+            source: None,
             tag: Some("scratchsmith/app:packed".into()),
             archive: None,
             pushed: None,
@@ -1021,6 +1033,7 @@ mod tests {
                 "signed",
                 "size",
                 "smoke_ok",
+                "source",
                 "staged_dir",
                 "sysroot",
                 "tag",
@@ -1046,6 +1059,7 @@ mod tests {
             sorted_keys(&json["timings"]),
             [
                 "deliver_ms",
+                "fetch_ms",
                 "resolve_ms",
                 "sbom_ms",
                 "scan_ms",
@@ -1116,6 +1130,7 @@ mod tests {
     fn text_report_renders_a_pushed_reference() {
         let report = PackReport {
             sysroot: "/".into(),
+            source: None,
             tag: None,
             archive: None,
             pushed: Some("ghcr.io/you/app:latest".into()),
@@ -1205,6 +1220,7 @@ mod tests {
     fn text_report_renders_a_staged_dir() {
         let report = PackReport {
             sysroot: "/".into(),
+            source: None,
             tag: None,
             archive: None,
             pushed: None,

@@ -72,6 +72,12 @@ The commands above verify Scratchsmith's own **release artifacts**. To sign an i
 `--sbom --sign` attaches the SBOM as a signed attestation. Both only apply to the registry-push
 sink, since cosign signs a registry image. See [Usage](usage.md).
 
+For an image of a program that `pack go` built, the signature says who packed it, not who wrote
+the module. The `org.opencontainers.image.source` and `version` labels and the SBOM's subject
+are what the packer recorded: the module and version it asked Go to build. Go's checksum
+database checks the module's contents when it applies (the report's `source.verified`), but
+nothing here proves that the module's publisher signed off on the build.
+
 Scratchsmith runs `cosign sign` and `cosign attest` with no key, so the signature carries the
 OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of that signer:
 

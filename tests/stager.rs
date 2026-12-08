@@ -84,6 +84,7 @@ fn the_cache_lists_the_nss_modules() {
         &dest,
         SymlinkMode::CopyAll,
         &NssSelection::default(),
+        None,
     )
     .expect("staging");
     assert!(
@@ -148,6 +149,7 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         &dest,
         SymlinkMode::CopyAll,
         &NssSelection::default(),
+        None,
     )
     .expect("stage");
     let report = strip_and_measure_with(

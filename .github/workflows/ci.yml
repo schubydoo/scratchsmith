@@ -140,6 +140,14 @@ jobs:
       # ⚠️ Required by tests/common::skip_required, like upx above.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # tests/pack_go.rs builds a module from a file:// proxy with the host's Go, so `pack go`
+      # runs end to end. cache off: the repo has no go.sum for the cache key.
+      # ⚠️ Required by tests/common::skip_required, like upx above.
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       # tests/differential.rs runs each packed rootfs with `unshare -r chroot`, and Ubuntu's
       # AppArmor can restrict unprivileged user namespaces.
       # ⚠️ Required by tests/common::skip_required, like upx above.
@@ -201,6 +209,12 @@ jobs:
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Allow unprivileged user namespaces
         run: |

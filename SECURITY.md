@@ -43,3 +43,9 @@ attestation from an identity you did not name, or an image that has none), or a 
 that produces unsigned/mis-attested artifacts. `unpack` extracts image archives you did not build, so report it writing outside
 the target directory (path traversal, a symlink or hardlink escape) or keeping an unsafe
 tar entry such as a setuid bit.
+
+`pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
+toolchain on code you named, as you. It does not sandbox that build. Report a version that is
+not exact and is still built, a module that the Go checksum database did not check with no
+warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS` or cgo setting of yours that reaches the
+build, or a program that lands anywhere in the image but `/usr/local/bin/<name>`.

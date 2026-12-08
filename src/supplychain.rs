@@ -47,22 +47,37 @@ impl SbomFormat {
 }
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
-/// is a clear error, never a silent skip.
-pub fn generate_sbom(rootfs: &Path, format: SbomFormat, out: &Path) -> Result<()> {
+/// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
+/// version)`, for a fetched program; without it syft names the staging directory.
+pub fn generate_sbom(
+    rootfs: &Path,
+    format: SbomFormat,
+    out: &Path,
+    source: Option<(&str, &str)>,
+) -> Result<()> {
     run_tool(
         "syft",
-        &syft_args(rootfs, format, out),
+        &syft_args(rootfs, format, out, source),
         "install syft: https://github.com/anchore/syft",
         Io::Captured,
     )
 }
 
-fn syft_args(rootfs: &Path, format: SbomFormat, out: &Path) -> Vec<OsString> {
-    vec![
+fn syft_args(
+    rootfs: &Path,
+    format: SbomFormat,
+    out: &Path,
+    source: Option<(&str, &str)>,
+) -> Vec<OsString> {
+    let mut args = vec![
         prefixed("dir:", rootfs),
         "-o".into(),
         prefixed(&format!("{}=", format.syft_name()), out),
-    ]
+    ];
+    if let Some((name, version)) = source {
+        args.extend(["--source-name", name, "--source-version", version].map(OsString::from));
+    }
+    args
 }
 
 const COSIGN_HINT: &str = "install cosign: https://github.com/sigstore/cosign";
@@ -468,6 +483,7 @@ mod tests {
             Path::new("/tmp/rootfs"),
             SbomFormat::CyclonedxJson,
             Path::new("/tmp/sbom.json"),
+            None,
         );
         assert_eq!(
             args,
@@ -476,8 +492,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fetched_program_names_the_sbom_subject() {
+        let args = syft_args(
+            Path::new("/r"),
+            SbomFormat::CyclonedxJson,
+            Path::new("/o"),
+            Some(("github.com/o/r", "v1.2.3")),
+        );
+        assert_eq!(
+            args,
+            [
+                "dir:/r",
+                "-o",
+                "cyclonedx-json=/o",
+                "--source-name",
+                "github.com/o/r",
+                "--source-version",
+                "v1.2.3"
+            ]
+            .map(OsString::from)
+        );
+    }
+
+    #[test]
     fn spdx_format_switches_the_syft_name() {
-        let args = syft_args(Path::new("/r"), SbomFormat::SpdxJson, Path::new("/o"));
+        let args = syft_args(Path::new("/r"), SbomFormat::SpdxJson, Path::new("/o"), None);
         assert!(args.iter().any(|a| a == "spdx-json=/o"));
     }
 

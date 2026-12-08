@@ -22,6 +22,7 @@ cargo +nightly fuzz run <target>
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers and the field reads. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a foreign-arch `--sysroot` pack writes: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
+| `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
@@ -59,6 +60,8 @@ in CI, and they are not committed:
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
   rows, and two status stanzas.
+- `source_spec`: a module root at a tag, a `/v2` package at a pre-release, and a
+  pseudo-version.
 
 `fuzz/corpus/` is gitignored, and ClusterFuzzLite persists the accumulated corpus in the
 `scratchsmith-fuzz-corpus` repo. To seed a local run, copy inputs into the target's corpus
@@ -94,6 +97,7 @@ cargo +nightly fuzz run unpack -- -max_total_time=60
 cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
+cargo +nightly fuzz run source_spec -- -max_total_time=60
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 ```
 

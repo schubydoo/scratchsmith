@@ -54,7 +54,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 # plus rustls-pki-types: no TLS code, no second stack.
 webpki-root-certs = "1"
 base64 = "0.23"
-rustix = { version = "1", features = ["fs"] }
+# `process`: kill the process group of a step that ran past its limit (`src/proc.rs`).
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).

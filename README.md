@@ -23,14 +23,19 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 pieces nothing else remembers (NSS modules, a working `nsswitch.conf`, minimal
 `passwd`/`group`). Then it assembles a **non-root** image with reproducible layers.
 
+For a Go program you have only as source, name its module and an exact version instead:
+`scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
+packs the result the same way.
+
 <p align="center">
   <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it" width="720">
 </p>
 
 ## Why not just static-link + `FROM scratch`?
 
-If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**. You
-need no packer. Scratchsmith is built for the binaries that static linking cannot help:
+If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking cannot help:
 
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
@@ -38,7 +43,8 @@ need no packer. Scratchsmith is built for the binaries that static linking canno
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
-because the resolver detects it and stages the single file. When you want an SBOM, a hardening
+because the resolver detects it and stages the single file. For a Go program, `pack go` does
+the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
 report, a non-root image, and no Dockerfile, it is equally handy. You hand-write no multi-stage
 build. It is purpose-built for the hard case and useful for the easy one.
 
@@ -80,6 +86,7 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Pack against a root**: `--sysroot DIR` (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round) | ✅ |
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
 | **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first) | ✅ |
+| **Fetch and pack a Go program**: `pack go <module>@<version>` (build it with the host's Go, cgo off, for the host's architecture; exact versions only) | ✅ |
 | **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->
@@ -113,6 +120,14 @@ Pack a dynamic binary into a scratch image and run it:
 ```sh
 scratchsmith pack ./app
 docker run --rm scratchsmith/app:packed --version   # image is scratchsmith/<name>:packed, <name> lowercased (other characters an image name cannot hold become -)
+```
+
+To build a Go program from its module and pack it, name an exact version (you need `go` on
+your PATH):
+
+```sh
+scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
+docker run --rm scratchsmith/hello:packed           # the program sits at /usr/local/bin/hello
 ```
 
 To skip the daemon entirely, stage a rootfs, write an OCI archive, or push straight to a

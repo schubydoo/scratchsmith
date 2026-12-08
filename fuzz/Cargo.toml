@@ -95,3 +95,10 @@ path = "fuzz_targets/ld_cache.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "source_spec"
+path = "fuzz_targets/source_spec.rs"
+test = false
+doc = false
+bench = false

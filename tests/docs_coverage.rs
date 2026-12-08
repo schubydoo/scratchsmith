@@ -94,10 +94,16 @@ fn keys_of<T: for<'de> Deserialize<'de>>() -> Vec<&'static str> {
 #[test]
 fn every_config_key_has_a_row_in_the_configuration_table() {
     let doc = read("docs/configuration.md");
+    // A nested table's keys get a row each, written as a dotted key such as `fetch.source`.
+    let nested = [("fetch", keys_of::<scratchsmith::config::Fetch>())];
     let missing: Vec<_> = keys_of::<scratchsmith::config::Config>()
         .into_iter()
         // `[profile.<name>]` tables have their own section, not a table row.
         .filter(|key| *key != "profile")
+        .flat_map(|key| match nested.iter().find(|(table, _)| *table == key) {
+            Some((table, keys)) => keys.iter().map(|k| format!("{table}.{k}")).collect(),
+            None => vec![key.to_string()],
+        })
         .filter(|key| !doc.contains(&format!("\n| `{key}` |")))
         .collect();
     assert!(

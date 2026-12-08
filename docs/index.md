@@ -16,12 +16,17 @@ prerequisite. It resolves the binary's shared libraries the way the loader does
 pieces nothing else remembers (NSS modules, a working `nsswitch.conf`, minimal
 `passwd`/`group`). Then it assembles a **non-root** image with reproducible layers.
 
+For a Go program you have only as source, name its module and an exact version instead:
+`scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
+packs the result the same way.
+
 <img src="demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it">
 
 ## Why not just static-link + `FROM scratch`?
 
-If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**. You
-need no packer. Scratchsmith is built for the binaries that static linking *cannot* help:
+If you can rebuild your service as a static binary (`CGO_ENABLED=0`, musl), **do that**: it
+needs no loader and no shared libraries. Scratchsmith is built for the binaries that static
+linking *cannot* help:
 
 - **Closed-source or vendor binaries** you cannot recompile.
 - **glibc binaries** that rely on **NSS**, **`dlopen`**, or **locale** behavior. Static glibc
@@ -29,9 +34,10 @@ need no packer. Scratchsmith is built for the binaries that static linking *cann
 - Anything where "just rebuild it static" is not on the table.
 
 That is the wedge, and it is not a fence. Scratchsmith **already packs a static binary too**,
-because the resolver detects it and stages the single file. When you want an SBOM, a hardening
-report, a non-root image, and no Dockerfile, it is equally handy. More:
-[Comparison & limitations](comparison.md).
+because the resolver detects it and stages the single file. For a Go program, `pack go` does
+the static build too, with cgo off, and then packs it. When you want an SBOM, a hardening
+report, a non-root image, and no Dockerfile, it is equally handy. More: [Comparison &
+limitations](comparison.md).
 
 ## What works today
 
