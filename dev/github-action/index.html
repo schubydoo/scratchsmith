@@ -821,12 +821,14 @@ pass its path as <code>binary</code>:</p>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">go-version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">stable</span>
 <a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh \</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="no">curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v&lt;ver&gt;/install.sh \</span>
 <a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">      </span><span class="no">| VERSION=v&lt;ver&gt; BIN_DIR="$RUNNER_TEMP/scratchsmith" bash</span>
 <a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">    </span><span class="no">echo "$RUNNER_TEMP/scratchsmith" &gt;&gt; "$GITHUB_PATH"</span>
 <a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
 </code></pre></div>
-<p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.</p>
+<p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
+The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
+change what the job runs.</p>
 <p>Pin <code>@v&lt;ver&gt;</code> to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. <code>version:</code> overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else <code>latest</code>). The action only reads a version from a <code>vX.Y.Z</code> tag ref, so if you
