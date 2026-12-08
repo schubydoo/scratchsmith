@@ -52,7 +52,8 @@ pub fn run_streaming(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{what} not found; {hint}"),
         Err(e) => return Err(e).with_context(|| format!("running {what}")),
     };
-    let deadline = Instant::now() + limit;
+    // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
+    let deadline = Instant::now().checked_add(limit);
     loop {
         if let Some(status) = child
             .try_wait()
@@ -60,7 +61,7 @@ pub fn run_streaming(
         {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             // The group id is the child's pid (`process_group(0)`). A group already gone is fine.
             if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
                 let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
@@ -89,6 +90,12 @@ fn limit_text(limit: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_too_large_for_a_deadline_runs_with_none() {
+        let ok = run_streaming(&mut Command::new("true"), "true", "", Duration::MAX);
+        assert!(ok.unwrap().success());
+    }
 
     #[test]
     fn returns_the_exit_status() {

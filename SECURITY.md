@@ -57,4 +57,4 @@ A configuration file with a `[hooks]` table runs its commands on this host, as y
 and after the pack. Treat a `--config` file like a script: pass only a file you trust, and in
 CI not one from a pull request you have not read. Report a hook that runs without `--config`,
 runs after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that
-was refused.
+was refused for its flags or its configuration.

@@ -995,7 +995,8 @@ fn dispatch(cli: Cli) -> Result<()> {
                     (fetched.binary.clone(), Some(fetched))
                 }
             };
-            // After every refusal, so a refused pack runs nothing.
+            // After every flag and config refusal, so such a pack runs nothing. The checks
+            // that read the binary come after it, because the hook may write the binary.
             hooks.run(crate::hooks::Stage::PrePack, &binary, None)?;
             let pack_once = || -> Result<()> {
                 let report = crate::pack::pack(&binary, &opts, sink.clone())?;
@@ -1006,11 +1007,14 @@ fn dispatch(cli: Cli) -> Result<()> {
                     Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
                 }
                 if hooks.has(crate::hooks::Stage::PostPack) {
-                    let mut file = tempfile::NamedTempFile::new()?;
-                    serde_json::to_writer_pretty(&mut file, &report)?;
-                    hooks
-                        .run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
-                        .with_context(|| delivered(&report))?;
+                    let post_pack = || -> Result<()> {
+                        let mut file = tempfile::NamedTempFile::new()
+                            .context("creating the report file for the post-pack hook")?;
+                        serde_json::to_writer_pretty(&mut file, &report)
+                            .context("writing the report file for the post-pack hook")?;
+                        hooks.run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
+                    };
+                    post_pack().with_context(|| delivered(&report))?;
                 }
                 Ok(())
             };
@@ -1157,7 +1161,6 @@ fn bool_set_in(
     }
 }
 
-// The --sign refusal when a CLI sink flag took the place of a config `push`.
 // Where a pack put its image, for an error after delivery.
 fn delivered(report: &crate::report::PackReport) -> String {
     let at = [
@@ -1172,6 +1175,7 @@ fn delivered(report: &crate::report::PackReport) -> String {
     }
 }
 
+// The --sign refusal when a CLI sink flag took the place of a config `push`.
 fn cli_sink_sign(flag: &str, drop: &str, set_in: &str) -> String {
     format!(
         "--sign needs a push target, and {flag} on the command line takes the place of any \
