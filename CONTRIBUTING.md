@@ -125,6 +125,8 @@ A change that breaks one of these is wrong, even with every test green:
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs`. The
    secret scan, workflow audit and CodeQL gates run too.
+   `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
+   input or output reaches no doc. Document it in the same PR (see the test for where).
 3. **Add a changeset** for any user-facing change (see below).
 4. Open the PR and fill in the template.
 
