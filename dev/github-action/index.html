@@ -837,6 +837,10 @@ hatch for any flag without a dedicated input, for example
 needs <code>permissions: id-token: write</code>). With <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, the <code>image</code>
 output is empty, because only the default docker-load sink sets it. Note that <code>push</code> publishes with
 <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless, cosign-signable <code>--push</code>.</p>
+<p><code>--config &lt;file&gt;</code> in <code>args</code> also runs that file's <a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a>
+on the runner, and their output goes to the job log. Point it only at a file you trust: a
+workflow that runs on pull requests from forks would run the fork's commands. <code>--no-hooks</code> in
+<code>args</code> skips them.</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
@@ -1022,7 +1026,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>args</code></td>
 <td></td>
-<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended: the escape hatch for anything above.</td>
+<td>Extra raw <code>pack</code> flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A <code>--config</code> file passed here runs its <code>[hooks]</code> commands on the runner.</td>
 </tr>
 </tbody>
 </table>

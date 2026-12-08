@@ -887,6 +887,8 @@ stable contract. A breaking change to any of them requires a new major version:<
 <li><strong><code>--format json</code></strong>: the field names and types of the <code>pack</code>, <code>index</code>, <code>verify</code>, <code>graph</code>, <code>diff</code>,
   <code>unpack</code>, and <code>lint</code> reports (the schema CI gates consume). Each is pinned by a golden test, so a
   change is always deliberate.</li>
+<li><strong>Hook environment</strong>: <code>SCRATCHSMITH_BINARY</code> and <code>SCRATCHSMITH_REPORT</code>, the two variables a
+  <code>[hooks]</code> command gets, and what they hold.</li>
 <li><strong>Exit codes</strong>: <code>0</code> on success. <code>2</code> on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as <code>--watch --format json</code> or <code>pack</code> with no
   binary. <code>1</code> on any other failure, such as a failed pack. Before 2.0.0, a refusal made after the
