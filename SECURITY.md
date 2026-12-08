@@ -47,8 +47,9 @@ tar entry such as a setuid bit.
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. It does not sandbox that build. Report a version that is
 not exact and is still built, a module that the Go checksum database did not check with no
-warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS` or `CGO_ENABLED` setting of yours that
-reaches the build, or a program that lands anywhere in the image but `/usr/local/bin/<name>`.
+warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS`, `GOTOOLCHAIN` or `CGO_ENABLED` setting
+of yours that reaches the build, or a program that lands anywhere in the image but
+`/usr/local/bin/<name>`.
 With `--cgo`, the host's C compiler also runs on the module's C files, within the compiler
 flags Go lets a module set, and your `CC` and `CGO_*` flags apply on purpose. Report a build
 that runs host code beyond that, or a cgo build that starts without `--cgo` or `cgo = true`.
@@ -57,4 +58,6 @@ A configuration file with a `[hooks]` table runs its commands on this host, as y
 and after the pack. Treat a `--config` file like a script: pass only a file you trust, and in
 CI not one from a pull request you have not read. Report a hook that runs without `--config`,
 runs after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that
-was refused for its flags or its configuration.
+was refused before it read the binary. A check that reads the binary, such as `--nss` for a
+musl binary, comes after `pre-pack` by design (see
+[Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).
