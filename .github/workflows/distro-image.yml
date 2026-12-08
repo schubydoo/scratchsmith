@@ -1,0 +1,40 @@
+# Weekly run of the distro-image recipe in docs/usage.md ("A root from a distro image"):
+# tests/pack.rs a_root_from_a_distro_image_packs_its_own_program copies debian:bookworm-slim
+# with skopeo, unpacks it and packs its own `id` against that root. The test is #[ignore]d in
+# ci.yml because it needs the network and skopeo, so this is the only place it runs.
+# NOT a required check.
+name: Distro image recipe
+
+on:
+  schedule:
+    - cron: "41 4 * * 1" # weekly, Monday 04:41 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  recipe:
+    name: distro image recipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          rustflags: ""
+      # The test skips without skopeo, so a failed install must fail here instead.
+      - name: Install skopeo
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --version
+      - name: Run the recipe test
+        run: cargo test --test pack -- --ignored --exact a_root_from_a_distro_image_packs_its_own_program
