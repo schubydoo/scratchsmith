@@ -700,8 +700,8 @@ there is none.
 
 ### Build with cgo
 
-A Go program that uses cgo links against the host's C library, glibc on most hosts: for the
-glibc DNS resolver and NSS, for user lookups, or for a C library. That is the program a static
+A Go program that uses cgo links against the host's libc, glibc on most hosts. It uses cgo for
+glibc's DNS resolver and NSS, for user lookups, or for other C code. That is the program a static
 image cannot run, and the one Scratchsmith is built for. `--cgo` builds it with cgo on, and the
 pack stages the loader and the libraries it needs, and on a glibc host the NSS modules, as for
 any dynamic binary:
