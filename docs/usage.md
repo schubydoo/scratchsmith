@@ -145,6 +145,12 @@ syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.
 
+`--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
+each Go program links, and it drops a Go vulnerability whose affected functions are not in the
+program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
+file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
+mostly in code the program never links, and grype warns that it may report false positives.
+
 `--push` and `index` give up on a registry or token host that does not accept the connection
 within 30 seconds, and the error names the endpoint. The identity-token exchange also fails
 after 60 seconds of silence from the token host. Talking to the registry itself has no read

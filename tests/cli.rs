@@ -839,7 +839,8 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
         "{stderr}"
     );
 
-    // Below the threshold the pack passes, and with an SBOM grype reads it, not the tree.
+    // Below the threshold the pack passes. With an SBOM, grype still reads the tree (TASK-301):
+    // only its own scan sees which Go functions a program links.
     let sbom = tmp.path().join("sbom.json");
     let out = pack(
         "critical",
@@ -860,7 +861,12 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     let asked: Vec<&str> = asked.lines().collect();
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked[0].starts_with("dir:"), "{asked:?}");
-    assert_eq!(asked[1], format!("sbom:{}", sbom.display()));
+    assert!(sbom.exists(), "--sbom still writes the SBOM");
+    assert_eq!(
+        asked[1],
+        asked[0].replace("/high", "/critical"),
+        "{asked:?}"
+    );
 }
 
 #[test]
@@ -2418,7 +2424,7 @@ fn the_packages_default_is_quiet_without_a_database_or_a_reader() {
     // The default `sbom` has a reader but no database: the pack works and says nothing.
     let (stdout, said, asked) = pack("no-db", &["--format", "json", "--sbom", "--scan"]);
     assert!(!said.contains("--packages"), "{said}");
-    assert_eq!(asked, "syft bare\n", "grype reads the SBOM here");
+    assert_eq!(asked, "syft bare\ngrype bare\n", "grype reads the tree too");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(report["packages"].is_null(), "{stdout}");
     // The default `sbom` with neither --sbom nor --scan has no reader, and does not warn.

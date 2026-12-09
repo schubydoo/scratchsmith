@@ -242,15 +242,6 @@ pub enum Severity {
     Critical,
 }
 
-/// Where grype reads its packages from: the SBOM syft already wrote (reuse it), or the
-/// staged rootfs directly when no SBOM was generated.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive] // may gain scan sources in a minor; not a stable exhaustive library API
-pub enum ScanSource {
-    Sbom(PathBuf),
-    Rootfs(PathBuf),
-}
-
 /// A request to vulnerability-scan during a pack. `fail_on` (when set) gates the pack:
 /// a finding at or above that severity aborts before delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,25 +286,26 @@ impl ScanSummary {
     }
 }
 
-/// Scan `source` with grype and return the severity breakdown. A missing grype is a
-/// clear error, never a silent skip. Gating is the caller's job (see `at_or_above`);
+/// Scan the staged `rootfs` with grype and return the severity breakdown. A missing grype is
+/// a clear error, never a silent skip. Gating is the caller's job (see `at_or_above`);
 /// grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
-pub fn run_grype(source: &ScanSource) -> Result<ScanSummary> {
+///
+/// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
+/// reads which functions each Go program links and drops a Go finding whose functions are not
+/// there. CycloneDX and SPDX cannot carry those functions, so a scan of the SBOM counts every
+/// finding for the module, mostly in code the program never calls.
+pub fn run_grype(rootfs: &Path) -> Result<ScanSummary> {
     let out = run_tool_capture(
         "grype",
-        &grype_args(source),
+        &grype_args(rootfs),
         "install grype: https://github.com/anchore/grype",
         Io::Captured,
     )?;
     parse_grype(&out)
 }
 
-fn grype_args(source: &ScanSource) -> Vec<OsString> {
-    let src = match source {
-        ScanSource::Sbom(p) => prefixed("sbom:", p),
-        ScanSource::Rootfs(p) => prefixed("dir:", p),
-    };
-    vec![src, "-o".into(), "json".into()]
+fn grype_args(rootfs: &Path) -> Vec<OsString> {
+    vec![prefixed("dir:", rootfs), "-o".into(), "json".into()]
 }
 
 fn parse_grype(json: &[u8]) -> Result<ScanSummary> {
@@ -595,14 +587,10 @@ mod tests {
     }
 
     #[test]
-    fn grype_args_pick_the_source_prefix() {
+    fn grype_args_scan_the_rootfs() {
         assert_eq!(
-            grype_args(&ScanSource::Sbom(PathBuf::from("/tmp/sbom.json"))),
-            ["sbom:/tmp/sbom.json", "-o", "json"].map(OsString::from)
-        );
-        assert_eq!(
-            grype_args(&ScanSource::Rootfs(PathBuf::from("/tmp/rootfs")))[0],
-            "dir:/tmp/rootfs"
+            grype_args(Path::new("/tmp/rootfs")),
+            ["dir:/tmp/rootfs", "-o", "json"].map(OsString::from)
         );
     }
 

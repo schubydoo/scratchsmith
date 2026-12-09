@@ -139,7 +139,7 @@ the `packages` input to `none`.
 | `sbom` | `false` | Generate an SBOM of the packed rootfs (needs `syft` on the runner). |
 | `sbom-file` | `sbom.json` | SBOM output path. Requires `sbom`, and is ignored on its own. |
 | `sbom-format` | `cyclonedx-json` | SBOM format: `cyclonedx-json` or `spdx-json`. |
-| `scan` | `false` | Vulnerability-scan the rootfs with grype (needs `grype` on the runner). When `sbom` is set, it reuses that SBOM. |
+| `scan` | `false` | Vulnerability-scan the rootfs with grype (needs `grype` on the runner). It scans the files even when `sbom` is set. |
 | `scan-fail-on` | | Fail on a grype finding at or above this severity (`negligible`…`critical`). Implies `scan`. |
 | `ca-certs` | `false` | Add the TLS CA bundle to the image. |
 | `tz` | `false` | Add the resolved local timezone to the image. |

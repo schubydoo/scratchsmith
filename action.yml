@@ -170,7 +170,7 @@ inputs:
     required: false
     default: ""
   scan:
-    description: Vulnerability-scan the packed rootfs with grype (reuses the SBOM if `sbom` is set).
+    description: Vulnerability-scan the packed rootfs with grype (the files, even when `sbom` is set).
     required: false
     default: "false"
   scan-fail-on:
