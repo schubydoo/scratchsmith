@@ -626,10 +626,6 @@ fn stage_locales_with_host(
 // before the build and the hooks, so a bad name runs nothing. `config` is where a `locale` key
 // set the name, such as `s.toml [profile.ci]`, so the message names that key, not the flag.
 pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> Result<&'a str> {
-    let what = |shown: &str| match config {
-        Some(at) => format!("`locale = {shown}` in {at}"),
-        None => format!("--locale {shown}"),
-    };
     if name.is_empty() {
         bail!(crate::cli::UsageError(match config {
             Some(at) => format!("`locale` in {at}: the locale name must not be empty"),
@@ -637,13 +633,13 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
         }));
     }
     if name.contains('/') || name == "." || name == ".." {
-        let shown = match config {
-            Some(_) => format!("[{name:?}]"),
-            None => format!("'{name}'"),
+        // The file holds a list, so name the key and quote only the entry.
+        let what = match config {
+            Some(at) => format!("`locale` in {at}: {name:?}"),
+            None => format!("--locale '{name}'"),
         };
         bail!(crate::cli::UsageError(format!(
-            "{}: name a locale such as en_US.UTF-8, not a path",
-            what(&shown)
+            "{what}: name a locale such as en_US.UTF-8, not a path"
         )));
     }
     Ok(name)

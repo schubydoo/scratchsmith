@@ -405,7 +405,7 @@ fn a_bad_locale_in_the_config_names_the_key() {
         ),
         (
             r#"["a/b"]"#,
-            r#"`locale = ["a/b"]` in CFG: name a locale such as en_US.UTF-8, not a path"#,
+            r#"`locale` in CFG: "a/b": name a locale such as en_US.UTF-8, not a path"#,
         ),
         (
             r#"["C.UTF-8", "C.UTF-8"]"#,

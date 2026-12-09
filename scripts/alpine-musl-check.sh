@@ -15,6 +15,10 @@
 # 3. `pack --oci-archive <out-dir>/static.tar <scratchsmith>`: a static program, packed where
 #    /sbin/ldconfig is Alpine's stub that exits 1. A static program has no loader, so the pack
 #    must not run it (TASK-302). The runner runs the archive's `--version`.
+# 4. `pack go`, with Alpine's Go, of a module served by a file proxy (no network, so GOSUMDB is
+#    off): the default build, which is static, to <out-dir>/hello.tar, and with `--cgo`, which
+#    on Alpine is a dynamic musl program, to <out-dir>/hellocgo.tar (TASK-304). The runner runs
+#    both.
 set -eu
 
 bin=${1:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
@@ -22,7 +26,8 @@ out=${2:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
 loader=/lib/ld-musl-x86_64.so.1
 
 # binutils for readelf: the check reads each PT_INTERP itself, not from scratchsmith.
-apk add --no-cache binutils curl jq >/dev/null
+# go, gcc and musl-dev for the `pack go` cases, zip for their module.
+apk add --no-cache binutils curl jq go gcc musl-dev zip >/dev/null
 
 # Real paths, one per line, sorted: what musl's loader maps for "$1", the loader included.
 # Its first line names the loader alone; every other line is `name => path (address)`.
@@ -99,3 +104,32 @@ printf '%s\n' "$report" | jq -e '.interpreter == null' >/dev/null || {
     exit 1
 }
 echo "packed the static $bin into $out/static.tar"
+
+# A module as the Go proxy protocol serves it, from files, like tests/pack_go.rs: hello prints
+# a greeting, and hellocgo calls a C function, so it builds only with cgo on.
+proxy=$(mktemp -d)
+src=$(mktemp -d)
+mod=$src/example.com/hello@v1.0.0
+mkdir -p "$mod/hellocgo" "$proxy/example.com/hello/@v"
+printf 'module example.com/hello\n\ngo 1.21\n' >"$mod/go.mod"
+printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hello from go") }\n' >"$mod/main.go"
+printf 'package main\n\n// int answer(void) { return 42; }\nimport "C"\n\nimport "fmt"\n\nfunc main() { fmt.Println("cgo says", C.answer()) }\n' >"$mod/hellocgo/main.go"
+(cd "$src" && zip -qr "$proxy/example.com/hello/@v/v1.0.0.zip" example.com/hello@v1.0.0)
+cp "$mod/go.mod" "$proxy/example.com/hello/@v/v1.0.0.mod"
+printf '{"Version":"v1.0.0","Time":"2024-01-01T00:00:00Z"}' >"$proxy/example.com/hello/@v/v1.0.0.info"
+printf 'v1.0.0\n' >"$proxy/example.com/hello/@v/list"
+export GOPROXY="file://$proxy" GOSUMDB=off GOMODCACHE="$(mktemp -d)"
+
+report=$("$bin" pack go example.com/hello@v1.0.0 --format json --oci-archive "$out/hello.tar")
+printf '%s\n' "$report" | jq -e '.interpreter == null and .source.ecosystem == "go"' >/dev/null || {
+    echo "the default pack go was not a static Go program: $report"
+    exit 1
+}
+echo "packed the default pack go program into $out/hello.tar"
+
+report=$("$bin" pack go example.com/hello/hellocgo@v1.0.0 --cgo --format json --oci-archive "$out/hellocgo.tar")
+printf '%s\n' "$report" | jq -e '.libc == "musl" and .interpreter == "/lib/ld-musl-x86_64.so.1"' >/dev/null || {
+    echo "the pack go --cgo program did not report musl: $report"
+    exit 1
+}
+echo "packed the pack go --cgo program into $out/hellocgo.tar"

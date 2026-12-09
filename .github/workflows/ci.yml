@@ -352,11 +352,12 @@ jobs:
     # its musl graph of every dynamic program against musl's own `--list`, then packs
     # /usr/bin/curl. On the runner, the packed image must load and run with no NSS and no
     # ld.so.cache. It also packs a static program, itself, where Alpine's stub ldconfig would
-    # fail the pack if it ran (TASK-302).
+    # fail the pack if it ran (TASK-302), and a Go program with `pack go`, with and without
+    # --cgo (TASK-304).
     name: pack on Alpine (musl)
     needs: musl
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # new job; the oracle and one pack take well under a minute
+    timeout-minutes: 10 # the oracle, the packs and Alpine's Go and gcc install take a few minutes
     env:
       # renovate: datasource=docker depName=alpine
       ALPINE: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
@@ -405,6 +406,22 @@ jobs:
           out=$(docker run --rm "$id" --version)
           echo "$out"
           grep -q '^scratchsmith ' <<<"$out"
+      - name: Load and run the packed Go programs
+        run: |
+          set -euo pipefail
+          # Each archive with the line its program must print.
+          for pair in "hello.tar:hello from go" "hellocgo.tar:cgo says 42"; do
+            archive=${pair%%:*}
+            want=${pair#*:}
+            loaded=$(docker load -i "$RUNNER_TEMP/out/$archive")
+            echo "$loaded"
+            image=$(sed -n 's/^Loaded image: //p' <<<"$loaded" | tail -n 1)
+            id=$(docker images -q "$image" | head -n 1)
+            [ -n "$id" ]
+            got=$(docker run --rm "$id")
+            echo "$got"
+            [ "$got" = "$want" ] || { echo "::error::$archive printed '$got', not '$want'"; exit 1; }
+          done
 
   fuzz-check:
     # The fuzz harness lives in a detached workspace (fuzz/), so lint/msrv/test above never
