@@ -351,7 +351,8 @@ jobs:
     # Alpine root has (plan 025, slice 4). Inside alpine:3.21 the static scratchsmith checks
     # its musl graph of every dynamic program against musl's own `--list`, then packs
     # /usr/bin/curl. On the runner, the packed image must load and run with no NSS and no
-    # ld.so.cache.
+    # ld.so.cache. It also packs a static program, itself, where Alpine's stub ldconfig would
+    # fail the pack if it ran (TASK-302).
     name: pack on Alpine (musl)
     needs: musl
     runs-on: ubuntu-latest
@@ -393,6 +394,17 @@ jobs:
           # No --cacert: Alpine's curl reads /etc/ssl/cert.pem, which --ca-certs links to the
           # bundle (TASK-268). Without that link this fails with a certificate error.
           docker run --rm "$id" -fsS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}\n' https://github.com
+      - name: Load and run the packed static program
+        run: |
+          set -euo pipefail
+          loaded=$(docker load -i "$RUNNER_TEMP/out/static.tar")
+          echo "$loaded"
+          image=$(sed -n 's/^Loaded image: //p' <<<"$loaded" | tail -n 1)
+          id=$(docker images -q "$image" | head -n 1)
+          [ -n "$id" ]
+          out=$(docker run --rm "$id" --version)
+          echo "$out"
+          grep -q '^scratchsmith ' <<<"$out"
 
   fuzz-check:
     # The fuzz harness lives in a detached workspace (fuzz/), so lint/msrv/test above never

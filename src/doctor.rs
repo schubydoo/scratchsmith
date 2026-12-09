@@ -17,7 +17,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ldconfig",
         version_args: &["--version"],
-        purpose: "regenerate the loader cache (glibc binaries only)",
+        purpose: "regenerate the loader cache (dynamic glibc binaries only)",
         hint: "install glibc tools (libc-bin)",
     },
     Tool {

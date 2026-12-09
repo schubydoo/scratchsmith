@@ -3220,3 +3220,65 @@ fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
     assert_eq!(first["libc"], second["libc"]);
     assert!(a == b, "two packs of /usr/bin/id built different archives");
 }
+
+// A minimal static x86-64 ELF: an ELF header and nothing else, so no PT_INTERP and no
+// DT_NEEDED.
+fn tiny_static_elf() -> Vec<u8> {
+    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+    b.resize(16, 0);
+    b.extend(2u16.to_le_bytes()); // ET_EXEC
+    b.extend(62u16.to_le_bytes()); // EM_X86_64
+    b.extend(1u32.to_le_bytes());
+    for _ in 0..3 {
+        b.extend(0u64.to_le_bytes()); // e_entry, e_phoff, e_shoff
+    }
+    b.extend(0u32.to_le_bytes());
+    for half in [64u16, 56, 0, 64, 0, 0] {
+        b.extend(half.to_le_bytes());
+    }
+    b
+}
+
+// TASK-302: Alpine's `ldconfig` is a stub that exits 1. A static binary has no loader to read a
+// cache, so it packs with that stub first on PATH and gets no ld.so.conf or ld.so.cache. A
+// dynamic glibc binary still runs `ldconfig`, so the same stub fails it.
+#[test]
+fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    std::fs::write(&app, tiny_static_elf()).unwrap();
+    let tools = fake_tools(tmp.path(), &[("ldconfig", "exit 1")]);
+    let pack = |name: &str, bin: &std::path::Path| {
+        let out_dir = tmp.path().join(name);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--packages", "none", "-o"])
+            .arg(&out_dir)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        (out, out_dir)
+    };
+
+    let (out, rootfs) = pack("static", &app);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for absent in ["etc/ld.so.conf", "etc/ld.so.cache"] {
+        assert!(!rootfs.join(absent).exists(), "{absent} was written");
+    }
+
+    let Some(dynamic) = small_fixture() else {
+        skip_required("no small dynamic fixture");
+        return;
+    };
+    let (out, _) = pack("dynamic", std::path::Path::new(dynamic));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ldconfig failed"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
