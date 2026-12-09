@@ -5,6 +5,32 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.5.0 (2026-12-09)
+
+### Features
+
+#### Run your own commands before and after a pack with `[hooks]` ([#690](https://github.com/schubydoo/scratchsmith/pull/690))
+
+A `[hooks]` table in `scratchsmith.toml` runs your own commands around `pack`, each an argv list run with no shell: `pre-pack` before the pack reads the binary, such as a build, and `post-pack` after the image is delivered, such as a notice. A hook gets `SCRATCHSMITH_BINARY`, the absolute path of the binary to pack, and a post-pack hook also gets `SCRATCHSMITH_REPORT`, a file with the pack report as JSON; hook output goes to standard error, and `timeout-secs` limits each command (600 seconds by default). `--no-hooks` skips the hooks for one pack and `enabled = false` turns them off in the file or a profile, and in this release a `[hooks]` table that lists a command exits `2` with `pack go`, `[fetch]` or `--watch`. A config file with hooks runs its commands on this host, so pass `--config` only for a file you trust.
+
+#### `pack go` builds a Go program from its module and packs it ([#686](https://github.com/schubydoo/scratchsmith/pull/686))
+
+`scratchsmith pack go <package>@<version>`, or a `[fetch]` table in `scratchsmith.toml`, builds the program with the host's `go install` and packs it like any other binary, at `/usr/local/bin/<name>`; the version must be exact, a semver tag or a Go pseudo-version, and anything else exits `2`. The build runs with cgo off, for Linux on the host's architecture, with `GOFLAGS=-trimpath -mod=readonly` and `GOTOOLCHAIN=local`; a `GOOS`, `GOARCH` or `GOFLAGS` of yours, or a `GOTOOLCHAIN` or `CGO_ENABLED=1` in your environment, is ignored with a warning, and a module the Go checksum database did not check gets a warning too. The image gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them, the SBOM names the module and version, and the JSON report has a new `source` object and a `timings.fetch_ms` field (`null` for a file), which `timings.total_ms` now includes. `doctor` now checks for `go`, `pack go` alone still packs a file named `go`, and `--watch` and the GitHub Action do not build from a source.
+
+#### `pack go --cgo` builds a Go program with cgo on ([#688](https://github.com/schubydoo/scratchsmith/pull/688))
+
+`--cgo`, or `cgo = true` in the `[fetch]` table, builds the program with `CGO_ENABLED=1`, so a Go program that uses the libc's DNS resolver (and NSS on glibc), user lookups or other C code packs as a dynamic program linked against the host's libc, with its loader and libraries: on a glibc host a glibc binary with its NSS modules, and on an x86_64 musl host, such as Alpine, a musl binary. It needs the C compiler Go uses (`gcc` unless `CC` names another), and `doctor` now checks for `gcc`. `--cgo` with a file path, or with `--sysroot`, exits `2`, and when the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it is refused before the build with exit `1`, because scratchsmith packs musl on x86_64 only. Without `--cgo`, a `CGO_ENABLED=1` in your environment is still ignored with a warning; with it, `CGO_ENABLED=0` is.
+
+### Fixes
+
+#### `--scan` with `--sbom` no longer counts Go vulnerabilities in code the program does not link ([#705](https://github.com/schubydoo/scratchsmith/pull/705))
+
+`--scan` with `--sbom` used to scan the SBOM, which cannot carry the functions a Go program links, so grype counted every known vulnerability in the Go version and modules, most of them in code the program does not link. `--scan` now scans the packed files with or without `--sbom`, as it already did without it, so both count the same and the SBOM is still written. With `--sbom`, a `--scan-fail-on` pack that failed only on vulnerabilities in code the program does not link may now pass. Scanning the saved SBOM later with `grype sbom:` still counts those.
+
+#### A static binary packs on Alpine ([#702](https://github.com/schubydoo/scratchsmith/pull/702))
+
+`pack` no longer builds an `ld.so.cache` for a static binary, which has no loader to read one, so it no longer runs `ldconfig` for it. On Alpine, where `ldconfig` is a stub that exits 1, a static binary, including a default `pack go` program, failed with `ldconfig failed:` and an empty reason; it now packs. A static image no longer carries `/etc/ld.so.conf` or `/etc/ld.so.cache`, and a dynamic glibc binary still gets both. The exception is a static binary packed with an `--add-binary` library that brings libraries of its own: that image still gets both files, so that pack still needs `ldconfig`.
+
 ## 2.4.0 (2026-12-04)
 
 ### Features
