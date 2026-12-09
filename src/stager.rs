@@ -1425,12 +1425,23 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 
 // Give the loader what it needs to find the staged libraries: glibc's ld.so.cache, or musl's
 // search path file. musl reads no cache, and an Alpine host has no glibc `ldconfig`, so a musl
-// image skips the cache before any `ldconfig` call.
+// image skips the cache before any `ldconfig` call. A static binary has no loader to read
+// either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
+// cache, so it skips both: on Alpine, where `ldconfig` is a stub that exits 1, it still packs.
 fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<()> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
+        None if is_static(resolution) => {
+            crate::verbose::line(|| "no loader cache: the binary is static".to_string());
+            Ok(())
+        }
         None => generate_ld_cache(dest, resolution),
     }
+}
+
+// No loader and no library to load, the packed binary's or an `--add-binary` one's.
+fn is_static(resolution: &Resolution) -> bool {
+    resolution.interpreter.is_none() && resolution.libs.is_empty()
 }
 
 // Write musl's search path file only when the system search found a library outside musl's
@@ -2128,6 +2139,30 @@ mod tests {
         ] {
             assert!(!dest.join(absent).exists(), "{absent} was written");
         }
+    }
+
+    // TASK-302: a static binary has no loader to read a cache, so the stage writes no
+    // ld.so.conf or ld.so.cache and never runs `ldconfig`, which on Alpine is a stub that exits
+    // 1. The name-service files still come.
+    #[test]
+    fn a_static_stage_builds_no_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        let binary = make_file(&src.join("app"), &tiny_elf(None));
+        stage_with_includes(
+            &binary,
+            &Resolution::default(),
+            &dest,
+            SymlinkMode::CopyAll,
+            &NssSelection::default(),
+            None,
+        )
+        .unwrap();
+        for absent in ["etc/ld.so.conf", "etc/ld.so.cache"] {
+            assert!(!dest.join(absent).exists(), "{absent} was written");
+        }
+        assert!(dest.join("etc/nsswitch.conf").is_file());
     }
 
     // D3: a library outside the defaults puts its dir and the defaults, sorted, in the file.

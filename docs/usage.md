@@ -686,6 +686,9 @@ exits `1` and says how to build a Go program instead.
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
   first.
+- **A static program.** With cgo off, the program is static. The image gets no loader, no
+  libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works on
+  Alpine too.
 - **The checksum database.** Go checks a module against its checksum database
   (`sum.golang.org` unless `GOSUMDB` names another) unless `GOSUMDB=off`, or `GONOSUMDB` (or,
   when it is unset, `GOPRIVATE`) matches the module. When the module you named was not checked,
@@ -1088,9 +1091,9 @@ If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, scratchsmith never uses the compile
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.
 
-Two subcommands do not run there. `pack` needs ldconfig for a glibc binary, plus a container
-engine for the default sink and strip, syft or grype for the options that use them. `verify`
-needs cosign. The `:toolbox` image below runs both.
+Two subcommands do not run there. `pack` needs ldconfig for a dynamic glibc binary, plus a
+container engine for the default sink and strip, syft or grype for the options that use them.
+`verify` needs cosign. The `:toolbox` image below runs both.
 
 The **`:toolbox`** image bundles the `pack` toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, `pack` itself runs inside a container.

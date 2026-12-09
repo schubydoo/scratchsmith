@@ -12,6 +12,9 @@
 # 2. `pack --ca-certs /usr/bin/curl --oci-archive <out-dir>/curl.tar`, with a `libc` of "musl".
 #    The runner then loads and runs the archive, where Docker is, and makes one HTTPS request
 #    with it, which needs the CA bundle at Alpine's /etc/ssl/cert.pem.
+# 3. `pack --oci-archive <out-dir>/static.tar <scratchsmith>`: a static program, packed where
+#    /sbin/ldconfig is Alpine's stub that exits 1. A static program has no loader, so the pack
+#    must not run it (TASK-302). The runner runs the archive's `--version`.
 set -eu
 
 bin=${1:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
@@ -88,3 +91,11 @@ printf '%s\n' "$report" | jq -e '.libc == "musl" and .interpreter == "/lib/ld-mu
     exit 1
 }
 echo "packed /usr/bin/curl into $out/curl.tar"
+
+# scratchsmith itself is a static musl program, so it is the static case at hand.
+report=$("$bin" pack --format json --oci-archive "$out/static.tar" "$bin")
+printf '%s\n' "$report" | jq -e '.interpreter == null' >/dev/null || {
+    echo "the static pack reported an interpreter: $report"
+    exit 1
+}
+echo "packed the static $bin into $out/static.tar"

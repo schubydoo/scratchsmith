@@ -324,7 +324,9 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         "printf '%s\\n' \"$@\" > {}; for a; do case \"$a\" in *=*) echo '{{}}' > \"${{a#*=}}\";; esac; done",
         args_file.display()
     );
-    let path = fake_tools(tmp.path(), &[("syft", &syft)]);
+    // TASK-302: an `ldconfig` that fails, as Alpine's stub does. The default build is static,
+    // so the pack never runs it.
+    let path = fake_tools(tmp.path(), &[("syft", &syft), ("ldconfig", "exit 1")]);
     let sbom = tmp.path().join("sbom.json");
     let out = scratchsmith()
         .args(["pack", "go", "example.com/hello@v1.0.0", "-n", "-o"])
@@ -350,6 +352,7 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["entrypoint"], "/usr/local/bin/hello");
     assert!(out_dir.join("usr/local/bin/hello").is_file());
+    assert!(!out_dir.join("etc/ld.so.cache").exists());
     let source = &report["source"];
     assert_eq!(source["ecosystem"], "go");
     assert_eq!(source["spec"], "example.com/hello@v1.0.0");
