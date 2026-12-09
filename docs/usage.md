@@ -688,7 +688,7 @@ exits `1` and says how to build a Go program instead.
   first.
 - **A static program.** With cgo off, the program is static. The image gets no loader, no
   libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works on
-  Alpine too.
+  Alpine too. An `--add-binary` library that brings libraries of its own still needs them.
 - **The checksum database.** Go checks a module against its checksum database
   (`sum.golang.org` unless `GOSUMDB` names another) unless `GOSUMDB=off`, or `GONOSUMDB` (or,
   when it is unset, `GOPRIVATE`) matches the module. When the module you named was not checked,
