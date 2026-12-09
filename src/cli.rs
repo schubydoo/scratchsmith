@@ -877,14 +877,23 @@ fn dispatch(cli: Cli) -> Result<()> {
             // Refuse here, not in a sink path: the effective config is complete and every sink
             // is still ahead. clap checked the flags, so this catches the config-file keys.
             crate::image::require_pairs(&opts.image, &label_from, &env_from).map_err(usage)?;
-            // A name check needs no file, so it comes before the build and the hooks too.
+            // A name check needs no file, so it comes before the build and the hooks too. A
+            // name from the config file is named by its key and file, not by the flag.
+            let locale_config = opts
+                .locale_set_in
+                .as_deref()
+                .filter(|at| *at != "the command line");
             for name in &opts.locales {
-                crate::stager::validate_locale_name(name)?;
+                crate::stager::validate_locale_name(name, locale_config)?;
             }
             let mut seen = std::collections::HashSet::new();
             if let Some(dup) = opts.locales.iter().find(|l| !seen.insert(l.as_str())) {
+                let what = match locale_config {
+                    Some(at) => format!("`locale` in {at}"),
+                    None => "--locale".to_string(),
+                };
                 bail!(UsageError(format!(
-                    "--locale: {dup} is given more than once; give each locale only once"
+                    "{what}: {dup} is given more than once; give each locale only once"
                 )));
             }
             // Path equality compares components, so `/etc//x` and `/etc/./x` match `/etc/x`.

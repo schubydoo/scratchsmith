@@ -393,6 +393,46 @@ fn a_bad_locale_name_is_a_usage_error() {
     }
 }
 
+// TASK-299: a bad `locale` value from the config file names the key and the file, not the
+// flag, and still exits 2. The check runs before staging, so no binary has to resolve.
+#[test]
+fn a_bad_locale_in_the_config_names_the_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, (value, want)) in [
+        (
+            r#"[""]"#,
+            "`locale` in CFG: the locale name must not be empty",
+        ),
+        (
+            r#"["a/b"]"#,
+            r#"`locale = ["a/b"]` in CFG: name a locale such as en_US.UTF-8, not a path"#,
+        ),
+        (
+            r#"["C.UTF-8", "C.UTF-8"]"#,
+            "`locale` in CFG: C.UTF-8 is given more than once; give each locale only once",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cfg = tmp.path().join(format!("s{i}.toml"));
+        std::fs::write(&cfg, format!("locale = {value}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--packages", "none", "--config"])
+            .arg(&cfg)
+            .arg("-o")
+            .arg(tmp.path().join(format!("rootfs-{i}")))
+            .arg("/nonexistent-binary")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want = want.replace("CFG", &cfg.display().to_string());
+        assert_eq!(out.status.code(), Some(2), "locale = {value}: {stderr}");
+        assert!(stderr.contains(&want), "locale = {value}: {stderr}");
+        assert!(!stderr.contains("--locale"), "locale = {value}: {stderr}");
+    }
+}
+
 #[test]
 fn a_locale_already_in_the_tree_is_not_a_usage_error() {
     // The command line names the locale once. Something else put it in the tree first, so the

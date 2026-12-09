@@ -585,7 +585,7 @@ fn stage_locales_with_host(
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for name in locales {
-        let name = validate_locale_name(name)?;
+        let name = validate_locale_name(name, None)?;
         let image = Path::new(LOCALE_ROOT).join(name);
         if is_staged(dest, &image) {
             // A name repeated on the command line is refused in dispatch, so this is something
@@ -623,16 +623,27 @@ fn stage_locales_with_host(
 
 // The name is joined under the staging root, so anything that could escape it, or that names
 // a path rather than a locale, is refused before it reaches the filesystem. `pack` also runs it
-// before the build and the hooks, so a bad name runs nothing.
-pub(crate) fn validate_locale_name(name: &str) -> Result<&str> {
+// before the build and the hooks, so a bad name runs nothing. `config` is where a `locale` key
+// set the name, such as `s.toml [profile.ci]`, so the message names that key, not the flag.
+pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> Result<&'a str> {
+    let what = |shown: &str| match config {
+        Some(at) => format!("`locale = {shown}` in {at}"),
+        None => format!("--locale {shown}"),
+    };
     if name.is_empty() {
-        bail!(crate::cli::UsageError(
-            "--locale: the locale name must not be empty".into()
-        ));
+        bail!(crate::cli::UsageError(match config {
+            Some(at) => format!("`locale` in {at}: the locale name must not be empty"),
+            None => "--locale: the locale name must not be empty".into(),
+        }));
     }
     if name.contains('/') || name == "." || name == ".." {
+        let shown = match config {
+            Some(_) => format!("[{name:?}]"),
+            None => format!("'{name}'"),
+        };
         bail!(crate::cli::UsageError(format!(
-            "--locale '{name}': name a locale such as en_US.UTF-8, not a path"
+            "{}: name a locale such as en_US.UTF-8, not a path",
+            what(&shown)
         )));
     }
     Ok(name)
@@ -3741,11 +3752,14 @@ mod tests {
             "/etc/passwd",
         ] {
             assert!(
-                validate_locale_name(bad).is_err(),
+                validate_locale_name(bad, None).is_err(),
                 "{bad:?} must be refused"
             );
         }
-        assert_eq!(validate_locale_name("en_US.UTF-8").unwrap(), "en_US.UTF-8");
+        assert_eq!(
+            validate_locale_name("en_US.UTF-8", None).unwrap(),
+            "en_US.UTF-8"
+        );
     }
 
     #[test]
