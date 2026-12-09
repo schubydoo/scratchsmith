@@ -856,7 +856,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>scan</code></td>
 <td><code>--scan</code></td>
-<td>Vulnerability-scan the packed rootfs with grype. When <code>--sbom</code> is set, it reuses that SBOM. Otherwise it scans the rootfs.</td>
+<td>Vulnerability-scan the packed rootfs with grype. It scans the files even when <code>--sbom</code> is set, so it drops Go vulnerabilities in functions the program does not link.</td>
 </tr>
 <tr>
 <td><code>scan-fail-on</code></td>

@@ -1496,6 +1496,11 @@ An image for another architecture runs under an emulator, as
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.</p>
+<p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
+each Go program links, and it drops a Go vulnerability whose affected functions are not in the
+program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>
+file later with <code>grype sbom:</code>, it counts every known vulnerability in the Go version and modules,
+mostly in code the program never links, and grype warns that it may report false positives.</p>
 <p><code>--push</code> and <code>index</code> give up on a registry or token host that does not accept the connection
 within 30 seconds, and the error names the endpoint. The identity-token exchange also fails
 after 60 seconds of silence from the token host. Talking to the registry itself has no read
