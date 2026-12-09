@@ -290,7 +290,7 @@ pub enum Command {
         /// SBOM format (with --sbom; defaults to cyclonedx-json).
         #[arg(long = "sbom-format", value_enum)]
         sbom_format: Option<crate::supplychain::SbomFormat>,
-        /// Vulnerability-scan the packed rootfs with grype (reuses the SBOM if --sbom is set).
+        /// Vulnerability-scan the packed rootfs with grype (the files, even with --sbom).
         #[arg(long)]
         scan: bool,
         /// Fail the pack if grype finds a vuln at or above this severity (implies --scan).

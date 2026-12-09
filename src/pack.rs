@@ -6,7 +6,7 @@ use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Sysroot};
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
-use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSource, ScanSummary};
+use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,20 +31,13 @@ fn maybe_sbom(
     }
 }
 
-// Vulnerability-scan the staged rootfs with grype when requested, reusing the SBOM syft
-// wrote if there is one (else scanning the rootfs directly). A `fail_on` gate turns a
-// finding at or above that severity into a hard error, before anything is delivered.
-fn maybe_scan(
-    rootfs: &Path,
-    sbom_path: Option<&Path>,
-    scan: Option<&ScanRequest>,
-) -> Result<Option<ScanSummary>> {
+// Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
+// `--sbom` wrote an SBOM, so the Go findings count only code the program links (see
+// `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
+// before anything is delivered.
+fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSummary>> {
     let Some(req) = scan else { return Ok(None) };
-    let source = match sbom_path {
-        Some(p) => ScanSource::Sbom(p.to_path_buf()),
-        None => ScanSource::Rootfs(rootfs.to_path_buf()),
-    };
-    let summary = supplychain::run_grype(&source)?;
+    let summary = supplychain::run_grype(rootfs)?;
     if let Some(threshold) = req.fail_on {
         let n = summary.at_or_above(threshold);
         if n > 0 {
@@ -1438,7 +1431,7 @@ fn finish_staging(
     };
     let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
-    let (scan, ms) = timed(|| maybe_scan(dest, sbom.as_deref(), opts.scan.as_ref()))?;
+    let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
     Ok(Finished {
         extras,

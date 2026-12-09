@@ -496,9 +496,11 @@ jobs:
     # nightly full list belongs to schubydoo/scratchsmith-images, not here.
     # Each tool is its project's x86_64 glibc Linux archive from its GitHub release, checked
     # against its pinned sha256 and, for ruff and uv, its build-provenance attestation.
+    # It also scans a Go program with the real syft and grype (TASK-301). A missing tool fails
+    # here, where the suite's fake-tool tests prove only the wiring.
     name: pack real tools
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # new job; a local run of the three packs takes well under a minute
+    timeout-minutes: 20 # the packs take under a minute; grype's database download takes the rest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -600,6 +602,47 @@ jobs:
             -c "select sum(range) from range(1000000)")
           echo "$out"
           [ "$out" = "499999500000" ]
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install syft
+        uses: $/.github/actions/install-syft
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      # download-grype gives only an absolute path (`cmd`), and scratchsmith runs grype from PATH.
+      - name: Put grype on PATH
+        env:
+          GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+        run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
+      # --scan counts the same with and without --sbom, because grype scans the files both times
+      # and drops Go findings in functions the program does not link (TASK-301). A scan of the
+      # saved CycloneDX SBOM cannot see those functions, so it counts more. Go 1.24.4 has many
+      # known standard library findings that a hello program never calls.
+      - name: "scan: a Go program, with and without --sbom"
+        env:
+          GOTOOLCHAIN: go1.24.4
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/goscan"
+          mkdir -p "$dir" && cd "$dir"
+          printf 'module example.com/hello\n\ngo 1.24\n' > go.mod
+          printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hello") }\n' > main.go
+          go build -o hello .
+          go version hello | grep -q 'go1.24.4' || { echo "::error::not built with go1.24.4"; exit 1; }
+          scan() { "$GITHUB_WORKSPACE/target/debug/scratchsmith" pack -n --format json --scan "$@" ./hello | jq -c .scan; }
+          plain=$(scan -o rf1)
+          with_sbom=$(scan -o rf2 --sbom --sbom-file sbom.json)
+          from_file=$(grype sbom:sbom.json -o json | jq '.matches | length')
+          echo "--scan:                 $plain"
+          echo "--scan --sbom:          $with_sbom"
+          echo "grype sbom:sbom.json:   $from_file findings"
+          [ "$plain" = "$with_sbom" ] || { echo "::error::--sbom changed what --scan counts"; exit 1; }
+          jq -e --argjson n "$from_file" '.total < $n' <<<"$plain" >/dev/null \
+            || { echo "::error::the SBOM scan did not count more than --scan; recheck the docs' claim"; exit 1; }
 
   ci-required-checks:
     # The single status branch protection requires. Add new required jobs to needs.
