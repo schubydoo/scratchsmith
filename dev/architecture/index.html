@@ -835,7 +835,8 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
    cache for a binary of the host's architecture. For another architecture, packed from a
    <a href="../usage/#pack-against-a-sysroot"><code>--sysroot</code></a>, Scratchsmith writes it in that format
    itself, since <code>ldconfig</code> skips libraries it cannot load. A musl binary gets no cache and no
-   NSS (see <a href="#the-musl-backend">The musl backend</a>).</li>
+   NSS (see <a href="#the-musl-backend">The musl backend</a>). A static binary gets no cache either, and
+   <code>ldconfig</code> never runs for it, since it has no loader to read one.</li>
 <li><strong>Assemble</strong>: build a non-root image with reproducible layers (sorted entries, zeroed
    mtime/uid/gid). The uncompressed <code>diff_id</code> and the gzip layer digest are computed
    separately, which avoids the classic unpullable-image bug.</li>

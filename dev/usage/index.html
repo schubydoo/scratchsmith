@@ -2075,6 +2075,9 @@ exits <code>1</code> and says how to build a Go program instead.</p>
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
   first.</li>
+<li><strong>A static program.</strong> With cgo off, the program is static. The image gets no loader, no
+  libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works on
+  Alpine too.</li>
 <li><strong>The checksum database.</strong> Go checks a module against its checksum database
   (<code>sum.golang.org</code> unless <code>GOSUMDB</code> names another) unless <code>GOSUMDB=off</code>, or <code>GONOSUMDB</code> (or,
   when it is unset, <code>GOPRIVATE</code>) matches the module. When the module you named was not checked,
@@ -2402,9 +2405,9 @@ changes only with a newer scratchsmith release.</p>
 <p>If <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> is set, scratchsmith never uses the compiled-in
 certificates. If the path that you set gives no certificates, the command fails and names the
 variable.</p>
-<p>Two subcommands do not run there. <code>pack</code> needs ldconfig for a glibc binary, plus a container
-engine for the default sink and strip, syft or grype for the options that use them. <code>verify</code>
-needs cosign. The <code>:toolbox</code> image below runs both.</p>
+<p>Two subcommands do not run there. <code>pack</code> needs ldconfig for a dynamic glibc binary, plus a
+container engine for the default sink and strip, syft or grype for the options that use them.
+<code>verify</code> needs cosign. The <code>:toolbox</code> image below runs both.</p>
 <p>The <strong><code>:toolbox</code></strong> image bundles the <code>pack</code> toolchain (ldconfig, strip, syft, grype, cosign,
 upx, tini, the docker CLI) on a Wolfi base. With it, <code>pack</code> itself runs inside a container.
 Wolfi is glibc-based and has no musl loader, so the toolbox packs glibc binaries only. That
