@@ -3094,14 +3094,14 @@ fn an_sbom_and_scan_into_a_non_utf8_directory_use_the_exact_path() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join(std::ffi::OsStr::from_bytes(b"out-\xff"));
     std::fs::create_dir(&dir).unwrap();
-    // grype fails unless the SBOM it is given is there, under the name it was given.
+    // grype fails unless the rootfs it is given is there, under the name it was given.
     let tools = fake_tools(
         tmp.path(),
         &[
             ("syft", FAKE_SYFT),
             (
                 "grype",
-                r#"case "$1" in sbom:*) test -f "${1#sbom:}" || exit 3;; esac
+                r#"case "$1" in dir:*) test -d "${1#dir:}" || exit 3;; *) exit 3;; esac
 echo '{"matches":[]}'"#,
             ),
         ],
