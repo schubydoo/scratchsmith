@@ -16,7 +16,7 @@ cargo +nightly fuzz run <target>
 | `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the glibc version warning, and the `GLIBC_x.y` parse. |
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
 | `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint or `$PLATFORM` error holds a character that breaks a line. Structured input. |
-| `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes. |
+| `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. |
 | `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the `--platform` pick and its refusals. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers and the field reads. |

@@ -149,6 +149,15 @@ Now `unpack` refuses a layer with a malformed PAX record, and exits `1`. It refu
 before it writes any file from it, and the error names the entry. Docker's tar reader refuses
 such a record too, so no working image has one.
 
+Through 2.5.0, `unpack` also read some well-formed records differently from Docker. It took the
+first of a repeated `path`, `linkpath` or `size`, where Docker takes the last. It used an empty
+`path` or `linkpath`, where Docker keeps the name in the tar header. It ignored a `size` that is not
+a number, which Docker refuses. An empty GNU long name or long link worked the same way. The
+file then landed under another name or held other bytes than in the running container. Now
+`unpack` refuses each of these, and a `size` that differs from a non-zero size in the tar header.
+Go's tar writer, which Docker and BuildKit use, writes each record once and never empty, so no
+working image has one.
+
 ### A layer entry that a container runtime reads another way
 
 Docker and containerd read layers with Go's tar library. Through 2.5.0, `unpack` read some
@@ -163,12 +172,18 @@ entries another way, so the tree it wrote was not the image that runs:
   or PAX extension header as a file of its own.
 - A PAX global header, which describes no file. `unpack` deleted the path it named. Docker skips
   it.
+- A name prefix that Go reads another way. Go reads 131 bytes of prefix from a star header, and
+  the ustar prefix of an old GNU header whose access or change time does not parse, which Go
+  before 1.8 wrote. `unpack` read 155 bytes and no prefix, so the file landed elsewhere.
+- A mode with a leading NUL or in base-256 form. Go reads it, so a setuid bit takes effect in the
+  container, but `unpack` could not read it and did not report the bit.
 
-Now `unpack` refuses a layer with one of the first three, and exits `1` before it writes or
+Now `unpack` refuses a layer with any of these but the PAX global header, and exits `1` before it writes or
 deletes any file for that layer. It skips a PAX global header, as Docker does. The same checks
 apply to the entries of the OCI archive itself. Each refused entry is one that a runtime reads as
 different files than `unpack` did, and Docker's and BuildKit's tar writers emit none of them, so
-no working image depends on the old reading.
+no working image depends on the old reading. A prefix or mode that both readers agree on, such as
+a GNU header whose times parse, or a blank mode, still unpacks.
 
 ### An image whose layers decompress past 16 GiB in all
 
