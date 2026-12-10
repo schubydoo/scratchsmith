@@ -889,7 +889,9 @@ than one does.
 `unpack` reads every gzip member of a layer, as Docker does. It refuses a layer that is cut
 short, has data after its end, or holds a sparse entry, an entry with a `..` part, a hard link
 above the image root or a malformed PAX record, and exits `1` before that layer writes or deletes
-any file. A layer may hold at most 2 GiB once decompressed, and
+any file. It also refuses an entry that a container runtime would read another way: a header that
+is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, and a file entry
+whose name ends in `/`. It skips a PAX global header, as Docker does. A layer may hold at most 2 GiB once decompressed, and
 all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than

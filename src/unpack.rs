@@ -3,8 +3,9 @@
 //! layers in order into a directory, and report what landed. Pairs with `diff` — unpack two
 //! images, then compare the directories. Audits an image you did not build, so every step
 //! treats the archive as hostile: blobs are digest-verified, decompression is capped, both
-//! extraction and whiteout deletion refuse any path that escapes the target, and setuid and
-//! setgid bits are never applied.
+//! extraction and whiteout deletion refuse any path that escapes the target, an entry that a
+//! Go-based runtime would read another way is refused, and setuid and setgid bits are never
+//! applied.
 
 use crate::image::hex;
 use crate::platform::Platform;
@@ -297,6 +298,9 @@ fn read_archive(archive: &Path) -> Result<(HashMap<String, Vec<u8>>, serde_json:
     let mut index_bytes = None;
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
+        if read_two_ways(&e, "the OCI archive")? {
+            continue;
+        }
         let stored = e.path()?.to_string_lossy().into_owned();
         // `tar -cf img.tar .` inside a layout directory stores `./index.json`; the name is the
         // same file, so match it without the prefix. Every leading `./` drops, so `././index.json`
@@ -492,6 +496,10 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
     ar.set_overwrite(true);
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
+        // scan_layer refused every other entry that a runtime reads another way.
+        if e.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let path = e.path()?.into_owned();
         if path
             .file_name()
@@ -602,6 +610,9 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
     let mut whiteouts = Vec::new();
     for entry in tar::Archive::new(&mut cursor).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
+        if read_two_ways(&e, "a layer")? {
+            continue;
+        }
         let path = e.path()?.into_owned();
         let sparse = is_sparse(&mut e).with_context(|| {
             format!(
@@ -636,6 +647,64 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
         bail!("layer has data after the end of its tar archive; refusing");
     }
     Ok(whiteouts)
+}
+
+// Refuse an entry that a Go-based runtime reads another way than tar does here, before anything
+// is written. `Ok(true)` is a PAX global header, which carries no file: Docker and containerd
+// skip it, so the caller skips it too (TASK-312).
+// - A header that is neither ustar 00 nor GNU (TASK-328). tar folds `L`, `K` and `x` headers into
+//   the next entry only under those two formats, so under another one they become entries of
+//   their own. No layer writer that Docker or BuildKit uses emits one.
+// - A meta entry (`x`, `L`, `K`) that reached the caller anyway (TASK-312, TASK-328).
+// - A header-only entry (directory, link, device, FIFO) whose size is not 0 (TASK-317, 329,
+//   332). tar skips that many bytes as its data, but Go ignores the size and reads them as the
+//   next entries, so a runtime extracts files that unpack never sees.
+// - A non-directory entry whose name ends in `/` (TASK-312, TASK-324). tar makes it a
+//   directory, as old BSD tar did, but Go writes the file and its content. Go agrees only on
+//   the legacy `\0` type flag with no data, which stays a directory.
+fn read_two_ways<R: Read>(e: &tar::Entry<'_, R>, place: &str) -> Result<bool> {
+    let header = e.header();
+    let kind = header.entry_type();
+    let name = || shown(String::from_utf8_lossy(&e.path_bytes()), SHOWN_MAX);
+    if header.as_ustar().is_none() && header.as_gnu().is_none() {
+        bail!(
+            "refusing entry {} in {place}: its tar header is neither ustar nor GNU, and container \
+             runtimes read such a header differently",
+            name()
+        );
+    }
+    if kind.is_pax_global_extensions() {
+        return Ok(true);
+    }
+    if kind.is_pax_local_extensions() || kind.is_gnu_longname() || kind.is_gnu_longlink() {
+        bail!(
+            "refusing entry {} in {place}: a tar extension header that describes no file",
+            name()
+        );
+    }
+    let header_only = kind.is_dir()
+        || kind.is_symlink()
+        || kind.is_hard_link()
+        || kind.is_character_special()
+        || kind.is_block_special()
+        || kind.is_fifo();
+    if header_only && (e.size() != 0 || header.entry_size().map_err(escape_tar_err)? != 0) {
+        bail!(
+            "refusing entry {} in {place}: a directory, link, device or FIFO entry with a size \
+             that is not 0, which container runtimes read as further entries",
+            name()
+        );
+    }
+    // A legacy `\0` type flag with a `/` name and no data is a directory to Go too.
+    let legacy_dir = header.as_bytes()[156] == 0 && e.size() == 0;
+    if !kind.is_dir() && !legacy_dir && e.path_bytes().ends_with(b"/") {
+        bail!(
+            "refusing entry {} in {place}: its name ends in `/` but it is not a directory, so tar \
+             would make a directory where container runtimes write a file",
+            name()
+        );
+    }
+    Ok(false)
 }
 
 // A GNU sparse entry, or a PAX one (formats 0.x and 1.0 mark a regular entry with
@@ -1507,6 +1576,119 @@ mod tests {
             ar.append(&header, &body[..]).unwrap();
         }
         ar.into_inner().unwrap()
+    }
+
+    // A layer with one raw entry before a plain `after` file, for the checks in `read_two_ways`.
+    fn layer_with(header: tar::Header, body: &[u8]) -> Vec<u8> {
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut header = header;
+        header.set_cksum();
+        ar.append(&header, body).unwrap();
+        let mut after = tar::Header::new_gnu();
+        after.set_path("after").unwrap();
+        after.set_size(1);
+        after.set_mode(0o644);
+        after.set_cksum();
+        ar.append(&after, &b"a"[..]).unwrap();
+        ar.into_inner().unwrap()
+    }
+
+    fn refused(layer: &[u8]) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("keep"), b"k").unwrap();
+        let err = apply_layer(layer, tmp.path(), &mut Applied::default()).unwrap_err();
+        // Refused before anything is written.
+        assert!(tmp.path().join("keep").is_file());
+        assert!(!tmp.path().join("after").exists());
+        format!("{err:#}")
+    }
+
+    #[test]
+    fn a_header_only_entry_with_a_size_refuses_the_layer() {
+        // TASK-317, TASK-329, TASK-332 (F8, F16, F19). tar skipped the size as data, so the
+        // entry hidden in it never landed, while Go reads it as the next entry.
+        let mut hidden = tar::Header::new_gnu();
+        hidden.set_path("hidden").unwrap();
+        hidden.set_size(0);
+        hidden.set_mode(0o644);
+        hidden.set_cksum();
+        for kind in [
+            tar::EntryType::Directory,
+            tar::EntryType::Symlink,
+            tar::EntryType::Link,
+            tar::EntryType::Char,
+            tar::EntryType::Block,
+            tar::EntryType::Fifo,
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_path("d").unwrap();
+            h.set_entry_type(kind);
+            h.set_mode(0o755);
+            h.set_link_name("after").ok();
+            h.set_size(512);
+            let err = refused(&layer_with(h, hidden.as_bytes()));
+            assert!(err.contains("size that is not 0"), "{kind:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_file_entry_whose_name_ends_in_a_slash_refuses_the_layer() {
+        // TASK-312, TASK-324 (F3, F40). tar made it an empty directory; Go writes the file.
+        let mut h = tar::Header::new_gnu();
+        h.as_old_mut().name[..2].copy_from_slice(b"f/");
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o644);
+        h.set_size(1);
+        let err = refused(&layer_with(h.clone(), b"x"));
+        assert!(
+            err.contains("ends in `/` but it is not a directory"),
+            "{err}"
+        );
+        // A legacy `\0` entry with data: Go makes it a directory and reads the data as entries.
+        h.as_old_mut().linkflag = [0];
+        let err = refused(&layer_with(h.clone(), b"x"));
+        assert!(err.contains("ends in `/`"), "{err}");
+        // With no data, both readers make it a directory, so it still unpacks.
+        h.set_size(0);
+        h.set_cksum();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_layer(&layer_with(h, b""), tmp.path(), &mut Applied::default()).unwrap();
+        assert!(tmp.path().join("f").is_dir());
+        assert!(tmp.path().join("after").is_file());
+    }
+
+    #[test]
+    fn a_header_that_is_neither_ustar_nor_gnu_refuses_the_layer() {
+        // TASK-328 (F15). Under an old v7 header, tar does not fold an `L` long name into the next
+        // entry, so the name entry itself was extracted as a file.
+        for kind in [tar::EntryType::Regular, tar::EntryType::GNULongName] {
+            let mut h = tar::Header::new_old();
+            h.as_old_mut().name[..4].copy_from_slice(b"name");
+            h.set_entry_type(kind);
+            h.set_mode(0o644);
+            h.set_size(1);
+            let err = refused(&layer_with(h, b"x"));
+            assert!(err.contains("neither ustar nor GNU"), "{kind:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_pax_global_header_is_skipped_as_runtimes_skip_it() {
+        // TASK-312 (F3). The global header was handed to replace_existing, which deleted the
+        // existing path it names, though Docker and containerd ignore the entry.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("keep"), b"k").unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_path("keep").unwrap();
+        h.set_entry_type(tar::EntryType::XGlobalHeader);
+        let body = b"20 comment=a commit\n";
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        let mut applied = Applied::default();
+        let count = apply_layer(&layer_with(h, body), tmp.path(), &mut applied).unwrap();
+        assert_eq!(count, 1, "only `after` counts");
+        assert_eq!(std::fs::read(tmp.path().join("keep")).unwrap(), b"k");
+        assert!(tmp.path().join("after").is_file());
     }
 
     #[test]
