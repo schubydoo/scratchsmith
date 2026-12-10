@@ -136,7 +136,7 @@ jobs:
           index="${PUSH_REF%:*}:smoke-index"
           source="$(jq -r '.signed' "$RUNNER_TEMP/pack.json")"
           case "$source" in *@sha256:*) ;; *) echo "::error::pack reported no signed digest: $source"; exit 1 ;; esac
-          ./target/release/scratchsmith index --sign "$index" "$source" 2> "$RUNNER_TEMP/index.err"
+          ./target/release/scratchsmith index --sign "$index" "$source" 2> "$RUNNER_TEMP/index.err" || { cat "$RUNNER_TEMP/index.err" >&2; exit 1; }
           cat "$RUNNER_TEMP/index.err" >&2
           if grep -q 'is deprecated' "$RUNNER_TEMP/index.err"; then
             echo "::error::index --sign warned on a source given by digest"

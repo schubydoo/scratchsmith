@@ -941,7 +941,8 @@ index by digest.
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
 source, and for a tag that is whatever image the tag names at that moment, so the signature
 would vouch for an image that someone with push access may have swapped in. `pack --push` reports
-the digest it pushed as `signed` (with `--sign`) in `--format json`:
+the digest it pushed in `--format json`: as `signed` when you add `--sign` to the per-arch push,
+or as `pushed` with `--push-untagged`. A plain `pack --push` reports only the tag.
 
 ```sh
 scratchsmith index --sign ghcr.io/you/app:1.0 \
