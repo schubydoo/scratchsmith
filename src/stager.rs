@@ -180,6 +180,17 @@ pub fn stage_runtime_extras_from(
     Ok(result)
 }
 
+/// A temporary directory only its owner can enter, whatever the umask. `tempfile` gives a
+/// directory no mode of its own, so under the usual 022 umask it is 0755, and every local user
+/// could read what is staged there (or, under 000, replace it) until the pack finishes.
+pub fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
 /// The mode `--tmp` gives /tmp: world-writable with the sticky bit, as on any Linux host.
 /// The layer keeps it because the tar maps a sticky directory to exactly this mode.
 pub const TMP_MODE: u32 = 0o1777;
@@ -187,19 +198,29 @@ pub const TMP_MODE: u32 = 0o1777;
 // The mode is set explicitly, not through `create_dir`'s umask, so the rootfs a `--no-build`
 // pack writes holds the same /tmp as the image layer. A library staged from an RPATH under
 // /tmp already made it a directory, and only its mode changes. A link or file there is
-// refused rather than followed out of the tree.
+// refused rather than followed out of the tree. The mode goes on through the descriptor
+// opened with O_NOFOLLOW, so a link swapped in after the check cannot carry 1777 to a host
+// directory, as a chmod by path would.
 fn stage_tmp(dest: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use rustix::fs::{Mode, OFlags};
     let tmp = dest.join("tmp");
-    match tmp.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => bail!("--tmp: the staged rootfs already has /tmp, and it is not a directory"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", tmp.display())),
+    let not_a_dir =
+        || anyhow::anyhow!("--tmp: the staged rootfs already has /tmp, and it is not a directory");
+    match std::fs::create_dir(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", tmp.display())),
     }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(TMP_MODE))
+    let fd = match rustix::fs::open(
+        &tmp,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => return Err(not_a_dir()),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", tmp.display())),
+    };
+    rustix::fs::fchmod(&fd, Mode::from_raw_mode(TMP_MODE))
         .with_context(|| format!("setting the mode of {}", tmp.display()))
 }
 
@@ -2030,6 +2051,17 @@ mod tests {
     }
 
     #[test]
+    fn private_tempdir_is_owner_only_whatever_the_umask() {
+        // TASK-327, 359, 377: a bare `tempfile::tempdir()` takes the umask, 0755 under 022.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_tempdir("scratchsmith-test-").unwrap();
+        let mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o700);
+        let name = dir.path().file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("scratchsmith-test-"), "{name}");
+    }
+
+    #[test]
     fn tmp_keeps_a_staged_tmp_directory_and_refuses_anything_else_there() {
         use std::os::unix::fs::PermissionsExt;
         let extras = RuntimeExtras {
@@ -2051,6 +2083,13 @@ mod tests {
         let err = stage_runtime_extras(linked.path(), &extras).unwrap_err();
         assert!(err.to_string().contains("not a directory"), "{err}");
         assert_eq!(mode(host.path()), before);
+        // A file there is refused too, and keeps its mode.
+        let file = tempfile::tempdir().unwrap();
+        fs::write(file.path().join("tmp"), b"").unwrap();
+        let before = mode(&file.path().join("tmp"));
+        let err = stage_runtime_extras(file.path(), &extras).unwrap_err();
+        assert!(err.to_string().contains("not a directory"), "{err}");
+        assert_eq!(mode(&file.path().join("tmp")), before);
     }
 
     #[test]

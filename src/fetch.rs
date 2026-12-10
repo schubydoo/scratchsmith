@@ -366,9 +366,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         );
     }
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
-    let dir = tempfile::Builder::new()
-        .prefix("scratchsmith-go-")
-        .tempdir()
+    let dir = crate::stager::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).with_context(|| format!("creating {}", bin.display()))?;

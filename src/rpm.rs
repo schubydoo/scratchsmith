@@ -362,7 +362,8 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// the sqlite backend that leaves one file.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let db = db_path().context("asking rpm where its database lives")?;
-    let tmp = tempfile::tempdir().context("creating a directory to build the rpm database in")?;
+    let tmp = crate::stager::private_tempdir(".tmp")
+        .context("creating a directory to build the rpm database in")?;
     // rpm ignores a `--root` that is not absolute and would then write to the HOST database
     // path, so the root is made absolute first. A failure to do so is an error, never a
     // fallback to the path as given.

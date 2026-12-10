@@ -63,7 +63,7 @@ pub fn load_into_docker(
     runtime: Runtime,
 ) -> Result<()> {
     let built = build_image(staged, cfg)?;
-    let work = tempfile::tempdir().context("temp dir for image archive")?;
+    let work = crate::stager::private_tempdir(".tmp").context("temp dir for image archive")?;
     let archive = work.path().join("image.tar");
     write_docker_archive(&built, tag, &archive)?;
     load_archive(runtime, &archive)?;
@@ -242,7 +242,15 @@ fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()>
     }]);
     let manifest_bytes = serde_json::to_vec(&manifest)?;
 
-    let mut ar = tar::Builder::new(std::fs::File::create(out)?);
+    // Owner-only: the archive holds the whole image, private `--add-file` content included.
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .with_context(|| format!("creating {}", out.display()))?;
+    let mut ar = tar::Builder::new(file);
     append_bytes(&mut ar, &config_name, &built.config_bytes)?;
     append_bytes(&mut ar, &layer_name, &built.layer.gzip)?;
     append_bytes(&mut ar, "manifest.json", &manifest_bytes)?;
@@ -957,6 +965,24 @@ mod tests {
         // If the stream check ever stopped matching a device, the write would rename a
         // regular file over it. Still a character device means it did not.
         assert!(!Path::new("/dev/null").symlink_metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn the_engine_archive_is_owner_only() {
+        // TASK-359: `load_into_docker` writes the whole image here, so nobody else may read it.
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tiny_rootfs();
+        let staged = StagedTree {
+            root: tmp.path().join("root"),
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+        };
+        let built = build_image(&staged, &ImageConfig::default()).unwrap();
+        let out = tmp.path().join("image.tar");
+        write_docker_archive(&built, "scratchsmith/app:packed", &out).unwrap();
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

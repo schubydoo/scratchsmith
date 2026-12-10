@@ -1574,7 +1574,8 @@ impl StagedImage {
 }
 
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
-    let work = tempfile::tempdir()?;
+    let work = crate::stager::private_tempdir(".tmp")
+        .context("creating a directory to stage the image in")?;
     let dest = work.path().join("rootfs");
     let StagedRootfs {
         tree,
