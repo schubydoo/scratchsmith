@@ -1195,7 +1195,10 @@ names from the packed binary and its libraries, and a line such as `::add-mask::
 `:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
 string, where it reads back as the same text, so a JSON parser sees the same values. A hook
 that masks a secret with `::add-mask::` no longer masks it, so mask a secret in a step before
-the one that runs scratchsmith, or keep it out of hook output.
+the one that runs scratchsmith, or keep it out of hook output. A container that a `run:` step
+starts with `docker run`, such as the [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image),
+does not see the runner's variables, so pass `-e GITHUB_ACTIONS` to it. A job-level `container:`
+or a `uses: docker://` step gets the variable from the runner.
 
 ## Run `pack` in a container — the `:toolbox` image
 

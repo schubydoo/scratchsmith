@@ -123,8 +123,8 @@ while scratchsmith runs, so a line such as `::add-mask::` or `::error::` in its 
 hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
 secret with `::add-mask::` no longer masks it, and the secret reaches the job log. Mask a secret in
 a step before this action, or keep it out of hook output. scratchsmith itself also rewrites such
-lines when it runs in GitHub Actions, from this action or from a `run:` step (see
-[Usage](usage.md#in-ci)).
+lines when it runs in GitHub Actions, from this action or from a `run:` step. A container that
+`docker run` starts needs `-e GITHUB_ACTIONS` for that (see [Usage](usage.md#in-ci)).
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set

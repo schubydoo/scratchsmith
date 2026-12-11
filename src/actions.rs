@@ -159,12 +159,20 @@ fn route() -> std::io::Result<Routed> {
     }
     // The build aborts on a panic, which would lose a message still in the pipe, so the
     // message goes straight to the real standard error, rewritten the same way.
+    // It says what the default hook says: the thread, the message and, as RUST_BACKTRACE
+    // asks, a backtrace.
     let stderr = std::fs::File::from(originals[1].try_clone()?);
-    let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let text = format!("{info}\n");
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        let trace = std::backtrace::Backtrace::capture();
+        let text = match trace.status() {
+            std::backtrace::BacktraceStatus::Captured => {
+                format!("thread '{name}' {info}\nstack backtrace:\n{trace}\n")
+            }
+            _ => format!("thread '{name}' {info}\n"),
+        };
         let _ = (&stderr).write_all(&neutralise(text.as_bytes()));
-        let _ = previous;
     }));
     Ok(Routed { originals, done })
 }

@@ -50,6 +50,8 @@ fn workflow_commands_in_names_and_hook_output_are_rewritten() {
     assert!(!stderr.contains("##["), "{stderr}");
     assert!(stderr.contains("#\\u0023[error]x"), "{stderr}");
     assert!(stderr.contains("#\\u0023[warning]w"), "{stderr}");
+    // Only the hook's own output has `::add-mask::` at a line start; the echoed argv does not.
+    assert!(stderr.contains(":\\u003aadd-mask::secret"), "{stderr}");
     let lines = stderr.lines().map(str::trim_start);
     assert!(!lines.clone().any(|l| l.starts_with("::")), "{stderr}");
     let out = run(tmp.path(), &args, false);
