@@ -894,6 +894,16 @@ images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` 
 Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
 those trees, which carry the layer's modes.
 
+An unpacked tree has no setuid or setgid bits, because `unpack` clears them, so `diff` on two
+unpacked trees does not show a file that became setuid. Compare the `stripped_setid` lists of
+the two unpacks for that:
+
+```sh
+scratchsmith unpack --format json old.tar old > old.json
+scratchsmith unpack --format json new.tar new > new.json
+diff <(jq -r '.stripped_setid[]' old.json) <(jq -r '.stripped_setid[]' new.json)
+```
+
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
 escaped too.
@@ -963,7 +973,7 @@ still counts what `unpack` reads. A manifest may list at most 500 layers. The la
 most 4,000,000 files, directories and links in all, counting the parent directories that an
 entry's path makes. An entry's path may run to 64 KiB, before and after its symlinks resolve,
 and one entry may make at most 1,024 parent directories. The setuid, setgid and restricted
-directory paths that `unpack` records may hold at most 64 MiB in all. In the archive itself, a GNU long name
+directory paths and the hard link names that `unpack` records may hold at most 64 MiB in all. In the archive itself, a GNU long name
 or long link, a PAX header, or a sparse entry's extension blocks may hold at most 1 MiB, and
 every byte read, headers and skipped entries too, counts toward the archive's limit.
 
@@ -974,7 +984,10 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 `unpack` clears the setuid and setgid bits on every file and directory it writes. An untrusted
 image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
 warning line on standard error for each path in the final image that had one of those bits.
-The `stripped_setid` field of `--format json` lists the same paths. The other fields are
+The `stripped_setid` field of `--format json` lists the same paths.
+A hard link entry sets the mode of the file it shares with its target, as Docker does, so a
+setuid link to a plain file is listed under both names, and a plain link to a setuid file
+clears it under both. The other fields are
 `source` (the archive), `dir` (where it was extracted), `layers` (how many were applied) and
 `files` (how many files and symlinks were written).
 
