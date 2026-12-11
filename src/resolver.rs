@@ -501,7 +501,93 @@ pub struct Resolution {
     /// real path. The stager reads each file again to copy it, and a link swapped in between
     /// would ship any host file, so it checks every staged copy against this (TASK-370).
     pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
+    /// The file the resolver read for each library, `--include` and the loader, held open by
+    /// real path, so the stager copies those very bytes and never opens the path again
+    /// (TASK-405). A file past [`MAX_PINS`] has none, and its copy is checked against
+    /// `elf_types` instead.
+    pub pins: Pins,
 }
+
+/// How many files a resolution holds open at most, well under the usual limit of 1024.
+pub const MAX_PINS: usize = 256;
+
+static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A regular file the resolver read, held open. Dropping the last handle closes it.
+#[derive(Debug)]
+pub struct PinnedFile(std::fs::File);
+
+impl PinnedFile {
+    // A slot under `MAX_PINS` for this file, or `None` and the file closes.
+    fn hold(file: std::fs::File) -> Option<std::sync::Arc<Self>> {
+        use std::sync::atomic::Ordering;
+        // A plain CAS loop: `fetch_update` is deprecated on newer toolchains, and its
+        // replacement `try_update` is newer than the MSRV.
+        let mut n = LIVE_PINS.load(Ordering::Acquire);
+        while n < MAX_PINS {
+            match LIVE_PINS.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(std::sync::Arc::new(Self(file))),
+                Err(seen) => n = seen,
+            }
+        }
+        None
+    }
+
+    /// The open file.
+    pub fn file(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for PinnedFile {
+    fn drop(&mut self) {
+        LIVE_PINS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// The files a [`Resolution`] holds open, by real path. Two resolutions compare equal
+/// whatever they hold: a handle is no fact about the binary.
+#[derive(Debug, Clone, Default)]
+pub struct Pins(std::collections::BTreeMap<PathBuf, std::sync::Arc<PinnedFile>>);
+
+impl Pins {
+    /// The open file read at `path`, if one is held.
+    pub fn get(&self, path: &Path) -> Option<&std::fs::File> {
+        self.0.get(path).map(|p| p.file())
+    }
+
+    /// Hold `pin` for `path`, keeping the first one held.
+    pub fn insert(&mut self, path: PathBuf, pin: Option<std::sync::Arc<PinnedFile>>) {
+        if let Some(pin) = pin {
+            self.0.entry(path).or_insert(pin);
+        }
+    }
+
+    /// Take every file `other` holds that this one does not.
+    pub fn merge(&mut self, other: Pins) {
+        for (path, pin) in other.0 {
+            self.0.entry(path).or_insert(pin);
+        }
+    }
+
+    /// How many files are held.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether no file is held.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl PartialEq for Pins {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Pins {}
 
 impl Resolution {
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
@@ -574,6 +660,15 @@ pub trait LinkInfoSource {
     ///   a leaf would drop its whole subtree from the resolution without anything landing in
     ///   `Resolution::missing`.
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
+
+    /// [`LinkInfoSource::read`], and the regular file it read, held open, when a slot under
+    /// [`MAX_PINS`] is free. A scripted source holds none.
+    fn read_pinned(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>)> {
+        Ok((self.read(path)?, None))
+    }
 }
 
 /// The production source: parse the real file with goblin.
@@ -581,18 +676,28 @@ pub struct GoblinSource;
 
 impl LinkInfoSource for GoblinSource {
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+        Ok(self.read_pinned(path)?.0)
+    }
+
+    fn read_pinned(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
-        let bytes = read_bounded(path, DEVICE_READ_CAP)?;
-        match parse_elf_info(&bytes) {
-            Ok(info) => Ok(Some(info)),
-            Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        let (bytes, file) = read_bounded_open(path, DEVICE_READ_CAP)?;
+        let info = match parse_elf_info(&bytes) {
+            Ok(info) => Some(info),
+            Err(e) if e.is::<CopyLimit>() => return Err(over_copy_limit(path, e)),
             // Keep goblin's cause in the chain for the top-level binary's message.
             Err(e) if bytes.starts_with(b"\x7fELF") => {
-                Err(e.context(UnparsableElf(path.to_path_buf())))
+                return Err(e.context(UnparsableElf(path.to_path_buf())));
             }
-            Err(_) => Ok(None),
-        }
+            Err(_) => None,
+        };
+        // A FIFO or a device has nothing left to copy, so only a regular file is held.
+        let pin = file.and_then(PinnedFile::hold);
+        Ok((info, pin))
     }
 }
 
@@ -625,7 +730,8 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // when its writer closes, so an operator can still pipe a real library into `graph`
 // (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one: `resolve_with` refuses a FIFO that
 // a name out of an ELF resolves to, and PT_INTERP must be a regular file.
-fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
+// Returns the file too, still open, when it is a regular file.
+fn read_bounded_open(path: &Path, device_cap: u64) -> Result<(Vec<u8>, Option<std::fs::File>)> {
     use std::io::Read;
 
     let reading = || format!("reading {}", printable(path));
@@ -640,7 +746,8 @@ fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
             .map_err(std::io::Error::from)
             .with_context(reading)?;
         let cap = len.max(device_cap);
-        file.take(cap.saturating_add(1))
+        (&file)
+            .take(cap.saturating_add(1))
             .read_to_end(&mut bytes)
             .with_context(reading)?;
         if bytes.len() as u64 > cap {
@@ -650,6 +757,7 @@ fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
                 printable(path)
             );
         }
+        return Ok((bytes, Some(file)));
     } else {
         // A device or a FIFO: its size is no length to reserve, so grow as bytes arrive.
         file.take(device_cap.saturating_add(1))
@@ -663,7 +771,12 @@ fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
             );
         }
     }
-    Ok(bytes)
+    Ok((bytes, None))
+}
+
+#[cfg(test)]
+fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
+    Ok(read_bounded_open(path, device_cap)?.0)
 }
 
 /// Resolve a binary's transitive dependencies against a sysroot, using goblin.
@@ -731,8 +844,9 @@ pub fn resolve_with(
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
         match find_loader(sysroot, interp, &root_path, source)? {
-            Some((loader, parsed)) => {
+            Some((loader, parsed, pin)) => {
                 loader_names.push((interp.clone(), loader.clone()));
+                resolution.pins.insert(loader.clone(), pin);
                 if let Some(info) = &parsed {
                     resolution.elf_types.insert(loader.clone(), info.e_type);
                 }
@@ -1161,7 +1275,9 @@ pub fn resolve_with(
                 );
             }
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
-            match source.read(&real)? {
+            let (read, pin) = source.read_pinned(&real)?;
+            resolution.pins.insert(real.clone(), pin);
+            match read {
                 // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at
                 // least) fails any other type with "cannot dynamically load executable". So it
                 // is a host file the name happened to reach, a core dump with a process's
@@ -1178,9 +1294,8 @@ pub fn resolve_with(
                     )
                 }
                 Some(child) => {
-                    if i < declared {
-                        resolution.elf_types.insert(real.clone(), child.e_type);
-                    }
+                    // An --include'd ELF too: its staged copy is checked like any other.
+                    resolution.elf_types.insert(real.clone(), child.e_type);
                     if let (true, Some(name)) = (loads_at_start, &child.soname) {
                         loaded.entry(name.clone()).or_insert_with(|| real.clone());
                     }
@@ -1577,10 +1692,13 @@ fn resolve_musl(
     };
 
     let found = find_loader(sysroot, interp, root_path, source)?;
-    if let Some((real, Some(info))) = &found {
-        resolution.elf_types.insert(real.clone(), info.e_type);
+    if let Some((real, info, pin)) = found.as_ref().map(|(r, i, p)| (r, i, p.clone())) {
+        if let Some(info) = info {
+            resolution.elf_types.insert(real.clone(), info.e_type);
+        }
+        resolution.pins.insert(real.clone(), pin);
     }
-    let loader = found.map(|(real, _)| real);
+    let loader = found.map(|(real, _, _)| real);
     match &loader {
         Some(real) => {
             resolution.interpreter = Some(ResolvedInterp {
@@ -1727,7 +1845,8 @@ fn resolve_musl(
                     printable(&real)
                 );
             }
-            let child = source.read(&real)?;
+            let (child, pin) = source.read_pinned(&real)?;
+            resolution.pins.insert(real.clone(), pin);
             match child.as_ref().and_then(|c| c.libc) {
                 // musl loads its own libc in place of any file that looks like a libc (rule 8),
                 // so a glibc one means the dependency was built against glibc.
@@ -1762,7 +1881,8 @@ fn resolve_musl(
                     escape_for_display(name),
                     printable(&real)
                 ),
-                Some(c) if i < declared => {
+                // An --include'd ELF too: its staged copy is checked like any other.
+                Some(c) => {
                     resolution.elf_types.insert(real.clone(), c.e_type);
                 }
                 _ => {}
@@ -1825,12 +1945,15 @@ fn resolve_musl(
 
 // The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
 // Both backends stage it, so both refuse the same files here.
+// The loader's real path, what it read as, and the file held open.
+type FoundLoader = (PathBuf, Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>);
+
 fn find_loader(
     sysroot: &Sysroot,
     interp: &str,
     root_path: &Path,
     source: &dyn LinkInfoSource,
-) -> Result<Option<(PathBuf, Option<ElfInfo>)>> {
+) -> Result<Option<FoundLoader>> {
     let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
@@ -1852,7 +1975,7 @@ fn find_loader(
     // core dump holds a process's memory) is a host file the binary picked.
     // A corrupt loader fails here, before the walk, so the error is the same whether or
     // not a library lists it as DT_NEEDED.
-    let parsed = source.read(&canonical(&loader)).with_context(|| {
+    let (parsed, pin) = source.read_pinned(&canonical(&loader)).with_context(|| {
         format!(
             "the program interpreter (PT_INTERP) `{}`",
             escape_for_display(interp)
@@ -1878,7 +2001,7 @@ fn find_loader(
             canonical(&loader).display()
         )
     });
-    Ok(Some((canonical(&loader), parsed)))
+    Ok(Some((canonical(&loader), parsed, pin)))
 }
 
 // A search-path entry that this resolver searches but ld.so does not. Decision-019 keeps the
@@ -3756,6 +3879,8 @@ mod tests {
             )
             .expect("an --include of any ELF stages");
             assert!(has(&res, &include), "{:?}", res.libs);
+            // TASK-405: its type is kept, so a staged copy by path is checked against it.
+            assert_eq!(res.elf_types.get(&canonical(&mid)), Some(&e_type));
         }
     }
 
