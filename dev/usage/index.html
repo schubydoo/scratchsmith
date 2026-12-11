@@ -1764,6 +1764,8 @@ advisory.</p>
   Linux 2, does not have it. On those hosts <code>report</code> works and the <code>image</code> output fails. If
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
+<li>A pack that writes no records, with only the <code>report</code> output on, does not read them, from
+  dpkg or from rpm. A record that the host cannot give then leaves the report's list as it is.</li>
 <li>If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
   keeps it and does not replace or remove it. It can be a file that you add with <code>--add-file</code>.
   When the host keeps the program or a library at that path, it can be that file too. A
@@ -2011,7 +2013,11 @@ root you keep pinned for your builds:</p>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
   there names the distribution. The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>,
   and the message names the one to install when it is missing. A root with no database names
-  no packages: an explicit <code>report</code> warns, and an explicit <code>sbom</code> or <code>image</code> fails the pack.</li>
+  no packages: an explicit <code>report</code> warns, and an explicit <code>sbom</code> or <code>image</code> fails the pack.
+  That host tool follows links the host's way, so a link in the database that leads out of
+  <code>DIR</code>, or an absolute one, would read a host file. Scratchsmith refuses such a database
+  before the tool runs: an explicit <code>sbom</code> or <code>image</code> fails the pack, and otherwise the
+  report warns and names no packages. A relative link that stays in <code>DIR</code> is fine.</li>
 <li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.

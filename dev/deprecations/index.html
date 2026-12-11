@@ -727,6 +727,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-package-database-that-links-out-of-the-root" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot package database that links out of the root
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1232,6 +1243,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-package-database-that-links-out-of-the-root" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot package database that links out of the root
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1642,6 +1664,16 @@ root, such as <code>$ORIGIN-x</code>, named a directory beside the root.</p>
 the pack with exit <code>1</code>, a relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and
 <code>$ORIGIN</code> reads the root's own directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.</p>
+<h3 id="a-sysroot-package-database-that-links-out-of-the-root">A <code>--sysroot</code> package database that links out of the root<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root" title="Permanent link">&para;</a></h3>
+<p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
+the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
+that led out of the root, or an absolute one, read the host's database or another host file,
+and the host's packages could land in the report, the SBOM and the image.</p>
+<p>Now scratchsmith refuses such a database before the tool runs. A <code>sbom</code> or <code>image</code> that you set
+fails the pack with exit <code>1</code>, as any failed lookup does, and otherwise the pack warns and its
+report names no packages. A relative link that stays in the root, such as Fedora's
+<code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading named the host's
+packages and not the root's, so no working image depends on it.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
