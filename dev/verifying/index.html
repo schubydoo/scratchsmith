@@ -871,8 +871,10 @@ below checks, and BuildKit provenance and SBOM attestations in the registry, whi
 <a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v&lt;ver&gt;'</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
-<p>The image check accepts only the release workflow at the <code>v&lt;ver&gt;</code> tag. For a floating tag such as
-<code>:latest</code> or <code>:X.Y</code>, accept any release tag instead, with
+<p>The image check accepts only the release workflow at the <code>v&lt;ver&gt;</code> tag. <code>&lt;ver&gt;</code> can be a
+pre-release such as <code>2.6.0-rc.1</code>: its image is signed at its own <code>v2.6.0-rc.1</code> tag and gets only
+that version tag, never <code>:latest</code> or <code>:X.Y</code>. For a floating tag such as <code>:latest</code> or <code>:X.Y</code>, accept
+any <code>vX.Y.Z</code> release tag instead, with
 <code>--certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'</code>.
 To also tie the signature to the commit that the tag names, add <code>--certificate-github-workflow-sha "$sha"</code>, with
 <code>sha=$(gh api repos/schubydoo/scratchsmith/commits/v&lt;ver&gt; --jq .sha)</code>.</p>
