@@ -156,6 +156,12 @@ as the total limit.
 There is no way around this limit. `unpack` cannot read a layer over 2 GiB of either type, and
 gzipping the layer does not help, because a gzip layer stops at the same limit.
 
+Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
+extension blocks in the archive was read whole into memory before either limit counted it, and
+headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` refuses one of
+those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
+few hundred bytes, so no image archive holds one near the limit.
+
 ### A gzip layer of more than one member
 
 A gzip layer can hold several gzip members, one after another, as `cat a.gz b.gz` writes.
@@ -244,6 +250,25 @@ wrote up to N times 2 GiB to the target.
 Now `unpack` refuses an image whose layers hold more than 16 GiB in all once decompressed, and
 exits `1`. A layer listed twice counts twice, and an uncompressed layer counts at its own size.
 The error names the limit. The layers before the one that crosses it are already applied.
+
+Through 2.5.0, a gzip layer that decompressed to almost nothing counted almost nothing, though
+`unpack` read all of it again for each listing. Now each listing counts at least the layer's
+stored size, and `unpack` refuses a manifest of more than 500 layers before it writes anything.
+Overlay mounts stop near 500 layers, so no runtime runs such an image.
+
+### An image that makes more files, or longer paths, than any image holds
+
+Through 2.5.0, the byte limits above did not bound how many files and directories `unpack`
+made, so a small archive could fill the target filesystem's inodes. A symlink also added its
+target to the path that `unpack` keeps for each setuid file and restricted directory, so a small
+layer could make those records many times its size.
+
+Now `unpack` refuses, and exits `1`, an image whose layers make more than 4,000,000 files,
+directories and links in all, counting the parent directories that each entry's path makes. It
+refuses an entry path over 64 KiB, before or after its symlinks resolve, an entry whose path
+makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths over
+64 MiB in all. A layer whose entries alone pass the first limit is refused before it changes
+anything.
 
 ### A whiteout that climbs above the image root
 

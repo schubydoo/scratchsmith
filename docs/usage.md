@@ -958,6 +958,14 @@ runtimes decompress by those bytes, and image JSON that gives a key `unpack` rea
 case, or any key twice, because Go-based tools match keys in any case. It reads each archive
 entry's name as an extracting tool cleans it, so `/index.json` counts as a second `index.json`.
 A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
+Each listing counts at least the layer's stored size, so a gzip layer that inflates to less
+still counts what `unpack` reads. A manifest may list at most 500 layers. The layers may make at
+most 4,000,000 files, directories and links in all, counting the parent directories that an
+entry's path makes. An entry's path may run to 64 KiB, before and after its symlinks resolve,
+and one entry may make at most 1,024 parent directories. The setuid, setgid and restricted
+directory paths that `unpack` records may hold at most 64 MiB in all. In the archive itself, a GNU long name
+or long link, a PAX header, or a sparse entry's extension blocks may hold at most 1 MiB, and
+every byte read, headers and skipped entries too, counts toward the archive's limit.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a

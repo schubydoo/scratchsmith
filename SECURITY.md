@@ -43,7 +43,8 @@ attestation from an identity you did not name, or an image that has none), or a 
 that produces unsigned/mis-attested artifacts. `unpack` extracts image archives you did not build, so report it writing outside
 the target directory (path traversal, a symlink or hardlink escape), keeping an unsafe
 tar entry such as a setuid bit, or reading an entry differently from how a container runtime
-reads it, so the unpacked tree is not the image that runs.
+reads it, so the unpacked tree is not the image that runs. Also report an archive that makes
+`unpack` use more memory, disk or time than [its limits](docs/usage.md#unpack-an-image) allow.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. It does not sandbox that build. Report a version that is

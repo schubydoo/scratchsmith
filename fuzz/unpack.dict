@@ -52,3 +52,7 @@
 "\x50\x2a\x4d\x18"
 "BZh"
 "\xfd7zXZ\x00"
+# The name GNU tar gives a long-name or long-link entry, and the PAX record that sets the next
+# entry's length, which unpack follows to bound tar meta entries before tar reads them.
+"././@LongLink"
+" size="
