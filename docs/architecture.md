@@ -65,9 +65,10 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
    shared object of libc's class and machine. That is stricter than a library, which stages
    with a note when its class or machine differs. The resolver keeps each library, each
    `--include`d file and the loader open from its first read, up to 256 files, and the stager
-   copies that open file, so a file swapped in at the path afterwards does not ship. A file
-   past that limit, and each NSS module, is copied by path, and its staged copy is read again
-   and must still be the kind of ELF that was read first. The host's `ldconfig` writes the cache for a binary of the host's architecture. It names a link after each library's soname, so before it
+   copies that open file, so a file swapped in at the path afterwards does not ship. An NSS
+   module that is also one of those libraries copies from the same open file. A file past that
+   limit, and any other NSS module, is copied by path, and its staged copy is read again and
+   must still be the kind of ELF that was read first. The host's `ldconfig` writes the cache for a binary of the host's architecture. It names a link after each library's soname, so before it
    runs, Scratchsmith refuses any ELF in the tree whose soname has a `..` part. For another
    architecture, packed from a
    [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes it in that format

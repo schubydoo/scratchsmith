@@ -994,7 +994,16 @@ pub fn stage_default_includes(
                     };
                     if let Some(real) = real.filter(|real| real.exists()) {
                         check_nss_module(name, &real, &libc_info)?;
-                        let staged = copy_into(&real, dest, &resolution.image_path(&src))?;
+                        // A module that is also a library of the binary (libresolv, or a
+                        // libnss_* in its DT_NEEDED) lands on the same image path as that
+                        // library, so it copies from the same pin, or this copy would replace
+                        // the pinned one (TASK-405).
+                        let staged = copy_pinned(
+                            &real,
+                            resolution.pins.get(&real),
+                            dest,
+                            &resolution.image_path(&src),
+                        )?;
                         // The same check on the copy, so a link swapped in after the first
                         // read does not ship (TASK-370).
                         check_staged_nss(name, &real, &staged, &libc_info)?;
@@ -3015,8 +3024,10 @@ mod tests {
         res.elf_types.insert(lib.clone(), e_type);
         res.pins.insert(lib.clone(), pin);
         // The same type, so the check after the copy would pass it: only the pin stops it.
+        let mut swapped = original.clone();
+        *swapped.last_mut().unwrap() ^= 0xff;
         fs::remove_file(&lib).unwrap();
-        fs::write(&lib, b"a registry credential").unwrap();
+        fs::write(&lib, &swapped).unwrap();
         let out = tmp.path().join("lib");
         stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap();
         let staged = under(&out, &lib);
@@ -3653,6 +3664,31 @@ mod tests {
             report.warnings.iter().any(|w| w.contains("links no libc")),
             "{:?}",
             report.warnings
+        );
+    }
+
+    // TASK-405. An NSS module that is also a library of the binary (libresolv here) is
+    // staged to the same image path as the library, so it copies from the same pin: a
+    // same-type file swapped in at the path afterwards does not replace the pinned copy.
+    #[test]
+    fn an_nss_module_the_resolver_pinned_stages_what_it_read() {
+        use crate::resolver::LinkInfoSource;
+        let (_tmp, mut res, dest) = nss_fixture();
+        let dir = res.libs[0].path.parent().unwrap().to_path_buf();
+        let resolv = std::fs::canonicalize(dir.join("libresolv.so.2")).unwrap();
+        let original = fs::read(&resolv).unwrap();
+        let (info, pin) = crate::resolver::GoblinSource.read_pinned(&resolv).unwrap();
+        assert!(pin.is_some(), "a regular file is held open");
+        res.elf_types.insert(resolv.clone(), info.unwrap().e_type);
+        res.pins.insert(resolv.clone(), pin);
+        let mut swapped = original.clone();
+        swapped.push(0);
+        fs::remove_file(&resolv).unwrap();
+        fs::write(&resolv, &swapped).unwrap();
+        stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert_eq!(
+            fs::read(under(&dest, &dir.join("libresolv.so.2"))).unwrap(),
+            original
         );
     }
 
