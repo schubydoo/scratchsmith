@@ -998,7 +998,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>locale</code></td>
 <td></td>
-<td>Compiled glibc locales to stage at <code>/usr/lib/locale</code>, one name per line, for example <code>en_US.UTF-8</code>. A name, never a path. Needs a prebuilt directory on the runner, or <code>localedef</code> plus the glibc sources at <code>/usr/share/i18n</code>. Staging a locale does not select it, so also set <code>LANG</code> through <code>env</code>. The host <code>locale-archive</code> is never copied. glibc only: set for a musl binary, it fails the pack. A module there that is not a shared object of libc's class and machine fails the pack with exit <code>1</code>; leave it out here.</td>
+<td>Compiled glibc locales to stage at <code>/usr/lib/locale</code>, one name per line, for example <code>en_US.UTF-8</code>. A name, never a path. Needs a prebuilt directory on the runner, or <code>localedef</code> plus the glibc sources at <code>/usr/share/i18n</code>. Staging a locale does not select it, so also set <code>LANG</code> through <code>env</code>. The host <code>locale-archive</code> is never copied. glibc only: set for a musl binary, it fails the pack.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
@@ -1018,7 +1018,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>nss</code></td>
 <td><code>files,dns</code></td>
-<td>NSS modules to stage for glibc lookups, comma-separated (<code>files,dns</code>, or <code>none</code>). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack.</td>
+<td>NSS modules to stage for glibc lookups, comma-separated (<code>files,dns</code>, or <code>none</code>). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. A module whose file beside glibc's <code>libc.so.6</code> is not a shared object of libc's ELF class and machine, such as a link to a host file, fails the pack with exit <code>1</code>. Leave that module out of this list.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>

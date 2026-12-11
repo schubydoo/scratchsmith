@@ -901,7 +901,7 @@ any <code>vX.Y.Z</code> release tag instead, with
 To also tie the signature to the commit that the tag names, add <code>--certificate-github-workflow-sha "$sha"</code>, with
 <code>sha=$(gh api repos/schubydoo/scratchsmith/commits/v&lt;ver&gt; --jq .sha)</code>.</p>
 <h3 id="the-toolbox-image">The toolbox image<a class="headerlink" href="#the-toolbox-image" title="Permanent link">&para;</a></h3>
-<p>The <code>:toolbox</code> image carries the same signature. For <code>:&lt;ver&gt;-toolbox</code>, keep the identity at
+<p>The toolbox images are signed by the same workflow, under the same identity. For <code>:&lt;ver&gt;-toolbox</code>, keep the identity at
 <code>refs/tags/v&lt;ver&gt;</code>, with the bare version and no <code>-toolbox</code>. For <code>:toolbox</code> and <code>:X.Y-toolbox</code>,
 use the <code>vX.Y.Z</code> pattern above. Like <code>:latest</code>, they move only for a <code>vX.Y.Z</code> release.</p>
 <h3 id="verifying-from-the-bundle">Verifying from the bundle<a class="headerlink" href="#verifying-from-the-bundle" title="Permanent link">&para;</a></h3>

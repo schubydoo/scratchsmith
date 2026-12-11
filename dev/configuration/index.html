@@ -896,7 +896,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>locale</code></td>
 <td><code>--locale</code></td>
-<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code> to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. A module there that is not a shared object of libc's class and machine fails the pack with exit <code>1</code>; leave it out here.</td>
+<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code> to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
@@ -916,7 +916,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
-<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Fewer modules trim CVE surface. A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through the <code>files</code> module. Default: <code>files</code> and <code>dns</code>. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</td>
+<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Fewer modules trim CVE surface. A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through the <code>files</code> module. Default: <code>files</code> and <code>dns</code>. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. A module whose file beside glibc's <code>libc.so.6</code> is not a shared object of libc's ELF class and machine, such as a link to a host file, fails the pack with exit <code>1</code>. Leave that module out of this list.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>

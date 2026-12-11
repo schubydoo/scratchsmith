@@ -541,6 +541,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library, loader or included file swapped while pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -556,6 +567,28 @@
     <span class="md-ellipsis">
       
         An ELF whose names exceed what any loader opens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-whose-loader-refused-a-library-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run whose loader refused a library version
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary whose later PT_GNU_STACK entry makes the stack executable
       
     </span>
   </a>
@@ -1101,6 +1134,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library, loader or included file swapped while pack runs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1116,6 +1160,28 @@
     <span class="md-ellipsis">
       
         An ELF whose names exceed what any loader opens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-smoke-run-whose-loader-refused-a-library-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --smoke run whose loader refused a library version
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary whose later PT_GNU_STACK entry makes the stack executable
       
     </span>
   </a>
@@ -1500,6 +1566,18 @@ names each one.</p>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
 </tr>
 <tr>
+<td>A <code>--smoke</code> run that exits with code 125</td>
+<td>2.6.0</td>
+<td>Fails the pack</td>
+<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with no arguments can pack without <code>--smoke</code></td>
+</tr>
+<tr>
+<td>A <code>--smoke</code> run after the pack warned of a library version the image lacks, such as in an <code>--add-binary</code> file</td>
+<td>2.6.0</td>
+<td>Fails the pack</td>
+<td>Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it</td>
+</tr>
+<tr>
 <td><code>--upx</code> (or <code>upx = true</code>) with <code>--sbom</code> or <code>--scan</code> (or the <code>sbom</code> and <code>scan</code> keys), and with <code>--scan-fail-on</code> (or <code>scan-fail-on</code>) for a program that is not Go</td>
 <td>2.6.0</td>
 <td>Refused</td>
@@ -1525,6 +1603,12 @@ compare it with the one your <code>pack --push</code> reported.</p>
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 <code>--user 0</code>. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
 image's passwd, finds none, and does not start the container, so the pack does not call it root.</p>
+<p>docker, podman and nerdctl exit with code 125 when they cannot run the image at all, so a
+smoke run that exits 125 may not have started the program. A program can also exit 125 itself,
+and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the pack. A pack
+whose binary or a library it loads lacks a library version already fails <code>--smoke</code>, because the
+loader refuses to start it. An <code>--add-binary</code> file, or a library that only such a file loads, is
+one the program may never run, so a version gap there warns until 3.0.</p>
 <p>syft and grype read the program that the image ships. After <code>--upx</code>, that is the compressed
 program, and they may not find what it was built from inside it: a Go program's module list, or
 the crate list that <code>cargo auditable</code> writes into a Rust program. The SBOM can then leave those
@@ -1560,7 +1644,8 @@ Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <cod
 that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
-<p><code>pack</code> read each such file twice: once to resolve the binary's dependencies, and again to copy
+<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
+<p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the binary's dependencies, and again to copy
 it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
 the file it named. Now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from
 the first read and copies that open file, so a swap at the path changes nothing. An NSS module
@@ -1568,7 +1653,8 @@ that is also one of those libraries, such as <code>libresolv.so.2</code>, is cop
 Past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads instead, and
 refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is hashed when <code>pack</code>
 checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
-write the directory while <code>pack</code> runs, so no working pack depends on it.</p>
+write the directory while <code>pack</code> runs, so no working pack depends on it. The refused copy is
+removed, so an <code>--output</code> tree keeps no part of it.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
@@ -1586,15 +1672,33 @@ so a name that points at one still stages it. A core dump, an object file (<code
 executable built without PIE do not. A file that you name with <code>--include</code> stages as before.
 If the binary itself also names that file, the refusal comes first.</p>
 <h3 id="an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens<a class="headerlink" href="#an-elf-whose-names-exceed-what-any-loader-opens" title="Permanent link">&para;</a></h3>
-<p><code>pack</code>, <code>graph</code> and <code>lint</code> copy the names an ELF holds: each <code>DT_NEEDED</code> library, its search
-paths, its loader and its soname. Every entry of a crafted file can name one long string, so a
+<p><code>pack</code> and <code>graph</code> copy the names an ELF holds: each <code>DT_NEEDED</code> library, its search paths,
+its loader and its soname. <code>lint</code> copies them too, to tell glibc from musl. Every entry of a crafted file can name one long string, so a
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.</p>
-<p>Now scratchsmith refuses, and exits <code>1</code>, an ELF with a name over 4096 bytes, or with more than
+<p>Now <code>pack</code> and <code>graph</code> refuse, and exit <code>1</code>, an ELF with a name over 4096 bytes, or with more than
 65536 names or 1 MiB of names in all. A <code>DT_RPATH</code> or <code>DT_RUNPATH</code> value is a list of paths
 separated by <code>:</code>, so the 4096-byte limit applies to each path in it, not to the whole list. No
 loader opens a library name or a path over <code>PATH_MAX</code> (4096 bytes), and a real binary holds tens
 of names, so no working binary is refused. The glibc version warning reads the version names
-under the same limits, and skips a file past them.</p>
+under the same limits, and skips a file past them. <code>lint</code> stops reading the names at these
+limits and reports the binary's hardening as it would a glibc binary.</p>
+<h3 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h3>
+<p><code>--smoke</code> fails the pack when the image could not start the binary. Through 2.5.0, it read a
+missing library or loader as that, but not glibc's refusal of a library version, such as
+<code>version 'GLIBC_2.38' not found</code>, or a version lookup error. The binary never started, and the
+smoke run passed.</p>
+<p>Now that refusal fails the pack with exit <code>1</code>, and the error quotes the loader's messages. The
+loader refuses before the program runs, so no working image depends on the old reading. Pack on
+a host whose glibc is at least the version that the message names.</p>
+<h3 id="a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable">A binary whose later <code>PT_GNU_STACK</code> entry makes the stack executable<a class="headerlink" href="#a-binary-whose-later-pt_gnu_stack-entry-makes-the-stack-executable" title="Permanent link">&para;</a></h3>
+<p><code>lint --fail-on no-nx</code> fails a binary whose stack is executable. The <code>PT_GNU_STACK</code> entry says
+whether it is, and the kernel and the loader honour the last entry when a binary has several.
+Through 2.5.0, <code>lint</code> read only the first, so a binary whose first entry was clean and a later
+one executable passed the gate, though its stack is executable when it runs.</p>
+<p>Now <code>lint</code> reports NX only when the binary has a <code>PT_GNU_STACK</code> entry and none of them marks the
+stack executable. Such a binary reports <code>nx: false</code> in <code>--format json</code> and fails
+<code>--fail-on no-nx</code> with exit <code>1</code>. Linkers write a single <code>PT_GNU_STACK</code> entry, so no working gate
+depends on the old reading.</p>
 <h3 id="a-library-whose-soname-has-a-part">A library whose soname has a <code>..</code> part<a class="headerlink" href="#a-library-whose-soname-has-a-part" title="Permanent link">&para;</a></h3>
 <p><code>ldconfig</code>, which builds the image's loader cache for a binary of the host's architecture, makes
 a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname comes from
@@ -1793,7 +1897,9 @@ the refresh token.</p>
 <code>--push</code>, <code>index</code> or <code>verify</code> fail with exit <code>1</code>. The one exception is an <code>http</code> realm on a loopback
 address, for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, which scratchsmith already
 reaches over <code>http</code>. Hosted registries such as Docker Hub and GHCR name an <code>https</code> realm, and
-a local test registry keeps working, so no working push depends on the refused realm.</p>
+a local test registry keeps working, so no working push depends on the refused realm. The error
+names the realm that the registry sent. If it is your own registry, configure its token service
+to advertise an <code>https</code> realm.</p>
 <h3 id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect<a class="headerlink" href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect" title="Permanent link">&para;</a></h3>
 <p>A Docker config can hold a login as a username and password. At a registry that asks for a
 token, as Docker Hub and GHCR do, <code>--push</code>, <code>index</code> and <code>verify</code> trade that login for a token at
@@ -1814,8 +1920,10 @@ advertise an <code>https</code> realm, or run a local test registry at <code>loc
 or a <code>..</code> link in the root shipped a host file in the image. A <code>PT_INTERP</code> that was not an
 absolute path was read from the working directory. A <code>$ORIGIN</code> entry in a file at the top of the
 root, such as <code>$ORIGIN-x</code>, named a directory beside the root.</p>
-<p>Now each one stays in the root, as <code>--include</code> already did. A binary or added file whose link
-leads out of the root fails the pack with exit <code>1</code>, and so does such a binary in <code>graph</code>. A
+<p>Now each one stays in the root, as <code>--include</code> already did. A link is followed as a chroot into
+the root follows it: an absolute link starts again at the root, and <code>..</code> stops there, so the
+root's own file ships. A binary or added file whose link names a file that the root does not
+have fails the pack with exit <code>1</code>, and so does such a binary in <code>graph</code>. A
 relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and <code>$ORIGIN</code> reads the root's own
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.</p>
@@ -1829,7 +1937,7 @@ and the host's packages could land in the report, the SBOM and the image.</p>
 report names no packages. A relative link that stays in the root, such as Fedora's
 <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading named the host's
 packages and not the root's, so no working image depends on it. Replace the link with the file it
-names in the root, or pack without <code>--packages</code>.</p>
+names in the root, or pack with <code>--packages none</code>.</p>
 <h3 id="-upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program<a class="headerlink" href="#-upx-with-scan-fail-on-on-a-go-program" title="Permanent link">&para;</a></h3>
 <p><code>--scan-fail-on</code> fails the pack on a vulnerability that grype finds in the image. <code>--upx</code>
 compresses only the packed program: the loader, the libraries and the NSS modules stay as they
@@ -1840,11 +1948,14 @@ the pair is a usage error for a Go program and exits <code>2</code>, from the fl
 <code>scan-fail-on</code> keys. scratchsmith tells a Go program by the build info that the Go linker writes
 into it, which syft reads too, and finds it in a stripped program. <code>pack go</code> is refused before
 the build.</p>
-<p>A gate on such a program never counted its modules, so no working gate depends on the pair. A
-program that is not Go is not refused: its gate still counts the libraries, so the pair only
-warns, as in the table above, and 3.0 refuses it. A Rust program built with <code>cargo auditable</code>
-keeps its crate list inside the program too, and the compression may hide that list from syft
-in the same way, so its gate may also miss crates until 3.0 refuses the pair.</p>
+<p>A gate on such a program never counted its modules, so no working gate depends on the pair.
+scratchsmith refuses the pair only for a Go program: every Go program carries its module list,
+and scratchsmith tells one by its build info. Most other programs carry no such list, so their
+gate counts everything it can see, the uncompressed libraries included, and refusing the pair
+in 2.x would break gates that work. They warn, as in the table above, and 3.0 refuses the pair.
+A Rust program built with <code>cargo auditable</code> does carry its crate list, and the compression may
+hide it from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> for such a program
+now.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>

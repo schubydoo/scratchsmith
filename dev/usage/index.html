@@ -1400,6 +1400,9 @@ directory of the archive must be writable. A pack that is interrupted can leave 
 <p>A destination that already exists and is not a regular file is different. Examples are
 <code>/dev/stdout</code>, a FIFO and a symbolic link. Scratchsmith writes straight into it, with no
 temporary file and no rename.</p>
+<p><code>pack</code> stages the image, the archive it hands the engine, and a <code>pack go</code> build in directories
+under <code>$TMPDIR</code> (or <code>/tmp</code>) that only your user can open (mode 0700, and 0600 for the archive),
+whatever your umask.</p>
 <p>Or <strong>push straight to a registry</strong>, with no Docker daemon. Credentials come from your Docker
 configuration, so <code>docker login</code> once (for GitHub's <code>ghcr.io</code>, a token with <code>write:packages</code>):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$GHCR_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>docker<span class="w"> </span>login<span class="w"> </span>ghcr.io<span class="w"> </span>-u<span class="w"> </span>YOUR_GH_USERNAME<span class="w"> </span>--password-stdin
@@ -1496,15 +1499,18 @@ be checked there, so it fails every musl binary: <code>lint</code> warns on stan
 cannot be checked, prints the report and exits <code>1</code>. The other gates work for musl as for glibc.</p>
 <p><code>--smoke</code> runs the image once and fails the pack only when the binary could not start: a
 missing library or loader, a library version the loader could not find (glibc's <code>version
-'GLIBC_2.38' not found</code>), or an entrypoint the runtime could not exec. It also fails when the
-runtime itself could not run the image, exit code 125, and when the pack has already warned that
-a staged library lacks a version that the binary, an <code>--add-binary</code> file or another staged
-library needs, since that object cannot run. An app that
-starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
-container is removed. <code>--smoke</code> needs the default load sink: with <code>--no-build</code>, <code>--oci-archive</code>
-or <code>--push</code> (or a <code>push</code> key in the configuration file) it is a usage error, exit code 2.
-An image for another architecture runs under an emulator, as
+'GLIBC_2.38' not found</code>), or an entrypoint the runtime could not exec. An app that starts and
+exits with an error passes, unless the code is 126 or 127, which shells use for a command that
+could not run. A binary still running after 15 seconds counts as started, and its container is
+removed. <code>--smoke</code> needs the default load sink: with <code>--no-build</code>, <code>--oci-archive</code> or <code>--push</code>
+(or a <code>push</code> key in the configuration file) it is a usage error, exit code 2. An image for
+another architecture runs under an emulator, as
 <a href="#pack-against-a-sysroot">Pack against a sysroot</a> explains.</p>
+<p>Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
+them. One exits with code 125, which the container engine uses when it cannot run the image,
+though a program may also exit 125 itself. The other follows a pack that already warned that the
+binary, an <code>--add-binary</code> file or a staged library needs a library version the image lacks: the
+program started, but that object will not. The warning quotes the engine's messages for a 125.</p>
 <p>syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
@@ -1522,7 +1528,9 @@ are above.</p>
 quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in <code>…(+N bytes)</code>, and a
 tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that fails with only a
 warning puts the tool's lines on one line, separated by <code>|</code>.</p>
-<p>scratchsmith escapes every path that it quotes in its own errors and warnings: a newline shows as
+<p>scratchsmith escapes every path that it quotes in a warning, and every path from the binary, its
+libraries, a <code>--sysroot</code> root, an <code>--add-file</code> source or an image that it quotes in an error: a
+newline shows as
 <code>\n</code>, a tab as <code>\t</code>, an escape character as <code>\u{1b}</code>, and a quote, apostrophe or backslash as
 <code>\"</code>, <code>\'</code> or <code>\\</code>, also in an honest name such as <code>/opt/John's app</code>. Bytes that are not UTF-8
 show as <code>�</code>. The <code>warnings</code> list in <code>--format json</code> holds the same escaped text, so a script that
@@ -2044,8 +2052,9 @@ root you keep pinned for your builds:</p>
   dependency. A file read under <code>DIR</code> sits in the image at its path without the prefix. The
   binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths: under <code>DIR</code> they
   lose the prefix too, and outside it they keep their own path. A link at such a path under
-  <code>DIR</code> is followed as <code>DIR</code> sees it, so a link that leads out of <code>DIR</code> fails the pack with
-  exit <code>1</code>, and no host file ships in its place. The notes, hints and warnings about other
+  <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it: an absolute link starts again at <code>DIR</code>,
+  and <code>..</code> stops there, so no host file ships. One whose target <code>DIR</code> does not have fails
+  <code>pack</code> or <code>graph</code> with exit <code>1</code>. The notes, hints and warnings about other
   copies of a library (a <code>$PLATFORM</code> or <code>glibc-hwcaps</code> copy, a copy of another arch, or one in
   a directory whose name holds <code>:</code>) follow links the same way, so a link under <code>DIR</code> that leads
   out of it names and reads no host file.</li>
@@ -2059,7 +2068,7 @@ root you keep pinned for your builds:</p>
   <code>DIR</code>, or an absolute one, would read a host file. Scratchsmith refuses such a database
   before the tool runs, and the error names the link: an explicit <code>sbom</code> or <code>image</code> fails the
   pack with exit <code>1</code>, and otherwise the report warns and names no packages. Replace the link in
-  <code>DIR</code> with the file it names, or pack without <code>--packages</code>. A relative link that stays in
+  <code>DIR</code> with the file it names, or pack with <code>--packages none</code>. A relative link that stays in
   <code>DIR</code> is fine.</li>
 <li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
@@ -2144,9 +2153,7 @@ exits <code>1</code> and says how to build a Go program instead.</p>
   <code>$TMPDIR</code> (or <code>/tmp</code>), stays behind after such an end, during the build or the pack after
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
-  first. <code>pack</code> stages the image, the archive it hands the engine, and a <code>pack go</code> build in
-  directories under <code>$TMPDIR</code> (or <code>/tmp</code>) that only your user can open (mode 0700, and 0600 for
-  the archive), whatever your umask.</li>
+  first.</li>
 <li><strong>A static program.</strong> With cgo off, the program is static. The image gets no loader, no
   libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works on
   Alpine too. An <code>--add-binary</code> library that brings libraries of its own still gets the
@@ -2346,8 +2353,12 @@ entry's name as an extracting tool cleans it, so <code>/index.json</code> counts
 It also refuses a second <code>manifest.json</code>, a name that climbs above the archive's root, a link,
 directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name, a link or file at
 <code>blobs/</code> or <code>blobs/sha256/</code>, and a <code>manifest.json</code> that names a path that is not one of the
-archive's blobs.
-A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A
+archive's blobs.</p>
+<p>Each of these refusals exits <code>1</code> and names what it refused. Docker, BuildKit, skopeo and
+<code>pack --oci-archive</code> write none of them, so treat a refused image as crafted and do not run it
+until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
+bug.</p>
+<p>A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A
 layer that the manifest lists twice counts twice.
 Each listing counts at least the layer's stored size, so a gzip layer that inflates to less
 still counts what <code>unpack</code> reads. A manifest may list at most 500 layers. The layers may make at
@@ -2358,11 +2369,9 @@ directory paths and the hard link names that <code>unpack</code> records may hol
 In the archive itself, a GNU long name or long link, a PAX header, or a sparse entry's extension
 blocks may hold at most 1 MiB, and every byte read, headers and skipped entries too, counts
 toward the archive's limit: the archive file's own size, or 16 GiB in all for an archive read
-from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB.</p>
-<p>Each refusal names the entry or file and exits <code>1</code>. Docker, BuildKit, skopeo and
-<code>pack --oci-archive</code> write none of these, so treat a refused image as crafted and do not run it
-until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
-bug.</p>
+from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB. A limit also exits <code>1</code>, and
+its error names the limit. The limits are a hard ceiling, not a sign of a crafted image: an
+honest image with a layer over 2 GiB, or over 16 GiB in all, cannot be unpacked.</p>
 <p><code>unpack</code> writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
@@ -2403,7 +2412,7 @@ daemonless equivalent of <code>docker manifest create</code>, with no Docker or 
 cross-arch resolution happens. The sources must already be pushed, and must live in the
 <strong>target's repository</strong>. An index references its children by digest within one repository, so
 this is typically the same repo with a different tag, as above. Add <code>--sign</code> to cosign-sign the
-index, and then name each source by digest, as below.</p>
+index.</p>
 <p>With <code>--sign</code>, name each source by digest. <code>index</code> lists the digest the registry serves for each
 source, and for a tag that is whatever image the tag names at that moment, so the signature
 would vouch for an image that someone with push access may have swapped in. <code>pack --push</code> reports
@@ -2539,7 +2548,7 @@ see <strong><a href="../github-action/">GitHub Action</a></strong>.</p>
 runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
 in its output, and in the output of every program it runs, hooks included. Its output can hold
 names from the packed binary and its libraries, and a line such as <code>::add-mask::</code> or
-<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line, after any leading spaces, becomes
+<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line, after any leading whitespace, becomes
 <code>:\u003a</code>, and <code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a
 string, where it reads back as the same text, so a JSON parser sees the same values. A hook
 that masks a secret with <code>::add-mask::</code> no longer masks it, so mask a secret in a step before
@@ -2596,8 +2605,8 @@ it only where you trust the workflow:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
-<p>Tags: <code>:toolbox</code> (latest), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its signature as the
-<a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
+<p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
+signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
 
 
 
