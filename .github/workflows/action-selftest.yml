@@ -696,6 +696,32 @@ jobs:
           [ "$(cat ./staged-busy/keep.txt)" = "keep" ] || { echo "::error::the refused pack changed the existing file in the output directory"; exit 1; }
           [ "$(ls -A ./staged-busy)" = "keep.txt" ] || { echo "::error::the refused pack wrote into the output directory: $(ls -A ./staged-busy)"; exit 1; }
           echo "output guard verified"
+      # TASK-380 (F84): the pack step turns off workflow commands while scratchsmith runs. A hook
+      # that prints commands must leave the pack and its outputs working. Whether the runner
+      # ignored the commands, and resumed them after, shows only in the job log: the canary below
+      # stays readable there, and no "injected" annotation appears.
+      - name: Write a config whose hook prints workflow commands
+        run: |
+          cat > ./selftest-hooks.toml <<'EOF'
+          [hooks]
+          post-pack = [["sh", "-c", "echo '::add-mask::selftest-mask-canary'; echo '::error::injected by a hook'; echo selftest-mask-canary"]]
+          EOF
+      - name: Pack with a hook that prints workflow commands → rootfs
+        id: commands
+        uses: $/
+        with:
+          binary: /usr/bin/id
+          output: ./staged-commands
+          args: --config ./selftest-hooks.toml
+      - name: Assert the pack and its outputs survived the stopped commands
+        env:
+          ROOTFS: ${{ steps.commands.outputs.rootfs }}
+          REPORT: ${{ steps.commands.outputs.report }}
+        run: |
+          set -euo pipefail
+          [ -n "$ROOTFS" ] || { echo "::error::the pack with stopped workflow commands set no rootfs output"; exit 1; }
+          echo "$REPORT" | jq -e '.staged_dir' >/dev/null || { echo "::error::the report output did not parse after the stopped commands"; exit 1; }
+          echo "workflow commands stopped and resumed around the pack"
       # version picks the release to download. This step is LAST on purpose: every step above
       # runs the default release, and an older binary must not be the one they exercise. An
       # older release than the default proves the input is honored and not just accepted.

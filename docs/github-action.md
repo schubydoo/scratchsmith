@@ -117,6 +117,13 @@ to the job log. Point it only at a file you trust: a workflow that runs on pull 
 forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
 need scratchsmith v2.5.0 or later.
 
+The action turns off the runner's
+[workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
+while scratchsmith runs, so a line such as `::add-mask::` or `::error::` in its output, which can
+hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
+secret with `::add-mask::` no longer masks it, and the secret reaches the job log. Mask a secret in
+a step before this action, or keep it out of hook output.
+
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set
 the `packages` input to `none`.
