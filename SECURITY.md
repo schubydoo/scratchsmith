@@ -54,8 +54,12 @@ of yours that reaches the build, or a program that lands anywhere in the image b
 With `--cgo`, the host's C compiler also runs on the build's cgo code, the module's, its
 dependencies' and Go's own, within the compiler flags Go lets a module set, and your `CC` and
 cgo flag variables (`CGO_CFLAGS`, `CGO_LDFLAGS` and the like, not `CGO_ENABLED`) apply on
-purpose. Report a build that runs host code beyond that, or a cgo build that starts without
-`--cgo` or `cgo = true`.
+purpose. That C code can copy any file you can read into the program, for example with the
+assembler's `.incbin`, and so into the image, and nothing in the report, the lint or the SBOM
+shows it. scratchsmith does not confine a cgo build yet. So use `--cgo` only for a module whose
+code and dependencies you would run as you, or build in an account or container that holds no
+credentials or keys. Report a build that runs host code beyond that, or a cgo build that
+starts without `--cgo` or `cgo = true`.
 
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
 after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI

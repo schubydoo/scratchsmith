@@ -751,6 +751,12 @@ scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
   and any C code in the module or its dependencies. `scratchsmith doctor` shows whether `gcc`
   is there (it does not check a compiler that `CC` names). A program that links no cgo code
   comes out static even with `--cgo`.
+- **Code you trust.** The C code that cgo compiles can copy any file you can read into the
+  program, for example with the assembler's `.incbin`, and so into the image. That includes
+  registry credentials, SSH keys and cloud keys, and nothing in the report, the lint or the
+  SBOM shows it. scratchsmith does not confine the build. So use `--cgo` only for a module
+  whose code and dependencies you would run as you, or run the pack in an account or
+  container that holds no secrets. A build with cgo off compiles no C code.
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
