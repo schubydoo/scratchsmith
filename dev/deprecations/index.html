@@ -760,6 +760,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#-upx-with-scan-fail-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --upx with --scan-fail-on
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1298,6 +1309,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#-upx-with-scan-fail-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        --upx with --scan-fail-on
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1454,6 +1476,12 @@ names each one.</p>
 <td>Refused</td>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
 </tr>
+<tr>
+<td><code>--upx</code> (or <code>upx = true</code>) with <code>--sbom</code> or <code>--scan</code></td>
+<td>2.6.0</td>
+<td>Refused</td>
+<td>The SBOM and the scan of a pack without <code>--upx</code></td>
+</tr>
 </tbody>
 </table>
 <p>A registry stores a manifest only under that manifest's own digest. A push to any other digest
@@ -1473,6 +1501,9 @@ compare it with the one your <code>pack --push</code> reported.</p>
 <p>An empty uid is not the non-root default. The image's config keeps the empty value, and the
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 <code>--user 0</code>.</p>
+<p>syft and grype read the program that the image ships. After <code>--upx</code>, that is the compressed
+program, and they may not find a Go program's module list inside it. The SBOM can then leave
+those modules out, and the scan never counts their vulnerabilities.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
 <p>Some input was the attack itself. COMPATIBILITY.md allows a minor or patch release to refuse
 such input with no deprecation cycle, and this section lists each case.</p>
@@ -1763,6 +1794,18 @@ fails the pack with exit <code>1</code>, as any failed lookup does, and otherwis
 report names no packages. A relative link that stays in the root, such as Fedora's
 <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading named the host's
 packages and not the root's, so no working image depends on it.</p>
+<h3 id="-upx-with-scan-fail-on"><code>--upx</code> with <code>--scan-fail-on</code><a class="headerlink" href="#-upx-with-scan-fail-on" title="Permanent link">&para;</a></h3>
+<p><code>--scan-fail-on</code> fails the pack on a vulnerability that grype finds in the image. <code>--upx</code>
+compresses only the packed program: the loader, the libraries and the NSS modules stay as they
+were, and grype still reads them. But grype may not see the Go modules inside a compressed
+program, so the gate could pass a Go program whose modules it never counted, and say nothing.
+Through 2.5.0, the pack ran both. Now the pair is a usage error and exits <code>2</code>, from the flags or
+the <code>upx</code> and <code>scan-fail-on</code> keys.</p>
+<p>This refusal does break working pipelines, unlike the other entries here. A pipeline that packs
+a C or Rust program with <code>--upx --scan-fail-on</code> still had a gate that covered the libraries, and
+it now exits <code>2</code>. The project chose to refuse the pair at once rather than over a deprecation
+cycle, because the same flags on a Go program give a gate that looks green and is not. Such a
+pipeline can drop <code>--upx</code>, or run <code>--scan-fail-on</code> on a pack without <code>--upx</code>.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>

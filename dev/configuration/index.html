@@ -831,7 +831,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>--upx</code></td>
-<td>Compress the packed binary with UPX (it self-decompresses at runtime).</td>
+<td>Compress the packed binary with UPX (it self-decompresses at runtime). Cannot go with <code>scan-fail-on</code>. With <code>sbom</code> or <code>scan</code> it is deprecated (see <a href="../usage/#supply-chain-output-smoke-run-and-size-gates">Supply-chain output</a>).</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
@@ -995,7 +995,7 @@ directory of the file.</p>
 <a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="n">label</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"role=api"</span><span class="p">]</span>
 <a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="n">healthcheck</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"/opt/app/bin/app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"--health"</span><span class="p">]</span>
 <a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="n">strip</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="n">upx</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="c1"># upx = true                   # cannot go with scan-fail-on, and with sbom or scan is deprecated</span>
 <a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># smoke = true                 # needs the default load sink, so it cannot go with `push`</span>
 <a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="n">sbom</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="n">sbom-file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"sbom.json"</span>
