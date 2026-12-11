@@ -14,9 +14,15 @@ use std::path::Path;
 /// node and two objects never collide on one key.
 pub fn build(binary: &Path, includes: &[String], sysroot: Option<&Path>) -> Result<DepGraphReport> {
     let root = sysroot.unwrap_or(Path::new("/"));
-    let resolution = resolver::resolve_with_includes(binary, &Sysroot::new(root), includes)?;
+    // A binary under the root is found as the root sees it, as the resolver finds it, so the
+    // graph's root node is the file the resolver read (TASK-339).
+    let real = match sysroot {
+        Some(root) => resolver::locate(root, binary)?,
+        None => binary.to_path_buf(),
+    };
+    let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root), includes)?;
     resolution.print_hints();
-    Ok(report(binary, resolution))
+    Ok(report(&real, resolution))
 }
 
 // The graph of one resolution, split from `build` so a test can feed a resolution by hand.

@@ -348,6 +348,20 @@ Either one fails the command with exit `1`. A registry that asks for Basic auth,
 still gets the login directly. Hosted registries name an `https` realm, and a local test
 registry keeps working, so no working push depends on the refused realm.
 
+### A `--sysroot` path that leads out of the root
+
+`--sysroot` reads the libraries and the loader as a chroot of the root sees them. Through
+2.5.0, a few paths still took the host's walk. The binary, an `--add-binary` and an
+`--add-file` named under the root followed a link there through the host, so an absolute link
+or a `..` link in the root shipped a host file in the image. A `PT_INTERP` that was not an
+absolute path was read from the working directory. A `$ORIGIN` entry in a file at the top of the
+root, such as `$ORIGIN-x`, named a directory beside the root.
+
+Now each one stays in the root. A binary or added file whose link leads out of the root fails
+the pack with exit `1`, a relative `PT_INTERP` is an unresolved dependency (exit `1`), and
+`$ORIGIN` reads the root's own directory. A root is a tree of the target system, where a link
+that names a host file is broken anyway, so no working image depends on the old reading.
+
 ## Tolerances ending in 2.0
 
 No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list

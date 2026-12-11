@@ -529,8 +529,7 @@ pub fn resolve_with(
     includes: &[String],
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
-    let root_path =
-        std::fs::canonicalize(binary).with_context(|| format!("locating {}", binary.display()))?;
+    let root_path = locate(&sysroot.root, binary)?;
     let mut root_info = source
         .read(&root_path)
         .map_err(|e| match e.is::<UnparsableElf>() {
@@ -1291,8 +1290,7 @@ pub fn resolve_musl_library_with(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let read = |path: &Path| -> Result<(PathBuf, ElfInfo)> {
-        let real =
-            std::fs::canonicalize(path).with_context(|| format!("locating {}", path.display()))?;
+        let real = locate(&sysroot.root, path)?;
         let info = source
             .read(&real)?
             .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", real.display()))?;
@@ -2320,11 +2318,23 @@ fn entry_dir(
 
 // `entry_dir`, with `platform` as the value of `$PLATFORM`.
 fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib: &str) -> PathBuf {
+    let from_origin = entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}");
+    // For an object under the root, ld.so in a chroot of the root expands `$ORIGIN` to the
+    // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
+    // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
+    // (TASK-364). Expand the chroot name, then put the root back in front.
+    if from_origin && root != Path::new("/") {
+        if let Ok(rel) = origin_dir.strip_prefix(root) {
+            let chroot_origin = Path::new("/").join(rel);
+            let expanded = expand_tokens_as(entry, &chroot_origin, platform, lib);
+            let inside = expanded.trim_start_matches('/');
+            return root.join(inside);
+        }
+    }
     let expanded = expand_tokens_as(entry, origin_dir, platform, lib);
     let p = Path::new(&expanded);
     // `origin_dir` is a host path already: under the root for a file found there, or the
     // binary's own directory outside it, which rerooting would send into the root.
-    let from_origin = entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}");
     if p.is_absolute() && !from_origin {
         reroot(root, p)
     } else {
@@ -2517,19 +2527,22 @@ fn canonical(path: &Path) -> PathBuf {
 /// an absolute link target restarts at `root`, and `..` stops there. A sysroot is a tree the
 /// user supplied, so its link values are untrusted: none may lead the walk to a host file.
 ///
-/// With `root` at `/`, or a `path` outside `root`, this is `canonical`, the host's own walk.
-/// Under another root it is `None` when a part is missing or the links loop (40 links, the
-/// kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
+/// With `root` at `/`, or an absolute `path` outside `root`, this is `canonical`, the host's own
+/// walk. Under another root it is `None` for a relative `path`, and when a part is missing or
+/// the links loop (40 links, the kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
 /// host file through a link, so it is never a fallback.
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     const MAX_LINKS: usize = 40;
-    let Ok(rel) = path.strip_prefix(root) else {
-        return Some(canonical(path));
-    };
     if root == Path::new("/") {
         return Some(canonical(path));
     }
+    let Ok(rel) = path.strip_prefix(root) else {
+        // A relative path names no place in the root, and the host's walk would read it from
+        // the working directory (TASK-355). Only an absolute path outside the root is a host
+        // file the caller meant.
+        return path.is_absolute().then(|| canonical(path));
+    };
     let mut todo: Vec<std::ffi::OsString> = rel
         .components()
         .rev()
@@ -2569,6 +2582,65 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
         }
     }
     Some(root.join(done))
+}
+
+/// Where a file named on the command line really is, when it may lie under the `--sysroot`
+/// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
+/// link in the root cannot lead to a host file. Any other path, and every path with `root` at
+/// `/` or empty (a resolution with no sysroot), is the host's walk. `None` when it is missing.
+pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    match under_root(root, path) {
+        Some(abs) => canonical_in(root, &abs),
+        None => std::fs::canonicalize(path).ok(),
+    }
+}
+
+/// [`locate_in`] for a file that must exist, with the error that names it.
+pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
+    match under_root(root, path) {
+        Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
+            anyhow::anyhow!(
+                "locating {}: it is not in the --sysroot root, or a link in the root leads \
+                 outside it",
+                printable(path)
+            )
+        }),
+        None => std::fs::canonicalize(path).with_context(|| format!("locating {}", path.display())),
+    }
+}
+
+/// The path the user named for a file under the `--sysroot` root, with its directory walked in
+/// the root and its own name kept, for the link back to the binary at the name the user typed.
+/// `None` when the path is not under the root, or its directory is not in it.
+pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let abs = under_root(root, path)?;
+    let name = abs.file_name()?;
+    Some(canonical_in(root, abs.parent()?)?.join(name))
+}
+
+// `path` made absolute and spelled from `root`, when it lies under a `--sysroot` root other
+// than `/`. `root` is canonical, but the path the user typed need not be: a host link on the
+// way to the root (`/srv` to `/data`) spells it another way, and that spelling must not take
+// the host's walk either. The shortest ancestor whose host walk lands in the root is where
+// the root starts, and the rest is walked in the root.
+fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    if root.as_os_str().is_empty() || root == Path::new("/") {
+        return None;
+    }
+    let abs = std::path::absolute(path).ok()?;
+    if abs.starts_with(root) {
+        return Some(abs);
+    }
+    let mut ancestors: Vec<&Path> = abs.ancestors().collect();
+    ancestors.reverse();
+    for ancestor in ancestors {
+        // A missing ancestor has no deeper one that exists.
+        let real = std::fs::canonicalize(ancestor).ok()?;
+        if real.starts_with(root) {
+            return Some(real.join(abs.strip_prefix(ancestor).ok()?));
+        }
+    }
+    None
 }
 
 /// The unresolved sonames, joined for an error line.
@@ -2887,6 +2959,125 @@ mod tests {
         assert!(res.missing.is_empty(), "{:?}", res.missing);
         let found = res.libs.iter().find(|l| l.soname == "libmid.so").unwrap();
         assert_eq!(found.path, mid);
+    }
+
+    // TASK-364 (F68): `$ORIGIN` in an object at the top of the root expands as ld.so in a
+    // chroot of the root expands it, so it never names a host directory beside the root.
+    #[test]
+    fn origin_at_the_top_of_the_sysroot_stays_in_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("sr");
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        let exe = root.join("exe");
+        for p in [&loader, &exe] {
+            touch(p);
+        }
+        for dir in ["sr-x", "srx"] {
+            touch(&base.join(dir).join("libhost.so"));
+        }
+        let resolve = |runpath: &str| {
+            let mut infos = HashMap::new();
+            infos.insert(
+                exe.clone(),
+                elf(
+                    &["libhost.so"],
+                    &[],
+                    &[runpath],
+                    Some("/lib64/ld-linux-x86-64.so.2"),
+                ),
+            );
+            infos.insert(loader.clone(), elf(&[], &[], &[], None));
+            // Every candidate reads as a library, so only the search decides.
+            for lib in [
+                base.join("sr-x/libhost.so"),
+                base.join("srx/libhost.so"),
+                root.join("-x/libhost.so"),
+                root.join("lib/libhost.so"),
+            ] {
+                infos.insert(lib, elf(&[], &[], &[], None));
+            }
+            resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap()
+        };
+        for runpath in ["$ORIGIN-x", "${ORIGIN}x", "$ORIGINx"] {
+            let res = resolve(runpath);
+            assert!(
+                res.libs.iter().all(|l| l.path.starts_with(&root)),
+                "{runpath}: {:?}",
+                res.libs
+            );
+            assert_eq!(res.missing, ["libhost.so"], "{runpath}");
+        }
+        // The root's own `/-x` is what ld.so reads in the chroot.
+        touch(&root.join("-x/libhost.so"));
+        let res = resolve("$ORIGIN-x");
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        assert_eq!(res.libs[0].path, root.join("-x/libhost.so"));
+        // `$ORIGIN/..` climbs no higher than the root.
+        touch(&root.join("lib/libhost.so"));
+        let res = resolve("$ORIGIN/../../lib");
+        assert_eq!(res.libs[0].path, root.join("lib/libhost.so"));
+    }
+
+    // TASK-355 (F59): a relative PT_INTERP names no file in the root, so it is missing, not
+    // read from the host's working directory. TASK-339 (F46): a binary under the root is found
+    // as the root sees it.
+    #[test]
+    fn a_sysroot_never_falls_back_to_the_host_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("sr");
+        assert_eq!(canonical_in(&root, Path::new("lib/ld.so")), None);
+        assert_eq!(canonical_in(&root, Path::new(".")), None);
+        assert!(canonical_in(Path::new("/"), Path::new(".")).is_some());
+        let exe = root.join("exe");
+        touch(&exe);
+        let mut infos = HashMap::new();
+        infos.insert(exe.clone(), elf(&[], &[], &[], Some("Cargo.toml")));
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.missing, ["Cargo.toml"]);
+        assert!(res.interpreter.is_none());
+
+        touch(&base.join("host/app"));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        std::os::unix::fs::symlink(base.join("host/app"), root.join("bin/abs")).unwrap();
+        std::os::unix::fs::symlink("../../host/app", root.join("bin/up")).unwrap();
+        for link in ["bin/abs", "bin/up"] {
+            let err = locate(&root, &root.join(link)).unwrap_err().to_string();
+            assert!(err.contains("not in the --sysroot root"), "{err}");
+            assert_eq!(locate_in(&root, &root.join(link)), None);
+        }
+        std::os::unix::fs::symlink("/exe", root.join("bin/in")).unwrap();
+        assert_eq!(locate(&root, &root.join("bin/in")).unwrap(), exe);
+        // The root spelled through a host link, to it or to a directory in it, is the root.
+        std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+        std::os::unix::fs::symlink(root.join("bin"), base.join("bins")).unwrap();
+        for named in ["alias/bin/abs", "alias/bin/up", "bins/abs", "bins/up"] {
+            let err = locate(&root, &base.join(named)).unwrap_err().to_string();
+            assert!(err.contains("not in the --sysroot root"), "{named}: {err}");
+            assert_eq!(locate_in(&root, &base.join(named)), None, "{named}");
+        }
+        assert_eq!(locate(&root, &base.join("alias/bin/in")).unwrap(), exe);
+        assert_eq!(locate(&root, &base.join("bins/in")).unwrap(), exe);
+        // The name the user typed, with its directory in the root and its link kept.
+        assert_eq!(
+            named_in(&root, &base.join("alias/bin/in")),
+            Some(root.join("bin/in"))
+        );
+        assert_eq!(
+            named_in(&root, &root.join("bin/../bin/in")),
+            Some(root.join("bin/in"))
+        );
+        assert_eq!(named_in(&root, &base.join("host/app")), None);
+        // Outside the root, or with no root, the host's walk.
+        assert_eq!(
+            locate_in(&root, &base.join("host/app")),
+            Some(base.join("host/app"))
+        );
+        assert_eq!(
+            locate_in(Path::new(""), &root.join("bin/abs")),
+            Some(base.join("host/app"))
+        );
     }
 
     #[test]

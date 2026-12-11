@@ -413,6 +413,19 @@ pub fn stage_added_files_as(
     mode: SymlinkMode,
     flag: &str,
 ) -> Result<Vec<String>> {
+    stage_added_files_in(dest, files, mode, flag, Path::new("/"))
+}
+
+/// [`stage_added_files_as`] with the `--sysroot` root: a source under `root` that is copied
+/// through a link is followed as the root sees it, so a link in the root cannot copy a host
+/// file into the image (TASK-331).
+pub fn stage_added_files_in(
+    dest: &Path,
+    files: &[AddFile],
+    mode: SymlinkMode,
+    flag: &str,
+    root: &Path,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for file in files {
         // symlink_metadata describes the link itself, so this runs BEFORE any decision to
@@ -466,8 +479,18 @@ pub fn stage_added_files_as(
             }
         }
 
-        // metadata() follows symlinks, so a symlinked source stages the file it names.
-        let md = std::fs::metadata(&file.src)
+        // A symlinked source stages the file it names, found under `--sysroot` as the root
+        // sees it. A link there that leads outside the root, or to nothing, is refused.
+        let src = match root == Path::new("/") {
+            true => file.src.clone(),
+            false => crate::resolver::locate(root, &file.src).with_context(|| {
+                format!(
+                    "{flag}: cannot read {}",
+                    crate::resolver::printable(&file.src)
+                )
+            })?,
+        };
+        let md = std::fs::metadata(&src)
             .with_context(|| format!("{flag}: cannot read {}", file.src.display()))?;
         if !md.is_file() {
             let kind = if md.is_dir() {
@@ -481,7 +504,7 @@ pub fn stage_added_files_as(
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
-        copy_into(&file.src, dest, &file.dst).with_context(|| {
+        copy_into(&src, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
                 file.src.display(),
@@ -907,6 +930,10 @@ pub fn stage(
 ///
 /// `at` places the binary at that image path instead of its own, for a program built in a
 /// temporary directory (`pack go`). Its libraries are found as before.
+///
+/// `named` is the path the user named when `binary` is already its real path, as under
+/// `--sysroot`, where the binary is found in the root (TASK-339). The link back to the
+/// binary goes at `named`; with `None`, at `binary`.
 pub fn stage_with_includes(
     binary: &Path,
     resolution: &Resolution,
@@ -914,8 +941,9 @@ pub fn stage_with_includes(
     symlinks: SymlinkMode,
     nss: &NssSelection,
     at: Option<&Path>,
+    named: Option<&Path>,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files_at(binary, resolution, dest, symlinks, at)?;
+    let tree = stage_files_at(binary, resolution, dest, symlinks, at, named)?;
     let includes = stage_default_includes(resolution, dest, nss)?;
     configure_loader(dest, resolution)?;
     Ok((tree, includes))
@@ -1262,7 +1290,7 @@ fn stage_files(
     dest: &Path,
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
-    stage_files_at(binary, resolution, dest, symlinks, None)
+    stage_files_at(binary, resolution, dest, symlinks, None, None)
 }
 
 fn stage_files_at(
@@ -1271,6 +1299,7 @@ fn stage_files_at(
     dest: &Path,
     symlinks: SymlinkMode,
     at: Option<&Path>,
+    named: Option<&Path>,
 ) -> Result<StagedTree> {
     // Never build an image known to be broken; the caller must fix the deps first.
     if !resolution.missing.is_empty() {
@@ -1309,7 +1338,7 @@ fn stage_files_at(
     // whole of the `--no-build --output DIR` case.
     // A binary placed with `at` has no name of its own in the image to link back.
     if symlinks != SymlinkMode::CopyAll && at.is_none() {
-        let named = resolution.image_path(&named_binary_path(binary)?);
+        let named = resolution.image_path(&named_binary_path(named.unwrap_or(binary))?);
         if named != binary_real && !is_staged(dest, &named) {
             let dir = named.parent().unwrap_or(Path::new("/"));
             place_symlink(dest, &named, &relative_link_value(dir, &binary_real))?;
@@ -2304,6 +2333,7 @@ mod tests {
             SymlinkMode::CopyAll,
             &NssSelection::default(),
             None,
+            None,
         )
         .unwrap();
         for absent in ["etc/ld.so.conf", "etc/ld.so.cache"] {
@@ -2478,6 +2508,7 @@ mod tests {
             &dest,
             SymlinkMode::Preserve,
             Some(Path::new("/usr/local/bin/tool")),
+            None,
         )
         .unwrap();
         assert_eq!(tree.entrypoint, Path::new("/usr/local/bin/tool"));

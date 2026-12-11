@@ -597,10 +597,15 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - **Paths.** Search paths, `RPATH`, `RUNPATH` and the loader's `PT_INTERP` are read under
   `DIR`, and so is every link value, so an absolute link inside `DIR` stays inside it. An
   entry that starts with `$ORIGIN` is read from the directory of the file that names it, so
-  a binary outside `DIR` finds its own libraries beside it. A file
-  read under `DIR` sits in the image at its path without the prefix. The binary, `--include`
-  and `--add-binary` paths are host paths: under `DIR` they lose the prefix too, and outside
-  it they keep their own path.
+  a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
+  is that directory as a chroot of `DIR` names it, so a file at the top of `DIR` reads
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. A `PT_INTERP` that is not an
+  absolute path names no file under `DIR`, so the pack fails with it as an unresolved
+  dependency. A file read under `DIR` sits in the image at its path without the prefix. The
+  binary, `--include`, `--add-binary` and `--add-file` paths are host paths: under `DIR` they
+  lose the prefix too, and outside it they keep their own path. A link at such a path under
+  `DIR` is followed as `DIR` sees it, so a link that leads out of `DIR` fails the pack with
+  exit `1`, and no host file ships in its place.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
