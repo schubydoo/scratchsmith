@@ -229,8 +229,10 @@ Now `unpack` refuses a layer with any of the last four, and exits `1` before it 
 deletes any file for it. Runtimes disagree on each, so no tree is the image that runs. Docker
 and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
 never both deleted and present, so no image they build holds one. A layer may still write
-beneath a path that it makes itself earlier in the layer, such as a directory over a lower
-layer's link or a symlink of its own, which every runtime places the same way.
+beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
+layer's link or a symlink of its own, which every runtime places the same way. A directory that
+the layer adds over a lower directory does not count, because it merges with the lower one and
+keeps a link that lies beneath it.
 
 ### An OCI archive with two `index.json` files
 

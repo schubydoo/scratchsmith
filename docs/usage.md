@@ -872,7 +872,9 @@ the same layer puts under its `var/run -> /run` lands in `run/`. `unpack` refuse
 `1`, an entry or hard link that would leave the target, and a layer whose entry or whiteout lies
 beneath a symlink from a lower layer, because runtimes place it differently: an overlay runtime
 makes a directory over the link, where others follow it. An entry is fine there when the same
-layer makes that path itself earlier in the tar, such as a directory that replaces the link. When the archive's index lists more than one manifest, `unpack` applies only the first,
+layer replaces that path itself earlier in the tar, such as a directory over the link. A
+directory over a lower directory, such as `var/` above `var/run`, merges with it and replaces
+nothing. When the archive's index lists more than one manifest, `unpack` applies only the first,
 and prints a warning on standard error that names its digest, and its platform when the index
 gives one. When that first entry is itself an image index, `unpack` exits `1` and points to
 `--platform`. To unpack one image of a multi-arch archive, name its platform:

@@ -605,16 +605,24 @@ fn clean_marker_path(path: &Path) -> Result<PathBuf> {
 }
 
 // What one layer holds, read before anything is written: its whiteout markers as stored, and
-// every other entry's path in the image with whether it is a directory and where it first
-// comes in the tar, since extraction goes in tar order.
+// every other entry's path in the image with whether it is a directory, and where it first
+// comes in the tar and what it is there, since extraction goes in tar order.
 struct LayerScan {
     markers: Vec<PathBuf>,
     entries: HashMap<PathBuf, LayerEntry>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lower {
+    Link,
+    Dir,
+    Other,
+}
+
 struct LayerEntry {
     dir: bool,
     first: usize,
+    first_dir: bool,
 }
 
 // A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
@@ -667,7 +675,11 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
             entries
                 .entry(rel)
                 .and_modify(|seen| seen.dir = dir)
-                .or_insert(LayerEntry { dir, first });
+                .or_insert(LayerEntry {
+                    dir,
+                    first,
+                    first_dir: dir,
+                });
         }
     }
     let end = usize::try_from(cursor.position()).unwrap_or(usize::MAX);
@@ -703,12 +715,17 @@ fn read_paths_two_ways(
     for path in entries.keys() {
         held.extend(path.ancestors().filter(|a| !a.as_os_str().is_empty()));
     }
-    // What a path in the image was before this layer: whether it is a symlink. Cached, since
-    // many entries share their parents.
-    let mut links: HashMap<PathBuf, bool> = HashMap::new();
-    let mut is_link = |rel: &Path| -> bool {
-        *links.entry(rel.to_path_buf()).or_insert_with(|| {
-            std::fs::symlink_metadata(dest.join(rel)).is_ok_and(|m| m.file_type().is_symlink())
+    // What a path in the image was before this layer: a symlink, a directory, or neither.
+    // Cached, since many entries share their parents. Read only after every shorter part has
+    // passed, so the read never follows a lower link.
+    let mut lower: HashMap<PathBuf, Lower> = HashMap::new();
+    let mut lower_at = |rel: &Path| -> Lower {
+        *lower.entry(rel.to_path_buf()).or_insert_with(|| {
+            match std::fs::symlink_metadata(dest.join(rel)) {
+                Ok(m) if m.file_type().is_symlink() => Lower::Link,
+                Ok(m) if m.is_dir() => Lower::Dir,
+                _ => Lower::Other,
+            }
         })
     };
     // The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
@@ -754,7 +771,7 @@ fn read_paths_two_ways(
                     shown(part.display(), SHOWN_MAX)
                 );
             }
-            if is_link(&part) {
+            if lower_at(&part) == Lower::Link {
                 bail!(
                     "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
                      which runtimes do not all follow",
@@ -766,12 +783,17 @@ fn read_paths_two_ways(
     }
     for (path, entry) in entries {
         for part in above(path) {
-            // This layer makes that path itself before the entry, so what lies beneath is its
-            // own. Made after it, the lower link is still there when the entry is written.
-            if entries.get(&part).is_some_and(|e| e.first < entry.first) {
+            // This layer replaces that path itself before the entry, so what lies beneath is
+            // its own. Made after it, the lower link is still there when the entry is written.
+            // A directory over a lower directory merges with it and keeps what lies beneath,
+            // so the deeper parts are checked as if the layer had not made it.
+            let replaced = entries.get(&part).is_some_and(|e| {
+                e.first < entry.first && (!e.first_dir || lower_at(&part) != Lower::Dir)
+            });
+            if replaced {
                 break;
             }
-            if is_link(&part) {
+            if lower_at(&part) == Lower::Link {
                 bail!(
                     "refusing entry {}: it lies beneath {}, a symlink from a lower layer, which \
                      runtimes do not all follow",
@@ -2205,6 +2227,31 @@ mod tests {
                 .unwrap()
                 .is_symlink());
         }
+        // A directory that the layer makes over a lower directory merges with it, so the lower
+        // link beneath that directory is still there (second review of PR 722).
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut var = tar::Header::new_gnu();
+        var.set_entry_type(tar::EntryType::Directory);
+        var.set_size(0);
+        var.set_mode(0o755);
+        ar.append_data(&mut var, "var/", &b""[..]).unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(1);
+        file.set_mode(0o644);
+        ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
+            .unwrap();
+        let err =
+            apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a symlink from a lower layer"),
+            "{err:#}"
+        );
+        assert!(!dest.join("run/app.pid").exists());
+        assert!(dest
+            .join("var/run")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink());
         // A layer that replaces the link with a directory owns what lies beneath it.
         let mut ar = tar::Builder::new(Vec::new());
         let mut dir = tar::Header::new_gnu();
