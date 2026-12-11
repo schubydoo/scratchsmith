@@ -50,7 +50,8 @@ jobs:
     # (skipping the job would report a misleading green "success").
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     # The signing job runs only where the environment's rule allows: v* tags (TASK-406). The
-    # cosign identity stays this workflow at the tag; the environment does not change it.
+    # cosign identity stays this workflow at the tag; the environment does not change it. A
+    # branch dispatch can stop here first, with the environment's own error, not the guard's.
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -159,7 +160,8 @@ jobs:
     # (apk add), so the arm64 leg needs QEMU emulation (hence the longer timeout).
     name: Signed :toolbox image → GHCR
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    # Same v* tag rule as the image job (TASK-406).
+    # Same v* tag rule as the image job (TASK-406). A branch dispatch can stop here first,
+    # with the environment's own error, not the guard's.
     environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 25 # the arm64 `apk add` runs under QEMU emulation
