@@ -218,16 +218,20 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     if bytes.len() < 16 || bytes[..4] != *b"\x7fELF" {
         return names;
     }
-    let wide = match bytes[4] {
-        1 => false,
-        2 => true,
-        _ => return names,
+    // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
+    // read both ways.
+    let widths: &[bool] = match bytes[4] {
+        1 => &[false],
+        2 => &[true],
+        _ => &[false, true],
     };
     let file_le = bytes[5] != 2;
-    for le in [file_le, cfg!(target_endian = "little")] {
-        for name in sonames_read(bytes, wide, le) {
-            if !names.contains(&name) {
-                names.push(name);
+    for &wide in widths {
+        for le in [file_le, cfg!(target_endian = "little")] {
+            for name in sonames_read(bytes, wide, le) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
             }
         }
     }
@@ -273,7 +277,11 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
             1 if loadaddr == mask => {
                 loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask
             }
-            2 => dynamic = Some((field(ph + off_at, addr), field(ph + filesz_at, addr))),
+            // glibc keeps this offset in an `unsigned int`, so a 64-bit one loses its high half.
+            2 => {
+                let at = field(ph + off_at, addr) & u64::from(u32::MAX);
+                dynamic = Some((at, field(ph + filesz_at, addr)));
+            }
             _ => {}
         }
     }
@@ -297,25 +305,33 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
         entries.push((tag, field(at + addr, addr)));
         at += 2 * addr;
     }
+    // `file_contents + d_val - loadaddr` is pointer arithmetic, which wraps on a 64-bit host. An
+    // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
     let Some(strings) = entries
         .iter()
         .find(|e| e.0 == 5)
-        .map(|e| e.1.wrapping_sub(loadaddr) & mask)
+        .and_then(|e| {
+            if wide {
+                Some(e.1.wrapping_sub(loadaddr))
+            } else {
+                e.1.checked_sub(loadaddr)
+            }
+        })
+        .filter(|&s| s < len)
     else {
         return Vec::new();
     };
-    if strings >= len {
-        return Vec::new();
-    }
     let mut names = Vec::new();
     for &(tag, val) in &entries {
         if tag != 1 && tag != 14 {
             continue;
         }
-        // ldconfig stops at the first name outside the file and skips the library.
-        let Some(start) = strings.checked_add(val).filter(|&s| s < len) else {
-            break;
-        };
+        // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside the
+        // file; the names inside it are still read here, to err wide.
+        let start = strings.wrapping_add(val);
+        if start >= len {
+            continue;
+        }
         if tag == 14 {
             let tail = &bytes[start as usize..];
             let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
@@ -755,7 +771,7 @@ pub(crate) mod tests {
             .windows(16)
             .position(|w| w[..8] == 14u64.to_le_bytes())
             .unwrap();
-        far[at + 8..at + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+        far[at + 8..at + 16].copy_from_slice(&(1u64 << 40).to_le_bytes());
         assert!(raw_sonames(&far).is_empty());
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
         for cut in [0, 16, 64, 120] {
@@ -795,6 +811,27 @@ pub(crate) mod tests {
             raw_sonames(&two),
             vec![b".so.1".to_vec(), b"libz.so.1".to_vec()]
         );
+        // A DT_SONAME offset that wraps the pointer back into the file: the string table
+        // moved 5 bytes on, and the name's offset is -4.
+        let mut wrapped = tiny_dso_bytes(EM_X86_64, Some(b"../w.so"));
+        let entry =
+            |b: &[u8], at: usize| u64::from_le_bytes(b[at + 8..at + 16].try_into().unwrap());
+        let table = entry(&wrapped, strtab);
+        wrapped[strtab + 8..strtab + 16].copy_from_slice(&(table + 5).to_le_bytes());
+        let soname = strtab + 32;
+        assert_eq!(wrapped[soname..soname + 8], 14u64.to_le_bytes());
+        wrapped[soname + 8..soname + 16].copy_from_slice(&(-4i64 as u64).to_le_bytes());
+        assert_eq!(raw_sonames(&wrapped), vec![b"../w.so".to_vec()]);
+        // A PT_DYNAMIC offset above 4 GiB, whose low half names the real entries.
+        let mut high = tiny_dso_bytes(EM_X86_64, Some(b"../h.so"));
+        let dynamic = 64 + 56 + 8; // the second program header's p_offset
+        let at = u64::from_le_bytes(high[dynamic..dynamic + 8].try_into().unwrap());
+        high[dynamic..dynamic + 8].copy_from_slice(&((1u64 << 32) + at).to_le_bytes());
+        assert_eq!(raw_sonames(&high), vec![b"../h.so".to_vec()]);
+        // An ELF class that is neither 32 nor 64 bits, which x86's ldconfig reads as 64.
+        let mut classless = tiny_dso_bytes(EM_X86_64, Some(b"../c.so"));
+        classless[4] = 0;
+        assert_eq!(raw_sonames(&classless), vec![b"../c.so".to_vec()]);
     }
 
     // F75: a link that cannot be made names its path, which comes from the soname, so the
