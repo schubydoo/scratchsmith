@@ -1159,7 +1159,8 @@ post-pack = [["./scripts/notify.sh"]]
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
 - **Output.** A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
-  command on standard error before it runs.
+  command on standard error before it runs. In GitHub Actions, a workflow command in hook
+  output does nothing (see [In CI](#in-ci)).
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
@@ -1185,6 +1186,16 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 
 To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
 see **[GitHub Action](github-action.md)**.
+
+When `GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith rewrites the
+runner's [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
+in its output, and in the output of every program it runs, hooks included. Its output can hold
+names from the packed binary and its libraries, and a line such as `::add-mask::` or
+`::error::` there would otherwise act on the job. A `::` at the start of a line becomes
+`:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
+string, where it reads back as the same text, so a JSON parser sees the same values. A hook
+that masks a secret with `::add-mask::` no longer masks it, so mask a secret in a step before
+the one that runs scratchsmith, or keep it out of hook output.
 
 ## Run `pack` in a container — the `:toolbox` image
 

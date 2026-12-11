@@ -102,3 +102,10 @@ path = "fuzz_targets/source_spec.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "workflow_commands"
+path = "fuzz_targets/workflow_commands.rs"
+test = false
+doc = false
+bench = false

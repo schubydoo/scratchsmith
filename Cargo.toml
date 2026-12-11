@@ -55,7 +55,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 webpki-root-certs = "1"
 base64 = "0.23"
 # `process`: kill the process group of a step that ran past its limit (`src/proc.rs`).
-rustix = { version = "1", features = ["fs", "process"] }
+# `stdio`: route standard output and error through the workflow-command filter
+# (`src/actions.rs`).
+rustix = { version = "1", features = ["fs", "process", "stdio"] }
 
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).

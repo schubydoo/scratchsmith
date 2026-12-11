@@ -1,0 +1,10 @@
+# libFuzzer dictionary for workflow_commands: the two forms the runner acts on, the line ends
+# it splits on, and whitespace that .NET's TrimStart removes before a command.
+"::"
+"##["
+"::add-mask::"
+"\x0d"
+"\x0a"
+"\xc2\xa0"
+"\xe3\x80\x80"
+"\""

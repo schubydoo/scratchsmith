@@ -132,7 +132,7 @@ seed_dir_for() {
   case "$1" in
   parse_elf_info | glibc_versions | analyze_hardening) printf '%s' "$elf_seed" ;;
   unpack) printf '%s' "$oci_seed" ;;
-  registry_parse) printf '%s' "$json_seed" ;;
+  registry_parse | workflow_commands) printf '%s' "$json_seed" ;;
   rpm_headers) printf '%s' "$rpm_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
