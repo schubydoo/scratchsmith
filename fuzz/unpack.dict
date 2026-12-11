@@ -34,3 +34,6 @@
 "linkpath="
 "size="
 "tar\x00"
+# A root opaque marker and a marker with a byte that is not UTF-8, which unpack refuses or honors.
+"./.wh..wh..opq"
+".wh.\xff"

@@ -866,10 +866,15 @@ export), applies each layer in order, and honors whiteouts. Combine it with `dif
 two images: unpack both, then run `scratchsmith diff old new`. To pack against the root of a
 distro image, see [A root from a distro image](#a-root-from-a-distro-image). When a later layer
 holds an entry for a path that exists, `unpack` replaces that path, as a container runtime
-does. A directory over a directory keeps its contents. A symlink inside the image resolves
-against the target directory as the image's `/`, so a file under Debian's `var/run -> /run`
-lands in `run/`. `unpack` refuses, and exits `1`, an entry or hard link that would leave the
-target. When the archive's index lists more than one manifest, `unpack` applies only the first,
+does. A directory over a directory keeps its contents. A symlink that a layer makes resolves
+against the target directory as the image's `/` for that layer's later entries, so a file that
+the same layer puts under its `var/run -> /run` lands in `run/`. `unpack` refuses, and exits
+`1`, an entry or hard link that would leave the target, and a layer whose entry or whiteout lies
+beneath a symlink from a lower layer, because runtimes place it differently: an overlay runtime
+makes a directory over the link, where others follow it. An entry is fine there when the same
+layer replaces that path itself earlier in the tar, such as a directory over the link. A
+directory over a lower directory, such as `var/` above `var/run`, merges with it and replaces
+nothing. When the archive's index lists more than one manifest, `unpack` applies only the first,
 and prints a warning on standard error that names its digest, and its platform when the index
 gives one. When that first entry is itself an image index, `unpack` exits `1` and points to
 `--platform`. To unpack one image of a multi-arch archive, name its platform:
@@ -892,8 +897,9 @@ above the image root or a malformed PAX record, and exits `1` before that layer 
 any file. It also refuses an entry that a container runtime would read another way: a header that
 is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a file entry
 whose name ends in `/`, a repeated or empty PAX `path`, `linkpath` or `size`, an empty GNU long
-name or link, and a name prefix or mode that Go reads another way. It skips a PAX global header,
-as Docker does. A layer may hold at most 2 GiB once decompressed, and
+name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
+at the image root, a whiteout and an entry for the same path, and a whiteout beneath a file or
+symlink that the same layer adds. It skips a PAX global header, as Docker does. A layer may hold at most 2 GiB once decompressed, and
 all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than

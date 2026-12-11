@@ -211,6 +211,29 @@ above the root, such as `../.wh.x`, makes `unpack` refuse the layer and exit `1`
 the layer before it writes or deletes any file for it. Docker refuses that marker too, so no
 working image has one.
 
+Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime does not:
+
+- A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
+  `unpack` honors it, as Docker does.
+- An opaque marker at the image root (`.wh..wh..opq`) cleared every lower layer, which an overlay
+  runtime keeps.
+- A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
+  whether the lower files stay.
+- A marker beneath a file or symlink that the same layer adds was applied before the layer's own
+  entries existed.
+- An entry or marker beneath a symlink from a lower layer, such as Debian's `var/run -> /run`,
+  followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
+  overlay storage do, makes a directory over the link instead.
+
+Now `unpack` refuses a layer with any of the last four, and exits `1` before it writes or
+deletes any file for it. Runtimes disagree on each, so no tree is the image that runs. Docker
+and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+never both deleted and present, so no image they build holds one. A layer may still write
+beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
+layer's link or a symlink of its own, which every runtime places the same way. A directory that
+the layer adds over a lower directory does not count, because it merges with the lower one and
+keeps a link that lies beneath it.
+
 ### An OCI archive with two `index.json` files
 
 An OCI archive holds one `index.json`, which names the image. A tar file can still hold two

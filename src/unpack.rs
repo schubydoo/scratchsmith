@@ -18,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 // Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
@@ -466,15 +466,19 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
     // the directory.
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
-    let markers = scan_layer(tar_bytes)?
+    let scan = scan_layer(tar_bytes)?;
+    let markers = scan
+        .markers
         .iter()
         .map(|p| clean_marker_path(p))
         .collect::<Result<Vec<_>>>()?;
+    read_paths_two_ways(&dest_canon, &scan.entries, &markers)?;
     for path in markers {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        let Some(name) = path.file_name() else {
             continue;
         };
-        if let Some(stripped) = name.strip_prefix(".wh.") {
+        if let Some(stripped) = name.as_bytes().strip_prefix(b".wh.") {
+            let stripped = OsStr::from_bytes(stripped);
             apply_whiteout(
                 &dest_canon,
                 dest,
@@ -501,11 +505,7 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
             continue;
         }
         let path = e.path()?.into_owned();
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(".wh."))
-        {
+        if is_marker(&path) {
             continue;
         }
         let rel = entry_rel(&path)?;
@@ -514,8 +514,9 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
             count += 1;
             continue;
         };
-        // The parent is walked inside the image, as the runtime and the whiteouts see it, so
-        // Debian's `var/run -> /run` lands under `dest/run`. tar resolved it on the host.
+        // The parent is walked inside the image, so a symlink this layer made earlier is
+        // followed as the runtime follows it. tar resolved it on the host. A symlink from an
+        // earlier layer was refused in pass 1 (TASK-315).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let (parent, parent_image) = make_dir_in_root(&dest_canon, parent_rel)
             .with_context(|| format!("extracting {}", shown(path.display(), SHOWN_MAX)))?;
@@ -603,17 +604,46 @@ fn clean_marker_path(path: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
+// What one layer holds, read before anything is written: its whiteout markers as stored, and
+// every other entry's path in the image with whether it is a directory, and where it first
+// comes in the tar and what it is there, since extraction goes in tar order.
+struct LayerScan {
+    markers: Vec<PathBuf>,
+    entries: HashMap<PathBuf, LayerEntry>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lower {
+    Link,
+    Dir,
+    Other,
+}
+
+struct LayerEntry {
+    dir: bool,
+    first: usize,
+    first_dir: bool,
+}
+
+// A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
+// (TASK-311, TASK-343).
+fn is_marker(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.as_bytes().starts_with(b".wh."))
+}
+
 // Read one layer's tar end to end, refusing what the extraction would get wrong, and return
-// its whiteout marker paths. A truncated entry fails as tar reads past it. tar stops at the
+// a `LayerScan` of it. A truncated entry fails as tar reads past it. tar stops at the
 // first zero block, but a reader that goes on (GNU tar `--ignore-zeros`) would find whatever
 // follows, so the rest must be zeros too. An entry with a `..` part, or a hard link whose name
 // climbs above the root, fails here too, before a whiteout deletes anything (TASK-255). A
 // sparse entry fails here, before any file is written: tar expands its holes, so a few header
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
-fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
+fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
     let mut cursor = std::io::Cursor::new(tar_bytes);
     let mut whiteouts = Vec::new();
+    let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
     for entry in tar::Archive::new(&mut cursor).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
@@ -632,17 +662,24 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
                 shown(path.display(), SHOWN_MAX)
             );
         }
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(".wh."))
-        {
+        if is_marker(&path) {
             whiteouts.push(path);
         } else {
-            entry_rel(&path)?;
+            let rel = entry_rel(&path)?;
             if e.header().entry_type().is_hard_link() {
                 hard_link_rel(&e, &path)?;
             }
+            // The legacy form of a directory, as tar unpacks it (TASK-324).
+            let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
+            let first = entries.len();
+            entries
+                .entry(rel)
+                .and_modify(|seen| seen.dir = dir)
+                .or_insert(LayerEntry {
+                    dir,
+                    first,
+                    first_dir: dir,
+                });
         }
     }
     let end = usize::try_from(cursor.position()).unwrap_or(usize::MAX);
@@ -652,7 +689,121 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
     {
         bail!("layer has data after the end of its tar archive; refusing");
     }
-    Ok(whiteouts)
+    Ok(LayerScan {
+        markers: whiteouts,
+        entries,
+    })
+}
+
+// Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
+// anything. Runtimes disagree here among themselves, so unpack shows no tree for it.
+// - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
+//   overlay runtime keeps.
+// - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the
+//   lower files and another merges them back.
+// - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
+//   marker before the layer's own entries existed.
+// - A marker or entry beneath a symlink that an earlier layer made (TASK-315): unpack followed
+//   it, where a runtime that extracts each layer on its own does not.
+fn read_paths_two_ways(
+    dest: &Path,
+    entries: &HashMap<PathBuf, LayerEntry>,
+    markers: &[PathBuf],
+) -> Result<()> {
+    // Every entry and each directory above it, to find a marker that names one.
+    let mut held: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    for path in entries.keys() {
+        held.extend(path.ancestors().filter(|a| !a.as_os_str().is_empty()));
+    }
+    // What a path in the image was before this layer: a symlink, a directory, or neither.
+    // Cached, since many entries share their parents. Read only after every shorter part has
+    // passed, so the read never follows a lower link.
+    let mut lower: HashMap<PathBuf, Lower> = HashMap::new();
+    let mut lower_at = |rel: &Path| -> Lower {
+        *lower.entry(rel.to_path_buf()).or_insert_with(|| {
+            match std::fs::symlink_metadata(dest.join(rel)) {
+                Ok(m) if m.file_type().is_symlink() => Lower::Link,
+                Ok(m) if m.is_dir() => Lower::Dir,
+                _ => Lower::Other,
+            }
+        })
+    };
+    // The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
+    let above = |rel: &Path| -> Vec<PathBuf> {
+        let mut parts: Vec<PathBuf> = rel
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .collect();
+        parts.reverse();
+        parts
+    };
+    for marker in markers {
+        let shown_marker = || shown(marker.display(), SHOWN_MAX);
+        let parent = marker.parent().unwrap_or(Path::new(""));
+        let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
+        if name == b".wh..wh..opq" && parent.as_os_str().is_empty() {
+            bail!(
+                "refusing a layer with an opaque whiteout at the image root ({}): runtimes \
+                 disagree on whether it clears the layers below",
+                shown_marker()
+            );
+        }
+        let stripped = &name[b".wh.".len().min(name.len())..];
+        if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq"
+        {
+            let target = parent.join(OsStr::from_bytes(stripped));
+            if held.contains(target.as_path()) {
+                bail!(
+                    "refusing a layer that both deletes {} and holds an entry there: runtimes \
+                     disagree on whether the lower files stay",
+                    shown(target.display(), SHOWN_MAX)
+                );
+            }
+        }
+        for part in above(marker) {
+            if entries.get(&part).is_some_and(|e| !e.dir) {
+                bail!(
+                    "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
+                     file or symlink",
+                    shown_marker(),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+            if lower_at(&part) == Lower::Link {
+                bail!(
+                    "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
+                     which runtimes do not all follow",
+                    shown_marker(),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+        }
+    }
+    for (path, entry) in entries {
+        for part in above(path) {
+            // This layer replaces that path itself before the entry, so what lies beneath is
+            // its own. Made after it, the lower link is still there when the entry is written.
+            // A directory over a lower directory merges with it and keeps what lies beneath,
+            // so the deeper parts are checked as if the layer had not made it.
+            let replaced = entries.get(&part).is_some_and(|e| {
+                e.first < entry.first && (!e.first_dir || lower_at(&part) != Lower::Dir)
+            });
+            if replaced {
+                break;
+            }
+            if lower_at(&part) == Lower::Link {
+                bail!(
+                    "refusing entry {}: it lies beneath {}, a symlink from a lower layer, which \
+                     runtimes do not all follow",
+                    shown(path.display(), SHOWN_MAX),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // Refuse an entry that a Go-based runtime reads another way than tar does here, before anything
@@ -891,11 +1042,15 @@ fn apply_whiteout(
     dest_canon: &Path,
     dest: &Path,
     parent: &Path,
-    stripped: &str,
+    stripped: &OsStr,
     applied: &mut Applied,
 ) -> Result<()> {
     // `.wh.` alone, or a marker naming `.`/`..`/a path, is not a single-file deletion.
-    if stripped.is_empty() || stripped == "." || stripped == ".." || stripped.contains('/') {
+    if stripped.is_empty()
+        || stripped == "."
+        || stripped == ".."
+        || stripped.as_bytes().contains(&b'/')
+    {
         return Ok(());
     }
     // The joined path is for messages only; `None` is a `..` or an absolute entry path.
@@ -912,7 +1067,7 @@ fn apply_whiteout(
         clear_dir(&dir, &shown_dir)?;
         forget_under(applied, &image, true);
     } else {
-        remove_at(&dir, OsStr::new(stripped), &shown_dir)?;
+        remove_at(&dir, stripped, &shown_dir)?;
         forget_under(applied, &image.join(stripped), false);
     }
     Ok(())
@@ -1959,6 +2114,163 @@ mod tests {
     }
 
     #[test]
+    fn a_whiteout_whose_name_is_not_utf8_deletes_its_file() {
+        // TASK-311, TASK-343 (F2, F50). The marker was skipped and extracted as a file, so the
+        // tree kept the file the image deletes.
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let name = OsStr::from_bytes(b"f\xff");
+        std::fs::write(tmp.path().join(name), b"lower").unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(0);
+        h.set_mode(0o644);
+        ar.append_data(&mut h, OsStr::from_bytes(b".wh.f\xff"), &b""[..])
+            .unwrap();
+        let layer = ar.into_inner().unwrap();
+        let files = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap();
+        assert_eq!(files, 0);
+        assert!(!tmp.path().join(name).exists());
+        assert!(!tmp.path().join(OsStr::from_bytes(b".wh.f\xff")).exists());
+    }
+
+    #[test]
+    fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
+        use tar::EntryType::{Regular, Symlink};
+        for (layer, want) in [
+            // TASK-321 (F12): an opaque marker at the root.
+            (
+                tar_of(&[(".wh..wh..opq", b"")]),
+                "opaque whiteout at the image root",
+            ),
+            (
+                tar_of(&[("./.wh..wh..opq", b"")]),
+                "opaque whiteout at the image root",
+            ),
+            // TASK-330 (F17): a marker and an entry for the same path, or beneath it.
+            (tar_of(&[("d/.wh.x", b""), ("d/x/y", b"y")]), "both deletes"),
+            (tar_of(&[("d/.wh.x", b""), ("d/x", b"x")]), "both deletes"),
+            // TASK-347 (F51): a marker beneath a link that the same layer adds.
+            (
+                tar_mixed(&[("a", Symlink, "b"), ("a/.wh.x", Regular, "")]),
+                "which the same layer adds",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join("d/x")).unwrap();
+            std::fs::create_dir_all(tmp.path().join("b")).unwrap();
+            std::fs::write(tmp.path().join("b/x"), b"keep").unwrap();
+            std::fs::write(tmp.path().join("keep"), b"keep").unwrap();
+            let err = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err();
+            assert!(format!("{err:#}").contains(want), "{want}: {err:#}");
+            // Refused before anything changed.
+            assert!(tmp.path().join("keep").is_file());
+            assert!(tmp.path().join("b/x").is_file());
+            assert!(tmp.path().join("d/x").is_dir());
+            assert!(!tmp.path().join("a").exists());
+        }
+    }
+
+    #[test]
+    fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
+        // TASK-315 (F6). unpack followed `var/run -> /run`; a runtime that extracts each layer
+        // on its own makes `var/run` a directory over the link instead.
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
+        apply_layer(&first, dest, &mut Applied::default()).unwrap();
+        std::fs::create_dir_all(dest.join("run")).unwrap();
+        std::fs::write(dest.join("run/old.pid"), b"0").unwrap();
+        for layer in [
+            tar_of(&[("var/run/app.pid", b"1")]),
+            tar_of(&[("var/run/.wh.old.pid", b"")]),
+        ] {
+            let err = apply_layer(&layer, dest, &mut Applied::default()).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("a symlink from a lower layer"),
+                "{err:#}"
+            );
+            assert!(!dest.join("run/app.pid").exists());
+            assert!(dest.join("run/old.pid").is_file());
+        }
+        // The layer makes `var/run` itself only after the entry beneath it, so the lower link
+        // is still there when that entry is written (review of PR 722).
+        for kind in [
+            tar::EntryType::Directory,
+            tar::EntryType::Regular,
+            tar::EntryType::Symlink,
+        ] {
+            let mut ar = tar::Builder::new(Vec::new());
+            let mut file = tar::Header::new_gnu();
+            file.set_size(1);
+            file.set_mode(0o644);
+            ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
+                .unwrap();
+            let mut own = tar::Header::new_gnu();
+            own.set_entry_type(kind);
+            own.set_size(0);
+            own.set_mode(0o755);
+            if kind == tar::EntryType::Symlink {
+                own.set_link_name("elsewhere").unwrap();
+            }
+            ar.append_data(&mut own, "var/run", &b""[..]).unwrap();
+            let err =
+                apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("a symlink from a lower layer"),
+                "{kind:?}: {err:#}"
+            );
+            assert!(!dest.join("run/app.pid").exists(), "{kind:?}");
+            assert!(dest
+                .join("var/run")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink());
+        }
+        // A directory that the layer makes over a lower directory merges with it, so the lower
+        // link beneath that directory is still there (second review of PR 722).
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut var = tar::Header::new_gnu();
+        var.set_entry_type(tar::EntryType::Directory);
+        var.set_size(0);
+        var.set_mode(0o755);
+        ar.append_data(&mut var, "var/", &b""[..]).unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(1);
+        file.set_mode(0o644);
+        ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
+            .unwrap();
+        let err =
+            apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a symlink from a lower layer"),
+            "{err:#}"
+        );
+        assert!(!dest.join("run/app.pid").exists());
+        assert!(dest
+            .join("var/run")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink());
+        // A layer that replaces the link with a directory owns what lies beneath it.
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        ar.append_data(&mut dir, "var/run/", &b""[..]).unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(1);
+        file.set_mode(0o644);
+        ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
+            .unwrap();
+        apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap();
+        assert!(dest.join("var/run").symlink_metadata().unwrap().is_dir());
+        assert!(dest.join("var/run/app.pid").is_file());
+        assert!(!dest.join("run/app.pid").exists());
+    }
+
+    #[test]
     fn a_header_only_entry_with_a_size_refuses_the_layer() {
         // TASK-317, TASK-329, TASK-332 (F8, F16, F19). tar skipped the size as data, so the
         // entry hidden in it never landed, while Go reads it as the next entry.
@@ -2360,6 +2672,26 @@ mod tests {
         ar.into_inner().unwrap()
     }
 
+    // A layer of links and files in order: a link's third field is its target, a regular
+    // file's is its content.
+    fn tar_mixed(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+        let mut ar = tar::Builder::new(Vec::new());
+        for (name, kind, text) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            if *kind == tar::EntryType::Regular {
+                header.set_size(text.len() as u64);
+                header.set_mode(0o644);
+                ar.append_data(&mut header, name, text.as_bytes()).unwrap();
+            } else {
+                header.set_size(0);
+                header.set_mode(0o777);
+                ar.append_link(&mut header, name, text).unwrap();
+            }
+        }
+        ar.into_inner().unwrap()
+    }
+
     // A layer of the regular file `a` and the hard link `b` to it.
     fn file_and_hard_link() -> Vec<u8> {
         let mut ar = tar::Builder::new(Vec::new());
@@ -2489,14 +2821,17 @@ mod tests {
 
     #[test]
     fn a_file_under_an_absolute_symlink_lands_inside_the_image() {
-        // Debian's `var/run -> /run`: the runtime reads it with the image as `/`.
+        // Debian's `var/run -> /run`, made by the same layer: the runtime follows it with the
+        // image as `/`.
+        use tar::EntryType::{Regular, Symlink};
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
-        apply_layer(&first, &dest, &mut Default::default()).unwrap();
-        let second = tar_of(&[("var/run/app.pid", b"1")]);
-        apply_layer(&second, &dest, &mut Default::default()).unwrap();
+        let layer = tar_mixed(&[
+            ("var/run", Symlink, "/run"),
+            ("var/run/app.pid", Regular, "1"),
+        ]);
+        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
         assert_eq!(std::fs::read(dest.join("run/app.pid")).unwrap(), b"1");
         let link = std::fs::symlink_metadata(dest.join("var/run")).unwrap();
         assert!(link.file_type().is_symlink());
@@ -2509,13 +2844,11 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let outside = tmp.path().join("victim");
         std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, dest.join("etc")).unwrap();
-        apply_layer(
-            &tar_of(&[("etc/planted", b"p")]),
-            &dest,
-            &mut Default::default(),
-        )
-        .unwrap();
+        let layer = tar_mixed(&[
+            ("etc", tar::EntryType::Symlink, outside.to_str().unwrap()),
+            ("etc/planted", tar::EntryType::Regular, "p"),
+        ]);
+        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
         assert!(!outside.join("planted").exists());
         let inside = dest
             .join(outside.strip_prefix("/").unwrap())
@@ -2542,14 +2875,15 @@ mod tests {
             std::fs::write(root.join("hard"), b"old").unwrap();
         }
         std::fs::write(dest.join("src"), b"new").unwrap();
-        std::os::unix::fs::symlink(&outside, dest.join("etc")).unwrap();
         let mut applied = Applied::default();
-        let links = tar_of_links(&[
+        // The layer makes `etc` a link out of the target and then writes beneath it.
+        let layer = tar_mixed(&[
+            ("etc", Symlink, outside.to_str().unwrap()),
             ("etc/hard", Link, "src"),
             ("etc/linked-dir", Symlink, "/usr"),
+            ("etc/filed-dir", tar::EntryType::Regular, "f"),
         ]);
-        apply_layer(&links, &dest, &mut applied).unwrap();
-        apply_layer(&tar_of(&[("etc/filed-dir", b"f")]), &dest, &mut applied).unwrap();
+        apply_layer(&layer, &dest, &mut applied).unwrap();
 
         assert_eq!(std::fs::read(outside.join("hard")).unwrap(), b"old");
         assert!(outside.join("linked-dir/keep").is_file());
@@ -2566,9 +2900,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(dest.join("a")).unwrap();
-        std::os::unix::fs::symlink("../..", dest.join("a/up")).unwrap();
-        let err =
-            apply_layer(&tar_of(&[("a/up/x", b"x")]), &dest, &mut Default::default()).unwrap_err();
+        use tar::EntryType::{Regular, Symlink};
+        let layer = tar_mixed(&[("a/up", Symlink, "../.."), ("a/up/x", Regular, "x")]);
+        let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("symlink that leaves the target"),
             "{err:#}"
@@ -2615,10 +2949,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        std::os::unix::fs::symlink("l2", dest.join("l1")).unwrap();
-        std::os::unix::fs::symlink("l1", dest.join("l2")).unwrap();
-        let err =
-            apply_layer(&tar_of(&[("l1/x", b"x")]), &dest, &mut Default::default()).unwrap_err();
+        use tar::EntryType::{Regular, Symlink};
+        let layer = tar_mixed(&[
+            ("l1", Symlink, "l2"),
+            ("l2", Symlink, "l1"),
+            ("l1/x", Regular, "x"),
+        ]);
+        let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("too many levels of symlinks"),
             "{err:#}"
@@ -2712,19 +3049,23 @@ mod tests {
         // A lower layer left `etc` as a symlink pointing outside dest.
         std::os::unix::fs::symlink(&outside, dest.join("etc")).unwrap();
 
-        // A later layer whites out `etc/secret`, then clears `etc` opaquely.
-        apply_layer(
-            &tar_of(&[("etc/.wh.secret", b"")]),
-            &dest,
-            &mut Default::default(),
-        )
-        .unwrap();
-        apply_layer(
-            &tar_of(&[("etc/.wh..wh..opq", b"")]),
-            &dest,
-            &mut Default::default(),
-        )
-        .unwrap();
+        // A later layer whites out `etc/secret`, then clears `etc` opaquely. A layer refuses
+        // both (TASK-315); the walk, which guards a link swapped in later, stays inside too.
+        let canon = std::fs::canonicalize(&dest).unwrap();
+        for (layer, stripped) in [
+            ("etc/.wh.secret", "secret"),
+            ("etc/.wh..wh..opq", ".wh..opq"),
+        ] {
+            apply_layer(&tar_of(&[(layer, b"")]), &dest, &mut Default::default()).unwrap_err();
+            apply_whiteout(
+                &canon,
+                &dest,
+                Path::new("etc"),
+                OsStr::new(stripped),
+                &mut Default::default(),
+            )
+            .unwrap();
+        }
 
         assert!(
             outside.join("secret").exists(),
@@ -2789,7 +3130,19 @@ mod tests {
             ("lib32/.wh.libb.so", "libb.so"),
         ] {
             std::fs::write(dest.join("usr/lib").join(file), b"x").unwrap();
-            apply_layer(&tar_of(&[(marker, b"")]), &dest, &mut Default::default()).unwrap();
+            // A layer refuses this marker (TASK-315); the walk still reads a link as the image
+            // does, for a link swapped in after the check.
+            apply_layer(&tar_of(&[(marker, b"")]), &dest, &mut Default::default()).unwrap_err();
+            let (dir, name) = marker.split_once("/.wh.").unwrap();
+            let canon = std::fs::canonicalize(&dest).unwrap();
+            apply_whiteout(
+                &canon,
+                &dest,
+                Path::new(dir),
+                OsStr::new(name),
+                &mut Default::default(),
+            )
+            .unwrap();
             assert!(!dest.join("usr/lib").join(file).exists(), "{marker}");
         }
     }
@@ -2807,7 +3160,15 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink("/usr/lib", dest.join("lib")).unwrap();
-        apply_layer(&tar_of(&[("lib/.wh.su", b"")]), &dest, &mut applied).unwrap();
+        let canon = std::fs::canonicalize(&dest).unwrap();
+        apply_whiteout(
+            &canon,
+            &dest,
+            Path::new("lib"),
+            OsStr::new("su"),
+            &mut applied,
+        )
+        .unwrap();
         assert!(!dest.join("usr/lib/su").exists());
         assert!(applied.setid.is_empty(), "{:?}", applied.setid);
     }
@@ -2838,9 +3199,20 @@ mod tests {
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         std::os::unix::fs::symlink("loop", dest.join("loop")).unwrap();
+        // A layer refuses a marker beneath a lower layer's link (TASK-315); the walk itself,
+        // which guards a link swapped in later, deletes nothing.
         apply_layer(
             &tar_of(&[("loop/.wh.x", b"")]),
             &dest,
+            &mut Default::default(),
+        )
+        .unwrap_err();
+        let canon = std::fs::canonicalize(&dest).unwrap();
+        apply_whiteout(
+            &canon,
+            &dest,
+            Path::new("loop"),
+            OsStr::new("x"),
             &mut Default::default(),
         )
         .unwrap();
