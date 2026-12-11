@@ -98,8 +98,8 @@ never worked. `pack` also takes the NSS directory only from glibc's own `libc.so
 
 `pack` reads each such file twice: once to resolve the binary's dependencies, and again to copy
 it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
-the file it named. Now `pack` reads each copy of a library, the loader and an NSS module once
-more after staging it, and refuses one that is no longer the kind of ELF that it read first,
+the file it named. Now `pack` reads the copy of each library that the binary or a library names, of the
+loader and of each NSS module once more after staging it, and refuses one that is no longer the kind of ELF that it read first,
 with exit `1`. Such a swap needs someone else who can write the directory while `pack` runs, so
 no working pack depends on it.
 

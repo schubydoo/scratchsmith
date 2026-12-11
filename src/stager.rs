@@ -997,7 +997,7 @@ pub fn stage_default_includes(
                         let staged = copy_into(&real, dest, &resolution.image_path(&src))?;
                         // The same check on the copy, so a link swapped in after the first
                         // read does not ship (TASK-370).
-                        check_nss_module(name, &staged, &libc_info)?;
+                        check_staged_nss(name, &real, &staged, &libc_info)?;
                         crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
                         report.staged.push(src);
                     } else {
@@ -1245,6 +1245,25 @@ fn glibc(resolution: &Resolution) -> Option<&ResolvedLib> {
 // `~/.docker/config.json`, which would ship in the image. `real` is the module's real path.
 // The module must be a regular file and a shared object of libc's class and machine, the
 // only file glibc's `dlopen` loads there.
+// `check_nss_module` on a module's staged copy. A refused copy is removed, because it may hold
+// a host secret and an --output tree outlives the failed pack (TASK-370).
+fn check_staged_nss(
+    name: &str,
+    real: &Path,
+    staged: &Path,
+    libc: &crate::resolver::ElfInfo,
+) -> Result<()> {
+    let Err(e) = check_nss_module(name, staged, libc) else {
+        return Ok(());
+    };
+    std::fs::remove_file(staged)
+        .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
+    Err(e.context(format!(
+        "{} changed while scratchsmith packed it",
+        crate::resolver::printable(real)
+    )))
+}
+
 fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) -> Result<()> {
     use std::io::Read;
     let refuse = |what: &str| {
@@ -2922,6 +2941,25 @@ mod tests {
         let mut res = with_lib("libexe.so", &exe);
         res.elf_types.insert(exe.clone(), exe_type);
         stage_files(&bin, &res, &tmp.path().join("same"), SymlinkMode::CopyAll).unwrap();
+    }
+
+    #[test]
+    fn a_staged_nss_module_that_changed_is_removed_and_refused() {
+        // TASK-370. The module passed its first check, and its copy is now another file.
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let libc = crate::resolver::read_elf_info(&exe).unwrap();
+        let real = tmp.path().join("libnss_files.so.2");
+        let staged = tmp.path().join("staged");
+        fs::write(&staged, b"a registry credential").unwrap();
+        let err = check_staged_nss("libnss_files.so.2", &real, &staged, &libc).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("changed while scratchsmith packed it"),
+            "{msg}"
+        );
+        assert!(msg.contains(&real.display().to_string()), "{msg}");
+        assert!(!staged.exists(), "the refused copy stays in the tree");
     }
 
     fn with_lib(soname: &str, path: &Path) -> Resolution {
