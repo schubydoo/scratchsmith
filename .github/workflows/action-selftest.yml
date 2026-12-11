@@ -697,9 +697,9 @@ jobs:
           [ "$(ls -A ./staged-busy)" = "keep.txt" ] || { echo "::error::the refused pack wrote into the output directory: $(ls -A ./staged-busy)"; exit 1; }
           echo "output guard verified"
       # TASK-380 (F84): the pack step turns off workflow commands while scratchsmith runs. A hook
-      # that prints commands must leave the pack and its outputs working, which proves the step
-      # turned the commands back on. The runner's parsing itself shows only in the job log: the
-      # canary below stays readable there, and no "injected" annotation appears.
+      # that prints commands must leave the pack and its outputs working. Whether the runner
+      # ignored the commands, and resumed them after, shows only in the job log: the canary below
+      # stays readable there, and no "injected" annotation appears.
       - name: Write a config whose hook prints workflow commands
         run: |
           cat > ./selftest-hooks.toml <<'EOF'
