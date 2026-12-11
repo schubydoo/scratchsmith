@@ -14,7 +14,7 @@ have none), and **a command-line value overrides the file**.
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
-| `user` | `--user` | Image user `UID[:GID]`. Defaults to a non-root UID. `0`/root prints a warning. |
+| `user` | `--user` | Image user `UID[:GID]`. Defaults to a non-root UID. A root user prints a warning: `root`, uid `0` in any spelling such as `00`, or an empty uid, which the runtime runs as root. An empty uid is deprecated, and 3.0 refuses it. |
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. A program that `pack go` built also gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them. |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary. |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A non-ELF `--include` file ships unchanged. |

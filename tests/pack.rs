@@ -1435,6 +1435,41 @@ fn root_user_warns_but_still_packs() {
 }
 
 #[test]
+fn an_empty_or_zero_spelled_user_warns_as_root() {
+    // TASK-386 (F303): the runtime runs an empty user, and any spelling of uid 0, as root.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    for (user, shown) in [("", "--user \"\""), ("00:0", "--user 00:0")] {
+        let archive = tmp.path().join("img.tar");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--user", user, "--format", "json", "--oci-archive"])
+            .arg(&archive)
+            .arg(bin)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "pack should succeed: {stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let warned = report["warnings"].as_array().unwrap().iter().any(|w| {
+            w.as_str()
+                .unwrap()
+                .starts_with(&format!("{shown} runs the image as root"))
+        });
+        assert!(warned, "no root warning for {user:?}: {stdout}");
+        // An empty uid is deprecated, on standard error, as docs/deprecations.md lists it.
+        assert_eq!(
+            stderr.contains("is deprecated, and 3.0 will refuse it"),
+            user.is_empty(),
+            "{user:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn docker_load_sink_via_pack() {
     if !docker_available() {
         skip_required("no Docker daemon");

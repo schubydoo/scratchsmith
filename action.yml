@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   user:
-    description: Image user `UID[:GID]`. Empty keeps the non-root default (65532); `0` warns.
+    description: Image user `UID[:GID]`. Empty keeps the non-root default (65532); root warns, in any spelling such as `00`.
     required: false
     default: ""
   strip:

@@ -79,12 +79,14 @@ fn analyze_elf(elf: &Elf) -> Hardening {
     };
 
     // NX: the PT_GNU_STACK segment's flags tell whether the stack is executable. No
-    // such segment means the old executable-stack default, i.e. NX off.
-    let nx = elf
+    // such segment means the old executable-stack default, i.e. NX off. The kernel and ld.so
+    // honour the last of several, so NX holds only when none of them carries PF_X.
+    let mut stacks = elf
         .program_headers
         .iter()
-        .find(|ph| ph.p_type == program_header::PT_GNU_STACK)
-        .is_some_and(|ph| ph.p_flags & program_header::PF_X == 0);
+        .filter(|ph| ph.p_type == program_header::PT_GNU_STACK)
+        .peekable();
+    let nx = stacks.peek().is_some() && stacks.all(|ph| ph.p_flags & program_header::PF_X == 0);
 
     let canary = has_dynsym(elf, |name| {
         name == "__stack_chk_fail" || name == "__stack_chk_guard"
@@ -314,6 +316,50 @@ mod tests {
         assert!(out.contains("NX:      yes"), "{out}");
         assert!(out.contains("Canary:  no"), "{out}");
         assert!(out.contains("Fortify: yes"), "{out}");
+    }
+
+    #[test]
+    fn nx_needs_every_gnu_stack_entry_to_lack_pf_x() {
+        // A second PT_GNU_STACK with PF_X: the kernel honours the last one, so reading only
+        // the first would report NX for a binary that runs with an executable stack.
+        let Ok(mut bytes) = std::fs::read("/usr/bin/id") else {
+            return crate::test_support::skip_optional("no /usr/bin/id to build the ELF from");
+        };
+        assert!(
+            hardening_from_bytes(&bytes).is_some_and(|h| h.nx),
+            "/usr/bin/id has NX"
+        );
+        let elf = Elf::parse(&bytes).unwrap();
+        let (phoff, phentsize) = (elf.header.e_phoff as usize, elf.header.e_phentsize as usize);
+        let types: Vec<u32> = elf.program_headers.iter().map(|ph| ph.p_type).collect();
+        let stack = types
+            .iter()
+            .position(|&t| t == program_header::PT_GNU_STACK);
+        let note = types.iter().position(|&t| t == program_header::PT_NOTE);
+        let (Some(stack), Some(note), true) = (stack, note, elf.is_64 && elf.little_endian) else {
+            return crate::test_support::skip_optional("/usr/bin/id has no PT_NOTE to rewrite");
+        };
+        // Turn the PT_NOTE into a second PT_GNU_STACK. Whichever of the two comes later
+        // carries PF_X, and the earlier one does not.
+        let rw = program_header::PF_R | program_header::PF_W;
+        let (first, last) = if note < stack {
+            (note, stack)
+        } else {
+            (stack, note)
+        };
+        let set = |bytes: &mut [u8], at: usize, flags: u32| {
+            let entry = phoff + at * phentsize;
+            bytes[entry..entry + 4].copy_from_slice(&program_header::PT_GNU_STACK.to_le_bytes());
+            bytes[entry + 4..entry + 8].copy_from_slice(&flags.to_le_bytes());
+        };
+        set(&mut bytes, first, rw);
+        set(&mut bytes, last, rw | program_header::PF_X);
+        let h = hardening_from_bytes(&bytes).expect("still an ELF");
+        assert!(!h.nx, "the last PT_GNU_STACK makes the stack executable");
+        // The other order too: an executable entry before a clean one still fails NX.
+        set(&mut bytes, first, rw | program_header::PF_X);
+        set(&mut bytes, last, rw);
+        assert!(!hardening_from_bytes(&bytes).unwrap().nx);
     }
 
     #[test]

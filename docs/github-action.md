@@ -130,7 +130,7 @@ the `packages` input to `none`.
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `workdir` | | Image `WORKDIR`. |
-| `user` | `65532` | Image user `UID[:GID]`. `0` warns. |
+| `user` | `65532` | Image user `UID[:GID]`. Root warns, in any spelling such as `00`. |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. |
 | `strip` | `false` | Strip symbols from the binary and libraries. |
