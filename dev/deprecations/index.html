@@ -1340,6 +1340,10 @@ such input with no deprecation cycle, and this section lists each case.</p>
 FIFO waited forever for a writer, or read a writer's stream with no end. Now <code>pack</code> and <code>graph</code>
 refuse such a library before they open it, and exit <code>1</code>. No library is a FIFO, so no working
 image depends on one.</p>
+<p><code>pack</code> also stages the NSS modules that glibc loads by name from libc's directory
+(<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code>, as <code>--nss</code> selects). Through 2.5.0,
+it copied whatever sat at those names. Now a module that is not a regular file refuses the pack
+in the same way.</p>
 <p>A FIFO that you name with <code>--include</code> is still read, so <code>graph --include &lt;(cat libplugin.so)</code>
 works. <code>pack</code> reads it too, but then it refuses to stage it, because it is not a regular file, and
 exits <code>1</code>. Both commands open the FIFO and wait for a writer, as <code>cat</code> does. With no writer they
@@ -1352,6 +1356,11 @@ it did not check that the file was an ELF. The name can point at any file on the
 <p>Now <code>pack</code> and <code>graph</code> refuse such a file and exit <code>1</code>. The loader cannot start a binary that
 needs it, so no working image depends on it. A data file that you name with <code>--include</code> still
 stages. A library deeper in the tree that names the same file then resolves to that staged copy.</p>
+<p>An NSS module's name can point at any host file in the same way, through a link at that name.
+Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <code>pack</code> refuses an NSS module
+that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
+never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
+2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-or-a-library">An ELF that the loader cannot load, named by the binary or a library<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-or-a-library" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
@@ -1360,7 +1369,11 @@ process, which can include secrets.</p>
 (<code>ET_DYN</code>). glibc refuses any other type with "cannot dynamically load executable", so no
 working image depends on one. A program interpreter must be <code>ET_DYN</code> or <code>ET_EXEC</code>, because the
 kernel loads both.</p>
-<p>This check reads the ELF type only. A PIE executable is <code>ET_DYN</code> too, so a name that points at
+<p>An NSS module must be a shared object too, of libc's ELF class and machine, because glibc's
+<code>dlopen</code> loads nothing else. Through 2.5.0, <code>pack</code> staged any file at a module's name. Now it
+refuses any other ELF there and exits <code>1</code>. To pack a binary whose libc directory holds such a
+file, leave the module out with <code>--nss</code>.</p>
+<p>The library and interpreter check reads the ELF type only. A PIE executable is <code>ET_DYN</code> too, so a name that points at
 one still stages it. A core dump, an object file (<code>ET_REL</code>), and an executable built without
 PIE do not. A file that you name with <code>--include</code> stages as before. If the binary itself also
 names that file, the refusal comes first.</p>

@@ -1823,6 +1823,11 @@ certificates, which you add separately with <code>--ca-certs</code>. <code>--nss
 <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>. Because glibc reads them through the <code>files</code>
 module, user and group lookups do not work there. musl has no NSS, so <code>--nss</code> is refused for a
 musl binary (see <a href="#pack-a-musl-binary">Pack a musl binary</a>).</p>
+<p>The modules come from the directory of glibc's <code>libc.so.6</code>, so they match the staged libc. A
+module that is missing there is a warning. A module that is there must be a shared object of
+libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
+link to a host file, refuses the pack with exit <code>1</code> (see
+<a href="../deprecations/#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>).</p>
 <h2 id="add-a-writable-tmp">Add a writable /tmp<a class="headerlink" href="#add-a-writable-tmp" title="Permanent link">&para;</a></h2>
 <p>A scratch image has no <code>/tmp</code>, and many programs exit at startup without one. <code>--tmp</code> adds an
 empty <code>/tmp</code>, mode <code>1777</code> and owned by uid 0, the same as on a Linux host. If a library staged
