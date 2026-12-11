@@ -107,9 +107,10 @@ it into the image. Through 2.5.0, a link swapped in at that path between the two
 the file it named. Now `pack` holds each library, each `--include`d file and the loader open from
 the first read and copies that open file, so a swap at the path changes nothing. An NSS module
 that is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
-Past 256 held files, and for any other NSS module, `pack` copies by path, reads the copy once
-more and refuses one that is no longer the kind of ELF that it read first, with exit `1`. Such a swap needs someone
-else who can write the directory while `pack` runs, so no working pack depends on it.
+Past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads instead, and
+refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed when `pack`
+checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
+write the directory while `pack` runs, so no working pack depends on it.
 
 ### An ELF that the loader cannot load, named by the binary or a library
 

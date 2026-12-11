@@ -993,7 +993,11 @@ pub fn stage_default_includes(
                         false => crate::resolver::canonical_in(&resolution.sysroot, &src),
                     };
                     if let Some(real) = real.filter(|real| real.exists()) {
-                        check_nss_module(name, &real, &libc_info)?;
+                        let read = check_nss_module(name, &real, &libc_info)?;
+                        #[cfg(test)]
+                        if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
+                            swap(&real);
+                        }
                         // A module that is also a library of the binary (libresolv, or a
                         // libnss_* in its DT_NEEDED) lands on the same image path as that
                         // library, so it copies from the same pin, or this copy would replace
@@ -1004,6 +1008,12 @@ pub fn stage_default_includes(
                             dest,
                             &resolution.image_path(&src),
                         )?;
+                        // A module the resolver did not hold open is copied by path, so its copy
+                        // must be the bytes just checked (TASK-410).
+                        if resolution.pins.get(&real).is_none() {
+                            let digest = resolution.pins.digest(&real).unwrap_or(&read);
+                            check_staged_digest(&real, &staged, Some(digest))?;
+                        }
                         // The same check on the copy, so a link swapped in after the first
                         // read does not ship (TASK-370).
                         check_staged_nss(name, &real, &staged, &libc_info)?;
@@ -1273,7 +1283,9 @@ fn check_staged_nss(
     )))
 }
 
-fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) -> Result<()> {
+// Returns the SHA-256 of the bytes it checked, which the copy must match when the resolver did
+// not hold the module open.
+fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) -> Result<[u8; 32]> {
     use std::io::Read;
     let refuse = |what: &str| {
         anyhow::anyhow!(
@@ -1312,7 +1324,7 @@ fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) ->
             "that file is built for another ELF class or machine than libc",
         ));
     }
-    Ok(())
+    Ok(crate::resolver::sha256(&bytes))
 }
 
 // File placement only — no ld.so.cache — so the copy and symlink logic is testable
@@ -1391,6 +1403,11 @@ fn stage_files_at(
             let target = interp_target(dest, &interp.image_path)?;
             let pin = resolution.pins.get(&interp.source);
             let staged = copy_pinned(&interp.source, pin, dest, &target)?;
+            check_staged_digest(
+                &interp.source,
+                &staged,
+                resolution.pins.digest(&interp.source),
+            )?;
             let e_type = resolution.elf_types.get(&interp.source).copied();
             check_staged_copy(&interp.source, &staged, e_type)?;
             crate::verbose::line(|| {
@@ -1421,6 +1438,7 @@ fn stage_files_at(
             None => {
                 let pin = resolution.pins.get(&lib.path);
                 let staged = copy_pinned(&lib.path, pin, dest, &image)?;
+                check_staged_digest(&lib.path, &staged, resolution.pins.digest(&lib.path))?;
                 let e_type = resolution.elf_types.get(&lib.path).copied();
                 check_staged_copy(&lib.path, &staged, e_type)?;
                 crate::verbose::line(|| format!("staged {}", lib.path.display()));
@@ -1821,6 +1839,29 @@ fn copy_from_handle(
     Ok(target)
 }
 
+// A file the resolver read past MAX_PINS, or an NSS module it never read, is copied by path,
+// so its copy must have the bytes that were read and checked. Any other file swapped in at the
+// path, an ELF of the same type or any host file, is removed and refused (TASK-410).
+fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> Result<()> {
+    let Some(digest) = digest else {
+        return Ok(());
+    };
+    let bytes = std::fs::read(staged)
+        .with_context(|| format!("reading the staged copy of {}", printable(src)))?;
+    if crate::resolver::sha256(&bytes) == *digest {
+        return Ok(());
+    }
+    // The copy may hold a host secret, and an --output tree outlives the failed pack.
+    std::fs::remove_file(staged)
+        .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
+    bail!(
+        "{} changed while scratchsmith packed it: the copy is not the file that was read when \
+         its dependencies were resolved. Refusing it, because a link swapped in at that path \
+         can name any host file.",
+        crate::resolver::printable(src)
+    )
+}
+
 // The resolver read `src` as an ELF of type `e_type`. A copy by path, of an NSS module or of a
 // file past `MAX_PINS`, opened it again, and a link or file swapped in between would ship
 // whatever it names, so read the copy, which sits in the private staging tree where nothing else
@@ -1997,6 +2038,12 @@ mod tests {
     use super::*;
     use crate::resolver::{ResolvedInterp, ResolvedLib};
     use std::fs;
+
+    // Runs between an NSS module's check and its copy, to swap the file there (TASK-410).
+    thread_local! {
+        pub(super) static AFTER_NSS_CHECK: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     // Build a fake source file with known bytes and return its canonical path.
     fn make_file(path: &Path, bytes: &[u8]) -> PathBuf {
@@ -3049,6 +3096,77 @@ mod tests {
     }
 
     #[test]
+    fn a_file_past_the_pin_cap_that_changed_is_removed_and_refused() {
+        // TASK-410. Past MAX_PINS the resolver keeps the SHA-256 of what it read, and the copy
+        // must match it: a same-type ELF and a non-ELF swapped in at the path are both refused.
+        use crate::resolver::{sha256, Pin};
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let original = fs::read(&exe).unwrap();
+        let e_type = crate::resolver::read_elf_info(&exe).unwrap().e_type;
+        let mut same_type = original.clone();
+        *same_type.last_mut().unwrap() ^= 0xff;
+        let refuse = |name: &str, typed: bool, swap: Option<&[u8]>| {
+            let lib = tmp.path().join(name);
+            fs::write(&lib, &original).unwrap();
+            let mut res = with_lib(name, &lib);
+            if typed {
+                res.elf_types.insert(lib.clone(), e_type);
+            }
+            res.pins
+                .insert(lib.clone(), Some(Pin::Digest(sha256(&original))));
+            if let Some(bytes) = swap {
+                fs::remove_file(&lib).unwrap();
+                fs::write(&lib, bytes).unwrap();
+            }
+            let out = tmp.path().join(format!("out-{name}"));
+            let result = stage_files(&bin, &res, &out, SymlinkMode::CopyAll);
+            (result, under(&out, &lib))
+        };
+
+        let (result, staged) = refuse("libsame.so.1", true, Some(&same_type));
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("changed while scratchsmith packed it"),
+            "{msg}"
+        );
+        assert!(!staged.exists(), "the refused copy stays in the tree");
+        // An --include'd data file has no ELF type, so only the digest stops a host secret.
+        let (result, staged) = refuse("plugin.conf", false, Some(b"a registry credential"));
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("changed while scratchsmith packed it"),
+            "{msg}"
+        );
+        assert!(!staged.exists(), "the refused copy stays in the tree");
+        let (result, staged) = refuse("libkept.so.1", true, None);
+        result.unwrap();
+        assert_eq!(fs::read(staged).unwrap(), original);
+
+        // The loader takes the same check.
+        let ld = tmp.path().join("ld.so");
+        fs::write(&ld, &original).unwrap();
+        let mut res = with_interp("/lib/ld.so", &ld);
+        res.elf_types.insert(ld.clone(), e_type);
+        res.pins
+            .insert(ld.clone(), Some(Pin::Digest(sha256(&original))));
+        fs::remove_file(&ld).unwrap();
+        fs::write(&ld, &same_type).unwrap();
+        let out = tmp.path().join("ld");
+        let msg = format!(
+            "{:#}",
+            stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err()
+        );
+        assert!(
+            msg.contains("changed while scratchsmith packed it"),
+            "{msg}"
+        );
+        assert!(!out.join("lib/ld.so").exists());
+    }
+
+    #[test]
     fn a_staged_nss_module_that_changed_is_removed_and_refused() {
         // TASK-370. The module passed its first check, and its copy is now another file.
         let tmp = tempfile::tempdir().unwrap();
@@ -3690,6 +3808,29 @@ mod tests {
             fs::read(under(&dest, &dir.join("libresolv.so.2"))).unwrap(),
             original
         );
+    }
+
+    // TASK-410. An NSS module the binary does not link is never held open, so its copy must be
+    // the bytes its check read: a same-type file swapped in between is refused and removed.
+    #[test]
+    fn an_unlinked_nss_module_swapped_after_its_check_is_refused() {
+        fn swap(real: &Path) {
+            let mut bytes = fs::read(real).unwrap();
+            bytes.push(0);
+            fs::remove_file(real).unwrap();
+            fs::write(real, bytes).unwrap();
+        }
+        let (_tmp, res, dest) = nss_fixture();
+        AFTER_NSS_CHECK.with(|hook| hook.set(Some(swap)));
+        let result = stage_default_includes(&res, &dest, &NssSelection::default());
+        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("changed while scratchsmith packed it"),
+            "{msg}"
+        );
+        let dir = res.libs[0].path.parent().unwrap();
+        assert!(!under(&dest, &dir.join("libnss_files.so.2")).exists());
     }
 
     // A module that is a link to glibc's own module elsewhere still stages, from its real path.
