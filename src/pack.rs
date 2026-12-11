@@ -271,8 +271,9 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
-    // Gate on the library policy over everything staged (resolved libs, the loader, and the
-    // NSS modules), so a denied library cannot slip in via the default-includes.
+    // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
+    // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
+    // default-includes or an added binary.
     check_lib_policy(
         &resolution,
         &default_includes.staged,
