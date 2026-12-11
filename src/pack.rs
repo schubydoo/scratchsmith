@@ -172,6 +172,12 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         Some(root) => resolver::locate(root, binary)?,
         None => binary.to_path_buf(),
     };
+    // The name the user typed, spelled in the root when it lies there, for the stager's
+    // link back to the binary.
+    let named = opts
+        .sysroot
+        .as_ref()
+        .map(|root| resolver::named_in(root, binary).unwrap_or_else(|| binary.to_path_buf()));
     let binary = real.as_path();
     let info = resolver::read_elf_info(binary)?;
     if info.is_musl() {
@@ -240,6 +246,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         opts.symlinks,
         &opts.nss,
         opts.source.as_ref().map(|s| s.image_path.as_path()),
+        named.as_deref(),
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);

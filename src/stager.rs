@@ -930,6 +930,10 @@ pub fn stage(
 ///
 /// `at` places the binary at that image path instead of its own, for a program built in a
 /// temporary directory (`pack go`). Its libraries are found as before.
+///
+/// `named` is the path the user named when `binary` is already its real path, as under
+/// `--sysroot`, where the binary is found in the root (TASK-339). The link back to the
+/// binary goes at `named`; with `None`, at `binary`.
 pub fn stage_with_includes(
     binary: &Path,
     resolution: &Resolution,
@@ -937,8 +941,9 @@ pub fn stage_with_includes(
     symlinks: SymlinkMode,
     nss: &NssSelection,
     at: Option<&Path>,
+    named: Option<&Path>,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files_at(binary, resolution, dest, symlinks, at)?;
+    let tree = stage_files_at(binary, resolution, dest, symlinks, at, named)?;
     let includes = stage_default_includes(resolution, dest, nss)?;
     configure_loader(dest, resolution)?;
     Ok((tree, includes))
@@ -1285,7 +1290,7 @@ fn stage_files(
     dest: &Path,
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
-    stage_files_at(binary, resolution, dest, symlinks, None)
+    stage_files_at(binary, resolution, dest, symlinks, None, None)
 }
 
 fn stage_files_at(
@@ -1294,6 +1299,7 @@ fn stage_files_at(
     dest: &Path,
     symlinks: SymlinkMode,
     at: Option<&Path>,
+    named: Option<&Path>,
 ) -> Result<StagedTree> {
     // Never build an image known to be broken; the caller must fix the deps first.
     if !resolution.missing.is_empty() {
@@ -1332,7 +1338,7 @@ fn stage_files_at(
     // whole of the `--no-build --output DIR` case.
     // A binary placed with `at` has no name of its own in the image to link back.
     if symlinks != SymlinkMode::CopyAll && at.is_none() {
-        let named = resolution.image_path(&named_binary_path(binary)?);
+        let named = resolution.image_path(&named_binary_path(named.unwrap_or(binary))?);
         if named != binary_real && !is_staged(dest, &named) {
             let dir = named.parent().unwrap_or(Path::new("/"));
             place_symlink(dest, &named, &relative_link_value(dir, &binary_real))?;
@@ -2327,6 +2333,7 @@ mod tests {
             SymlinkMode::CopyAll,
             &NssSelection::default(),
             None,
+            None,
         )
         .unwrap();
         for absent in ["etc/ld.so.conf", "etc/ld.so.cache"] {
@@ -2501,6 +2508,7 @@ mod tests {
             &dest,
             SymlinkMode::Preserve,
             Some(Path::new("/usr/local/bin/tool")),
+            None,
         )
         .unwrap();
         assert_eq!(tree.entrypoint, Path::new("/usr/local/bin/tool"));

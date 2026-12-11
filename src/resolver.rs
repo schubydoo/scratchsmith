@@ -2609,14 +2609,38 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     }
 }
 
-// `path` made absolute, when it lies under a `--sysroot` root other than `/`.
+/// The path the user named for a file under the `--sysroot` root, with its directory walked in
+/// the root and its own name kept, for the link back to the binary at the name the user typed.
+/// `None` when the path is not under the root, or its directory is not in it.
+pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let abs = under_root(root, path)?;
+    let name = abs.file_name()?;
+    Some(canonical_in(root, abs.parent()?)?.join(name))
+}
+
+// `path` made absolute and spelled from `root`, when it lies under a `--sysroot` root other
+// than `/`. `root` is canonical, but the path the user typed need not be: a host link on the
+// way to the root (`/srv` to `/data`) spells it another way, and that spelling must not take
+// the host's walk either. The shortest ancestor whose host walk lands in the root is where
+// the root starts, and the rest is walked in the root.
 fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     if root.as_os_str().is_empty() || root == Path::new("/") {
         return None;
     }
-    std::path::absolute(path)
-        .ok()
-        .filter(|abs| abs.starts_with(root))
+    let abs = std::path::absolute(path).ok()?;
+    if abs.starts_with(root) {
+        return Some(abs);
+    }
+    let mut ancestors: Vec<&Path> = abs.ancestors().collect();
+    ancestors.reverse();
+    for ancestor in ancestors {
+        // A missing ancestor has no deeper one that exists.
+        let real = std::fs::canonicalize(ancestor).ok()?;
+        if real.starts_with(root) {
+            return Some(real.join(abs.strip_prefix(ancestor).ok()?));
+        }
+    }
+    None
 }
 
 /// The unresolved sonames, joined for an error line.
@@ -3025,6 +3049,26 @@ mod tests {
         }
         std::os::unix::fs::symlink("/exe", root.join("bin/in")).unwrap();
         assert_eq!(locate(&root, &root.join("bin/in")).unwrap(), exe);
+        // The root spelled through a host link, to it or to a directory in it, is the root.
+        std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+        std::os::unix::fs::symlink(root.join("bin"), base.join("bins")).unwrap();
+        for named in ["alias/bin/abs", "alias/bin/up", "bins/abs", "bins/up"] {
+            let err = locate(&root, &base.join(named)).unwrap_err().to_string();
+            assert!(err.contains("not in the --sysroot root"), "{named}: {err}");
+            assert_eq!(locate_in(&root, &base.join(named)), None, "{named}");
+        }
+        assert_eq!(locate(&root, &base.join("alias/bin/in")).unwrap(), exe);
+        assert_eq!(locate(&root, &base.join("bins/in")).unwrap(), exe);
+        // The name the user typed, with its directory in the root and its link kept.
+        assert_eq!(
+            named_in(&root, &base.join("alias/bin/in")),
+            Some(root.join("bin/in"))
+        );
+        assert_eq!(
+            named_in(&root, &root.join("bin/../bin/in")),
+            Some(root.join("bin/in"))
+        );
+        assert_eq!(named_in(&root, &base.join("host/app")), None);
         // Outside the root, or with no root, the host's walk.
         assert_eq!(
             locate_in(&root, &base.join("host/app")),

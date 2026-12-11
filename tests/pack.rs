@@ -2256,7 +2256,7 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
     std::fs::write(base.join("host/secret"), b"secret").unwrap();
     std::fs::create_dir_all(root.join("opt")).unwrap();
     std::os::unix::fs::symlink(&host_elf, root.join("opt/abs")).unwrap();
-    std::os::unix::fs::symlink("../../../host/app", root.join("opt/up")).unwrap();
+    std::os::unix::fs::symlink("../../host/app", root.join("opt/up")).unwrap();
     std::os::unix::fs::symlink(base.join("host/secret"), root.join("opt/secret")).unwrap();
     let packs = |binary: &Path, opts: PackOptions| {
         let out = tmp.path().join("out");
@@ -2272,7 +2272,16 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
         sysroot: Some(root.clone()),
         ..Default::default()
     };
+    // The root spelled through a host link to it takes the root's walk too.
+    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
     for link in ["opt/abs", "opt/up"] {
+        let (got, shipped) = packs(&base.join("alias").join(link), sysroot());
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(
+            err.contains("not in the --sysroot root"),
+            "alias/{link}: {err}"
+        );
+        assert!(!shipped, "alias/{link}");
         let (got, shipped) = packs(&root.join(link), sysroot());
         let err = format!("{:#}", got.expect_err(link));
         assert!(err.contains("not in the --sysroot root"), "{link}: {err}");
@@ -2311,6 +2320,22 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
     std::os::unix::fs::symlink("/srv/app", root.join("opt/inside")).unwrap();
     let (got, _) = packs(&root.join("opt/inside"), sysroot());
     got.expect("a link inside the root packs");
+    // With links kept, the name the user typed links back to the binary, also when the root
+    // is spelled another way.
+    for named in [root.join("opt/inside"), base.join("alias/opt/inside")] {
+        let (got, _) = packs(
+            &named,
+            PackOptions {
+                symlinks: scratchsmith::stager::SymlinkMode::Preserve,
+                ..sysroot()
+            },
+        );
+        got.expect("a link inside the root packs");
+        let out = tmp.path().join("out");
+        let link = std::fs::read_link(out.join("opt/inside"))
+            .unwrap_or_else(|e| panic!("{}: no link back: {e}", named.display()));
+        assert_eq!(link, Path::new("../srv/app"), "{}", named.display());
+    }
 }
 
 // TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
