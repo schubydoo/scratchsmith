@@ -20,7 +20,11 @@ forced: one whose fix needs a manifest change, and one that the update itself br
 A lockfile in which the update fixed nothing is restored, so it never makes a PR.
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json`
-({"fixed": [...], "remaining": [...]}; a yank shows as `yanked:<crate>@<version>`). If an
+({"fixed": [...], "remaining": [...], "auto_merge": bool}; a yank shows as
+`yanked:<crate>@<version>`). `auto_merge` is false when the update fixes only yanks: a crate's
+publisher can yank a version at will and so pick when this job moves the lockfile, onto a
+release no person has looked at (TASK-320, decision-076). That PR waits for a person. An
+advisory fix still auto-merges, so a vulnerability fix is not held back. If an
 advisory in the main lockfile was fixed, also writes `.changeset/<first advisory id>.md`
 in the repo. The name is per advisory, so a later run never overwrites an unreleased
 fragment from an earlier one. A yank alone writes no fragment: it is no security fix.
@@ -180,6 +184,16 @@ def main() -> None:
         else:
             what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
         lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
+    auto_merge = any(not is_yank(r) for r in fixed)
+    if fixed and not auto_merge:
+        lines += [
+            "",
+            (
+                "This update fixes only yanked crates, so it does not merge by itself: a crate's "
+                "publisher can yank a version to make this job move the lockfile. Check the new "
+                "versions before you merge it."
+            ),
+        ]
     if remaining:
         lines += [
             "",
@@ -210,6 +224,7 @@ def main() -> None:
     summary = {
         "fixed": sorted({r["id"] for r in fixed}),
         "remaining": sorted({r["id"] for r in remaining}),
+        "auto_merge": auto_merge,
     }
     (out / "summary.json").write_text(json.dumps(summary))
     print(json.dumps(summary))

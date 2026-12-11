@@ -1,9 +1,11 @@
 name: RustSec lockfile autofix
 
-# Every 6 hours: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open an
-# auto-merging PR that bumps each vulnerable or yanked crate within its semver range
-# (scripts/rustsec_autofix.py). deny.toml denies yanked crates, so a yank turns every PR
-# red (sha2 0.11.2, pin-project-lite 0.2.18). The short interval bounds that red time.
+# Every 6 hours: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open a PR that
+# bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
+# It auto-merges when it fixes an advisory. A PR that fixes only yanks waits for a person,
+# because a crate's publisher chooses when to yank (TASK-320). deny.toml denies yanked
+# crates, so a yank turns every PR red (sha2 0.11.2, pin-project-lite 0.2.18). The short
+# interval bounds that red time.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
 # a lockfile (rustls via reqwest, RUSTSEC-2026-0346..0349) waits for the Monday
@@ -151,8 +153,20 @@ jobs:
             gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog ||
               echo "::warning::could not add the no-changelog label to PR $pr"
           fi
-          # Same as packaging-bump: lockfile-only and semver-compatible, so it lands once
-          # every required check passes. Best-effort: a failure leaves a manual merge.
+          # A yank-only update never auto-merges: a crate's publisher can yank a version at
+          # will, and so pick when this job moves the lockfile onto a release no one has
+          # read (TASK-320). An earlier run of this PR may have turned auto-merge on, so turn
+          # it off. A failure must stop the step, or the PR could still merge by itself.
+          if [ "$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")" != true ]; then
+            if [ "$(gh pr view --repo "$GITHUB_REPOSITORY" "$pr" --json autoMergeRequest \
+              --jq '.autoMergeRequest != null')" = true ]; then
+              gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --disable-auto
+            fi
+            echo "::notice::PR $pr fixes only yanked crates, so it waits for a person to merge it."
+            exit 0
+          fi
+          # An advisory fix: lockfile-only and semver-compatible, so it lands once every
+          # required check passes. Best-effort: a failure leaves a manual merge.
           # --match-head-commit: auto-merge only the commit that this job pushed.
           if ! gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --auto --squash \
             --match-head-commit "$(git rev-parse HEAD)"; then
