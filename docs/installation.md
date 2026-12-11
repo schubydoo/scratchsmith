@@ -74,9 +74,11 @@ the **`:toolbox`** image instead (Wolfi base + the tools `pack` uses, without Go
 lists which subcommands run where.
 
 To pin a release, use `:X.Y.Z` or `:X.Y` (for example `:2.2.0` or `:2.2`). The toolbox
-equivalents are `:X.Y.Z-toolbox` and `:X.Y-toolbox`. There is no major-only tag. Both images are
-multi-arch (amd64 and arm64) and signed. Verify them with the `cosign verify` command in
-[Verifying releases](verifying.md).
+equivalents are `:X.Y.Z-toolbox` and `:X.Y-toolbox`. There is no major-only tag. A pre-release
+such as `2.6.0-rc.1` gets only its own tags (`:2.6.0-rc.1`, `:2.6.0-rc.1-toolbox`), never
+`:latest`, `:X.Y` or `:toolbox`. Both images are multi-arch (amd64 and arm64) and signed. Verify
+them with the `cosign verify` command in [Verifying releases](verifying.md), which also covers
+[the toolbox tags](verifying.md#the-toolbox-image).
 
 ## Build from source
 

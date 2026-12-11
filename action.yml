@@ -32,7 +32,7 @@ inputs:
     required: false
     default: ""
   user:
-    description: Image user `UID[:GID]`. Empty keeps the non-root default (65532); root warns, in any spelling such as `00`.
+    description: Image user `UID[:GID]`. Empty keeps the non-root default (65532). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.
     required: false
     default: ""
   strip:
@@ -125,7 +125,8 @@ inputs:
     description: >-
       NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer
       modules trim CVE surface. Empty keeps the default (`files,dns`). glibc only: set for a
-      musl binary, it fails the pack.
+      musl binary, it fails the pack. A module there that is not a shared object of libc's class
+      and machine fails the pack with exit `1`; leave it out here.
     required: false
     default: ""
   packages:
@@ -164,7 +165,7 @@ inputs:
     required: false
     default: ""
   upx:
-    description: Compress the packed binary with UPX (it self-decompresses at runtime). Not with `scan-fail-on` for a Go program.
+    description: Compress the packed binary with UPX (it self-decompresses at runtime). Not with `scan-fail-on` for a Go program. With `sbom` or `scan` it is deprecated, and 3.0 refuses it.
     required: false
     default: "false"
   sbom-file:
@@ -426,8 +427,8 @@ runs:
         report_file="${RUNNER_TEMP}/scratchsmith-report.json"
         # The report, the warnings and hook output carry names from the packed binary and its
         # libraries, which their supplier chose. Turn off the runner's workflow commands while
-        # scratchsmith runs, so none of it can mask a value, add an annotation or set an output
-        # (TASK-380 F84). The token is fresh, so the output cannot guess it to resume them.
+        # scratchsmith runs, so none of it can mask a value, add an annotation or set an output.
+        # The token is fresh, so the output cannot guess it to resume them.
         stop="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
         [ "${#stop}" -eq 32 ] || { echo "::error::could not read a random token from /dev/urandom"; exit 1; }
         echo "::stop-commands::${stop}"

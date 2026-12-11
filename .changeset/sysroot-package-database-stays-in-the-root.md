@@ -4,6 +4,13 @@ default: security
 
 #### `--packages` refuses a `--sysroot` database that links out of the root
 
-Under `--sysroot`, `--packages` asks this host's `dpkg-query` or `rpm` about the database under the root, and that tool follows links the host's way. A link in the database that led out of the root, or an absolute one, made it read the host's database or another host file, so the host's packages could land in the report, the SBOM and the image. Scratchsmith now refuses such a database before the tool runs: a `sbom` or `image` that you set fails the pack, and otherwise the pack warns and names no packages. A relative link that stays in the root is read as before.
-
-A pack with only the `report` output also no longer runs `dpkg-query -s`, whose records nothing reads, as the rpm lookup already did.
+Under `--sysroot`, `--packages` asks this host's `dpkg-query` or `rpm` about the database under
+the root, and that tool follows links the host's way. A link in the database that led out of the
+root, or an absolute one, made it read the host's database or another host file, so the host's
+packages could land in the report, the SBOM and the image. Scratchsmith now refuses such a
+database before the tool runs. When `--packages` includes `sbom` or `image`, the pack fails with
+exit `1`. Otherwise it warns, and the report names no packages. A relative link that stays in the
+root, such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old
+reading listed the host's packages, not the root's, so no working image depends on it. Replace
+the link with the file it names in the root, or pack without `--packages`. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).

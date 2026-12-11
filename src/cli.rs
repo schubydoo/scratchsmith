@@ -276,7 +276,8 @@ pub enum Command {
         #[arg(long)]
         strip: bool,
         /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
-        /// --scan-fail-on for a Go program.
+        /// --scan-fail-on for a Go program. With --sbom or --scan it is deprecated, and 3.0
+        /// refuses it.
         #[arg(long)]
         upx: bool,
         /// Fail the pack if the staged image (payload, NSS files, extras, added files, locales
@@ -370,7 +371,8 @@ pub enum Command {
         watch: bool,
         /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
         /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
-        /// libc, packed with its libraries.
+        /// libc, packed with its libraries. The module's C code can copy any file you can read
+        /// into the image: use it only for code you trust.
         #[arg(long)]
         cgo: bool,
         /// Skip the `[hooks]` commands of the config file for this pack.

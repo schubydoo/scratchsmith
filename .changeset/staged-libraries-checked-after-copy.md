@@ -14,4 +14,4 @@ type included. An NSS module that is also one of the binary's libraries, such as
 `libresolv.so.2`, is copied from that same open file. Any other NSS module is hashed when `pack`
 checks it, and its copy must match that hash. A copy that fails a check is refused with exit `1`
 and removed, so an `--output` tree keeps no part of it. Such a swap needs someone else who can
-write the directory while `pack` runs, so no working pack depends on it.
+write the directory while `pack` runs, so no working pack depends on it. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).

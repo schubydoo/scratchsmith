@@ -2,11 +2,16 @@
 default: security
 ---
 
-#### scratchsmith rewrites workflow commands in its output on GitHub Actions
+#### Workflow commands in scratchsmith's output no longer act on a GitHub Actions job
 
-When `GITHUB_ACTIONS` is `true`, scratchsmith rewrites the runner's workflow commands in its
-own output and in the output of every program it runs, hooks included. Names from the packed
-binary and its libraries reach that output, so a binary could print `::add-mask::`, `::error::`
-or a `##[` command into the job. A `::` at the start of a line now prints as `:\u003a`, and `##[`
-as `#\u0023[`. `--format json` parses to the same values. A hook that masks a secret with
-`::add-mask::` no longer masks it, so mask secrets in an earlier step.
+scratchsmith's report, warnings and hook output carry names from the packed binary and its
+libraries, so a binary could print `::add-mask::`, `::error::` or a `##[` command that the runner
+then acted on. The action now turns off the runner's workflow commands while scratchsmith runs.
+And whenever `GITHUB_ACTIONS` is `true`, as on every runner, scratchsmith rewrites them in its
+own output and in the output of every program it runs, hooks included: a `::` that starts a
+line, after any leading spaces, prints as `::`, and `##[` anywhere prints as `##[`.
+`--format json` still parses to the same values. A hook that masks a secret with `::add-mask::`
+no longer masks it, so mask secrets in an earlier step. Other workflow commands in hook output,
+such as `::group::` and `::notice::`, stop working too, while `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY` still work. A container that a `run:` step starts with `docker run`, such
+as the `:toolbox` image, does not see `GITHUB_ACTIONS`, so pass `-e GITHUB_ACTIONS` to it.
