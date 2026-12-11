@@ -590,3 +590,69 @@ fn two_packs_of_one_source_give_the_same_layer() {
     assert!(!layers[0].is_empty());
     assert_eq!(layers[0], layers[1]);
 }
+
+// TASK-401 (F301, decision-084): scratchsmith tells a Go program by its build info, as syft
+// does, also once `strip` or a removed section header table has taken the `.go.buildinfo`
+// name away. Such a program with --upx and a scan gate is refused; a C program is not Go.
+#[test]
+fn a_go_program_is_told_by_its_build_info_even_stripped() {
+    if !tool_available_go() {
+        skip_required("no go to build a program with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("go.mod"), "module example.com/hello\n\ngo 1.21\n").unwrap();
+    std::fs::write(
+        src.join("main.go"),
+        "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hi\") }\n",
+    )
+    .unwrap();
+    let plain = tmp.path().join("plain");
+    let built = Command::new("go")
+        .args(["build", "-trimpath", "-ldflags=-s -w", "-o"])
+        .arg(&plain)
+        .arg(".")
+        .current_dir(&src)
+        .env("CGO_ENABLED", "0")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOPROXY", "off")
+        .env("GOFLAGS", "-mod=mod")
+        .env("GOCACHE", tmp.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", stderr(&built));
+    // No section header table at all: e_shoff, e_shnum and e_shstrndx zeroed (64-bit LE).
+    let mut headerless = std::fs::read(&plain).unwrap();
+    assert_eq!(&headerless[..5], b"\x7fELF\x02");
+    headerless[0x28..0x30].fill(0);
+    headerless[0x3a..0x40].fill(0);
+    let no_sections = tmp.path().join("no-sections");
+    std::fs::write(&no_sections, &headerless).unwrap();
+    let mut perms = std::fs::metadata(&plain).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&no_sections, perms).unwrap();
+
+    use scratchsmith::resolver::has_go_build_info;
+    assert!(has_go_build_info(&std::fs::read(&plain).unwrap()));
+    assert!(has_go_build_info(&headerless));
+    assert!(!has_go_build_info(&std::fs::read("/usr/bin/id").unwrap()));
+    assert!(!has_go_build_info(b"\xff Go buildinf:"));
+
+    for (i, program) in [&plain, &no_sections].into_iter().enumerate() {
+        let out = scratchsmith()
+            .args(["pack", "--no-build", "--packages", "none", "--upx"])
+            .args(["--scan-fail-on", "high", "-o"])
+            .arg(tmp.path().join(format!("rootfs-{i}")))
+            .arg(program)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("for a Go program"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}

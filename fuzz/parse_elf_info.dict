@@ -11,3 +11,6 @@
 "\x0e\x00\x00\x00\x00\x00\x00\x00"
 "\x0f\x00\x00\x00\x00\x00\x00\x00"
 "\x1d\x00\x00\x00\x00\x00\x00\x00"
+# TASK-401: the Go build info section name and the header magic has_go_build_info looks for.
+".go.buildinfo"
+"\xff Go buildinf:"

@@ -207,6 +207,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     if info.is_musl() {
         refuse_glibc_only_options(binary, opts)?;
     }
+    refuse_upx_scan_gate_on_go(binary, opts)?;
 
     let mut warnings = opts.notes.clone();
     // dlopen'd plugins are invisible to the static graph; warn and point at the fix.
@@ -520,12 +521,33 @@ fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str
     Ok(())
 }
 
+// TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
+// a vulnerability gate on it can pass code it never counted. Only a program with Go build info
+// is refused: a C or Rust gate still counts the uncompressed libraries, so it warns (below)
+// until 3.0, and refusing it in a minor would break a working gate.
+fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
+    if !(opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())) {
+        return Ok(());
+    }
+    let bytes = std::fs::read(binary)
+        .with_context(|| format!("reading {}", resolver::printable(binary)))?;
+    if resolver::has_go_build_info(&bytes) {
+        bail!(crate::cli::UsageError(GO_UPX_SCAN_GATE.into()));
+    }
+    Ok(())
+}
+
+pub(crate) const GO_UPX_SCAN_GATE: &str = "--upx (or `upx = true`) cannot go with \
+     --scan-fail-on (or `scan-fail-on`) for a Go program: UPX compresses the program, and \
+     syft and grype cannot read the Go modules inside it, so the gate could pass \
+     vulnerabilities it never counted. Drop --upx, or the gate";
+
 // The deprecation line for --upx with --sbom or --scan, on standard error like every
 // deprecation, so a JSON report stays the same.
 fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
     (opts.upx && (opts.sbom.is_some() || opts.scan.is_some())).then_some(
         "--upx with --sbom or --scan is deprecated, and 3.0 will refuse it: syft and grype read \
-         the compressed program, and may not list the Go modules inside it. Write the SBOM and \
+         the compressed program, and may not list what it was built from. Write the SBOM and \
          scan without --upx",
     )
 }

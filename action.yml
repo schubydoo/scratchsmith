@@ -164,7 +164,7 @@ inputs:
     required: false
     default: ""
   upx:
-    description: Compress the packed binary with UPX (it self-decompresses at runtime).
+    description: Compress the packed binary with UPX (it self-decompresses at runtime). Not with `scan-fail-on` for a Go program.
     required: false
     default: "false"
   sbom-file:
