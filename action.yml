@@ -13,6 +13,8 @@ branding:
 # to `args`: signing needs `pack --push --sign`, and this action publishes with `docker push` (not the
 # daemonless push) — which also means the load engine must be docker, so `--runtime podman|nerdctl`
 # (loads into that engine's store, invisible to `docker push`) has no first-class input here.
+# The pack runs with the runner's workflow commands turned off (`::stop-commands::`), because its
+# output carries names that the packed binary's supplier chose.
 
 inputs:
   binary:
@@ -422,7 +424,17 @@ runs:
         # step runs in GITHUB_WORKSPACE, where a stray report.json would clobber a
         # real file or get swept into a later `git add .` / artifact glob).
         report_file="${RUNNER_TEMP}/scratchsmith-report.json"
-        "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file"
+        # The report, the warnings and hook output carry names from the packed binary and its
+        # libraries, which their supplier chose. Turn off the runner's workflow commands while
+        # scratchsmith runs, so none of it can mask a value, add an annotation or set an output
+        # (TASK-380 F84). The token is fresh, so the output cannot guess it to resume them.
+        stop="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        [ "${#stop}" -eq 32 ] || { echo "::error::could not read a random token from /dev/urandom"; exit 1; }
+        echo "::stop-commands::${stop}"
+        rc=0
+        "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file" || rc=$?
+        echo "::${stop}::"
+        [ "$rc" -eq 0 ] || exit "$rc"
         report="$(cat "$report_file")"
         image="$(jq -r '.tag // empty' "$report_file")"
         rootfs="$(jq -r '.staged_dir // empty' "$report_file")"
