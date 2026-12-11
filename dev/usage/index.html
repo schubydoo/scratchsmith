@@ -1412,7 +1412,8 @@ the SBOM as a signed attestation:</p>
 <p><code>--sign</code> checks that cosign runs before anything is pushed. It signs the digest of the manifest
 that scratchsmith sent, also when the registry's answer names no digest, and refuses one that
 names another digest. If signing fails after the push, the error says that the image was pushed
-but is not signed. <code>index --sign</code> works the same way.</p>
+but is not signed. <code>index --sign</code> works the same way. Give <code>index --sign</code> its sources by digest:
+a tag source warns, as <a href="#multi-arch-images">Multi-arch images</a> explains.</p>
 <p>A reference with no tag pushes to <code>latest</code>, as it always has. To push the image without
 creating or moving an image tag, add <code>--push-untagged</code> and name only the repository:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app<span class="w"> </span>--push-untagged<span class="w"> </span>--sign<span class="w"> </span>./app
@@ -2278,6 +2279,18 @@ cross-arch resolution happens. The sources must already be pushed, and must live
 <strong>target's repository</strong>. An index references its children by digest within one repository, so
 this is typically the same repo with a different tag, as above. Add <code>--sign</code> to cosign-sign the
 index by digest.</p>
+<p>With <code>--sign</code>, name each source by digest. <code>index</code> lists the digest the registry serves for each
+source, and for a tag that is whatever image the tag names at that moment, so the signature
+would vouch for an image that someone with push access may have swapped in. <code>pack --push</code> reports
+the digest it pushed in <code>--format json</code>: as <code>signed</code> when you add <code>--sign</code> to the per-arch push,
+or as <code>pushed</code> with <code>--push-untagged</code>. A plain <code>pack --push</code> reports only the tag.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>scratchsmith<span class="w"> </span>index<span class="w"> </span>--sign<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;amd64<span class="w"> </span>digest&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">  </span>ghcr.io/you/app@sha256:&lt;arm64<span class="w"> </span>digest&gt;
+</code></pre></div>
+<p>A tag source with <code>--sign</code> still works, and prints one warning line to standard error for each
+tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
+<a href="../deprecations/">Deprecations</a>).</p>
 <p><code>index --format json</code> prints one object with four fields:</p>
 <ul>
 <li><code>pushed</code>: the target reference, as you gave it.</li>
@@ -2287,13 +2300,14 @@ index by digest.</p>
 <li><code>signed</code>: the by-digest reference that <code>--sign</code> signed, or <code>null</code> without <code>--sign</code>.</li>
 <li><code>warnings</code>: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With <code>--sign</code>, a digest mismatch fails the command
-  instead, so <code>warnings</code> stays empty.</li>
+  instead, so <code>warnings</code> stays empty. The tag-source deprecation goes to standard error, not
+  into <code>warnings</code>.</li>
 </ul>
 <h2 id="image-metadata-and-entrypoint">Image metadata and entrypoint<a class="headerlink" href="#image-metadata-and-entrypoint" title="Permanent link">&para;</a></h2>
 <p>Set what the image runs: entrypoint, arguments, environment, working directory, and user:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>/opt/app/bin/app<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>C.UTF-8<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">  </span>--label<span class="w"> </span><span class="nv">role</span><span class="o">=</span>api<span class="w"> </span>--healthcheck<span class="w"> </span>/opt/app/bin/app<span class="w"> </span>--healthcheck<span class="w"> </span>--health
+<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>/opt/app/bin/app<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="w">  </span>--cmd<span class="w"> </span>serve<span class="w"> </span>--env<span class="w"> </span><span class="nv">LANG</span><span class="o">=</span>C.UTF-8<span class="w"> </span>--workdir<span class="w"> </span>/data<span class="w"> </span>--user<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="w">  </span>--label<span class="w"> </span><span class="nv">role</span><span class="o">=</span>api<span class="w"> </span>--healthcheck<span class="w"> </span>/opt/app/bin/app<span class="w"> </span>--healthcheck<span class="w"> </span>--health
 </code></pre></div>
 <p>The packed binary keeps its host path in the image (its real path, after symlinks), and that path
 is the default entrypoint. A program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>
@@ -2308,7 +2322,7 @@ To set an empty value, end the entry with <code>=</code>, as in <code>--label bu
 <h2 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h2>
 <p>While you develop the program that you pack, <code>--watch</code> packs it again after each build. It
 packs one time, and then packs again each time the binary changes:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--watch<span class="w"> </span>./target/release/app
 </code></pre></div>
 <p>Scratchsmith looks at the binary two times each second. After a change, it waits until the file
 is the same on two looks in a row. That keeps most half-written binaries out. If the linker
@@ -2343,11 +2357,11 @@ the GitHub Action.</p>
 commands around <code>pack</code>: <code>pre-pack</code> before it, such as a build, and <code>post-pack</code> after it, such
 as a notice or an upload. Each command is a list that starts with the program, run with no
 shell, in the order the list gives:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
-<a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>
-<a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="k">[hooks]</span>
-<a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
-<a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"./app"</span>
+<a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>
+<a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="k">[hooks]</span>
+<a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a><span class="n">pre-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"go"</span><span class="p">,</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-o"</span><span class="p">,</span><span class="w"> </span><span class="s2">"app"</span><span class="p">,</span><span class="w"> </span><span class="s2">"."</span><span class="p">]]</span>
+<a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a><span class="n">post-pack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[[</span><span class="s2">"./scripts/notify.sh"</span><span class="p">]]</span>
 </code></pre></div>
 <ul>
 <li><strong>When.</strong> <code>pre-pack</code> runs after every check of the flags and the configuration file, before
@@ -2422,20 +2436,20 @@ is <code>null</code>. An <code>image</code> output that you set fails. If <code>
 that you set fails too. The default stays quiet. The toolbox has no Go either, so <code>pack go</code>
 exits <code>1</code> there and names the missing <code>go</code>. Build the program on a host with Go and pack its
 path, or run <code>pack go</code> on that host.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
-<a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
-<a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="c1"># Daemonless — no socket needed; write an OCI archive or push straight to a registry.</span>
+<a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a><span class="w">  </span>pack<span class="w"> </span>--oci-archive<span class="w"> </span>app.oci.tar<span class="w"> </span>./app
+<a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.docker:/docker:ro"</span><span class="w"> </span>-e<span class="w"> </span><span class="nv">DOCKER_CONFIG</span><span class="o">=</span>/docker<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-36-6" name="__codelineno-36-6" href="#__codelineno-36-6"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:1.0<span class="w"> </span>./app
 </code></pre></div>
 <p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.</p>
 <p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The <strong>default <code>docker load</code> sink</strong>
 needs a host engine, so mount its socket. That socket is <strong>root-equivalent on the host</strong>, so use
 it only where you trust the workflow:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
+<div class="highlight"><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
 <p>Tags: <code>:toolbox</code> (latest), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its signature exactly like the
 scratch image. See <a href="../verifying/">Verifying releases</a>.</p>
