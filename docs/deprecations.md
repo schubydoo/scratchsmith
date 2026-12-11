@@ -157,7 +157,8 @@ entries another way, so the tree it wrote was not the image that runs:
 - A directory, link, device or FIFO entry with a size. `unpack` skipped that many bytes as the
   entry's data. Go ignores the size and reads those bytes as further entries, which a runtime
   extracts and `unpack` never saw.
-- A file entry whose name ends in `/`. `unpack` made an empty directory. Go writes the file.
+- A file entry whose name ends in `/`. `unpack` made an empty directory. Go writes the file, or,
+  under the legacy empty type, makes a directory and reads any data as further entries.
 - A header that is neither ustar nor GNU, such as an old v7 header. `unpack` extracted a long-name
   or PAX extension header as a file of its own.
 - A PAX global header, which describes no file. `unpack` deleted the path it named. Docker skips
@@ -167,8 +168,7 @@ Now `unpack` refuses a layer with one of the first three, and exits `1` before i
 deletes any file for that layer. It skips a PAX global header, as Docker does. The same checks
 apply to the entries of the OCI archive itself. Each refused entry is one that a runtime reads as
 different files than `unpack` did, and Docker's and BuildKit's tar writers emit none of them, so
-no working image depends on the old reading. A legacy entry with an empty type and a name ending
-in `/`, which both readers take as a directory, still unpacks.
+no working image depends on the old reading.
 
 ### An image whose layers decompress past 16 GiB in all
 

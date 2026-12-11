@@ -660,8 +660,9 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<Vec<PathBuf>> {
 //   332). tar skips that many bytes as its data, but Go ignores the size and reads them as the
 //   next entries, so a runtime extracts files that unpack never sees.
 // - A non-directory entry whose name ends in `/` (TASK-312, TASK-324). tar makes it a
-//   directory, as old BSD tar did, but Go writes the file and its content. Go agrees only on
-//   the legacy `\0` type flag with no data, which stays a directory.
+//   directory, as old BSD tar did, but Go writes the file and its content. Under the legacy
+//   `\0` type flag Go makes a directory instead and reads any data as further entries, and
+//   extraction here would not keep a lower layer's directory there, so that is refused too.
 fn read_two_ways<R: Read>(e: &tar::Entry<'_, R>, place: &str) -> Result<bool> {
     let header = e.header();
     let kind = header.entry_type();
@@ -695,12 +696,10 @@ fn read_two_ways<R: Read>(e: &tar::Entry<'_, R>, place: &str) -> Result<bool> {
             name()
         );
     }
-    // A legacy `\0` type flag with a `/` name and no data is a directory to Go too.
-    let legacy_dir = header.as_bytes()[156] == 0 && e.size() == 0;
-    if !kind.is_dir() && !legacy_dir && e.path_bytes().ends_with(b"/") {
+    if !kind.is_dir() && e.path_bytes().ends_with(b"/") {
         bail!(
-            "refusing entry {} in {place}: its name ends in `/` but it is not a directory, so tar \
-             would make a directory where container runtimes write a file",
+            "refusing entry {} in {place}: its name ends in `/` but it is not a directory, which \
+             tar and container runtimes extract as different files",
             name()
         );
     }
@@ -1648,13 +1647,11 @@ mod tests {
         h.as_old_mut().linkflag = [0];
         let err = refused(&layer_with(h.clone(), b"x"));
         assert!(err.contains("ends in `/`"), "{err}");
-        // With no data, both readers make it a directory, so it still unpacks.
+        // With no data too: extraction here would replace a lower layer's directory there,
+        // which a runtime keeps.
         h.set_size(0);
-        h.set_cksum();
-        let tmp = tempfile::tempdir().unwrap();
-        apply_layer(&layer_with(h, b""), tmp.path(), &mut Applied::default()).unwrap();
-        assert!(tmp.path().join("f").is_dir());
-        assert!(tmp.path().join("after").is_file());
+        let err = refused(&layer_with(h, b""));
+        assert!(err.contains("ends in `/`"), "{err}");
     }
 
     #[test]
