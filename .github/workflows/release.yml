@@ -13,7 +13,7 @@ name: Release
 # Verifying the GHCR image (identity is THIS workflow on a vX.Y.Z tag ref; the guard steps
 # below refuse any other ref):
 #   cosign verify ghcr.io/schubydoo/scratchsmith:<version> \
-#     --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+#     --certificate-identity 'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v<version>' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 # Verifying a downloaded release TARBALL is documented in knope-release.yml.
 #
@@ -88,8 +88,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
-          # flavor.latest defaults to `auto`: :latest is emitted for a stable
-          # semver tag and suppressed for a pre-release, so no explicit raw rule.
+          # flavor.latest defaults to `auto`: :latest is emitted for a stable semver tag.
+          # The guard above admits only vX.Y.Z, so every run emits :latest.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
