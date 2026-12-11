@@ -28,3 +28,9 @@
 # The two tar magics unpack accepts. A header with any other magic is refused.
 "ustar\x0000"
 "ustar  \x00"
+# PAX keys unpack refuses when repeated or empty, and the star trailer whose prefix Go reads as
+# 131 bytes.
+"path="
+"linkpath="
+"size="
+"tar\x00"
