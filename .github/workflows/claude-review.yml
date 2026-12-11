@@ -16,6 +16,7 @@ jobs:
     # The same gate as the called workflow's own: a pull request comment from the repository
     # owner that asks for a review. Without it, every comment on any issue started a run that
     # handed the called workflow these secrets and write permissions, and was then skipped.
+    # Keep it in step with the called workflow's gate when you bump the pinned SHA below.
     if: >-
       github.event.issue.pull_request &&
       github.event.comment.author_association == 'OWNER' &&
