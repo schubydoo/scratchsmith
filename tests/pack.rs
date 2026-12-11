@@ -2399,10 +2399,13 @@ fn an_include_swapped_for_a_secret_after_resolution_does_not_ship() {
         !files.iter().any(|b| b == b"{\"auths\":{}}"),
         "the secret shipped"
     );
-    for original in &originals {
-        assert!(
-            files.contains(original),
-            "an --include the resolver read was not staged"
+    // Each at its own image path: the ELF include is a copy of libc, which stages anyway.
+    for (path, original) in [&elf, &data].into_iter().zip(&originals) {
+        let staged = out.join(resolution.image_path(path).strip_prefix("/").unwrap());
+        assert_eq!(
+            &std::fs::read(&staged).unwrap(),
+            original,
+            "{path:?} was not staged from what the resolver read"
         );
     }
 }

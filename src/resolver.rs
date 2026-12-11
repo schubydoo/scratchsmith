@@ -1978,7 +1978,8 @@ fn resolve_musl(
 
 // The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
 // Both backends stage it, so both refuse the same files here.
-// The loader's real path, what it read as, and the file held open.
+// The loader's real path, what it read as, and what was kept of it: the file held open or its
+// digest.
 type FoundLoader = (PathBuf, Option<ElfInfo>, Option<Pin>);
 
 fn find_loader(
