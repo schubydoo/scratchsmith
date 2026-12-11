@@ -96,6 +96,13 @@ that is not an ELF and exits `1`. glibc cannot load such a module, so name looku
 never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
+`pack` reads each such file twice: once to resolve the binary's dependencies, and again to copy
+it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
+the file it named. Now `pack` reads each copy of a library, the loader and an NSS module once
+more after staging it, and refuses one that is no longer the kind of ELF that it read first,
+with exit `1`. Such a swap needs someone else who can write the directory while `pack` runs, so
+no working pack depends on it.
+
 ### An ELF that the loader cannot load, named by the binary or a library
 
 The same names can point at a host file that is an ELF but not a library, such as a core dump.

@@ -532,6 +532,9 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     into.hints.extend(theirs.hints);
     into.notes.extend(theirs.notes);
     into.arch_warnings.extend(theirs.arch_warnings);
+    for (path, e_type) in theirs.elf_types {
+        into.elf_types.entry(path).or_insert(e_type);
+    }
     // One loader, so one path file: the added program's system dirs join the packed one's.
     // Its found-path links join too, or musl cannot open those libraries in the image.
     if let (Some(ours), Some(theirs)) = (&mut into.musl, theirs.musl) {
@@ -2666,6 +2669,7 @@ mod tests {
     fn resolution(sonames: &[&str]) -> resolver::Resolution {
         resolver::Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: Some(resolver::ResolvedInterp {
                 image_path: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),

@@ -63,7 +63,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
    regenerate `ld.so.cache`, and add the glibc NSS pieces. Each NSS module, from the directory
    of glibc's `libc.so.6`, is checked before it stages: its real path, a regular file, and a
    shared object of libc's class and machine. That is stricter than a library, which stages
-   with a note when its class or machine differs. The host's `ldconfig` writes the cache for a
+   with a note when its class or machine differs. Each staged copy of a library, the loader and
+   a module is read again and must still be the kind of ELF the resolver read, so a file
+   swapped in between the two reads does not ship. The host's `ldconfig` writes the cache for a
    binary of the host's architecture. It names a link after each library's soname, so before it
    runs, Scratchsmith refuses any ELF in the tree whose soname has a `..` part. For another
    architecture, packed from a

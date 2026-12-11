@@ -994,7 +994,10 @@ pub fn stage_default_includes(
                     };
                     if let Some(real) = real.filter(|real| real.exists()) {
                         check_nss_module(name, &real, &libc_info)?;
-                        copy_into(&real, dest, &resolution.image_path(&src))?;
+                        let staged = copy_into(&real, dest, &resolution.image_path(&src))?;
+                        // The same check on the copy, so a link swapped in after the first
+                        // read does not ship (TASK-370).
+                        check_nss_module(name, &staged, &libc_info)?;
                         crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
                         report.staged.push(src);
                     } else {
@@ -1358,7 +1361,9 @@ fn stage_files_at(
     let loader = match &resolution.interpreter {
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
-            copy_into(&interp.source, dest, &target)?;
+            let staged = copy_into(&interp.source, dest, &target)?;
+            let e_type = resolution.elf_types.get(&interp.source).copied();
+            check_staged_copy(&interp.source, &staged, e_type)?;
             crate::verbose::line(|| {
                 format!(
                     "staged the interpreter {} from {}",
@@ -1385,7 +1390,9 @@ fn stage_files_at(
                 });
             }
             None => {
-                copy_into(&lib.path, dest, &image)?;
+                let staged = copy_into(&lib.path, dest, &image)?;
+                let e_type = resolution.elf_types.get(&lib.path).copied();
+                check_staged_copy(&lib.path, &staged, e_type)?;
                 crate::verbose::line(|| format!("staged {}", lib.path.display()));
             }
         }
@@ -1712,7 +1719,8 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
         .with_context(|| format!("linking {} -> {}", printable(&at), printable(&value)))
 }
 
-fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<()> {
+// Returns the staged copy's path on the host.
+fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
     // `fs::copy` refuses anything but a regular file only after it opens it, and the open of
     // a FIFO with no writer never returns. The resolver already read an --include'd FIFO to
     // its end, so its writer is gone. `metadata` does not open the file.
@@ -1738,7 +1746,35 @@ fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<()> {
         .with_context(|| format!("copying {} -> {}", printable(src), printable(&target)))?;
     tmp.persist(&target)
         .with_context(|| format!("replacing {}", printable(&target)))?;
-    Ok(())
+    Ok(target)
+}
+
+// The resolver read `src` as an ELF of type `e_type`, and `copy_into` opened it by path again.
+// A link or file swapped in between would ship whatever it names, so read the copy, which sits
+// in the private staging tree where nothing else writes, and refuse it unless it is still an
+// ELF of that type (TASK-370 F74, F110). A file the resolver did not need as an ELF, such as an
+// --include'd data file, has no `e_type` and is not checked.
+fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<()> {
+    let Some(e_type) = e_type else {
+        return Ok(());
+    };
+    let bytes = std::fs::read(staged)
+        .with_context(|| format!("reading the staged copy of {}", printable(src)))?;
+    let now = match crate::resolver::parse_elf_info(&bytes) {
+        Ok(info) if info.e_type == e_type => return Ok(()),
+        Ok(info) => crate::resolver::elf_type_name(info.e_type),
+        Err(_) => "not an ELF".to_string(),
+    };
+    // The copy may hold a host secret, and an --output tree outlives the failed pack.
+    std::fs::remove_file(staged)
+        .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
+    bail!(
+        "{} changed while scratchsmith packed it: it was {} when its dependencies were \
+         resolved, and the copy is {now}. Refusing it, because a link swapped in at that path \
+         can name any host file.",
+        crate::resolver::printable(src),
+        crate::resolver::elf_type_name(e_type)
+    )
 }
 
 // Recreate the soname symlink the loader looks up, pointing at the staged real file by a
@@ -2264,6 +2300,7 @@ mod tests {
 
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
@@ -2819,6 +2856,7 @@ mod tests {
 
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libfoo.so.1".into(),
@@ -2842,6 +2880,48 @@ mod tests {
             PathBuf::from("libfoo.so.1.2.3"),
             "soname symlink must point at the real file's basename"
         );
+    }
+
+    #[test]
+    fn a_library_or_loader_that_changed_after_resolution_refuses_the_pack() {
+        // TASK-370 (F74, F110). The resolver read each file as a shared object; a file swapped
+        // in at that path before the stager copies it must not ship.
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let secret = tmp.path().join("libsecret.so.1");
+        fs::write(&secret, b"a registry credential").unwrap();
+        let mut res = with_lib("libsecret.so.1", &secret);
+        res.elf_types
+            .insert(secret.clone(), goblin::elf::header::ET_DYN);
+        let err =
+            stage_files(&bin, &res, &tmp.path().join("lib"), SymlinkMode::CopyAll).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("changed while scratchsmith packed it") && msg.contains("not an ELF"));
+
+        let mut res = with_interp("/lib/ld.so", &secret);
+        res.elf_types
+            .insert(secret.clone(), goblin::elf::header::ET_DYN);
+        let err =
+            stage_files(&bin, &res, &tmp.path().join("ld"), SymlinkMode::CopyAll).unwrap_err();
+        assert!(format!("{err:#}").contains("changed while scratchsmith packed it"));
+
+        // An ELF of another type than the resolver read is refused too.
+        let exe = std::env::current_exe().unwrap();
+        let exe_type = crate::resolver::read_elf_info(&exe).unwrap().e_type;
+        let mut res = with_lib("libexe.so", &exe);
+        res.elf_types.insert(exe.clone(), exe_type ^ 1);
+        let err =
+            stage_files(&bin, &res, &tmp.path().join("type"), SymlinkMode::CopyAll).unwrap_err();
+        assert!(format!("{err:#}").contains("changed while scratchsmith packed it"));
+
+        // A file the resolver did not need as an ELF (an --include'd data file) still stages,
+        // and so does one that is still what the resolver read.
+        let res = with_lib("libsecret.so.1", &secret);
+        stage_files(&bin, &res, &tmp.path().join("data"), SymlinkMode::CopyAll).unwrap();
+        let mut res = with_lib("libexe.so", &exe);
+        res.elf_types.insert(exe.clone(), exe_type);
+        stage_files(&bin, &res, &tmp.path().join("same"), SymlinkMode::CopyAll).unwrap();
     }
 
     fn with_lib(soname: &str, path: &Path) -> Resolution {
@@ -3215,6 +3295,7 @@ mod tests {
 
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: None,
             libs: vec![],
             missing: vec!["libmissing.so".into()],
@@ -3241,6 +3322,7 @@ mod tests {
 
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -3462,6 +3544,7 @@ mod tests {
 
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -3494,6 +3577,7 @@ mod tests {
         }
         let res = Resolution {
             sysroot: PathBuf::new(),
+            elf_types: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
