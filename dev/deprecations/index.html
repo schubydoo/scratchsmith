@@ -607,6 +607,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-layer-entry-that-a-container-runtime-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer entry that a container runtime reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-image-whose-layers-decompress-past-16-gib-in-all" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1035,6 +1046,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-layer-entry-that-a-container-runtime-reads-another-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer entry that a container runtime reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-image-whose-layers-decompress-past-16-gib-in-all" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1313,6 +1335,25 @@ entry anyway.</p>
 <p>Now <code>unpack</code> refuses a layer with a malformed PAX record, and exits <code>1</code>. It refuses the layer
 before it writes any file from it, and the error names the entry. Docker's tar reader refuses
 such a record too, so no working image has one.</p>
+<h3 id="a-layer-entry-that-a-container-runtime-reads-another-way">A layer entry that a container runtime reads another way<a class="headerlink" href="#a-layer-entry-that-a-container-runtime-reads-another-way" title="Permanent link">&para;</a></h3>
+<p>Docker and containerd read layers with Go's tar library. Through 2.5.0, <code>unpack</code> read some
+entries another way, so the tree it wrote was not the image that runs:</p>
+<ul>
+<li>A directory, link, device or FIFO entry with a size. <code>unpack</code> skipped that many bytes as the
+  entry's data. Go ignores the size and reads those bytes as further entries, which a runtime
+  extracts and <code>unpack</code> never saw.</li>
+<li>A file entry whose name ends in <code>/</code>. <code>unpack</code> made an empty directory. Go writes the file, or,
+  under the legacy empty type, makes a directory and reads any data as further entries.</li>
+<li>A header that is neither ustar nor GNU, such as an old v7 header. <code>unpack</code> extracted a long-name
+  or PAX extension header as a file of its own.</li>
+<li>A PAX global header, which describes no file. <code>unpack</code> deleted the path it named. Docker skips
+  it.</li>
+</ul>
+<p>Now <code>unpack</code> refuses a layer with one of the first three, and exits <code>1</code> before it writes or
+deletes any file for that layer. It skips a PAX global header, as Docker does. The same checks
+apply to the entries of the OCI archive itself. Each refused entry is one that a runtime reads as
+different files than <code>unpack</code> did, and Docker's and BuildKit's tar writers emit none of them, so
+no working image depends on the old reading.</p>
 <h3 id="an-image-whose-layers-decompress-past-16-gib-in-all">An image whose layers decompress past 16 GiB in all<a class="headerlink" href="#an-image-whose-layers-decompress-past-16-gib-in-all" title="Permanent link">&para;</a></h3>
 <p>Each layer stops at 2 GiB once decompressed, but a manifest can list the same layer many
 times. Through 2.0.1, one small gzip layer listed N times decompressed N times, and <code>unpack</code>
