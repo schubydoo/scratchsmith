@@ -2236,6 +2236,83 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
     );
 }
 
+// TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside
+// `--sysroot` is found as the root sees it. A link in the root that leads to a host file
+// refuses the pack, and the host file does not ship.
+#[test]
+fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(bin, &root);
+    // A host ELF and a host secret outside the root, and links in the root that name them by
+    // their host paths, absolute and through `..`.
+    let host_elf = base.join("host/app");
+    std::fs::create_dir_all(host_elf.parent().unwrap()).unwrap();
+    std::fs::copy(bin, &host_elf).unwrap();
+    std::fs::write(base.join("host/secret"), b"secret").unwrap();
+    std::fs::create_dir_all(root.join("opt")).unwrap();
+    std::os::unix::fs::symlink(&host_elf, root.join("opt/abs")).unwrap();
+    std::os::unix::fs::symlink("../../../host/app", root.join("opt/up")).unwrap();
+    std::os::unix::fs::symlink(base.join("host/secret"), root.join("opt/secret")).unwrap();
+    let packs = |binary: &Path, opts: PackOptions| {
+        let out = tmp.path().join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let got = scratchsmith::pack::stage_only(binary, &out, &opts);
+        let shipped = walkdir::WalkDir::new(&out)
+            .into_iter()
+            .flatten()
+            .any(|e| e.file_name() == "secret" || e.path().ends_with("host/app"));
+        (got.map(|_| ()), shipped)
+    };
+    let sysroot = || PackOptions {
+        sysroot: Some(root.clone()),
+        ..Default::default()
+    };
+    for link in ["opt/abs", "opt/up"] {
+        let (got, shipped) = packs(&root.join(link), sysroot());
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(err.contains("not in the --sysroot root"), "{link}: {err}");
+        assert!(!shipped, "{link}");
+        let (got, shipped) = packs(
+            bin,
+            PackOptions {
+                add_binaries: vec![scratchsmith::stager::AddFile {
+                    src: root.join(link),
+                    dst: "/usr/local/bin/extra".into(),
+                }],
+                ..sysroot()
+            },
+        );
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(err.contains("--add-binary"), "{link}: {err}");
+        assert!(!shipped, "{link}");
+    }
+    let (got, shipped) = packs(
+        bin,
+        PackOptions {
+            add_files: vec![scratchsmith::stager::AddFile {
+                src: root.join("opt/secret"),
+                dst: "/etc/secret".into(),
+            }],
+            symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
+            ..sysroot()
+        },
+    );
+    let err = format!("{:#}", got.expect_err("an --add-file link to a host file"));
+    assert!(err.contains("--add-file"), "{err}");
+    assert!(!shipped);
+    // A link that stays in the root still packs, from the root's own file.
+    std::fs::create_dir_all(root.join("srv")).unwrap();
+    std::fs::copy(bin, root.join("srv/app")).unwrap();
+    std::os::unix::fs::symlink("/srv/app", root.join("opt/inside")).unwrap();
+    let (got, _) = packs(&root.join("opt/inside"), sysroot());
+    got.expect("a link inside the root packs");
+}
+
 // TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
 // the host itself, so every file read under the root lands at its path without the prefix.
 #[test]

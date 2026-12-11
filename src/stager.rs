@@ -413,6 +413,19 @@ pub fn stage_added_files_as(
     mode: SymlinkMode,
     flag: &str,
 ) -> Result<Vec<String>> {
+    stage_added_files_in(dest, files, mode, flag, Path::new("/"))
+}
+
+/// [`stage_added_files_as`] with the `--sysroot` root: a source under `root` that is copied
+/// through a link is followed as the root sees it, so a link in the root cannot copy a host
+/// file into the image (TASK-331).
+pub fn stage_added_files_in(
+    dest: &Path,
+    files: &[AddFile],
+    mode: SymlinkMode,
+    flag: &str,
+    root: &Path,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for file in files {
         // symlink_metadata describes the link itself, so this runs BEFORE any decision to
@@ -466,8 +479,18 @@ pub fn stage_added_files_as(
             }
         }
 
-        // metadata() follows symlinks, so a symlinked source stages the file it names.
-        let md = std::fs::metadata(&file.src)
+        // A symlinked source stages the file it names, found under `--sysroot` as the root
+        // sees it. A link there that leads outside the root, or to nothing, is refused.
+        let src = match root == Path::new("/") {
+            true => file.src.clone(),
+            false => crate::resolver::locate(root, &file.src).with_context(|| {
+                format!(
+                    "{flag}: cannot read {}",
+                    crate::resolver::printable(&file.src)
+                )
+            })?,
+        };
+        let md = std::fs::metadata(&src)
             .with_context(|| format!("{flag}: cannot read {}", file.src.display()))?;
         if !md.is_file() {
             let kind = if md.is_dir() {
@@ -481,7 +504,7 @@ pub fn stage_added_files_as(
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
-        copy_into(&file.src, dest, &file.dst).with_context(|| {
+        copy_into(&src, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
                 file.src.display(),

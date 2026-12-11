@@ -166,6 +166,13 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         started: Instant::now(),
         timings: Timings::default(),
     };
+    // A binary under `--sysroot` is found as the root sees it: a link in the root must not
+    // lead to a host file (TASK-339). Every read below takes this real path.
+    let real = match &opts.sysroot {
+        Some(root) => resolver::locate(root, binary)?,
+        None => binary.to_path_buf(),
+    };
+    let binary = real.as_path();
     let info = resolver::read_elf_info(binary)?;
     if info.is_musl() {
         refuse_glibc_only_options(binary, opts)?;
@@ -282,7 +289,13 @@ fn add_binary_libs(
 ) -> Result<()> {
     for add in added {
         let shown = add.src.display().to_string().escape_debug().to_string();
-        let info = resolver::read_elf_info(&add.src).map_err(|e| {
+        // Found as the root sees it, like the packed binary (TASK-331).
+        let src = match sysroot.root() == Path::new("/") {
+            true => add.src.clone(),
+            false => resolver::locate(sysroot.root(), &add.src)
+                .with_context(|| format!("--add-binary {shown}"))?,
+        };
+        let info = resolver::read_elf_info(&src).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(&add.src) {
@@ -294,17 +307,23 @@ fn add_binary_libs(
             }
         })?;
         added_binary_fits(binary, main, &info, &shown)?;
-        origin_fits(&info, add, &shown)?;
+        // Its real path, for `$ORIGIN`: `src` already is one under `--sysroot`.
+        let real = match sysroot.root() == Path::new("/") {
+            true => std::fs::canonicalize(&add.src)
+                .with_context(|| format!("--add-binary {shown}: resolving its real path"))?,
+            false => src.clone(),
+        };
+        origin_fits(&info, add, &real, &shown)?;
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
         let theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&add.src, binary, sysroot)
+            resolver::resolve_musl_library(&src, binary, sysroot)
         } else {
-            resolver::resolve(&add.src, sysroot)
+            resolver::resolve(&src, sysroot)
         }
         .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &add.src, &theirs, &shown)?;
+        added_libs_fit(binary, main, &src, &theirs, &shown)?;
         merge_resolution(resolution, theirs);
     }
     Ok(())
@@ -429,7 +448,7 @@ fn is_readable_non_elf(path: &Path) -> bool {
 // libraries stage at their host paths. ld.so expands it against the directory the program
 // sits in inside the image. So an ELF that searches through `$ORIGIN` must land in its real
 // directory, or the libraries found at pack time are not the ones ld.so looks for at run time.
-fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, shown: &str) -> Result<()> {
+fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str) -> Result<()> {
     let uses_origin = info
         .rpaths
         .iter()
@@ -439,8 +458,6 @@ fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, shown: &str) -> Result<(
     if !uses_origin {
         return Ok(());
     }
-    let real = std::fs::canonicalize(&add.src)
-        .with_context(|| format!("--add-binary {shown}: resolving its real path"))?;
     if add.dst.parent() != real.parent() {
         bail!(
             "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
@@ -1304,19 +1321,24 @@ fn finish_staging(
     };
     let mut extras = stager::stage_runtime_extras_from(dest, &opts.extras, from)?;
     warnings.append(&mut extras.warnings);
-    warnings.extend(stager::stage_added_files(
+    let sysroot = opts.sysroot();
+    let root = sysroot.root();
+    warnings.extend(stager::stage_added_files_in(
         dest,
         &opts.add_files,
         opts.symlinks,
+        "--add-file",
+        root,
     )?);
     // The program is always copied as a file, whatever `--symlinks` says: a link left in its
     // place could dangle or be skipped, and the libraries resolved for its target would then
     // ship without the program they serve.
-    warnings.extend(stager::stage_added_files_as(
+    warnings.extend(stager::stage_added_files_in(
         dest,
         &opts.add_binaries,
         stager::SymlinkMode::CopyAll,
         "--add-binary",
+        root,
     )?);
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
@@ -1343,7 +1365,8 @@ fn finish_staging(
             .chain(&opts.add_binaries)
             .filter(|f| staged_meta(&f.dst).is_some_and(|m| m.is_file()))
             .map(|f| {
-                let host = std::fs::canonicalize(&f.src).unwrap_or_else(|_| f.src.clone());
+                let host = resolver::locate_in(opts.sysroot().root(), &f.src)
+                    .unwrap_or_else(|| f.src.clone());
                 (host, f.dst.clone())
             }),
     );
@@ -2058,25 +2081,27 @@ mod tests {
         let plain = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
         let moved = add(Path::new("/usr/local/bin/tool"));
         // No `$ORIGIN`: any destination works.
-        assert!(origin_fits(&plain, &moved, "t").is_ok());
+        assert!(origin_fits(&plain, &moved, &src, "t").is_ok());
         for origin in ["$ORIGIN/../lib", "${ORIGIN}/../lib"] {
             let info = resolver::ElfInfo {
                 runpaths: vec![origin.to_string()],
                 ..plain.clone()
             };
-            let err = origin_fits(&info, &moved, "t").unwrap_err().to_string();
+            let err = origin_fits(&info, &moved, &src, "t")
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.contains(&format!("`--add-binary t:{}`", src.display())),
                 "{err}"
             );
             // Its real directory, under another name, is fine.
-            assert!(origin_fits(&info, &add(&dir.join("tool2")), "t").is_ok());
+            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, "t").is_ok());
         }
         let rpath = resolver::ElfInfo {
             rpaths: vec!["$ORIGIN".to_string()],
             ..plain.clone()
         };
-        assert!(origin_fits(&rpath, &moved, "t").is_err());
+        assert!(origin_fits(&rpath, &moved, &src, "t").is_err());
     }
 
     #[test]
