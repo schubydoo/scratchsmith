@@ -8,7 +8,7 @@ Under `--sysroot`, `--packages` asks this host's `dpkg-query` or `rpm` about the
 the root, and that tool follows links the host's way. A link in the database that led out of the
 root, or an absolute one, made it read the host's database or another host file, so the host's
 packages could land in the report, the SBOM and the image. Scratchsmith now refuses such a
-database before the tool runs. When `--packages` includes `sbom` or `image`, the pack fails with
+database before the tool runs. When you name `sbom` or `image` in `--packages`, the pack fails with
 exit `1`. Otherwise it warns, and the report names no packages. A relative link that stays in the
 root, such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old
 reading listed the host's packages, not the root's, so no working image depends on it. Replace

@@ -128,7 +128,7 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 | `no-pie` | the binary is not PIE |
 | `no-relro` | it has no RELRO |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
-| `no-nx` | its stack is executable: it has no `PT_GNU_STACK` entry, or any of them marks the stack executable |
+| `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
 | `no-canary` | it imports no stack-protector guard |
 | `no-fortify` | it imports no `*_chk` wrapper |
 
