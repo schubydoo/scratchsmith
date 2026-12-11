@@ -651,6 +651,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose manifest.json names another image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Image JSON with a key in another case, or a key given twice
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer whose bytes are compressed another way than its media type says
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1090,6 +1123,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-whose-manifestjson-names-another-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive whose manifest.json names another image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Image JSON with a key in another case, or a key given twice
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A layer whose bytes are compressed another way than its media type says
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1418,6 +1484,42 @@ the same archive.</p>
 <p>Now <code>unpack</code> refuses the archive and exits <code>1</code>. The error names the second entry as it is
 stored. It refuses before it reads that entry. No OCI layout writer puts two <code>index.json</code>
 files in one archive, so no working image has one.</p>
+<p>Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
+writes <code>/index.json</code>, <code>a/../index.json</code> and <code>index.json</code> to one place, so the last one names the
+image there. <code>unpack</code> now reads each name as such a tool cleans it, so any two of them refuse the
+archive, and so do two <code>manifest.json</code> files. It also refuses a name that climbs above the
+archive's root, which those tools refuse too, and a link, a directory or a sparse entry at
+<code>index.json</code>, <code>manifest.json</code> or a blob's name, or a link or file at <code>blobs/</code> or
+<code>blobs/sha256/</code>, because a tool that follows it reads other bytes than the entry <code>unpack</code>
+verified. No OCI layout writer stores any of these.</p>
+<h3 id="an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image<a class="headerlink" href="#an-oci-archive-whose-manifestjson-names-another-image" title="Permanent link">&para;</a></h3>
+<p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> reads it
+in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read only <code>index.json</code>, so an archive whose
+<code>manifest.json</code> named another image showed <code>unpack</code> one image and loaded another.</p>
+<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an archive whose <code>manifest.json</code> lists an image that
+<code>index.json</code> does not, or another image that a host running the applied one could also run, or
+a path that is not one of the archive's blobs. The platform comes from each image's config,
+which <code>docker load</code> reads, not from a label in <code>index.json</code>, and its names are read as Docker
+reads them, so <code>x86_64</code> is <code>amd64</code>. A host runs every variant of its arch up to its own, 386
+images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of its
+images still unpacks. <code>docker save</code> writes both files from one image list, so no archive it
+writes is refused.</p>
+<h3 id="image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice<a class="headerlink" href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" title="Permanent link">&para;</a></h3>
+<p>Docker, containerd and skopeo read <code>index.json</code>, manifests and image configs with Go's JSON
+library, which matches a key in any case. Through 2.5.0, <code>unpack</code> matched keys exactly, so a
+manifest with both <code>layers</code> and <code>Layers</code> named one list of layers to <code>unpack</code> and another to a
+runtime.</p>
+<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an index, manifest, descriptor, platform, image config or
+<code>manifest.json</code> item that gives a key it reads in another case, or any key twice. Other objects,
+such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
+case, so no working image depends on the old reading.</p>
+<h3 id="a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says">A layer whose bytes are compressed another way than its media type says<a class="headerlink" href="#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says" title="Permanent link">&para;</a></h3>
+<p>Docker and containerd pick a layer's decompression from its first bytes, not its media type.
+Through 2.5.0, <code>unpack</code> went by the media type alone, so a blob that reads both as a tar and as
+gzip, zstd, bzip2 or xz data showed <code>unpack</code> one tree and a runtime another.</p>
+<p>Now <code>unpack</code> refuses, and exits <code>1</code>, a layer whose first bytes are a compression format that its
+media type does not name. Docker would also misread a tar that starts with those bytes, so no
+working image depends on the old reading.</p>
 <h3 id="an-identity-token-sent-to-an-http-realm-or-across-a-redirect">An identity token sent to an <code>http</code> realm, or across a redirect<a class="headerlink" href="#an-identity-token-sent-to-an-http-realm-or-across-a-redirect" title="Permanent link">&para;</a></h3>
 <p>A Docker config can hold a login as an identity token, a refresh token that <code>--push</code> and
 <code>index</code> exchange for an access token at the realm that the registry names. Through 2.0.2, the

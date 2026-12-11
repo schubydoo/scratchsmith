@@ -2215,9 +2215,13 @@ each one first.</p>
 <p>To audit an image you did not build, extract its OCI archive to a directory:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs<span class="w">   </span><span class="c1"># apply the layers into ./rootfs</span>
 </code></pre></div>
-<p><code>unpack</code> reads an OCI-layout archive (what <code>pack --oci-archive</code> writes, or a skopeo/buildah
-export), applies each layer in order, and honors whiteouts. Combine it with <code>diff</code> to compare
-two images: unpack both, then run <code>scratchsmith diff old new</code>. To pack against the root of a
+<p><code>unpack</code> reads an OCI-layout archive (what <code>pack --oci-archive</code> writes, a skopeo/buildah
+export, or a <code>docker save</code> archive from Docker 25 or later), applies each layer in order, and
+honors whiteouts. When the archive also holds the <code>manifest.json</code> that <code>docker load</code> reads,
+<code>unpack</code> refuses it when that file names an image that <code>index.json</code> does not, or another image
+that a host running the applied one could also run, as Docker reads each image's config
+(<code>x86_64</code> is <code>amd64</code>, and an amd64 host runs a 386 image, as an arm64 host runs an arm one). Combine <code>unpack</code>
+with <code>diff</code> to compare two images: unpack both, then run <code>scratchsmith diff old new</code>. To pack against the root of a
 distro image, see <a href="#a-root-from-a-distro-image">A root from a distro image</a>. When a later layer
 holds an entry for a path that exists, <code>unpack</code> replaces that path, as a container runtime
 does. A directory over a directory keeps its contents. A symlink that a layer makes resolves
@@ -2249,8 +2253,12 @@ is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a
 whose name ends in <code>/</code>, a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code>, an empty GNU long
 name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
 at the image root, a whiteout and an entry for the same path, and a whiteout beneath a file or
-symlink that the same layer adds. It skips a PAX global header, as Docker does. A layer may hold at most 2 GiB once decompressed, and
-all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.</p>
+symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
+layer whose first bytes are a compression format that its media type does not name, because
+runtimes decompress by those bytes, and image JSON that gives a key <code>unpack</code> reads in another
+case, or any key twice, because Go-based tools match keys in any case. It reads each archive
+entry's name as an extracting tool cleans it, so <code>/index.json</code> counts as a second <code>index.json</code>.
+A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.</p>
 <p><code>unpack</code> writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
