@@ -440,7 +440,8 @@ pub enum Command {
     },
     /// Extract an OCI image archive back to a directory (audit an image you did not build).
     Unpack {
-        /// The OCI-archive tarball to extract (e.g. from `pack --oci-archive`).
+        /// The OCI-archive tarball to extract (e.g. from `pack --oci-archive`, or a `docker save`
+        /// archive from Docker 25 or later).
         archive: PathBuf,
         /// Directory to extract the image rootfs into (created if absent).
         output: PathBuf,

@@ -63,7 +63,11 @@ fn run_within(
     platform: Option<&Platform>,
     total: u64,
 ) -> Result<UnpackReport> {
-    let (blobs, index) = read_archive(archive)?;
+    let Layout {
+        blobs,
+        index,
+        docker_manifest,
+    } = read_archive(archive)?;
 
     let mut warnings = Vec::new();
     let manifest = match platform {
@@ -88,7 +92,7 @@ fn run_within(
                     platform_of(&index["manifests"][0])
                 ));
             }
-            serde_json::from_slice(blob(&blobs, manifest_digest)?)
+            checked_json(blob(&blobs, manifest_digest)?, Doc::Manifest)
                 .context("parsing image manifest")?
         }
     };
@@ -102,6 +106,9 @@ fn run_within(
         }
         bail!("image manifest has no layers");
     };
+    if let Some(docker_manifest) = &docker_manifest {
+        docker_manifest_agrees(&blobs, &index, &manifest, docker_manifest)?;
+    }
 
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let mut files = 0usize;
@@ -115,6 +122,17 @@ fn run_within(
         )?;
         let media = layer["mediaType"].as_str().unwrap_or_default();
         let bytes = blob(&blobs, digest)?;
+        // Docker and containerd decompress a layer by its first bytes, not its media type. A
+        // blob that reads as a tar and as compressed data would show each a different tree.
+        if let Some(sniffed) = compression_of(bytes) {
+            if !media.ends_with(sniffed) {
+                bail!(
+                    "layer sha256:{digest} is declared as {}, but its bytes start as {sniffed} \
+                     data, which container runtimes decompress; refusing",
+                    shown(media, SHOWN_MAX)
+                );
+            }
+        }
         let tar = if media.ends_with("gzip") {
             std::borrow::Cow::Owned(gunzip(bytes, left)?)
         } else if media.ends_with("tar") {
@@ -183,8 +201,8 @@ fn manifest_for(
             if !handled.insert(digest.to_owned()) {
                 continue;
             }
-            let manifest: serde_json::Value =
-                serde_json::from_slice(blob(blobs, digest)?).context("parsing image manifest")?;
+            let manifest = checked_json(blob(blobs, digest)?, Doc::Manifest)
+                .context("parsing image manifest")?;
             if let Some(children) = manifest["manifests"].as_array() {
                 // One level of nesting is what a multi-arch archive holds. Deeper is no image.
                 if depth > 0 {
@@ -204,9 +222,8 @@ fn manifest_for(
                             .as_str()
                             .context("image manifest has no config descriptor")?,
                     )?;
-                    let config: serde_json::Value =
-                        serde_json::from_slice(blob(blobs, config_digest)?)
-                            .context("parsing image config")?;
+                    let config = checked_json(blob(blobs, config_digest)?, Doc::Config)
+                        .context("parsing image config")?;
                     let field = |key: &str| config[key].as_str().map(str::to_owned);
                     (field("os"), field("architecture"), field("variant"))
                 }
@@ -248,6 +265,211 @@ fn manifest_for(
     }
 }
 
+// The compression a runtime finds in a layer's first bytes, as Docker's `DetectCompression`
+// reads them, or `None` for a plain tar.
+fn compression_of(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x1f, 0x8b, 0x08]) {
+        Some("gzip")
+    } else if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+        || (bytes.len() >= 4 && bytes[0] & 0xf0 == 0x50 && bytes[1..4] == [0x2a, 0x4d, 0x18])
+    {
+        // A zstd frame, or a skippable frame, which may come first.
+        Some("zstd")
+    } else if bytes.starts_with(b"BZh") {
+        Some("bzip2")
+    } else if bytes.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
+        Some("xz")
+    } else {
+        None
+    }
+}
+
+// `docker load` reads a manifest.json in place of index.json when the archive has both, as
+// `docker save` writes it. Refuse one that lists an image index.json does not, or another image
+// for the platform `unpack` applies, so the audit and the load see one image. A multi-platform
+// archive may list fewer images than its index, and that is fine.
+fn docker_manifest_agrees(
+    blobs: &HashMap<String, Vec<u8>>,
+    index: &serde_json::Value,
+    applied: &serde_json::Value,
+    docker_manifest: &[u8],
+) -> Result<()> {
+    let items =
+        checked_json(docker_manifest, Doc::DockerManifest).context("parsing manifest.json")?;
+    let items = items
+        .as_array()
+        .context("manifest.json is not a list of images")?;
+    let images = images_in(blobs, index)?;
+    let applied = image_in(applied)?;
+    // The platform as `docker load` reads it: from the image's own config, never from an
+    // index descriptor, which docker load does not read.
+    let config_platform = |image: &Image| -> Result<Option<ConfigPlatform>> {
+        let Some(config) = blobs.get(&image.config) else {
+            return Ok(None);
+        };
+        let config = checked_json(config, Doc::Config).context("parsing image config")?;
+        let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
+        Ok(Some(ConfigPlatform {
+            os: part("os"),
+            architecture: part("architecture"),
+        }))
+    };
+    let applied_platform = config_platform(&applied)?;
+    for item in items {
+        let path = |value: &serde_json::Value| -> Result<String> {
+            let stored = value
+                .as_str()
+                .context("a manifest.json item names a file without a string")?;
+            clean_archive_name(stored)
+                .as_deref()
+                .and_then(|p| p.strip_prefix("blobs/sha256/"))
+                .filter(|d| !d.is_empty() && !d.contains('/'))
+                .map(str::to_owned)
+                .with_context(|| {
+                    format!(
+                        "manifest.json names {}, which is not a blob in the archive",
+                        shown(stored, SHOWN_MAX)
+                    )
+                })
+        };
+        let image = Image {
+            config: path(&item["Config"])?,
+            layers: item["Layers"]
+                .as_array()
+                .context("a manifest.json item has no list of layers")?
+                .iter()
+                .map(path)
+                .collect::<Result<_>>()?,
+        };
+        if image == applied {
+            continue;
+        }
+        if !images.contains(&image) {
+            bail!(
+                "manifest.json, which docker load reads, lists an image (config sha256:{}) that \
+                 index.json does not; refusing, as the two name different images",
+                shown(&image.config, SHOWN_MAX)
+            );
+        }
+        // A config that cannot be read could name any platform, so it counts as this one.
+        let same = match (config_platform(&image)?, &applied_platform) {
+            (Some(theirs), Some(ours)) => theirs.runs_as(ours),
+            _ => true,
+        };
+        if same {
+            bail!(
+                "manifest.json, which docker load reads, lists another image (config sha256:{}) \
+                 that a host running the image unpack applies could run too; refusing, as the two \
+                 name different images",
+                shown(&image.config, SHOWN_MAX)
+            );
+        }
+    }
+    Ok(())
+}
+
+// An image config's `os` and `architecture`. The variant does not matter here: one host runs
+// every variant of its arch up to its own.
+struct ConfigPlatform {
+    os: String,
+    architecture: String,
+}
+
+impl ConfigPlatform {
+    // The OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker
+    // compares them: the OS in lower case (none is the host's, linux, and `macos` is darwin),
+    // and the arch's other names (`x86_64`, `aarch64`, `armhf` and more) mapped to Go's.
+    fn normalized(&self) -> (String, String) {
+        let os = match self.os.to_ascii_lowercase().as_str() {
+            "" => "linux".to_owned(),
+            "macos" => "darwin".to_owned(),
+            os => os.to_owned(),
+        };
+        let arch = match self.architecture.to_ascii_lowercase().as_str() {
+            "i386" => "386".to_owned(),
+            "x86_64" | "x86-64" => "amd64".to_owned(),
+            "aarch64" => "arm64".to_owned(),
+            "armhf" | "armel" => "arm".to_owned(),
+            arch => arch.to_owned(),
+        };
+        (os, arch)
+    }
+
+    // Whether one host could run both this and `other`, as Docker reads them. containerd's
+    // `platforms.Only` lets a host run each lower variant of its own arch, and 386 on amd64
+    // and arm on arm64, so any two variants of one arch, or of those pairs, share a host.
+    fn runs_as(&self, other: &ConfigPlatform) -> bool {
+        let family = |p: &ConfigPlatform| {
+            let (os, arch) = p.normalized();
+            let arch = match arch.as_str() {
+                "386" => "amd64".to_owned(),
+                "arm" => "arm64".to_owned(),
+                _ => arch,
+            };
+            (os, arch)
+        };
+        family(self) == family(other)
+    }
+}
+
+// An image as manifest.json names it: the config's digest and each layer's, in order.
+#[derive(PartialEq)]
+struct Image {
+    config: String,
+    layers: Vec<String>,
+}
+
+// The config and layer digests an image manifest names.
+fn image_in(manifest: &serde_json::Value) -> Result<Image> {
+    let digest = |d: &serde_json::Value| -> Result<String> {
+        Ok(strip_sha256(d["digest"].as_str().context("descriptor has no digest")?)?.to_owned())
+    };
+    Ok(Image {
+        config: digest(&manifest["config"])?,
+        layers: manifest["layers"]
+            .as_array()
+            .context("image manifest has no layers")?
+            .iter()
+            .map(digest)
+            .collect::<Result<_>>()?,
+    })
+}
+
+// Each image the index names whose manifest is in the archive, directly or in a nested image
+// index. A multi-platform archive may hold only some of the manifests its index lists.
+fn images_in(blobs: &HashMap<String, Vec<u8>>, index: &serde_json::Value) -> Result<Vec<Image>> {
+    let mut images = Vec::new();
+    let mut level: Vec<serde_json::Value> =
+        index["manifests"].as_array().cloned().unwrap_or_default();
+    let mut handled = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for descriptor in &level {
+            let Some(digest) = descriptor["digest"].as_str() else {
+                continue;
+            };
+            let digest = strip_sha256(digest)?;
+            let Some(bytes) = blobs.get(digest) else {
+                continue;
+            };
+            if !handled.insert(digest.to_owned()) {
+                continue;
+            }
+            let manifest = checked_json(bytes, Doc::Manifest).context("parsing image manifest")?;
+            if let Some(children) = manifest["manifests"].as_array() {
+                next.extend(children.iter().cloned());
+                continue;
+            }
+            let Ok(image) = image_in(&manifest) else {
+                continue;
+            };
+            images.push(image);
+        }
+        level = next;
+    }
+    Ok(images)
+}
+
 // ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
 // when the descriptor names no platform.
 // Up to the first 16 items joined by commas, then how many more. A hostile index can name
@@ -283,9 +505,21 @@ fn platform_of(descriptor: &serde_json::Value) -> String {
     }
 }
 
-// Read every blob and index.json out of the OCI-layout tarball, verifying each blob's bytes
-// hash to the digest in its name — a tampered archive fails loudly rather than extracting.
-fn read_archive(archive: &Path) -> Result<(HashMap<String, Vec<u8>>, serde_json::Value)> {
+// What `read_archive` takes out of the OCI-layout tarball.
+#[derive(Debug)]
+struct Layout {
+    // Each blob's bytes, by its sha256 hex digest, verified.
+    blobs: HashMap<String, Vec<u8>>,
+    // index.json, parsed.
+    index: serde_json::Value,
+    // A Docker-format manifest.json, as `docker save` writes beside the OCI layout, unparsed.
+    docker_manifest: Option<Vec<u8>>,
+}
+
+// Read every blob, index.json and manifest.json out of the OCI-layout tarball, verifying each
+// blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
+// extracting.
+fn read_archive(archive: &Path) -> Result<Layout> {
     let file =
         std::fs::File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
     let meta = file
@@ -296,40 +530,52 @@ fn read_archive(archive: &Path) -> Result<(HashMap<String, Vec<u8>>, serde_json:
     let mut ar = tar::Archive::new(file);
     let mut blobs = HashMap::new();
     let mut index_bytes = None;
+    let mut docker_manifest = None;
     for entry in ar.entries().context("reading OCI archive")? {
         let mut e = entry.map_err(escape_tar_err)?;
         if read_two_ways(&mut e, "the OCI archive")? {
             continue;
         }
         let stored = e.path()?.to_string_lossy().into_owned();
-        // `tar -cf img.tar .` inside a layout directory stores `./index.json`; the name is the
-        // same file, so match it without the prefix. Every leading `./` drops, so `././index.json`
-        // cannot hide a second index from the check below. Errors still quote the stored name.
-        let path = strip_dot_slashes(&stored);
-        // The `blobs/` and `blobs/sha256/` directory entries carry a trailing slash and
-        // an empty body (a skopeo/buildah export tars the layout directory), so only
-        // digest-verify real blob files — not the directory entry itself.
-        let digest = path
-            .strip_prefix("blobs/sha256/")
-            .filter(|d| !d.is_empty() && e.header().entry_type().is_file());
-        if digest.is_none() && path != "index.json" {
+        // Match the name as the tools that extract the archive read it: `tar -cf img.tar .`
+        // inside a layout directory stores `./index.json`, and `/index.json`, `a/../index.json`
+        // or `index.json/` name the same file to them. So no alias can hide a second index
+        // from the check below. Errors still quote the stored name.
+        let Some(path) = clean_archive_name(&stored) else {
+            bail!(
+                "refusing {} in the OCI archive: the name climbs above the archive's root",
+                escape_for_display(&stored)
+            );
+        };
+        let kind = e.header().entry_type();
+        let digest = path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty());
+        let file = digest.is_some() || path == "index.json" || path == "manifest.json";
+        // A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or file at
+        // the blob directories, lets them read other bytes than the entry `unpack` verified.
+        // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
+        // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
+        // few header bytes can claim any size: this refuses one before reading it.
+        let dir = path == "blobs" || path == "blobs/sha256";
+        if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
+            bail!(
+                "refusing {} in the OCI archive: image tools read that name as a {}, and the \
+                 entry is not one",
+                escape_for_display(&stored),
+                if file { "file" } else { "directory" }
+            );
+        }
+        if !file {
             continue; // unused, so never read
         }
         // Two index.json entries (or `index.json` and `./index.json`) can name two images. Keeping
         // the last one silently could unpack an image other tools never show. Refuse before
-        // reading the second.
-        if digest.is_none() && index_bytes.is_some() {
+        // reading the second. A second manifest.json is the same for `docker load`.
+        if (path == "index.json" && index_bytes.is_some())
+            || (path == "manifest.json" && docker_manifest.is_some())
+        {
             bail!(
-                "refusing a second index.json ({}) in the OCI archive: it is not clear which image to unpack",
-                crate::resolver::escape_for_display(&stored)
-            );
-        }
-        // tar fills a GNU sparse entry's holes with zeros on read, so a few header bytes can
-        // claim any size. No OCI layout writer emits one.
-        if e.header().entry_type().is_gnu_sparse() {
-            bail!(
-                "refusing GNU sparse entry {} in the OCI archive",
-                crate::resolver::escape_for_display(&stored)
+                "refusing a second {path} ({}) in the OCI archive: it is not clear which image to unpack",
+                escape_for_display(&stored)
             );
         }
         let buf = read_bounded(&mut e, &mut budget, MAX_ENTRY_BYTES, pipe, &stored)?;
@@ -339,23 +585,204 @@ fn read_archive(archive: &Path) -> Result<(HashMap<String, Vec<u8>>, serde_json:
                 bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
             }
             blobs.insert(digest.to_string(), buf);
-        } else {
+        } else if path == "index.json" {
             index_bytes = Some(buf);
+        } else {
+            docker_manifest = Some(buf);
         }
     }
-    let index = serde_json::from_slice(
+    let index = checked_json(
         &index_bytes.context("archive has no index.json — not an OCI image layout")?,
+        Doc::Manifest,
     )
     .context("parsing index.json")?;
-    Ok((blobs, index))
+    Ok(Layout {
+        blobs,
+        index,
+        docker_manifest,
+    })
 }
 
-// A name without its leading `./` parts, and the extra `/` after each, as a path clean reads it.
-fn strip_dot_slashes(mut name: &str) -> &str {
-    while let Some(rest) = name.strip_prefix("./") {
-        name = rest.trim_start_matches('/');
+// A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an
+// extracting tool writes the entry: `.` parts and repeated or trailing `/` drop, and `..` takes
+// back the part before it. `None` for a name that climbs above the root, which those tools
+// refuse. The root itself is "".
+fn clean_archive_name(name: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
     }
-    name
+    Some(parts.join("/"))
+}
+
+// Which document `checked_json` reads, for the keys it holds to Go's reading.
+#[derive(Clone, Copy)]
+enum Doc {
+    // An index.json, or a manifest blob, which is an image manifest or an image index.
+    Manifest,
+    // An image config.
+    Config,
+    // A `docker save` manifest.json.
+    DockerManifest,
+}
+
+// The keys `unpack` reads at the top of an index or image manifest, in each descriptor, in a
+// descriptor's platform, at the top of an image config, and in a manifest.json item.
+const MANIFEST_KEYS: &[&str] = &["mediaType", "manifests", "layers", "config"];
+const DESCRIPTOR_KEYS: &[&str] = &["mediaType", "digest", "platform"];
+const PLATFORM_KEYS: &[&str] = &["os", "architecture", "variant"];
+const DOCKER_ITEM_KEYS: &[&str] = &["Config", "Layers"];
+
+// Parse image JSON, refusing an object, at a place `unpack` reads, that repeats a key or spells
+// a key it reads in another case. Go's encoding/json, which Docker, containerd and skopeo use,
+// matches a field name in any case, so `{"layers":[a],"Layers":[b]}` names layer b to them and
+// layer a to serde_json. Objects `unpack` never reads, such as labels, may hold any keys.
+fn checked_json(bytes: &[u8], doc: Doc) -> Result<serde_json::Value> {
+    let raw: RawJson = serde_json::from_slice(bytes)?;
+    let descriptors = |obj: &[(String, RawJson)]| -> Result<()> {
+        for (key, value) in obj {
+            let list: Vec<&RawJson> = match (key.as_str(), value) {
+                ("manifests" | "layers", RawJson::Array(items)) => items.iter().collect(),
+                ("config", value) => vec![value],
+                _ => continue,
+            };
+            for descriptor in list {
+                if let RawJson::Object(d) = descriptor {
+                    keys_read_one_way(d, DESCRIPTOR_KEYS)?;
+                    for (key, platform) in d {
+                        if let ("platform", RawJson::Object(p)) = (key.as_str(), platform) {
+                            keys_read_one_way(p, PLATFORM_KEYS)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    match (doc, &raw) {
+        (Doc::Manifest, RawJson::Object(top)) => {
+            keys_read_one_way(top, MANIFEST_KEYS)?;
+            descriptors(top)?;
+        }
+        (Doc::Config, RawJson::Object(top)) => keys_read_one_way(top, PLATFORM_KEYS)?,
+        (Doc::DockerManifest, RawJson::Array(items)) => {
+            for item in items {
+                if let RawJson::Object(item) = item {
+                    keys_read_one_way(item, DOCKER_ITEM_KEYS)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+// Refuse a repeated key, or a key that Go reads as one of `known` though it is spelled another
+// way.
+fn keys_read_one_way(obj: &[(String, RawJson)], known: &[&str]) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for (key, _) in obj {
+        if !seen.insert(key.as_str()) {
+            bail!(
+                "the key {} appears twice in one object; image tools may read either one",
+                shown(key, SHOWN_MAX)
+            );
+        }
+        if let Some(field) = known
+            .iter()
+            .find(|field| key != *field && go_fold_eq(key, field))
+        {
+            bail!(
+                "the key {} is read as `{field}` by Go-based image tools, which match keys in \
+                 any case, and not by unpack",
+                shown(key, SHOWN_MAX)
+            );
+        }
+    }
+    Ok(())
+}
+
+// Whether Go's `bytes.EqualFold` takes `key` for the ASCII `field`. Besides ASCII case, Unicode
+// folds the Kelvin sign to `k` and the long s to `s`. No other character folds to ASCII.
+fn go_fold_eq(key: &str, field: &str) -> bool {
+    let mut field = field.bytes();
+    for c in key.chars() {
+        let folded = match c {
+            '\u{212A}' => b'k',
+            '\u{17F}' => b's',
+            c if c.is_ascii() => (c as u8).to_ascii_lowercase(),
+            _ => return false,
+        };
+        if field.next().map(|b| b.to_ascii_lowercase()) != Some(folded) {
+            return false;
+        }
+    }
+    field.next().is_none()
+}
+
+// A JSON value that keeps every object's keys as written, repeats included, which
+// `serde_json::Value` folds into one.
+enum RawJson {
+    Object(Vec<(String, RawJson)>),
+    Array(Vec<RawJson>),
+    Other,
+}
+
+impl<'de> serde::Deserialize<'de> for RawJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = RawJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RawJson, A::Error> {
+                let mut obj = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    obj.push((key, map.next_value()?));
+                }
+                Ok(RawJson::Object(obj))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RawJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(RawJson::Array(items))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+            fn visit_unit<E>(self) -> Result<RawJson, E> {
+                Ok(RawJson::Other)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 // The entries read can never hold more bytes than the archive file itself. A pipe reports no
@@ -3265,8 +3692,11 @@ mod tests {
         ar.append_data(&mut ih, "index.json", &b"{}"[..]).unwrap();
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
 
-        let (blobs, _index) =
-            read_archive(&path).expect("a directory entry must not fail the archive");
+        let Layout {
+            blobs,
+            index: _index,
+            ..
+        } = read_archive(&path).expect("a directory entry must not fail the archive");
         assert!(blobs.contains_key(&digest), "the real blob is still read");
     }
 
@@ -3306,7 +3736,8 @@ mod tests {
             ar.append(&h, data).unwrap();
         }
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let (blobs, index) = read_archive(&path).expect("a ./ prefix names the same file");
+        let Layout { blobs, index, .. } =
+            read_archive(&path).expect("a ./ prefix names the same file");
         assert!(blobs.contains_key(&digest));
         assert_eq!(index, serde_json::json!({}));
     }
@@ -3319,7 +3750,10 @@ mod tests {
         append_sparse(&mut ar, "index.json", 64 << 30);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
         let err = read_archive(&path).unwrap_err();
-        assert!(err.to_string().contains("GNU sparse entry"), "{err}");
+        assert!(
+            err.to_string().contains("index.json in the OCI archive"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -3374,8 +3808,6 @@ mod tests {
         let sparse_blob = "0".repeat(64);
         let mut ar = tar::Builder::new(Vec::new());
         append_sparse(&mut ar, "oci-layout", 64 << 30);
-        // Not a regular file, so it was never taken as a blob; reading it expands 64 GiB.
-        append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
         let mut rest = tar_of(&[
             (&format!("blobs/sha256/{digest}"), &body[..]),
             ("index.json", b"{}"),
@@ -3383,9 +3815,19 @@ mod tests {
         ar.get_mut().append(&mut rest);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
 
-        let (blobs, _index) = read_archive(&path).expect("unused entries are skipped");
+        let Layout {
+            blobs,
+            index: _index,
+            ..
+        } = read_archive(&path).expect("unused entries are skipped");
         assert!(blobs.contains_key(&digest));
-        assert!(!blobs.contains_key(&sparse_blob));
+
+        // At a blob's name it is refused, still unread: reading it expands 64 GiB.
+        let mut ar = tar::Builder::new(Vec::new());
+        append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
+        std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+        let err = read_archive(&path).unwrap_err();
+        assert!(err.to_string().contains("is not one"), "{err}");
     }
 
     #[test]
@@ -3484,7 +3926,7 @@ mod tests {
         // `metadata` does not open the FIFO, so the writer still meets the read below.
         let meta = std::fs::metadata(&fifo).unwrap();
         assert_eq!(archive_budget(&meta), MAX_PIPE_BYTES);
-        let (blobs, _) = read_archive(&fifo).expect("an honest pipe still unpacks");
+        let Layout { blobs, .. } = read_archive(&fifo).expect("an honest pipe still unpacks");
         assert!(blobs.contains_key(&digest));
     }
 
@@ -4275,5 +4717,465 @@ mod tests {
         assert!(safe_join(dest, Path::new("a/b")).is_some());
         assert!(safe_join(dest, Path::new("../x")).is_none());
         assert!(safe_join(dest, Path::new("/etc/passwd")).is_none());
+    }
+
+    // TASK-344 (F25): every name an extracting tool reads as index.json counts as one.
+    #[test]
+    fn read_archive_refuses_index_json_aliases_and_names_that_climb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("alias.tar");
+        for twin in ["/index.json", "x/../index.json", "./x/./../index.json"] {
+            std::fs::write(
+                &path,
+                tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
+            )
+            .unwrap();
+            let err = read_archive(&path).unwrap_err();
+            assert!(
+                err.to_string().contains("second index.json"),
+                "{twin}: {err}"
+            );
+        }
+        std::fs::write(&path, tar_of_raw_names(&[("../x", b"")])).unwrap();
+        let err = read_archive(&path).unwrap_err();
+        assert!(err.to_string().contains("climbs above"), "{err}");
+    }
+
+    #[test]
+    fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
+        // A link at a read name, or at a blob directory, lets a loader that extracts the archive
+        // read other bytes than the entry unpack verified.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("link.tar");
+        for (name, kind) in [
+            ("index.json", tar::EntryType::Symlink),
+            ("index.json", tar::EntryType::Link),
+            ("manifest.json", tar::EntryType::Symlink),
+            ("blobs/sha256", tar::EntryType::Symlink),
+            ("blobs", tar::EntryType::Symlink),
+        ] {
+            std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
+            let err = read_archive(&path).unwrap_err();
+            assert!(err.to_string().contains("is not one"), "{name}: {err}");
+        }
+    }
+
+    // TASK-325 (F41): Go-based tools match keys in any case and keep the last repeat.
+    #[test]
+    fn json_keys_that_go_reads_another_way_are_refused() {
+        for (doc, json) in [
+            (Doc::Manifest, r#"{"layers":[],"Layers":[]}"#),
+            (Doc::Manifest, r#"{"LAYERS":[]}"#),
+            (Doc::Manifest, r#"{"layerſ":[]}"#),
+            (
+                Doc::Manifest,
+                r#"{"manifests":[{"digest":"a","Digest":"b"}]}"#,
+            ),
+            (
+                Doc::Manifest,
+                r#"{"manifests":[{"digest":"a","digest":"b"}]}"#,
+            ),
+            (
+                Doc::Manifest,
+                r#"{"config":{"mediaType":"a","MediaType":"b"}}"#,
+            ),
+            (
+                Doc::Manifest,
+                r#"{"manifests":[{"platform":{"os":"linux","OS":"windows"}}]}"#,
+            ),
+            (
+                Doc::Config,
+                r#"{"architecture":"amd64","Architecture":"arm64"}"#,
+            ),
+            (Doc::DockerManifest, r#"[{"Config":"a","config":"b"}]"#),
+        ] {
+            let err = checked_json(json.as_bytes(), doc).unwrap_err();
+            assert!(err.to_string().contains("the key"), "{json}: {err}");
+        }
+        // Keys unpack never reads may be anything: a label, or an annotation.
+        for (doc, json) in [
+            (
+                Doc::Config,
+                r#"{"os":"linux","config":{"Labels":{"OS":"x","os":"y"}}}"#,
+            ),
+            (
+                Doc::Manifest,
+                r#"{"annotations":{"Layers":"x"},"layers":[]}"#,
+            ),
+            (
+                Doc::DockerManifest,
+                r#"[{"Config":"a","Layers":[],"RepoTags":["x"]}]"#,
+            ),
+        ] {
+            checked_json(json.as_bytes(), doc).unwrap();
+        }
+    }
+
+    #[test]
+    fn go_fold_eq_matches_go_bytes_equal_fold() {
+        assert!(go_fold_eq("LaYeRs", "layers"));
+        assert!(go_fold_eq("layer\u{17F}", "layers"));
+        assert!(go_fold_eq("\u{212A}", "k"));
+        assert!(!go_fold_eq("layer", "layers"));
+        assert!(!go_fold_eq("layersx", "layers"));
+        assert!(!go_fold_eq("lay\u{e9}rs", "layers"));
+    }
+
+    #[test]
+    fn a_manifest_key_in_another_case_refuses_the_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shown_layer = tar_of(&[("shown", b"x")]);
+        let hidden_layer = tar_of(&[("hidden", b"x")]);
+        let descriptor = |blob: &[u8]| {
+            serde_json::json!({
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{}", hex(Sha256::digest(blob))),
+            })
+        };
+        let manifest = serde_json::json!({
+            "layers": [descriptor(&shown_layer)],
+            "Layers": [descriptor(&hidden_layer)],
+        });
+        let archive = archive_of(tmp.path(), &manifest, &[&shown_layer, &hidden_layer]);
+        let err = run(&archive, &tmp.path().join("out")).unwrap_err();
+        assert!(format!("{err:#}").contains("read as `layers`"), "{err:#}");
+    }
+
+    // TASK-326 (F42): Docker and containerd pick the decompression from a layer's bytes.
+    #[test]
+    fn a_layer_whose_bytes_read_as_compressed_data_another_way_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        // An uncompressed layer whose first entry's name starts with each magic: tar reads the
+        // entry, a runtime decompresses the blob.
+        for magic in [
+            &[0x1f, 0x8b, 0x08][..],
+            &[0x28, 0xb5, 0x2f, 0xfd],
+            &[0x5a, 0x2a, 0x4d, 0x18],
+            b"BZh",
+            &[0xfd, b'7', b'z', b'X', b'Z', 0x00],
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.as_old_mut().name[..magic.len()].copy_from_slice(magic);
+            h.as_old_mut().name[magic.len()] = b'a';
+            h.set_size(1);
+            h.set_mode(0o644);
+            h.set_cksum();
+            let mut ar = tar::Builder::new(Vec::new());
+            ar.append(&h, &b"x"[..]).unwrap();
+            let blob = ar.into_inner().unwrap();
+            let archive =
+                one_layer_archive(tmp.path(), "application/vnd.oci.image.layer.v1.tar", &blob);
+            let err = run(&archive, &tmp.path().join("out")).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("bytes start as"),
+                "{magic:?}: {err:#}"
+            );
+        }
+        // Declared gzip, but zstd bytes.
+        let archive = one_layer_archive(tmp.path(), GZIP_LAYER, &[0x28, 0xb5, 0x2f, 0xfd, 0]);
+        let err = run(&archive, &tmp.path().join("out")).unwrap_err();
+        assert!(format!("{err:#}").contains("start as zstd"), "{err:#}");
+        // A plain tar and a gzip layer still unpack.
+        let tar = tar_of(&[("a", b"x")]);
+        for (media, blob) in [
+            ("application/vnd.oci.image.layer.v1.tar", tar.clone()),
+            (GZIP_LAYER, gzip_of(&tar)),
+        ] {
+            let archive = one_layer_archive(tmp.path(), media, &blob);
+            run(&archive, &tmp.path().join(format!("ok-{}", blob.len()))).unwrap();
+        }
+    }
+
+    // One image for `docker_save`: its config for `arch`, one layer holding `who`, and its
+    // manifest, with the blobs each needs.
+    struct TestImage {
+        manifest: Vec<u8>,
+        config: Vec<u8>,
+        layer: Vec<u8>,
+    }
+
+    fn test_image(arch: &str, who: &str) -> TestImage {
+        test_image_with(
+            serde_json::json!({ "os": "linux", "architecture": arch }),
+            who,
+        )
+    }
+
+    fn test_image_with(config: serde_json::Value, who: &str) -> TestImage {
+        let config = serde_json::to_vec(&config).unwrap();
+        let layer = tar_of(&[("who", who.as_bytes())]);
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+            }],
+        }))
+        .unwrap();
+        TestImage {
+            manifest,
+            config,
+            layer,
+        }
+    }
+
+    fn blob_path(blob: &[u8]) -> String {
+        format!("blobs/sha256/{}", hex(Sha256::digest(blob)))
+    }
+
+    // A `docker save`-shaped archive: index.json lists `indexed`, manifest.json lists `loaded`,
+    // and every image's blobs are present.
+    fn docker_save(
+        dir: &Path,
+        indexed: &[&TestImage],
+        loaded: &serde_json::Value,
+        extra: &[&TestImage],
+    ) -> PathBuf {
+        let plain: Vec<_> = indexed.iter().map(|i| (*i, None)).collect();
+        docker_save_on(dir, &plain, loaded, extra)
+    }
+
+    // As `docker_save`, with an index descriptor `platform` (`os/arch`) for each image that
+    // gives one.
+    fn docker_save_on(
+        dir: &Path,
+        indexed: &[(&TestImage, Option<&str>)],
+        loaded: &serde_json::Value,
+        extra: &[&TestImage],
+    ) -> PathBuf {
+        let index = serde_json::to_vec(&serde_json::json!({
+            "manifests": indexed
+                .iter()
+                .map(|(i, platform)| {
+                    let mut descriptor = serde_json::json!({
+                        "digest": format!("sha256:{}", hex(Sha256::digest(&i.manifest))),
+                    });
+                    if let Some((os, arch)) = platform.and_then(|p| p.split_once('/')) {
+                        descriptor["platform"] =
+                            serde_json::json!({ "os": os, "architecture": arch });
+                    }
+                    descriptor
+                })
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let indexed: Vec<&TestImage> = indexed.iter().map(|(i, _)| *i).collect();
+        let loaded = serde_json::to_vec(loaded).unwrap();
+        let mut entries: Vec<(String, Vec<u8>)> = vec![
+            ("index.json".into(), index),
+            ("manifest.json".into(), loaded),
+        ];
+        for image in indexed.iter().chain(extra) {
+            for blob in [&image.manifest, &image.config, &image.layer] {
+                entries.push((blob_path(blob), blob.clone()));
+            }
+        }
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let path = dir.join("save.tar");
+        std::fs::write(&path, tar_of(&refs)).unwrap();
+        path
+    }
+
+    fn loads(image: &TestImage) -> serde_json::Value {
+        serde_json::json!({
+            "Config": blob_path(&image.config),
+            "RepoTags": ["app:latest"],
+            "Layers": [blob_path(&image.layer)],
+        })
+    }
+
+    // TASK-316 (F7): the platform names containerd's `platforms.Normalize` reads as one, and
+    // the platforms one host runs, as `platforms.Only` matches them.
+    #[test]
+    fn config_platforms_compare_as_docker_normalizes_them() {
+        let p = |os: &str, arch: &str| ConfigPlatform {
+            os: os.to_owned(),
+            architecture: arch.to_owned(),
+        };
+        let same = [
+            (p("linux", "amd64"), p("Linux", "x86_64")),
+            (p("linux", "amd64"), p("linux", "x86-64")),
+            (p("linux", "arm64"), p("linux", "AArch64")),
+            (p("linux", "arm"), p("linux", "armhf")),
+            (p("linux", "arm"), p("linux", "armel")),
+            (p("linux", "386"), p("linux", "i386")),
+            (p("linux", "amd64"), p("", "amd64")),
+            (p("darwin", "arm64"), p("macos", "arm64")),
+            // One host runs both: 386 on amd64, and arm on arm64.
+            (p("linux", "amd64"), p("linux", "i386")),
+            (p("linux", "arm64"), p("linux", "armhf")),
+        ];
+        for (a, b) in &same {
+            assert!(
+                a.runs_as(b) && b.runs_as(a),
+                "{:?} and {:?}",
+                a.normalized(),
+                b.normalized()
+            );
+        }
+        let different = [
+            (p("linux", "amd64"), p("linux", "arm64")),
+            (p("linux", "386"), p("linux", "arm")),
+            (p("linux", "ppc64le"), p("linux", "s390x")),
+            (p("windows", "amd64"), p("linux", "amd64")),
+        ];
+        for (a, b) in &different {
+            assert!(
+                !a.runs_as(b),
+                "{:?} and {:?}",
+                a.normalized(),
+                b.normalized()
+            );
+        }
+    }
+
+    // TASK-316 (F7): `docker load` reads manifest.json when the archive has one.
+    #[test]
+    fn a_manifest_json_that_names_another_image_refuses_the_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shown = test_image("amd64", "shown");
+        let hidden = test_image("amd64", "hidden");
+        let arm = test_image("arm64", "arm");
+        let out = |n: &str| tmp.path().join(n);
+
+        // What `docker save` writes: both name the same image.
+        let archive = docker_save(
+            tmp.path(),
+            &[&shown],
+            &serde_json::json!([loads(&shown)]),
+            &[],
+        );
+        run(&archive, &out("same")).unwrap();
+        assert_eq!(std::fs::read(out("same").join("who")).unwrap(), b"shown");
+
+        // manifest.json loads an image the index does not list.
+        let archive = docker_save(
+            tmp.path(),
+            &[&shown],
+            &serde_json::json!([loads(&hidden)]),
+            &[&hidden],
+        );
+        let err = run(&archive, &out("other")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("index.json does not"),
+            "{err:#}"
+        );
+
+        // Both listed, unpack applies the first, docker load the second, for one platform.
+        let archive = docker_save(
+            tmp.path(),
+            &[&shown, &hidden],
+            &serde_json::json!([loads(&hidden)]),
+            &[],
+        );
+        let err = run(&archive, &out("second")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a host running the image unpack applies"),
+            "{err:#}"
+        );
+
+        // A multi-platform archive whose manifest.json lists one platform still unpacks another.
+        let archive = docker_save(
+            tmp.path(),
+            &[&shown, &arm],
+            &serde_json::json!([loads(&shown)]),
+            &[],
+        );
+        let arm64: Platform = "linux/arm64".parse().unwrap();
+        run_for(&archive, &out("arm"), Some(&arm64)).unwrap();
+        assert_eq!(std::fs::read(out("arm").join("who")).unwrap(), b"arm");
+
+        // The platform is the one docker load reads, from the config: an index descriptor that
+        // labels the hidden amd64 image arm64 does not hide it.
+        let archive = docker_save_on(
+            tmp.path(),
+            &[
+                (&shown, Some("linux/amd64")),
+                (&hidden, Some("linux/arm64")),
+            ],
+            &serde_json::json!([loads(&hidden)]),
+            &[],
+        );
+        let err = run(&archive, &out("label")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a host running the image unpack applies"),
+            "{err:#}"
+        );
+
+        // arm64 with no variant and arm64/v8 are one platform to docker. The descriptor labels
+        // the v8 image s390x, so unpack applies the other one.
+        let v8 = test_image_with(
+            serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+            "v8",
+        );
+        let archive = docker_save_on(
+            tmp.path(),
+            &[(&arm, Some("linux/arm64")), (&v8, Some("linux/s390x"))],
+            &serde_json::json!([loads(&v8)]),
+            &[],
+        );
+        let err = run_for(&archive, &out("v8"), Some(&arm64)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a host running the image unpack applies"),
+            "{err:#}"
+        );
+
+        // Docker reads `x86_64` and `Linux` as linux/amd64, so a config that spells them so is
+        // still the platform unpack applies.
+        let spelled = test_image_with(
+            serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
+            "spelled",
+        );
+        let archive = docker_save(
+            tmp.path(),
+            &[&shown, &spelled],
+            &serde_json::json!([loads(&spelled)]),
+            &[],
+        );
+        let err = run(&archive, &out("spelled")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("a host running the image unpack applies"),
+            "{err:#}"
+        );
+
+        // Docker runs a 386 image on an amd64 host, and an arm/v6 image on an arm/v7 one.
+        for (who, config, beside) in [
+            (
+                "i386",
+                serde_json::json!({ "os": "linux", "architecture": "386" }),
+                &shown,
+            ),
+            (
+                "v6",
+                serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v6" }),
+                &test_image_with(
+                    serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v7" }),
+                    "v7",
+                ),
+            ),
+        ] {
+            let hidden = test_image_with(config, who);
+            let archive = docker_save(
+                tmp.path(),
+                &[beside, &hidden],
+                &serde_json::json!([loads(&hidden)]),
+                &[],
+            );
+            let err = run(&archive, &out(who)).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("a host running the image unpack applies"),
+                "{who}: {err:#}"
+            );
+        }
+
+        // A manifest.json path that is not a verified blob.
+        let mut bad = loads(&shown);
+        bad["Layers"] = serde_json::json!(["../layer.tar"]);
+        let archive = docker_save(tmp.path(), &[&shown], &serde_json::json!([bad]), &[]);
+        let err = run(&archive, &out("path")).unwrap_err();
+        assert!(format!("{err:#}").contains("not a blob"), "{err:#}");
     }
 }

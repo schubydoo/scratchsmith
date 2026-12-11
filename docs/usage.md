@@ -861,9 +861,13 @@ To audit an image you did not build, extract its OCI archive to a directory:
 scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 ```
 
-`unpack` reads an OCI-layout archive (what `pack --oci-archive` writes, or a skopeo/buildah
-export), applies each layer in order, and honors whiteouts. Combine it with `diff` to compare
-two images: unpack both, then run `scratchsmith diff old new`. To pack against the root of a
+`unpack` reads an OCI-layout archive (what `pack --oci-archive` writes, a skopeo/buildah
+export, or a `docker save` archive from Docker 25 or later), applies each layer in order, and
+honors whiteouts. When the archive also holds the `manifest.json` that `docker load` reads,
+`unpack` refuses it when that file names an image that `index.json` does not, or another image
+that a host running the applied one could also run, as Docker reads each image's config
+(`x86_64` is `amd64`, and an amd64 host runs a 386 image, as an arm64 host runs an arm one). Combine `unpack`
+with `diff` to compare two images: unpack both, then run `scratchsmith diff old new`. To pack against the root of a
 distro image, see [A root from a distro image](#a-root-from-a-distro-image). When a later layer
 holds an entry for a path that exists, `unpack` replaces that path, as a container runtime
 does. A directory over a directory keeps its contents. A symlink that a layer makes resolves
@@ -899,8 +903,12 @@ is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a
 whose name ends in `/`, a repeated or empty PAX `path`, `linkpath` or `size`, an empty GNU long
 name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
 at the image root, a whiteout and an entry for the same path, and a whiteout beneath a file or
-symlink that the same layer adds. It skips a PAX global header, as Docker does. A layer may hold at most 2 GiB once decompressed, and
-all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
+symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
+layer whose first bytes are a compression format that its media type does not name, because
+runtimes decompress by those bytes, and image JSON that gives a key `unpack` reads in another
+case, or any key twice, because Go-based tools match keys in any case. It reads each archive
+entry's name as an extracting tool cleans it, so `/index.json` counts as a second `index.json`.
+A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a

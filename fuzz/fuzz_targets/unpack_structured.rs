@@ -4,7 +4,8 @@
 //! parse. This harness assembles a real OCI-layout archive from arbitrary layers — regular
 //! files, directories, symlinks (whose targets may escape), whiteouts (`.wh.` and opaque),
 //! GNU sparse entries (in a layer, and rarely a sparse `index.json` in the archive), rarely an
-//! entry or a hard link with a `..` part, rarely a second `index.json`, gzip layers split into
+//! entry or a hard link with a `..` part, rarely a second `index.json`, rarely a `docker save`
+//! manifest.json that agrees or names another image, gzip layers split into
 //! two members, bytes after a layer's end marker, chosen media types, an optional digest tamper,
 //! and an optional image-index manifest — so the fuzzer reaches the layer application, whiteout
 //! deletion, path-containment, digest verification, and media dispatch that the raw target
@@ -31,11 +32,15 @@ struct Spec {
     drop_first_digest: u8,
     // Rare on purpose (like `tamper`): a GNU sparse `index.json` ahead of the real one, which
     // `read_archive` must refuse before reading, because tar fills its hole with zeros of any
-    // claimed size. A sparse blob name would not reach that refusal: a non-regular blob entry is skipped.
+    // claimed size. A sparse blob name is refused the same way.
     sparse_index: u8,
     // Rare on purpose (like `tamper`): a second, regular index.json, stored as `index.json` or
     // `./index.json`, which `read_archive` must refuse rather than keep the last one.
     second_index: u8,
+    // Rare on purpose (like `tamper`): a `docker save` manifest.json that lists the applied
+    // image, which still unpacks, or another image the index does not list, which unpack must
+    // refuse, because `docker load` reads manifest.json.
+    docker_manifest: u8,
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
     platform: Option<String>,
@@ -411,6 +416,24 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
         _ => {}
     }
     expect.refused |= matches!(spec.second_index % 32, 9 | 10);
+    if matches!(spec.docker_manifest % 32, 11 | 12) {
+        let path = |digest: &str| format!("blobs/sha256/{digest}");
+        let mut layers: Vec<String> = layer_descs
+            .iter()
+            .filter_map(|d| d["digest"].as_str())
+            .map(|d| path(d.trim_start_matches("sha256:")))
+            .collect();
+        if spec.docker_manifest % 32 == 12 {
+            layers.push(path(&config_digest));
+            expect.refused = true;
+        }
+        let items = serde_json::json!([{ "Config": path(&config_digest), "Layers": layers }]);
+        put_file(
+            &mut ar,
+            "manifest.json",
+            &serde_json::to_vec(&items).unwrap_or_default(),
+        );
+    }
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
         h.set_cksum();
