@@ -18,7 +18,7 @@ have none), and **a command-line value overrides the file**.
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. A program that `pack go` built also gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them. |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary. |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A non-ELF `--include` file ships unchanged. |
-| `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). |
+| `upx` | `--upx` | Compress the packed binary with UPX (it self-decompresses at runtime). Cannot go with `scan-fail-on`. With `sbom` or `scan` it is deprecated (see [Supply-chain output](usage.md#supply-chain-output-smoke-run-and-size-gates)). |
 | `smoke` | `--smoke` | Run the built image once. If the binary cannot start, the pack fails. Needs the default load sink: with `push`, `--oci-archive` or `--no-build` it fails with exit code 2. |
 | `sbom` | `--sbom` | Write an SBOM of the packed rootfs (requires `syft`). |
 | `sbom-file` | `--sbom-file` | SBOM output path (default: `sbom.json`). Without `sbom` it is ignored, and the report warns. |
@@ -67,7 +67,7 @@ user = "65532:65532"
 label = ["role=api"]
 healthcheck = ["/opt/app/bin/app", "--health"]
 strip = true
-upx = true
+# upx = true                   # cannot go with scan-fail-on, and with sbom or scan is deprecated
 # smoke = true                 # needs the default load sink, so it cannot go with `push`
 sbom = true
 sbom-file = "sbom.json"

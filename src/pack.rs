@@ -229,6 +229,11 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         }
         warnings.push(msg);
     }
+    // TASK-387 (F301, decision-079): the SBOM and the scan read the compressed program, and
+    // syft and grype may not see a Go program's modules in it. Deprecated; 3.0 refuses it.
+    if let Some(line) = upx_supplychain_deprecation(opts) {
+        eprintln!("warning: {line}");
+    }
 
     if let Some(root) = &opts.sysroot {
         refuse_for_sysroot(binary, &info, root)?;
@@ -513,6 +518,16 @@ fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str
         );
     }
     Ok(())
+}
+
+// The deprecation line for --upx with --sbom or --scan, on standard error like every
+// deprecation, so a JSON report stays the same.
+fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
+    (opts.upx && (opts.sbom.is_some() || opts.scan.is_some())).then_some(
+        "--upx with --sbom or --scan is deprecated, and 3.0 will refuse it: syft and grype read \
+         the compressed program, and may not list the Go modules inside it. Write the SBOM and \
+         scan without --upx",
+    )
 }
 
 // Fold an added ELF's resolution into the packed binary's. The libraries stage at their own
@@ -2900,5 +2915,33 @@ mod tests {
             normalize_locale("de_DE.UTF-8@euro"),
             normalize_locale("de_DE.UTF-8")
         );
+    }
+
+    #[test]
+    fn upx_with_an_sbom_or_a_scan_is_deprecated() {
+        // TASK-387 (F301, decision-079): warned now, refused in 3.0.
+        let sbom = || {
+            Some(crate::supplychain::SbomRequest {
+                path: "sbom.json".into(),
+                format: crate::supplychain::SbomFormat::CyclonedxJson,
+            })
+        };
+        let scan = || Some(crate::supplychain::ScanRequest { fail_on: None });
+        for (upx, sbom, scan, warned) in [
+            (true, sbom(), None, true),
+            (true, None, scan(), true),
+            (true, None, None, false),
+            (false, sbom(), scan(), false),
+        ] {
+            let opts = PackOptions {
+                upx,
+                sbom,
+                scan,
+                ..Default::default()
+            };
+            let line = super::upx_supplychain_deprecation(&opts);
+            assert_eq!(line.is_some(), warned, "upx {upx}");
+            assert!(line.is_none_or(|l| l.contains("3.0 will refuse it")));
+        }
     }
 }

@@ -107,6 +107,12 @@ scratchsmith lint --fail-on no-pie --fail-on no-relro ./app   # hardening gate f
 scratchsmith lint --format json --fail-on no-fortify ./app     # the same report as JSON
 ```
 
+`--upx` cannot go with `--scan-fail-on`, and the pack exits `2`, for any program. UPX compresses
+the program, and grype may not read the Go modules inside a compressed one, so the gate could pass
+vulnerabilities that it never counted. The libraries stay uncompressed, so drop `--upx` to keep
+the gate. `--upx` with `--sbom` or `--scan` alone is deprecated for the same reason:
+it prints a warning, and 3.0 refuses it. Write the SBOM and scan without `--upx`.
+
 `lint --format json` prints one object: `binary` (the path as given), `hardening` (`pie`, `nx`,
 `canary` and `fortify` as booleans, `relro` as `"full"`, `"partial"` or `"none"`), `fail_on`
 (the gates asked for) and `violations` (the gates this binary fails). Gates use the `--fail-on`
