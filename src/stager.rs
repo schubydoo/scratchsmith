@@ -1816,10 +1816,10 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             continue;
         }
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let Some(soname) = crate::ldcache::raw_soname(&bytes) else {
-            continue;
-        };
-        if soname.split(|&b| b == b'/').any(|part| part == b"..") {
+        for soname in crate::ldcache::raw_sonames(&bytes) {
+            if !soname.split(|&b| b == b'/').any(|part| part == b"..") {
+                continue;
+            }
             let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
             bail!(
                 "{} has the soname {}, and its `..` would have ldconfig make a link outside the \
@@ -3358,6 +3358,12 @@ mod tests {
             assert!(!err.contains('\x1b'), "{err}");
             assert!(fs::symlink_metadata(dest.join("ESCAPED.so")).is_err());
         }
+        // A soname with no NUL before the end of the file, which ldconfig reads to the end.
+        let _ = fs::remove_dir_all(&dest);
+        let whole = tiny_dso_bytes(62, Some(b"../../ESCAPED.so"));
+        make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
+        let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
+        assert!(err.contains("has the soname ../../ESCAPED.so"), "{err}");
         // A plain soname, and one that holds `/` but no `..`, still build the cache.
         for soname in [&b"libfoo.so.1"[..], b"/opt/lib/libfoo.so.1"] {
             let _ = fs::remove_dir_all(&dest);
