@@ -107,13 +107,15 @@ scratchsmith lint --fail-on no-pie --fail-on no-relro ./app   # hardening gate f
 scratchsmith lint --format json --fail-on no-fortify ./app     # the same report as JSON
 ```
 
-`--upx` cannot go with `--scan-fail-on` for a Go program, and the pack exits `2`. UPX compresses
+`--upx` cannot go with `--scan-fail-on` for a Go program: the pack exits `2`. UPX compresses
 the program, and syft and grype cannot read the Go modules inside it, so the gate could pass
 vulnerabilities that it never counted. scratchsmith tells a Go program by the build info that Go
-writes into it, which `strip` keeps. `pack go` always builds one. For any other program,
-`--upx` with `--sbom` or `--scan`, `--scan-fail-on` included, is deprecated: the libraries stay
-uncompressed and the gate still counts them, but the program itself may hide what it was built
-from. It prints a warning, and 3.0 refuses it. Write the SBOM and scan without `--upx`.
+writes into it, which `strip` keeps, and `pack go` always builds one. For a binary given by path,
+the refusal comes when the pack reads it, after any `pre-pack` hook. `--upx` with `--sbom` or
+`--scan` is deprecated for every program, and so is `--scan-fail-on` for a program that is not
+Go. It prints a warning on standard error, and 3.0 refuses it. The libraries stay uncompressed,
+so a gate still counts them, but the compressed program may hide what it was built from. Write
+the SBOM and scan from a pack without `--upx`.
 
 `lint --format json` prints one object: `binary` (the path as given), `hardening` (`pie`, `nx`,
 `canary` and `fortify` as booleans, `relro` as `"full"`, `"partial"` or `"none"`), `fail_on`
@@ -126,7 +128,7 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 | `no-pie` | the binary is not PIE |
 | `no-relro` | it has no RELRO |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
-| `no-nx` | its stack is executable: it has no `PT_GNU_STACK` entry, or any of them marks the stack executable |
+| `no-nx` | it has no `PT_GNU_STACK` entry, or any of them marks the stack executable, even one before a clean last entry |
 | `no-canary` | it imports no stack-protector guard |
 | `no-fortify` | it imports no `*_chk` wrapper |
 
@@ -157,8 +159,8 @@ syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.
 
-When syft, grype, `cosign verify`, `strip`, `upx`, `ldconfig`, `localedef`, `dpkg-query`, `rpm`
-or the engine's `load` fails, the error quotes the last 20 lines of its messages, 10 for a tool
+When syft, grype, `cosign verify`, `strip`, `upx`, `ldconfig`, `localedef`, `dpkg-query`, `rpm`,
+the engine's `load`, or `go env` and `go version -m` for `pack go` fails, the error quotes the last 20 lines of its messages, 10 for a tool
 stopped at its limit. So does a failed `--smoke` run, with the container's messages. One line
 stays on the error's own line, and two or more go on lines of their own behind `|`. Each is cut
 at 512 bytes and escaped when it holds a character that breaks or reorders a line, so a tool's
@@ -167,13 +169,25 @@ own. `cosign sign` and `cosign attest` are the exception: they print to the term
 are, because keyless signing shows a login link there, and their error says that their messages
 are above.
 
+scratchsmith keeps only the last 64 KiB of those messages. When there were more lines than it
+quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in `…(+N bytes)`, and a
+tool that printed nothing shows `(no messages)`. A `--packages` lookup that fails with only a
+warning puts the tool's lines on one line, separated by ` | `.
+
+scratchsmith escapes every path that it quotes in its own errors and warnings: a newline shows as
+`\n`, a tab as `\t`, an escape character as `\u{1b}`, and a quote, apostrophe or backslash as
+`\"`, `\'` or `\\`, also in an honest name such as `/opt/John's app`. Bytes that are not UTF-8
+show as `�`. The `warnings` list in `--format json` holds the same escaped text, so a script that
+matches a path in a warning must match the escaped form. The text report also escapes any whole
+warning line that still holds a character that breaks or reorders a line.
+
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
 file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.
 
-`--push` and `index` give up on a registry or token host that does not accept the connection
+`--push`, `index` and `verify` give up on a registry or token host that does not accept the connection
 within 30 seconds, and the error names the endpoint. The token exchange for a login also fails
 after 60 seconds of silence from the token host. Talking to the registry itself has no read
 limit, so a slow upload of a large layer is not cut off, and a registry that accepts the
@@ -183,8 +197,9 @@ A login stored as an identity token (`identitytoken` in the Docker config) is ex
 access token at the realm the registry names. So is a username and password, at a registry that
 asks for a token, as Docker Hub and GHCR do. scratchsmith sends either one only to an `https`
 realm, or to a loopback `http` realm for a local registry, and follows no redirect from that
-realm. A registry that asks for Basic auth, or for none, gets the username and password
-directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
+realm. The error names the realm that the registry sent. If it is your own registry, configure its
+token service to advertise an `https` realm, or run a local test registry at `localhost`. A
+registry that asks for Basic auth, or for none, gets the username and password directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
 way.
 
@@ -250,9 +265,10 @@ The other fields of the pack report:
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An `--add-binary` program's libraries are
   included, and the added program itself is not.
-- `warnings`: a list of warning lines, empty when there are none. A path that a warning or an
-  error quotes is escaped, as are the warning lines of the text report, so a file or link name
-  with a newline or a terminal control character cannot forge a line or change the terminal.
+- `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
+  [the paragraph on messages](#supply-chain-output-smoke-run-and-size-gates) says, so a file or
+  link name with a newline or a terminal control character cannot forge a line or change the
+  terminal.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -384,8 +400,10 @@ The records depend on the package manager of the build host, or of the root with
   Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
   `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.
-- A pack that writes no records, with only the `report` output on, does not read them, from
-  dpkg or from rpm. A record that the host cannot give then leaves the report's list as it is.
+- When the pack writes no records (only the `report` output, such as `--packages report`, or the
+  default without `--sbom` or `--scan`), scratchsmith asks dpkg or rpm only which package owns
+  each file and reads no package records, so a record that the database cannot give no longer
+  empties the report's list.
 - If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
   keeps it and does not replace or remove it. It can be a file that you add with `--add-file`.
   When the host keeps the program or a library at that path, it can be that file too. A
@@ -437,7 +455,8 @@ musl binary (see [Pack a musl binary](#pack-a-musl-binary)).
 The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
 module that is missing there is a warning. A module that is there must be a shared object of
 libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
-link to a host file, refuses the pack with exit `1` (see
+link to a host file that is not a library, refuses the pack with exit `1`. To pack anyway, leave
+that module out with `--nss` (see
 [Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle)).
 
 ## Add a writable /tmp
@@ -497,8 +516,9 @@ libraries it needs, so it fails in the image with `error while loading shared li
 rules of its own loader (glibc's or musl's). An added shared library names no loader, so it
 follows the packed binary's libc. In a musl image, its libraries resolve as musl finds them when
 the packed program `dlopen`s it: the library's own search path, then the program's, then musl's
-system path, and a name the program already loaded needs no search. `--smoke` only checks that
-the entrypoint starts, so run the image on a path that loads the library to check it.
+system path, and a name the program already loaded needs no search. `--smoke` starts only the
+entrypoint. It fails for an added library only when the pack already warned that the library
+needs a version the image lacks, so run the image on a path that loads the library to check it.
 
 `$ORIGIN` in an added file's RPATH or RUNPATH names its real directory on the host, and the
 loader reads it from the program's directory in the image. So the pack fails when a program that
@@ -644,8 +664,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   no packages: an explicit `report` warns, and an explicit `sbom` or `image` fails the pack.
   That host tool follows links the host's way, so a link in the database that leads out of
   `DIR`, or an absolute one, would read a host file. Scratchsmith refuses such a database
-  before the tool runs: an explicit `sbom` or `image` fails the pack, and otherwise the
-  report warns and names no packages. A relative link that stays in `DIR` is fine.
+  before the tool runs, and the error names the link: an explicit `sbom` or `image` fails the
+  pack with exit `1`, and otherwise the report warns and names no packages. Replace the link in
+  `DIR` with the file it names, or pack without `--packages`. A relative link that stays in
+  `DIR` is fine.
 - **Another architecture.** An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's `ldconfig` cannot read the target's libraries.
@@ -739,7 +761,9 @@ exits `1` and says how to build a Go program instead.
   `$TMPDIR` (or `/tmp`), stays behind after such an end, during the build or the pack after
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
-  first.
+  first. `pack` stages the image, the archive it hands the engine, and a `pack go` build in
+  directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for
+  the archive), whatever your umask.
 - **A static program.** With cgo off, the program is static. The image gets no loader, no
   libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works on
   Alpine too. An `--add-binary` library that brings libraries of its own still gets the
@@ -869,7 +893,8 @@ shared libraries added with `--add-binary` are all in scope. A library matches b
 has in the image: each soname it was asked for, the last part of one that is a path, its own
 `DT_SONAME`, and its file name. So a binary that names `libssl.so.3` by a path or by another link
 is still caught by `--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The
-NSS modules are not in `graph`, so read those from the pack report.
+NSS modules and the libraries of an `--add-binary` program are not in `graph`, so read those from
+the pack report.
 The same keys work in `scratchsmith.toml` as `deny` and `require`.
 
 ## Diff two builds
@@ -967,23 +992,36 @@ short, has data after its end, or holds a sparse entry, an entry with a `..` par
 above the image root or a malformed PAX record, and exits `1` before that layer writes or deletes
 any file. It also refuses an entry that a container runtime would read another way: a header that
 is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a file entry
-whose name ends in `/`, a repeated or empty PAX `path`, `linkpath` or `size`, an empty GNU long
+whose name ends in `/`, a repeated or empty PAX `path`, `linkpath` or `size`, a PAX `size` that
+is not a number or differs from the header's, an empty GNU long
 name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
-at the image root, a whiteout and an entry for the same path, and a whiteout beneath a file or
-symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
+at the image root, a whiteout and an entry for the same path or beneath it, and a whiteout
+beneath a file or symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
 layer whose first bytes are a compression format that its media type does not name, because
 runtimes decompress by those bytes, and image JSON that gives a key `unpack` reads in another
 case, or any key twice, because Go-based tools match keys in any case. It reads each archive
 entry's name as an extracting tool cleans it, so `/index.json` counts as a second `index.json`.
-A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
+It also refuses a second `manifest.json`, a name that climbs above the archive's root, a link,
+directory or sparse entry at `index.json`, `manifest.json` or a blob's name, a link or file at
+`blobs/` or `blobs/sha256/`, and a `manifest.json` that names a path that is not one of the
+archive's blobs.
+A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A
+layer that the manifest lists twice counts twice.
 Each listing counts at least the layer's stored size, so a gzip layer that inflates to less
 still counts what `unpack` reads. A manifest may list at most 500 layers. The layers may make at
 most 4,000,000 files, directories and links in all, counting the parent directories that an
-entry's path makes. An entry's path may run to 64 KiB, before and after its symlinks resolve,
+entry's path makes. An entry's path may run to 64 KiB, before or after its symlinks resolve,
 and one entry may make at most 1,024 parent directories. The setuid, setgid and restricted
-directory paths and the hard link names that `unpack` records may hold at most 64 MiB in all. In the archive itself, a GNU long name
-or long link, a PAX header, or a sparse entry's extension blocks may hold at most 1 MiB, and
-every byte read, headers and skipped entries too, counts toward the archive's limit.
+directory paths and the hard link names that `unpack` records may hold at most 64 MiB in all.
+In the archive itself, a GNU long name or long link, a PAX header, or a sparse entry's extension
+blocks may hold at most 1 MiB, and every byte read, headers and skipped entries too, counts
+toward the archive's limit: the archive file's own size, or 16 GiB in all for an archive read
+from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB.
+
+Each refusal names the entry or file and exits `1`. Docker, BuildKit, skopeo and
+`pack --oci-archive` write none of these, so treat a refused image as crafted and do not run it
+until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
+bug.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a
@@ -993,9 +1031,9 @@ container runtime mounts by default. Without `/proc`, `unpack` fails and names t
 image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
 warning line on standard error for each path in the final image that had one of those bits.
 The `stripped_setid` field of `--format json` lists the same paths.
-A hard link entry sets the mode of the file it shares with its target, as Docker does, so a
-setuid link to a plain file is listed under both names, and a plain link to a setuid file
-clears it under both. The other fields are
+A hard link entry sets the mode of the file it shares with its target, as Docker does. So a
+setuid link to a plain file is listed under both names, and a plain link to a setuid file makes
+the file plain, so neither name is listed. The report's other fields are
 `source` (the archive), `dir` (where it was extracted), `layers` (how many were applied) and
 `files` (how many files and symlinks were written).
 
@@ -1032,7 +1070,7 @@ Each source's platform is read from its own image configuration. Nothing is rebu
 cross-arch resolution happens. The sources must already be pushed, and must live in the
 **target's repository**. An index references its children by digest within one repository, so
 this is typically the same repo with a different tag, as above. Add `--sign` to cosign-sign the
-index by digest.
+index, and then name each source by digest, as below.
 
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
 source, and for a tag that is whatever image the tag names at that moment, so the signature
@@ -1081,6 +1119,10 @@ image. Scratchsmith does not check either one.
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command
 `["/opt/app/bin/app", "--health"]`, not two healthchecks. It is the same as
 `healthcheck = ["/opt/app/bin/app", "--health"]` in the [configuration file](configuration.md).
+
+`--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
+empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
+refuses it. See [Deprecations](deprecations.md#deprecated-input-shapes).
 
 Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
 To set an empty value, end the entry with `=`, as in `--label build=`.
@@ -1145,7 +1187,8 @@ post-pack = [["./scripts/notify.sh"]]
 - **When.** `pre-pack` runs after every check of the flags and the configuration file, before
   the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
   its configuration file runs no hook. The checks that read the binary or the `--sysroot`
-  root, such as a musl binary with `--nss`, and the check that the `-o` directory is empty
+  root, such as a musl binary with `--nss` or `--upx --scan-fail-on` on a Go program, and the
+  check that the `-o` directory is empty
   come after `pre-pack`, so `pre-pack` has run when one of them refuses the pack.
   `post-pack` runs only when the pack succeeded, after every delivery step: the load or push,
   the archive, the signature and the smoke run.
@@ -1191,11 +1234,14 @@ When `GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith
 runner's [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
 in its output, and in the output of every program it runs, hooks included. Its output can hold
 names from the packed binary and its libraries, and a line such as `::add-mask::` or
-`::error::` there would otherwise act on the job. A `::` at the start of a line becomes
+`::error::` there would otherwise act on the job. A `::` at the start of a line, after any leading spaces, becomes
 `:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
 string, where it reads back as the same text, so a JSON parser sees the same values. A hook
 that masks a secret with `::add-mask::` no longer masks it, so mask a secret in a step before
-the one that runs scratchsmith, or keep it out of hook output. A container that a `run:` step
+the one that runs scratchsmith, or keep it out of hook output. This covers every workflow
+command, such as `::group::` and `::notice::`, so a hook that folds its log or annotates the job
+no longer does. File commands still work: a hook can still write to `$GITHUB_OUTPUT`,
+`$GITHUB_ENV` and `$GITHUB_STEP_SUMMARY`. A container that a `run:` step
 starts with `docker run`, such as the [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image),
 does not see the runner's variables, so pass `-e GITHUB_ACTIONS` to it. A job-level `container:`
 or a `uses: docker://` step gets the variable from the runner.
@@ -1260,5 +1306,5 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w 
   ghcr.io/schubydoo/scratchsmith:toolbox pack ./app
 ```
 
-Tags: `:toolbox` (latest), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its signature exactly like the
-scratch image. See [Verifying releases](verifying.md).
+Tags: `:toolbox` (latest), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its signature as the
+[verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.

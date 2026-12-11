@@ -7,7 +7,8 @@ and what you write instead.
 
 This page has one list for each kind of change. Two kinds change only in a major version:
 deprecated input shapes and tolerances. Refused input is a third kind, because a minor release
-can refuse input that is the attack itself. The last list, Removed in 2.0.0, shows what version
+can refuse input that is the attack itself, or a flag pair whose gate passes what it never
+checked. The last list, Removed in 2.0.0, shows what version
 2.0.0 changed after its deprecation cycle ended. Most inputs there now fail, and one gets a new
 default. It also shows five changes in 2.0.0 with no warning first:
 
@@ -33,9 +34,9 @@ names each one.
 |---|---|---|---|
 | A digest in the `--push` reference (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
-| An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed` |
+| An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
-| `--upx` (or `upx = true`) with `--sbom` or `--scan`, and with `--scan-fail-on` for a program that is not Go | 2.6.0 | Refused | The SBOM and the scan of a pack without `--upx` |
+| `--upx` (or `upx = true`) with `--sbom` or `--scan` (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
 fails at the registry, and nobody knows the right digest before the image is built. With
@@ -60,15 +61,18 @@ container runtime runs it as uid 0. The pack warns that the image runs as root, 
 image's passwd, finds none, and does not start the container, so the pack does not call it root.
 
 syft and grype read the program that the image ships. After `--upx`, that is the compressed
-program, and they may not find a Go program's module list inside it. The SBOM can then leave
-those modules out, and the scan never counts their vulnerabilities.
+program, and they may not find what it was built from inside it: a Go program's module list, or
+the crate list that `cargo auditable` writes into a Rust program. The SBOM can then leave those
+out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
+refused (see [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle)).
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself. COMPATIBILITY.md allows a minor or patch release to refuse
-such input with no deprecation cycle, and this section lists each case.
+Some input was the attack itself, and one flag pair made a gate pass what it never checked.
+COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle,
+and this section lists each case.
 
-### A library that is not a regular file
+### A library or an NSS module that is not a regular file
 
 A `DT_NEEDED` name can resolve to a FIFO, a device, or a socket. Through 1.7.2, the read of a
 FIFO waited forever for a writer, or read a writer's stream with no end. Now `pack` and `graph`
@@ -85,7 +89,7 @@ works. `pack` reads it too, but then it refuses to stage it, because it is not a
 exits `1`. Both commands open the FIFO and wait for a writer, as `cat` does. With no writer they
 wait until you stop them, and that is accepted behavior.
 
-### A file that is not an ELF, named by the binary or a library
+### A file that is not an ELF, named by the binary, a library or an NSS module
 
 A `DT_NEEDED` entry in the binary or in a library names a file. The binary's program
 interpreter (`PT_INTERP`) names a file too. Through 1.7.2, scratchsmith staged that file, and
@@ -112,7 +116,7 @@ refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed
 checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
 write the directory while `pack` runs, so no working pack depends on it.
 
-### An ELF that the loader cannot load, named by the binary or a library
+### An ELF that the loader cannot load, named by the binary, a library or an NSS module
 
 The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
@@ -157,7 +161,8 @@ make it outside the staging directory, on the host.
 Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, refuses one with a
 `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
-`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs.
+`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
+soname. Rebuild the library with a plain soname, or leave the file out of the image.
 
 ### An archive entry or a piped archive with no size limit
 
@@ -208,7 +213,7 @@ Now `unpack` refuses a sparse entry in a layer, in GNU or PAX form, and exits `1
 the layer before it writes any file from it. Docker and BuildKit write layers with Go's tar
 library, which cannot write a sparse entry, so no working image has one.
 
-### A malformed PAX record in a layer
+### A malformed, repeated or empty PAX record in a layer
 
 A PAX record is a line in a tar header that holds extra details for the next entry, such as a
 long name. Through 2.0.0, `unpack` skipped a record that it could not parse, and wrote the
@@ -299,6 +304,8 @@ above the root, such as `../.wh.x`, makes `unpack` refuse the layer and exit `1`
 the layer before it writes or deletes any file for it. Docker refuses that marker too, so no
 working image has one.
 
+### A whiteout or entry that runtimes place differently
+
 Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime does not:
 
 - A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
@@ -322,7 +329,7 @@ layer's link or a symlink of its own, which every runtime places the same way. A
 the layer adds over a lower directory does not count, because it merges with the lower one and
 keeps a link that lies beneath it.
 
-### An OCI archive with two `index.json` files
+### An OCI archive with two `index.json` files, or a name image tools read another way
 
 An OCI archive holds one `index.json`, which names the image. A tar file can still hold two
 entries with that name, or `index.json` and `./index.json`. Through 2.0.2, `unpack` kept the
@@ -381,14 +388,14 @@ working image depends on the old reading.
 
 ### An identity token sent to an `http` realm, or across a redirect
 
-A Docker config can hold a login as an identity token, a refresh token that `--push` and
-`index` exchange for an access token at the realm that the registry names. Through 2.0.2, the
+A Docker config can hold a login as an identity token, a refresh token that `--push`, `index`
+and `verify` exchange for an access token at the realm that the registry names. Through 2.0.2, the
 exchange posted the refresh token to that realm over plain `http` too, and followed a redirect
 from it with the token in the body. A registry, or anyone on the network path, could then read
 the refresh token.
 
 Now the realm must be `https`, and a redirect from it is refused, not followed. Either one makes
-`--push` or `index` fail with exit `1`. The one exception is an `http` realm on a loopback
+`--push`, `index` or `verify` fail with exit `1`. The one exception is an `http` realm on a loopback
 address, for a registry at `localhost`, `127.0.0.1` or `::1`, which scratchsmith already
 reaches over `http`. Hosted registries such as Docker Hub and GHCR name an `https` realm, and
 a local test registry keeps working, so no working push depends on the refused realm.
@@ -405,7 +412,9 @@ Now the trade follows the identity-token rules above: the realm must be `https`,
 a loopback address for a local registry, and a redirect from it is refused, not followed.
 Either one fails the command with exit `1`. A registry that asks for Basic auth, or for none,
 still gets the login directly. Hosted registries name an `https` realm, and a local test
-registry keeps working, so no working push depends on the refused realm.
+registry keeps working, so no working push depends on the refused realm. The error names the
+realm that the registry sent. If it is your own registry, configure its token service to
+advertise an `https` realm, or run a local test registry at `localhost`.
 
 ### A `--sysroot` path that leads out of the root
 
@@ -416,9 +425,10 @@ or a `..` link in the root shipped a host file in the image. A `PT_INTERP` that 
 absolute path was read from the working directory. A `$ORIGIN` entry in a file at the top of the
 root, such as `$ORIGIN-x`, named a directory beside the root.
 
-Now each one stays in the root. A binary or added file whose link leads out of the root fails
-the pack with exit `1`, a relative `PT_INTERP` is an unresolved dependency (exit `1`), and
-`$ORIGIN` reads the root's own directory. A root is a tree of the target system, where a link
+Now each one stays in the root, as `--include` already did. A binary or added file whose link
+leads out of the root fails the pack with exit `1`, and so does such a binary in `graph`. A
+relative `PT_INTERP` is an unresolved dependency (exit `1`), and `$ORIGIN` reads the root's own
+directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.
 
 ### A `--sysroot` package database that links out of the root
@@ -428,13 +438,14 @@ the root. Through 2.5.0, the tool walked the database's links the host's way, so
 that led out of the root, or an absolute one, read the host's database or another host file,
 and the host's packages could land in the report, the SBOM and the image.
 
-Now scratchsmith refuses such a database before the tool runs. A `sbom` or `image` that you set
-fails the pack with exit `1`, as any failed lookup does, and otherwise the pack warns and its
+Now scratchsmith refuses such a database before the tool runs. An explicit `sbom` or `image` in
+`--packages` (or the `packages` key) fails the pack with exit `1`, as any failed lookup does, and otherwise the pack warns and its
 report names no packages. A relative link that stays in the root, such as Fedora's
 `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading named the host's
-packages and not the root's, so no working image depends on it.
+packages and not the root's, so no working image depends on it. Replace the link with the file it
+names in the root, or pack without `--packages`.
 
-### `--upx` with `--scan-fail-on`
+### `--upx` with `--scan-fail-on` on a Go program
 
 `--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. `--upx`
 compresses only the packed program: the loader, the libraries and the NSS modules stay as they

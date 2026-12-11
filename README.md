@@ -89,9 +89,9 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **Verifying a signed image**: `verify <ref>` (check the signature, and with `--sbom` the SBOM attestation, against the signer you expect) | ✅ |
 | **Pack against a root**: `--sysroot DIR` (read the libraries under a pinned root, or an arm64 root to pack an arm64 glibc binary on an amd64 host, and the other way round) | ✅ |
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
-| **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first) | ✅ |
+| **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first, and compare their `stripped_setid` lists for setuid changes) | ✅ |
 | **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program) | ✅ |
-| **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers of an OCI archive or a `docker save` archive to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
+| **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers of an OCI archive or a `docker save` archive from Docker 25 or later to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->
 

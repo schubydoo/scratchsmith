@@ -44,7 +44,12 @@ that produces unsigned/mis-attested artifacts. `unpack` extracts image archives 
 the target directory (path traversal, a symlink or hardlink escape), keeping an unsafe
 tar entry such as a setuid bit, or reading an entry differently from how a container runtime
 reads it, so the unpacked tree is not the image that runs. Also report an archive that makes
-`unpack` use more memory, disk or time than [its limits](docs/usage.md#unpack-an-image) allow.
+`unpack` use more memory, disk or time than [its limits](docs/usage.md#unpack-an-image) allow,
+or an ELF that makes `pack`, `graph` or `lint` copy more than
+[the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
+Also report a `--sysroot` pack that reads or ships a host file, a registry login or token sent to
+anything but an `https` realm (or a loopback `http` one), and, on GitHub Actions, output from
+scratchsmith, a hook or a tool it runs that the runner reads as a workflow command.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. It does not sandbox that build. Report a version that is
@@ -60,9 +65,9 @@ starts without `--cgo` or `cgo = true`.
 
 That C code can copy any file you can read into the program, for example with the
 assembler's `.incbin`, and so into the image, and nothing in the report, the lint or the SBOM
-shows it. scratchsmith does not confine a cgo build yet. So use `--cgo` only for a module whose
+shows it. scratchsmith does not confine a cgo build. So use `--cgo` only for a module whose
 code and dependencies you would run as you, or build in an account or container that holds no
-credentials or keys. A pack there cannot `--push` with your registry login, so write the image
+secrets. A pack there cannot `--push` with your registry login, so write the image
 with `--oci-archive` and push it from where the login lives.
 
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
@@ -70,6 +75,7 @@ after the pack. Treat a `--config` file like a script: pass only a file you trus
 not one from a pull request you have not read. Report a hook that runs without `--config`, runs
 after `--no-hooks` or `enabled = false`, runs through a shell, or runs for a pack that was
 refused for its flags or its configuration file. The checks that read the binary or the
-`--sysroot` root, such as `--nss` for a musl binary, and the check that the `-o` directory is
+`--sysroot` root, such as `--nss` for a musl binary or `--upx --scan-fail-on` for a Go program,
+and the check that the `-o` directory is
 empty come after `pre-pack` by design (see
 [Usage](docs/usage.md#run-your-own-steps-before-and-after-a-pack)).

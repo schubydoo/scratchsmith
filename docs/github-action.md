@@ -88,6 +88,10 @@ pass its path as `binary`:
 - run: scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar
 ```
 
+Add `--cgo` only for a module you trust. Its C code can copy any file that the job can read, such
+as a registry login that an earlier step wrote, into the image (see
+[Build with cgo](usage.md#build-with-cgo)).
+
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
 The script comes from that release's tag too, not `main`, so a later change to it cannot
 change what the job runs.
@@ -122,7 +126,9 @@ The action turns off the runner's
 while scratchsmith runs, so a line such as `::add-mask::` or `::error::` in its output, which can
 hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
 secret with `::add-mask::` no longer masks it, and the secret reaches the job log. Mask a secret in
-a step before this action, or keep it out of hook output. scratchsmith itself also rewrites such
+a step before this action, or keep it out of hook output. This covers every workflow command, such
+as `::group::` and `::notice::`, while file commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY` still work. scratchsmith itself (v2.6.0 or later) also rewrites such
 lines when it runs in GitHub Actions, from this action or from a `run:` step. A container that
 `docker run` starts needs `-e GITHUB_ACTIONS` for that (see [Usage](usage.md#in-ci)).
 
@@ -139,11 +145,11 @@ the `packages` input to `none`.
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `workdir` | | Image `WORKDIR`. |
-| `user` | `65532` | Image user `UID[:GID]`. Root warns, in any spelling such as `00`. |
+| `user` | `65532` | Image user `UID[:GID]`. Empty keeps the non-root default (65532). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it. |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. |
 | `strip` | `false` | Strip symbols from the binary and libraries. |
-| `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). Cannot go with `scan-fail-on` for a Go program, and with `sbom` or `scan` it is otherwise deprecated. |
+| `upx` | `false` | Compress the binary with UPX (needs `upx` on the runner). Cannot go with `scan-fail-on` for a Go program. With `sbom` or `scan` it is deprecated, except the refused Go gate pair, and 3.0 refuses it. |
 | `smoke` | `false` | After the build, run the image once. If the binary cannot start, the job fails. It cannot be combined with `output`, because `output` builds no image. |
 | `sbom` | `false` | Generate an SBOM of the packed rootfs (needs `syft` on the runner). |
 | `sbom-file` | `sbom.json` | SBOM output path. Requires `sbom`, and is ignored on its own. |
@@ -156,14 +162,14 @@ the `packages` input to `none`.
 | `tmp` | `false` | Add an empty, writable `/tmp` (mode `1777`, owned by uid 0), so the non-root user can write there with no `--tmpfs` mount. See [Usage](usage.md#add-a-writable-tmp). Needs scratchsmith v2.1.0 or later. |
 | `add-file` | | Copy host files into the image, one `SRC:DST` per line. A bare absolute `SRC` keeps its own path. Regular files only, and a missing source, a directory, or a `DST` already in the image fails the pack. A `symlinks` mode that stages a link changes two of those rules for a symlink source. A preserved link is staged as a link, so a link to a directory no longer fails. Under `skip-unsafe`, an entry the pack cannot honor stages nothing and warns. A taken `DST` still fails under every mode. The file lands owned by uid 0 at mode `0644`, or `0755` for an executable source, so do not add a secret this way. |
 | `add-binary` | | Copy host ELF programs into the image with the shared libraries they need, one `SRC:DST` per line. A bare absolute `SRC` keeps its own path. Each program's libraries resolve by its own loader's rules, and an added shared library's by the rules of the packed binary's libc. A library both need is staged once. An ELF for another architecture, a program for another loader, or a program or library that uses the other libc fails the pack, and so does one that uses `$ORIGIN` with a `DST` outside its real directory. A path may hold spaces, which `args` cannot pass. See [Usage](usage.md#add-a-program-with-its-libraries). Needs scratchsmith v2.1.0 or later. |
-| `locale` | | Compiled glibc locales to stage at `/usr/lib/locale`, one name per line, for example `en_US.UTF-8`. A name, never a path. Needs a prebuilt directory on the runner, or `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc only: set for a musl binary, it fails the pack. |
+| `locale` | | Compiled glibc locales to stage at `/usr/lib/locale`, one name per line, for example `en_US.UTF-8`. A name, never a path. Needs a prebuilt directory on the runner, or `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc only: set for a musl binary, it fails the pack. A module there that is not a shared object of libc's class and machine fails the pack with exit `1`; leave it out here. |
 | `symlinks` | `copy-all` | What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary's own path and each `add-file` source, never the resolved libraries. |
 | `include` | | Extra libraries to force-stage, for example `dlopen`'d plugins, one soname/path per line. |
 | `sysroot` | | Read the libraries, the loader and the NSS modules under this root directory instead of the runner's `/`, for example a pinned glibc root, or an arm64 root such as `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way round). A path may hold spaces, which `args` cannot pass. See [Usage](usage.md#pack-against-a-sysroot). Needs scratchsmith v2.4.0 or later. |
 | `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. |
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. `sbom` shows them to `sbom` and `scan`. `image` keeps the package records in the image. A `sbom` you set does nothing, and warns, unless the `sbom` or the `scan` input is on. The default `sbom` stays quiet. With a 1.x `version`, the default is `report`. Set `report` to keep the 1.x result. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). |
 | `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |
-| `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. |
+| `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not compatible with `output`. |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |
