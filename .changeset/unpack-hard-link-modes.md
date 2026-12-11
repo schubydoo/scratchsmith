@@ -11,3 +11,5 @@ is listed under both names, and a plain link to a setuid file under neither. Bef
 kept its target's mode, and the report followed only the entry that carried the bit. The
 "Diff two builds" docs now say that `diff` does not see setuid drift between unpacked trees,
 and show how to compare their `stripped_setid` lists.
+The names of hard-linked files that `unpack` records count toward its 64 MiB limit on
+recorded paths.

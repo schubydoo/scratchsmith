@@ -1112,7 +1112,8 @@ struct Applied {
     dir_modes: std::collections::BTreeMap<PathBuf, u32>,
     // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
     made: u64,
-    // The path bytes ever added to the two records above, against MAX_RECORD_BYTES.
+    // The path bytes ever added to the two records above and to `linked_names`, against
+    // MAX_RECORD_BYTES.
     recorded: u64,
     // Hard links (TASK-375). Docker sets a link entry's mode on the file that the link and its
     // target share, so whether that file is setuid or setgid is the last such entry's word,
@@ -1145,12 +1146,12 @@ impl Applied {
         Ok(())
     }
 
-    // Charge a path newly added to the setid or dir_modes record.
+    // Charge a path newly added to the setid, dir_modes or linked_names record.
     fn record(&mut self, image: &Path) -> Result<()> {
         self.recorded += image.as_os_str().len() as u64;
         if self.recorded > MAX_RECORD_BYTES {
             bail!(
-                "the image's setuid, setgid and restricted directory paths run past \
+                "the image's setuid, setgid, restricted directory and hard link paths run past \
                  {MAX_RECORD_BYTES} bytes in all; refusing"
             );
         }
@@ -1956,20 +1957,28 @@ fn link_mode<R: Read>(
 
 // Give every name of a hard-linked file the setuid or setgid state that the last entry set on
 // that file. A name that a later entry replaced or a whiteout deleted is another file now, or
-// none, and keeps what its own entry said.
+// none, and keeps what its own entry said. So does a name whose parent now resolves through a
+// symlink to another directory, as it names the file only by that path, and a name that is a
+// directory now: a hard-linked file never is, but a new directory can reuse its inode.
 fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<()> {
-    use rustix::fs::AtFlags;
+    use rustix::fs::{AtFlags, FileType};
     let names = std::mem::take(&mut applied.linked_names);
     for image in &names {
         let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
             continue;
         };
-        let Some((dir, _)) = open_dir_in_root(dest_canon, parent)? else {
+        let Some((dir, resolved)) = open_dir_in_root(dest_canon, parent)? else {
             continue;
         };
+        if resolved != parent {
+            continue;
+        }
         let Ok(stat) = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            continue;
+        }
         if let Some(&setid) = applied.linked.get(&DirId::of(&stat)) {
             applied.mark_setid(image, setid)?;
         }
@@ -4837,6 +4846,21 @@ mod tests {
         let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
         let report = run(&archive, &tmp.path().join("out")).unwrap();
         assert_eq!(report.stripped_setid, ["/b"]);
+    }
+
+    #[test]
+    fn a_linked_name_reached_only_through_a_later_symlink_is_not_reported() {
+        // TASK-375. `d/a` is a setuid link to `e/a`; a whiteout deletes `d`, and a later
+        // symlink `d -> e` makes `/d/a` a path to that file but not a name of it.
+        use tar::EntryType::{Link, Regular, Symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tar_with_links(&[("e/a", Regular, 0o644, ""), ("d/a", Link, 0o4755, "e/a")]);
+        let second = tar_with_links(&[(".wh.d", Regular, 0o644, "")]);
+        let third = tar_with_links(&[("d", Symlink, 0o777, "e")]);
+        let archive =
+            archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second), (TAR, &third)]);
+        let report = run(&archive, &tmp.path().join("out")).unwrap();
+        assert_eq!(report.stripped_setid, ["/e/a"]);
     }
 
     #[test]

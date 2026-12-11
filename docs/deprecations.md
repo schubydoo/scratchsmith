@@ -266,7 +266,7 @@ layer could make those records many times its size.
 Now `unpack` refuses, and exits `1`, an image whose layers make more than 4,000,000 files,
 directories and links in all, counting the parent directories that each entry's path makes. It
 refuses an entry path over 64 KiB, before or after its symlinks resolve, an entry whose path
-makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths over
+makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths and hard link names over
 64 MiB in all. A layer whose entries alone pass the first limit is refused before it changes
 anything.
 
