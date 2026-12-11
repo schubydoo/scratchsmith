@@ -2303,10 +2303,11 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
     );
 }
 
-// TASK-370 (F74): a library swapped for a link to a secret after its dependencies were
-// resolved, and before the stager copies it, refuses the pack and does not ship.
+// TASK-370 (F74), TASK-405: a library swapped for a link to a secret after its dependencies
+// were resolved, and before the stager copies it, does not ship. The resolver holds each file
+// it read open, so the copy is the library it read.
 #[test]
-fn a_library_swapped_for_a_secret_after_resolution_refuses_the_pack() {
+fn a_library_swapped_for_a_secret_after_resolution_does_not_ship() {
     let Some(bin) = small_fixture() else {
         return skip_required("no /usr/bin/id to pack");
     };
@@ -2314,25 +2315,39 @@ fn a_library_swapped_for_a_secret_after_resolution_refuses_the_pack() {
     let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
     mirror_libraries(bin, &root);
     let resolution = resolve(bin, &Sysroot::new(&root)).unwrap();
+    for lib in &resolution.libs {
+        assert!(
+            resolution.pins.get(&lib.path).is_some(),
+            "{lib:?} is not held"
+        );
+    }
+    if let Some(interp) = &resolution.interpreter {
+        assert!(
+            resolution.pins.get(&interp.source).is_some(),
+            "the loader is not held"
+        );
+    }
     let lib = &resolution.libs[0];
+    let original = std::fs::read(&lib.path).unwrap();
     std::fs::create_dir_all(root.join("root/.docker")).unwrap();
     let secret = root.join("root/.docker/config.json");
     std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
     std::fs::remove_file(&lib.path).unwrap();
     std::os::unix::fs::symlink(&secret, &lib.path).unwrap();
     let out = tmp.path().join("out");
-    let err = scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap_err();
-    let err = format!("{err:#}");
-    assert!(
-        err.contains("changed while scratchsmith packed it"),
-        "{err}"
-    );
+    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
     let shipped = walkdir::WalkDir::new(&out)
         .into_iter()
         .flatten()
         .filter(|e| e.file_type().is_file())
         .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == b"{\"auths\":{}}"));
     assert!(!shipped, "the secret shipped");
+    let staged = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == original));
+    assert!(staged, "the library the resolver read was not staged");
 }
 
 // TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside

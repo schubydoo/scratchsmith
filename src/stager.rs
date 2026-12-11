@@ -1380,7 +1380,8 @@ fn stage_files_at(
     let loader = match &resolution.interpreter {
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
-            let staged = copy_into(&interp.source, dest, &target)?;
+            let pin = resolution.pins.get(&interp.source);
+            let staged = copy_pinned(&interp.source, pin, dest, &target)?;
             let e_type = resolution.elf_types.get(&interp.source).copied();
             check_staged_copy(&interp.source, &staged, e_type)?;
             crate::verbose::line(|| {
@@ -1409,7 +1410,8 @@ fn stage_files_at(
                 });
             }
             None => {
-                let staged = copy_into(&lib.path, dest, &image)?;
+                let pin = resolution.pins.get(&lib.path);
+                let staged = copy_pinned(&lib.path, pin, dest, &image)?;
                 let e_type = resolution.elf_types.get(&lib.path).copied();
                 check_staged_copy(&lib.path, &staged, e_type)?;
                 crate::verbose::line(|| format!("staged {}", lib.path.display()));
@@ -1740,6 +1742,20 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
 
 // Returns the staged copy's path on the host.
 fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
+    copy_pinned(src, None, root, abs_target)
+}
+
+// `copy_into`, from `pin` when the resolver held the file it read open. The path is then never
+// opened again, so a link or file swapped in at it after the resolution cannot ship (TASK-405).
+fn copy_pinned(
+    src: &Path,
+    pin: Option<&std::fs::File>,
+    root: &Path,
+    abs_target: &Path,
+) -> Result<PathBuf> {
+    if let Some(pin) = pin {
+        return copy_from_handle(src, pin, root, abs_target);
+    }
     // `fs::copy` refuses anything but a regular file only after it opens it, and the open of
     // a FIFO with no writer never returns. The resolver already read an --include'd FIFO to
     // its end, so its writer is gone. `metadata` does not open the file.
@@ -1768,11 +1784,40 @@ fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-// The resolver read `src` as an ELF of type `e_type`, and `copy_into` opened it by path again.
-// A link or file swapped in between would ship whatever it names, so read the copy, which sits
-// in the private staging tree where nothing else writes, and refuse it unless it is still an
-// ELF of that type (TASK-370 F74, F110). A file the resolver did not need as an ELF, such as an
-// --include'd data file, has no `e_type` and is not checked.
+// The pinned half of `copy_pinned`: the same sibling and rename, with the bytes and the mode
+// read from the open file.
+fn copy_from_handle(
+    src: &Path,
+    file: &std::fs::File,
+    root: &Path,
+    abs_target: &Path,
+) -> Result<PathBuf> {
+    use std::io::Seek;
+    let target = staged_path(root, abs_target, true)?;
+    let dir = target.parent().context("a staged file has no directory")?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".scratchsmith-")
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a file in {}", printable(dir)))?;
+    let copying = || format!("copying {} -> {}", printable(src), printable(&target));
+    // The resolver read the file to its end, and another copy may share the offset.
+    let mut from = file;
+    from.seek(std::io::SeekFrom::Start(0))
+        .with_context(copying)?;
+    std::io::copy(&mut from, tmp.as_file_mut()).with_context(copying)?;
+    let mode = file.metadata().with_context(copying)?.permissions();
+    tmp.as_file().set_permissions(mode).with_context(copying)?;
+    tmp.persist(&target)
+        .with_context(|| format!("replacing {}", printable(&target)))?;
+    Ok(target)
+}
+
+// The resolver read `src` as an ELF of type `e_type`. A copy by path, of an NSS module or of a
+// file past `MAX_PINS`, opened it again, and a link or file swapped in between would ship
+// whatever it names, so read the copy, which sits in the private staging tree where nothing else
+// writes, and refuse it unless it is still an ELF of that type (TASK-370 F74, F110). A copy from
+// a held file passes. A file the resolver did not read as an ELF, such as an --include'd data
+// file, has no `e_type` and is not checked.
 fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<()> {
     let Some(e_type) = e_type else {
         return Ok(());
@@ -2320,6 +2365,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
@@ -2876,6 +2922,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libfoo.so.1".into(),
@@ -2941,6 +2988,53 @@ mod tests {
         let mut res = with_lib("libexe.so", &exe);
         res.elf_types.insert(exe.clone(), exe_type);
         stage_files(&bin, &res, &tmp.path().join("same"), SymlinkMode::CopyAll).unwrap();
+    }
+
+    #[test]
+    fn a_pinned_library_or_loader_stages_what_the_resolver_read() {
+        // TASK-405. The resolver held each file it read open, so a file swapped in at the path
+        // afterwards, even an ELF of the same type, never ships: the copy reads the open file.
+        use crate::resolver::LinkInfoSource;
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let lib = tmp.path().join("libreal.so.1");
+        fs::copy(&exe, &lib).unwrap();
+        fs::set_permissions(&lib, fs::Permissions::from_mode(0o750)).unwrap();
+        let original = fs::read(&lib).unwrap();
+        let pinned = |path: &Path| {
+            let (info, pin) = crate::resolver::GoblinSource.read_pinned(path).unwrap();
+            assert!(pin.is_some(), "a regular file is held open");
+            (info.unwrap().e_type, pin)
+        };
+
+        let (e_type, pin) = pinned(&lib);
+        let mut res = with_lib("libreal.so.1", &lib);
+        res.elf_types.insert(lib.clone(), e_type);
+        res.pins.insert(lib.clone(), pin);
+        // The same type, so the check after the copy would pass it: only the pin stops it.
+        fs::remove_file(&lib).unwrap();
+        fs::write(&lib, b"a registry credential").unwrap();
+        let out = tmp.path().join("lib");
+        stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap();
+        let staged = under(&out, &lib);
+        assert_eq!(fs::read(&staged).unwrap(), original);
+        let mode = fs::metadata(&staged).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o750, "the copy keeps the mode of the file read");
+
+        let ld = tmp.path().join("ld.so");
+        fs::copy(&exe, &ld).unwrap();
+        let (e_type, pin) = pinned(&ld);
+        let mut res = with_interp("/lib/ld.so", &ld);
+        res.elf_types.insert(ld.clone(), e_type);
+        res.pins.insert(ld.clone(), pin);
+        fs::remove_file(&ld).unwrap();
+        std::os::unix::fs::symlink(&bin, &ld).unwrap();
+        let out = tmp.path().join("ld");
+        stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap();
+        assert_eq!(fs::read(out.join("lib/ld.so")).unwrap(), original);
     }
 
     #[test]
@@ -3334,6 +3428,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: None,
             libs: vec![],
             missing: vec!["libmissing.so".into()],
@@ -3361,6 +3456,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -3583,6 +3679,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -3616,6 +3713,7 @@ mod tests {
         let res = Resolution {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
+            pins: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
