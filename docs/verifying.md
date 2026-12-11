@@ -114,7 +114,9 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **A tag:** verify reads the digest the tag points to once, and cosign checks that digest. The
   report prints it and notes that a tag can move.
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
-  check the images that the index lists, and `--sbom` is refused.
+  check the images that the index lists, and `--sbom` is refused. The signature covers the child
+  digests the index lists, so sign an index from sources given by digest, as
+  [Multi-arch images](usage.md#multi-arch-images) explains.
 
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
 image is not found), and `2` when the command line is refused. `--format json` prints `requested`

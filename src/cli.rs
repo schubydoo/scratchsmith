@@ -396,10 +396,11 @@ pub enum Command {
         /// The index reference to create and push, e.g. `ghcr.io/you/app:1.0`.
         target: String,
         /// Per-arch source images already pushed to the target's repository (one or more), e.g.
-        /// `ghcr.io/you/app:1.0-amd64 ghcr.io/you/app:1.0-arm64`.
+        /// `ghcr.io/you/app:1.0-amd64 ghcr.io/you/app:1.0-arm64`. With --sign, give them by
+        /// digest (`ghcr.io/you/app@sha256:...`); a tag source is deprecated there.
         #[arg(required = true, num_args = 1..)]
         sources: Vec<String>,
-        /// Sign the pushed index with cosign (keyless), by digest.
+        /// Sign the pushed index with cosign (keyless), by digest. Name the sources by digest.
         #[arg(long)]
         sign: bool,
         /// Report format.
@@ -1248,6 +1249,9 @@ fn index_report(
     let signed = if sign {
         // cosign signs a registry image by digest; the push must have returned one.
         let dref = outcome.digest_ref.for_signing()?;
+        for line in tag_source_deprecations(&outcome.entries) {
+            eprintln!("warning: {line}");
+        }
         crate::supplychain::cosign_sign(&dref)?;
         Some(dref)
     } else {
@@ -1272,8 +1276,79 @@ fn index_report(
     })
 }
 
+// One deprecation line for each `index --sign` source named by a tag (TASK-309, TASK-323). The
+// index lists the digest the registry served for the tag at that moment, so the signature
+// vouches for whatever image the tag pointed to, which may not be the one the signer pushed.
+// A source by digest names the image itself. 3.0 refuses a tag source with --sign.
+fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<String> {
+    use crate::resolver::escape_for_display as shown;
+    entries
+        .iter()
+        .filter(|e| {
+            e.source
+                .parse::<oci_client::Reference>()
+                .map_or(true, |r| r.digest().is_none())
+        })
+        .map(|e| {
+            let repo = e
+                .source
+                .parse::<oci_client::Reference>()
+                .map(|r| format!("{}/{}", r.registry(), r.repository()))
+                .unwrap_or_else(|_| e.source.clone());
+            format!(
+                "index --sign source {} is a tag, which the registry resolved to {}. A tag \
+                 can move, so the signature vouches for whatever image it named. A tag source \
+                 with --sign is deprecated, and 3.0 will refuse it. Name the source by digest \
+                 instead, such as {}@{}",
+                shown(&e.source),
+                shown(&e.digest),
+                shown(&repo),
+                shown(&e.digest),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_signed_index_warns_once_for_each_tag_source_and_names_its_digest() {
+        use crate::registry::IndexEntry;
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let entry = |source: &str| IndexEntry {
+            source: source.into(),
+            platform: "linux/amd64".into(),
+            digest: digest.clone(),
+        };
+        let entries = [
+            entry("ghcr.io/you/app:1.0-amd64"),
+            entry(&format!("ghcr.io/you/app@{digest}")),
+            entry("ghcr.io/you/app:1.0-arm64"),
+        ];
+        let lines = super::tag_source_deprecations(&entries);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("index --sign source ghcr.io/you/app:1.0-amd64 is a tag"));
+        assert!(
+            lines[0].contains(&format!("resolved to {digest}")),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("deprecated, and 3.0 will refuse it"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].ends_with(&format!("ghcr.io/you/app@{digest}")),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].contains("1.0-arm64"), "{}", lines[1]);
+        // Escaped, so a hostile source cannot forge a second line.
+        let forged = super::tag_source_deprecations(&[entry("app:1\nwarning: forged")]);
+        assert!(!forged[0].contains('\n'), "{}", forged[0]);
+    }
+
     #[test]
     fn an_unsigned_index_reports_a_digest_mismatch_as_a_warning() {
         use crate::registry::{IndexOutcome, PushedDigest};

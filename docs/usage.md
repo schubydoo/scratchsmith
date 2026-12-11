@@ -71,7 +71,8 @@ scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 `--sign` checks that cosign runs before anything is pushed. It signs the digest of the manifest
 that scratchsmith sent, also when the registry's answer names no digest, and refuses one that
 names another digest. If signing fails after the push, the error says that the image was pushed
-but is not signed. `index --sign` works the same way.
+but is not signed. `index --sign` works the same way. Give `index --sign` its sources by digest:
+a tag source warns, as [Multi-arch images](#multi-arch-images) explains.
 
 A reference with no tag pushes to `latest`, as it always has. To push the image without
 creating or moving an image tag, add `--push-untagged` and name only the repository:
@@ -937,6 +938,22 @@ cross-arch resolution happens. The sources must already be pushed, and must live
 this is typically the same repo with a different tag, as above. Add `--sign` to cosign-sign the
 index by digest.
 
+With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
+source, and for a tag that is whatever image the tag names at that moment, so the signature
+would vouch for an image that someone with push access may have swapped in. `pack --push` reports
+the digest it pushed in `--format json`: as `signed` when you add `--sign` to the per-arch push,
+or as `pushed` with `--push-untagged`. A plain `pack --push` reports only the tag.
+
+```sh
+scratchsmith index --sign ghcr.io/you/app:1.0 \
+  ghcr.io/you/app@sha256:<amd64 digest> \
+  ghcr.io/you/app@sha256:<arm64 digest>
+```
+
+A tag source with `--sign` still works, and prints one warning line to standard error for each
+tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
+[Deprecations](deprecations.md)).
+
 `index --format json` prints one object with four fields:
 
 - `pushed`: the target reference, as you gave it.
@@ -946,7 +963,8 @@ index by digest.
 - `signed`: the by-digest reference that `--sign` signed, or `null` without `--sign`.
 - `warnings`: a list of warnings about the push, such as a registry that answered with another
   digest. It is empty when there are none. With `--sign`, a digest mismatch fails the command
-  instead, so `warnings` stays empty.
+  instead, so `warnings` stays empty. The tag-source deprecation goes to standard error, not
+  into `warnings`.
 
 ## Image metadata and entrypoint
 

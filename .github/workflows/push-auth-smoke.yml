@@ -76,7 +76,8 @@ jobs:
           # on runners where it is the uutils coreutils multicall binary, it picks the applet
           # from argv[0], so a renamed copy exits "unknown program".
           mkdir -p authtest && cp /usr/bin/id authtest/id
-          ./target/release/scratchsmith pack --push "$PUSH_REF" --sign --sbom ./authtest/id
+          ./target/release/scratchsmith pack --push "$PUSH_REF" --sign --sbom --format json \
+            ./authtest/id | tee "$RUNNER_TEMP/pack.json"
       - name: Pull it back from GHCR and run it (round-trip proof)
         run: |
           set -euo pipefail
@@ -128,11 +129,19 @@ jobs:
             --certificate-oidc-issuer "$issuer"
       # A signed one-entry index at a second tag of the same package, which the cleanup below
       # deletes with the rest. verify checks the index signature, and refuses --sbom on it.
+      # The source is the digest pack signed, as the docs ask, so no deprecation warning prints.
       - name: Verify a signed index with scratchsmith verify
         run: |
           set -euo pipefail
           index="${PUSH_REF%:*}:smoke-index"
-          ./target/release/scratchsmith index --sign "$index" "$PUSH_REF"
+          source="$(jq -r '.signed' "$RUNNER_TEMP/pack.json")"
+          case "$source" in *@sha256:*) ;; *) echo "::error::pack reported no signed digest: $source"; exit 1 ;; esac
+          ./target/release/scratchsmith index --sign "$index" "$source" 2> "$RUNNER_TEMP/index.err" || { cat "$RUNNER_TEMP/index.err" >&2; exit 1; }
+          cat "$RUNNER_TEMP/index.err" >&2
+          if grep -q 'is deprecated' "$RUNNER_TEMP/index.err"; then
+            echo "::error::index --sign warned on a source given by digest"
+            exit 1
+          fi
           id='^https://github\.com/.+/\.github/workflows/push-auth-smoke\.yml@'
           issuer=https://token.actions.githubusercontent.com
           ./target/release/scratchsmith verify "$index" \
