@@ -1,7 +1,8 @@
 name: Claude review
 
 # On-demand PR review: comment "@claude review" on a pull request.
-# The job and all its settings live in schubydoo/shared-workflows. This file only calls it.
+# The job and all its settings live in schubydoo/shared-workflows. This file calls it, and only
+# for the comments that the called workflow acts on (TASK-382).
 
 on:
   # A comment starts the review, so this trigger is required.
@@ -12,6 +13,13 @@ permissions: {}
 
 jobs:
   review:
+    # The same gate as the called workflow's own: a pull request comment from the repository
+    # owner that asks for a review. Without it, every comment on any issue started a run that
+    # handed the called workflow these secrets and write permissions, and was then skipped.
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.author_association == 'OWNER' &&
+      contains(github.event.comment.body, '@claude review')
     # A called workflow gets no more permissions than the caller grants.
     permissions:
       contents: read
