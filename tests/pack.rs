@@ -2350,6 +2350,63 @@ fn a_library_swapped_for_a_secret_after_resolution_does_not_ship() {
     assert!(staged, "the library the resolver read was not staged");
 }
 
+// TASK-409: an `--include`d file, an ELF or a data file, swapped for a link to a secret after
+// the resolution and before the copy does not ship. The resolver holds it open like a library.
+#[test]
+fn an_include_swapped_for_a_secret_after_resolution_does_not_ship() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let libc = resolve(bin, &Sysroot::new(Path::new("/")))
+        .unwrap()
+        .libs
+        .into_iter()
+        .find(|l| l.soname == "libc.so.6")
+        .expect("id links libc");
+    let elf = base.join("plugins/libplugin.so");
+    let data = base.join("plugins/plugin.conf");
+    std::fs::create_dir_all(elf.parent().unwrap()).unwrap();
+    std::fs::copy(&libc.path, &elf).unwrap();
+    std::fs::write(&data, b"plugin = on\n").unwrap();
+    let includes = [elf.display().to_string(), data.display().to_string()];
+    let resolution = scratchsmith::resolver::resolve_with_includes(
+        bin,
+        &Sysroot::new(Path::new("/")),
+        &includes,
+    )
+    .unwrap();
+    for path in [&elf, &data] {
+        assert!(resolution.pins.get(path).is_some(), "{path:?} is not held");
+    }
+    let originals = [std::fs::read(&elf).unwrap(), std::fs::read(&data).unwrap()];
+    let secret = base.join("secret.json");
+    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
+    for path in [&elf, &data] {
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(&secret, path).unwrap();
+    }
+    let out = base.join("out");
+    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
+    let files: Vec<Vec<u8>> = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .collect();
+    assert!(
+        !files.iter().any(|b| b == b"{\"auths\":{}}"),
+        "the secret shipped"
+    );
+    for original in &originals {
+        assert!(
+            files.contains(original),
+            "an --include the resolver read was not staged"
+        );
+    }
+}
+
 // TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside
 // `--sysroot` is found as the root sees it. A link in the root that leads to a host file
 // refuses the pack, and the host file does not ship.

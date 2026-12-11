@@ -501,14 +501,16 @@ pub struct Resolution {
     /// real path. The stager reads each file again to copy it, and a link swapped in between
     /// would ship any host file, so it checks every staged copy against this (TASK-370).
     pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
-    /// The file the resolver read for each library, `--include` and the loader, held open by
-    /// real path, so the stager copies those very bytes and never opens the path again
-    /// (TASK-405). A file past [`MAX_PINS`] has none, and its copy is checked against
-    /// `elf_types` instead.
+    /// The file the resolver read for each library, `--include` and the loader, by real path:
+    /// held open, so the stager copies those very bytes and never opens the path again
+    /// (TASK-405), or, past [`MAX_PINS`], the SHA-256 of the bytes read, which the staged
+    /// copy must match (TASK-410).
     pub pins: Pins,
 }
 
-/// How many files a resolution holds open at most, well under the usual limit of 1024.
+/// How many files the whole process holds open at most (one count across every resolution,
+/// `--add-binary` ones included), well under the usual limit of 1024 open files. A file past
+/// it is fingerprinted instead.
 pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -518,13 +520,13 @@ static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 pub struct PinnedFile(std::fs::File);
 
 impl PinnedFile {
-    // A slot under `MAX_PINS` for this file, or `None` and the file closes.
-    fn hold(file: std::fs::File) -> Option<std::sync::Arc<Self>> {
+    // A slot under `cap` (`MAX_PINS`) for this file, or `None` and the file closes.
+    fn hold(file: std::fs::File, cap: usize) -> Option<std::sync::Arc<Self>> {
         use std::sync::atomic::Ordering;
         // A plain CAS loop: `fetch_update` is deprecated on newer toolchains, and its
         // replacement `try_update` is newer than the MSRV.
         let mut n = LIVE_PINS.load(Ordering::Acquire);
-        while n < MAX_PINS {
+        while n < cap {
             match LIVE_PINS.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) => return Some(std::sync::Arc::new(Self(file))),
                 Err(seen) => n = seen,
@@ -545,19 +547,40 @@ impl Drop for PinnedFile {
     }
 }
 
-/// The files a [`Resolution`] holds open, by real path. Two resolutions compare equal
-/// whatever they hold: a handle is no fact about the binary.
+/// What the resolver kept of a regular file it read: the file itself, held open, or past
+/// [`MAX_PINS`] the SHA-256 of the bytes it read.
+#[derive(Debug, Clone)]
+pub enum Pin {
+    /// The file, held open.
+    Open(std::sync::Arc<PinnedFile>),
+    /// The SHA-256 of the bytes read, for a file past the cap.
+    Digest([u8; 32]),
+}
+
+/// What a [`Resolution`] kept of each file it read, by real path. Two resolutions compare
+/// equal whatever they hold: a handle or a digest is no fact about the binary.
 #[derive(Debug, Clone, Default)]
-pub struct Pins(std::collections::BTreeMap<PathBuf, std::sync::Arc<PinnedFile>>);
+pub struct Pins(std::collections::BTreeMap<PathBuf, Pin>);
 
 impl Pins {
     /// The open file read at `path`, if one is held.
     pub fn get(&self, path: &Path) -> Option<&std::fs::File> {
-        self.0.get(path).map(|p| p.file())
+        match self.0.get(path)? {
+            Pin::Open(pin) => Some(pin.file()),
+            Pin::Digest(_) => None,
+        }
     }
 
-    /// Hold `pin` for `path`, keeping the first one held.
-    pub fn insert(&mut self, path: PathBuf, pin: Option<std::sync::Arc<PinnedFile>>) {
+    /// The SHA-256 of the bytes read at `path`, for a file past [`MAX_PINS`].
+    pub fn digest(&self, path: &Path) -> Option<&[u8; 32]> {
+        match self.0.get(path)? {
+            Pin::Digest(digest) => Some(digest),
+            Pin::Open(_) => None,
+        }
+    }
+
+    /// Keep `pin` for `path`, keeping the first one kept.
+    pub fn insert(&mut self, path: PathBuf, pin: Option<Pin>) {
         if let Some(pin) = pin {
             self.0.entry(path).or_insert(pin);
         }
@@ -570,12 +593,12 @@ impl Pins {
         }
     }
 
-    /// How many files are held.
+    /// How many files are kept, held open or fingerprinted.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether no file is held.
+    /// Whether no file is kept.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -661,12 +684,10 @@ pub trait LinkInfoSource {
     ///   `Resolution::missing`.
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
 
-    /// [`LinkInfoSource::read`], and the regular file it read, held open, when a slot under
-    /// [`MAX_PINS`] is free. A scripted source holds none.
-    fn read_pinned(
-        &self,
-        path: &Path,
-    ) -> Result<(Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>)> {
+    /// [`LinkInfoSource::read`], and what it kept of the regular file it read: the file held
+    /// open while a slot under [`MAX_PINS`] is free, else the SHA-256 of its bytes. A scripted
+    /// source keeps nothing.
+    fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         Ok((self.read(path)?, None))
     }
 }
@@ -679,10 +700,7 @@ impl LinkInfoSource for GoblinSource {
         Ok(self.read_pinned(path)?.0)
     }
 
-    fn read_pinned(
-        &self,
-        path: &Path,
-    ) -> Result<(Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>)> {
+    fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
         let (bytes, file) = read_bounded_open(path, DEVICE_READ_CAP)?;
@@ -695,10 +713,25 @@ impl LinkInfoSource for GoblinSource {
             }
             Err(_) => None,
         };
-        // A FIFO or a device has nothing left to copy, so only a regular file is held.
-        let pin = file.and_then(PinnedFile::hold);
+        // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
+        // under the cap, else by the digest of what was read (TASK-410).
+        let pin = file.map(|file| keep(file, &bytes, MAX_PINS));
         Ok((info, pin))
     }
+}
+
+// The file held open while fewer than `cap` are, else the digest of `bytes`, what was read.
+fn keep(file: std::fs::File, bytes: &[u8], cap: usize) -> Pin {
+    match PinnedFile::hold(file, cap) {
+        Some(pin) => Pin::Open(pin),
+        None => Pin::Digest(sha256(bytes)),
+    }
+}
+
+/// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
 }
 
 /// The file starts with the ELF magic and does not parse: a truncated or corrupt ELF, not a
@@ -1946,7 +1979,7 @@ fn resolve_musl(
 // The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
 // Both backends stage it, so both refuse the same files here.
 // The loader's real path, what it read as, and the file held open.
-type FoundLoader = (PathBuf, Option<ElfInfo>, Option<std::sync::Arc<PinnedFile>>);
+type FoundLoader = (PathBuf, Option<ElfInfo>, Option<Pin>);
 
 fn find_loader(
     sysroot: &Sysroot,
@@ -3006,6 +3039,24 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_past_the_cap_is_kept_by_its_digest() {
+        // TASK-410. With no slot free the file closes and its bytes' SHA-256 is kept.
+        let exe = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(&exe).unwrap();
+        let file = std::fs::File::open(&exe).unwrap();
+        match keep(file, &bytes, 0) {
+            Pin::Digest(digest) => assert_eq!(digest, sha256(&bytes)),
+            Pin::Open(_) => panic!("a file past the cap is held open"),
+        }
+        let file = std::fs::File::open(&exe).unwrap();
+        assert!(matches!(keep(file, &bytes, usize::MAX), Pin::Open(_)));
+        let mut pins = Pins::default();
+        pins.insert(exe.clone(), Some(Pin::Digest(sha256(&bytes))));
+        assert!(pins.get(&exe).is_none(), "a digest is no file to copy from");
+        assert_eq!(pins.digest(&exe), Some(&sha256(&bytes)));
+    }
 
     #[test]
     fn a_glibc_release_is_two_or_three_numbers_and_nothing_else() {
