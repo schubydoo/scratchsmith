@@ -362,6 +362,19 @@ the pack with exit `1`, a relative `PT_INTERP` is an unresolved dependency (exit
 `$ORIGIN` reads the root's own directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.
 
+### A `--sysroot` package database that links out of the root
+
+`--packages` under `--sysroot` asks this host's `dpkg-query` or `rpm` about the database under
+the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
+that led out of the root, or an absolute one, read the host's database or another host file,
+and the host's packages could land in the report, the SBOM and the image.
+
+Now scratchsmith refuses such a database before the tool runs. A `sbom` or `image` that you set
+fails the pack with exit `1`, as any failed lookup does, and otherwise the pack warns and its
+report names no packages. A relative link that stays in the root, such as Fedora's
+`var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading named the host's
+packages and not the root's, so no working image depends on it.
+
 ## Tolerances ending in 2.0
 
 No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
