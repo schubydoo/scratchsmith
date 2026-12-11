@@ -1404,6 +1404,12 @@ names each one.</p>
 <td>Refused</td>
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code></td>
 </tr>
+<tr>
+<td>An empty uid in <code>--user</code> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code></td>
+<td>2.6.0</td>
+<td>Refused</td>
+<td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
+</tr>
 </tbody>
 </table>
 <p>A registry stores a manifest only under that manifest's own digest. A push to any other digest
@@ -1420,6 +1426,9 @@ tag source, that is whatever image the tag named at that moment, so <code>index 
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your <code>pack --push</code> reported.</p>
+<p>An empty uid is not the non-root default. The image's config keeps the empty value, and the
+container runtime runs it as uid 0. The pack warns that the image runs as root, as for
+<code>--user 0</code>.</p>
 <h2 id="refused-without-a-deprecation-cycle">Refused without a deprecation cycle<a class="headerlink" href="#refused-without-a-deprecation-cycle" title="Permanent link">&para;</a></h2>
 <p>Some input was the attack itself. COMPATIBILITY.md allows a minor or patch release to refuse
 such input with no deprecation cycle, and this section lists each case.</p>

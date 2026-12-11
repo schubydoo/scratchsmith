@@ -811,7 +811,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. <code>0</code>/root prints a warning.</td>
+<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid is deprecated, and 3.0 refuses it.</td>
 </tr>
 <tr>
 <td><code>label</code></td>

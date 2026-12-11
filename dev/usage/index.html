@@ -1465,7 +1465,7 @@ flag. The report prints in full before a failing gate exits <code>1</code>. The 
 </tr>
 <tr>
 <td><code>no-nx</code></td>
-<td>its stack is executable</td>
+<td>its stack is executable: it has no <code>PT_GNU_STACK</code> entry, or any of them marks the stack executable</td>
 </tr>
 <tr>
 <td><code>no-canary</code></td>
@@ -1486,9 +1486,12 @@ symbol)</code>, <code>fortify</code> is <code>false</code> and <code>fortify_det
 be checked there, so it fails every musl binary: <code>lint</code> warns on standard error that the gate
 cannot be checked, prints the report and exits <code>1</code>. The other gates work for musl as for glibc.</p>
 <p><code>--smoke</code> runs the image once and fails the pack only when the binary could not start: a
-missing library or loader, or an entrypoint the runtime could not exec. An app that starts and
-exits with an error passes, unless the code is 126 or 127, which shells use for a command
-that could not run. A binary still running after 15 seconds counts as started, and its
+missing library or loader, a library version the loader could not find (glibc's <code>version
+'GLIBC_2.38' not found</code>), or an entrypoint the runtime could not exec. It also fails when the
+runtime itself could not run the image, exit code 125, and when the pack has already warned that
+a staged library lacks a version that the binary, an <code>--add-binary</code> file or another staged
+library needs, since that object cannot run. An app that
+starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
 container is removed. <code>--smoke</code> needs the default load sink: with <code>--no-build</code>, <code>--oci-archive</code>
 or <code>--push</code> (or a <code>push</code> key in the configuration file) it is a usage error, exit code 2.
 An image for another architecture runs under an emulator, as
