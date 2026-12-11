@@ -301,13 +301,21 @@ fn docker_manifest_agrees(
         .context("manifest.json is not a list of images")?;
     let images = images_in(blobs, index)?;
     let applied = image_in(applied)?;
-    let platform_of = |image: &Image| {
-        images
-            .iter()
-            .find(|(i, _)| i == image)
-            .map(|(_, platform)| platform.clone())
+    // The platform as `docker load` reads it: from the image's own config, never from an
+    // index descriptor, which docker load does not read.
+    let config_platform = |image: &Image| -> Result<Option<ConfigPlatform>> {
+        let Some(config) = blobs.get(&image.config) else {
+            return Ok(None);
+        };
+        let config = checked_json(config, Doc::Config).context("parsing image config")?;
+        let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
+        Ok(Some(ConfigPlatform {
+            os: part("os"),
+            architecture: part("architecture"),
+            variant: Some(part("variant")).filter(|v| !v.is_empty()),
+        }))
     };
-    let applied_platform = platform_of(&applied);
+    let applied_platform = config_platform(&applied)?;
     for item in items {
         let path = |value: &serde_json::Value| -> Result<String> {
             let stored = value
@@ -337,14 +345,19 @@ fn docker_manifest_agrees(
         if image == applied {
             continue;
         }
-        let Some(platform) = platform_of(&image) else {
+        if !images.contains(&image) {
             bail!(
                 "manifest.json, which docker load reads, lists an image (config sha256:{}) that \
                  index.json does not; refusing, as the two name different images",
                 shown(&image.config, SHOWN_MAX)
             );
+        }
+        // A config that cannot be read could name any platform, so it counts as this one.
+        let same = match (config_platform(&image)?, &applied_platform) {
+            (Some(theirs), Some(ours)) => theirs.runs_as(ours),
+            _ => true,
         };
-        if Some(&platform) == applied_platform.as_ref() {
+        if same {
             bail!(
                 "manifest.json, which docker load reads, lists another image (config sha256:{}) \
                  for the platform unpack applies; refusing, as the two name different images",
@@ -353,6 +366,31 @@ fn docker_manifest_agrees(
         }
     }
     Ok(())
+}
+
+// An image config's `os`, `architecture` and `variant`.
+struct ConfigPlatform {
+    os: String,
+    architecture: String,
+    variant: Option<String>,
+}
+
+impl ConfigPlatform {
+    // Whether a host that runs `other` runs this one too. arm64 with no variant is arm64/v8,
+    // as `Platform::matches` reads it, and any other missing variant matches every variant.
+    fn runs_as(&self, other: &ConfigPlatform) -> bool {
+        let variant = |p: &ConfigPlatform| {
+            p.variant
+                .clone()
+                .or((p.architecture == "arm64").then(|| "v8".to_owned()))
+        };
+        self.os == other.os
+            && self.architecture == other.architecture
+            && match (variant(self), variant(other)) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
 }
 
 // An image as manifest.json names it: the config's digest and each layer's, in order.
@@ -379,12 +417,8 @@ fn image_in(manifest: &serde_json::Value) -> Result<Image> {
 }
 
 // Each image the index names whose manifest is in the archive, directly or in a nested image
-// index, with its platform as `os/arch[/variant]` ("" when it names none). A multi-platform
-// archive may hold only some of the manifests its index lists.
-fn images_in(
-    blobs: &HashMap<String, Vec<u8>>,
-    index: &serde_json::Value,
-) -> Result<Vec<(Image, String)>> {
+// index. A multi-platform archive may hold only some of the manifests its index lists.
+fn images_in(blobs: &HashMap<String, Vec<u8>>, index: &serde_json::Value) -> Result<Vec<Image>> {
     let mut images = Vec::new();
     let mut level: Vec<serde_json::Value> =
         index["manifests"].as_array().cloned().unwrap_or_default();
@@ -410,23 +444,7 @@ fn images_in(
             let Ok(image) = image_in(&manifest) else {
                 continue;
             };
-            let from = |obj: &serde_json::Value| {
-                PLATFORM_KEYS
-                    .iter()
-                    .filter_map(|key| obj[key].as_str())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            };
-            let platform = match descriptor["platform"].is_object() {
-                true => from(&descriptor["platform"]),
-                false => match blobs.get(&image.config) {
-                    Some(config) => {
-                        from(&checked_json(config, Doc::Config).context("parsing image config")?)
-                    }
-                    None => String::new(),
-                },
-            };
-            images.push((image, platform));
+            images.push(image);
         }
         level = next;
     }
@@ -4858,9 +4876,14 @@ mod tests {
     }
 
     fn test_image(arch: &str, who: &str) -> TestImage {
-        let config =
-            serde_json::to_vec(&serde_json::json!({ "os": "linux", "architecture": arch }))
-                .unwrap();
+        test_image_with(
+            serde_json::json!({ "os": "linux", "architecture": arch }),
+            who,
+        )
+    }
+
+    fn test_image_with(config: serde_json::Value, who: &str) -> TestImage {
+        let config = serde_json::to_vec(&config).unwrap();
         let layer = tar_of(&[("who", who.as_bytes())]);
         let manifest = serde_json::to_vec(&serde_json::json!({
             "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
@@ -4889,15 +4912,35 @@ mod tests {
         loaded: &serde_json::Value,
         extra: &[&TestImage],
     ) -> PathBuf {
+        let plain: Vec<_> = indexed.iter().map(|i| (*i, None)).collect();
+        docker_save_on(dir, &plain, loaded, extra)
+    }
+
+    // As `docker_save`, with an index descriptor `platform` (`os/arch`) for each image that
+    // gives one.
+    fn docker_save_on(
+        dir: &Path,
+        indexed: &[(&TestImage, Option<&str>)],
+        loaded: &serde_json::Value,
+        extra: &[&TestImage],
+    ) -> PathBuf {
         let index = serde_json::to_vec(&serde_json::json!({
             "manifests": indexed
                 .iter()
-                .map(|i| serde_json::json!({
-                    "digest": format!("sha256:{}", hex(Sha256::digest(&i.manifest))),
-                }))
+                .map(|(i, platform)| {
+                    let mut descriptor = serde_json::json!({
+                        "digest": format!("sha256:{}", hex(Sha256::digest(&i.manifest))),
+                    });
+                    if let Some((os, arch)) = platform.and_then(|p| p.split_once('/')) {
+                        descriptor["platform"] =
+                            serde_json::json!({ "os": os, "architecture": arch });
+                    }
+                    descriptor
+                })
                 .collect::<Vec<_>>(),
         }))
         .unwrap();
+        let indexed: Vec<&TestImage> = indexed.iter().map(|(i, _)| *i).collect();
         let loaded = serde_json::to_vec(loaded).unwrap();
         let mut entries: Vec<(String, Vec<u8>)> = vec![
             ("index.json".into(), index),
@@ -4980,6 +5023,41 @@ mod tests {
         let arm64: Platform = "linux/arm64".parse().unwrap();
         run_for(&archive, &out("arm"), Some(&arm64)).unwrap();
         assert_eq!(std::fs::read(out("arm").join("who")).unwrap(), b"arm");
+
+        // The platform is the one docker load reads, from the config: an index descriptor that
+        // labels the hidden amd64 image arm64 does not hide it.
+        let archive = docker_save_on(
+            tmp.path(),
+            &[
+                (&shown, Some("linux/amd64")),
+                (&hidden, Some("linux/arm64")),
+            ],
+            &serde_json::json!([loads(&hidden)]),
+            &[],
+        );
+        let err = run(&archive, &out("label")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("for the platform unpack applies"),
+            "{err:#}"
+        );
+
+        // arm64 with no variant and arm64/v8 are one platform to docker. The descriptor labels
+        // the v8 image s390x, so unpack applies the other one.
+        let v8 = test_image_with(
+            serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+            "v8",
+        );
+        let archive = docker_save_on(
+            tmp.path(),
+            &[(&arm, Some("linux/arm64")), (&v8, Some("linux/s390x"))],
+            &serde_json::json!([loads(&v8)]),
+            &[],
+        );
+        let err = run_for(&archive, &out("v8"), Some(&arm64)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("for the platform unpack applies"),
+            "{err:#}"
+        );
 
         // A manifest.json path that is not a verified blob.
         let mut bad = loads(&shown);

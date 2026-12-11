@@ -864,7 +864,8 @@ scratchsmith unpack app.oci.tar ./rootfs   # apply the layers into ./rootfs
 `unpack` reads an OCI-layout archive (what `pack --oci-archive` writes, a skopeo/buildah
 export, or a `docker save` archive from Docker 25 or later), applies each layer in order, and
 honors whiteouts. When the archive also holds the `manifest.json` that `docker load` reads,
-`unpack` refuses it unless that file names the same image as `index.json`. Combine `unpack`
+`unpack` refuses it when that file names an image that `index.json` does not, or another image
+for the platform `unpack` applies, as the image's config names it. Combine `unpack`
 with `diff` to compare two images: unpack both, then run `scratchsmith diff old new`. To pack against the root of a
 distro image, see [A root from a distro image](#a-root-from-a-distro-image). When a later layer
 holds an entry for a path that exists, `unpack` replaces that path, as a container runtime

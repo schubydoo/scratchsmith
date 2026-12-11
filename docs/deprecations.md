@@ -262,7 +262,8 @@ in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an 
 
 Now `unpack` refuses, and exits `1`, an archive whose `manifest.json` lists an image that
 `index.json` does not, or another image for the platform `unpack` applies, or a path that is not
-one of the archive's blobs. A multi-platform archive whose `manifest.json` lists only some of its
+one of the archive's blobs. The platform comes from each image's config, which `docker load`
+reads, not from a label in `index.json`. A multi-platform archive whose `manifest.json` lists only some of its
 images still unpacks. `docker save` writes both files from one image list, so no archive it
 writes is refused.
 
@@ -285,8 +286,8 @@ Through 2.5.0, `unpack` went by the media type alone, so a blob that reads both 
 gzip, zstd, bzip2 or xz data showed `unpack` one tree and a runtime another.
 
 Now `unpack` refuses, and exits `1`, a layer whose first bytes are a compression format that its
-media type does not name. A plain tar never starts with those bytes, so no working image depends
-on the old reading.
+media type does not name. Docker would also misread a tar that starts with those bytes, so no
+working image depends on the old reading.
 
 ### An identity token sent to an `http` realm, or across a redirect
 
