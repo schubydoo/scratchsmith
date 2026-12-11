@@ -120,10 +120,10 @@ impl ElfInfo {
 
 /// Read an ELF file and extract its dynamic-linking facts.
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
     match parse_elf_info(&bytes) {
         Err(e) if bytes.starts_with(b"\x7fELF") => Err(damaged_binary(path, &format!("{e:#}"))),
-        parsed => parsed.with_context(|| format!("parsing {} as ELF", path.display())),
+        parsed => parsed.with_context(|| format!("parsing {} as ELF", printable(path))),
     }
 }
 
@@ -468,7 +468,7 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
     use std::io::Read;
 
-    let reading = || format!("reading {}", path.display());
+    let reading = || format!("reading {}", printable(path));
     // A blocking open, as before: a FIFO's open waits for a writer that starts late.
     let file = std::fs::File::open(path).with_context(reading)?;
     let meta = file.metadata().with_context(reading)?;
@@ -539,7 +539,7 @@ pub fn resolve_with(
             }
             false => e,
         })?
-        .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", root_path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
     // Treat --include entries as extra direct dependencies of the binary, so they and
     // their own transitive deps are resolved and staged like anything else. They go after
     // the binary's own DT_NEEDED, so the count of those tells the two apart below.
@@ -1307,7 +1307,7 @@ pub fn resolve_musl_library_with(
         let real = locate(&sysroot.root, path)?;
         let info = source
             .read(&real)?
-            .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", real.display()))?;
+            .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&real)))?;
         Ok((real, info))
     };
     let (program_path, program_info) = read(program)?;
@@ -6106,6 +6106,16 @@ mod tests {
         assert_eq!(e.platform(), "x86_64");
         e.machine = 0xffff; // anything else → empty, rather than guessing wrong
         assert_eq!(e.platform(), "");
+    }
+
+    #[test]
+    fn a_read_error_quotes_the_path_escaped() {
+        // TASK-345 (F26). A library path comes out of the packed ELF or a --sysroot root.
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("lib\nerror: forged\x1b[2J.so");
+        let err = format!("{:#}", read_bounded(&gone, 0).unwrap_err());
+        assert!(err.contains("lib\\nerror: forged\\u{1b}[2J.so"), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err}");
     }
 
     // TASK-051: a sysroot is walked as a chroot sees it. An absolute link restarts at the

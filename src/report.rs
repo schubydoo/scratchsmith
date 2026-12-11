@@ -128,6 +128,8 @@ impl PackReport {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for w in &self.warnings {
+            // Builders escape what they quote; this keeps a raw one from breaking the line.
+            let w = crate::resolver::escape_if_line_breaking(w);
             out.push_str(&format!("warning: {w}\n"));
         }
         // The loader is the one staged file whose path the kernel, not scratchsmith, chose.
@@ -211,6 +213,8 @@ impl IndexReport {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for w in &self.warnings {
+            // Builders escape what they quote; this keeps a raw one from breaking the line.
+            let w = crate::resolver::escape_if_line_breaking(w);
             out.push_str(&format!("warning: {w}\n"));
         }
         out.push_str(&format!("pushed index {}\n", self.pushed));
@@ -1353,6 +1357,35 @@ mod tests {
         // The JSON keeps the real value, as the graph report does.
         let v = serde_json::to_value(&report).unwrap();
         assert_eq!(v["manifests"][0]["platform"], forged);
+    }
+
+    #[test]
+    fn a_raw_warning_cannot_break_a_text_report_line() {
+        // TASK-338 (F45). A warning builder that quotes an untrusted path raw would let it
+        // forge a line of the report; the text report escapes any such warning whole.
+        let forged = "--add-file: /etc/x links to a\nerror: forged\x1b[2J";
+        let mut pack = sample_report();
+        pack.warnings = vec![forged.into(), "an honest warning".into()];
+        let index = IndexReport {
+            pushed: "ghcr.io/you/app:1.0".into(),
+            manifests: vec![],
+            signed: None,
+            warnings: vec![forged.into()],
+        };
+        for text in [pack.to_text(), index.to_text()] {
+            assert!(
+                text.lines().all(|l| !l.chars().any(breaks_a_line)),
+                "{text:?}"
+            );
+            assert!(
+                text.contains("warning: --add-file: /etc/x links to a\\nerror: forged\\u{1b}[2J\n"),
+                "{text:?}"
+            );
+        }
+        assert!(pack.to_text().contains("warning: an honest warning\n"));
+        // The JSON keeps the value as it is.
+        let v = serde_json::to_value(&pack).unwrap();
+        assert_eq!(v["warnings"][0], forged);
     }
 
     #[test]
