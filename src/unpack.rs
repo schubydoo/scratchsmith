@@ -34,6 +34,27 @@ const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
 // inflates again and is written to the target.
 const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
+// The most layers one image manifest may list. Overlay mounts stop near 500 layers, so no
+// runtime runs an image with more.
+const MAX_LAYERS: usize = 500;
+
+// The longest path an entry may have, and the longest path in the image a walk may resolve
+// it to through symlinks. No image holds a path near this, and each record `unpack` keeps
+// across layers holds one (TASK-351, 352).
+const MAX_IMAGE_PATH: usize = 64 * 1024;
+
+// The most directories that extracting one entry may make for the parents its path names.
+const MAX_DIRS_PER_ENTRY: usize = 1024;
+
+// The most files, directories and links all of an image's layers may make together, counting
+// the parent directories that an entry's path makes, so a small archive cannot fill a
+// filesystem's inodes or directory blocks (TASK-352).
+const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
+
+// The most bytes of image paths that the setuid/setgid and held directory-mode records may
+// take in all (TASK-351).
+const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
+
 // The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every
 // blob is held in memory.
 const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -110,6 +131,16 @@ fn run_within(
         docker_manifest_agrees(&blobs, &index, &manifest, docker_manifest)?;
     }
 
+    // More layers than any runtime stacks (overlay mounts stop near 500, and Docker at 128)
+    // would only make unpack inflate one blob again and again (TASK-362).
+    if layers.len() > MAX_LAYERS {
+        bail!(
+            "the image manifest lists {} layers, over the limit of {MAX_LAYERS}, which is more \
+             than a container runtime stacks; refusing",
+            layers.len()
+        );
+    }
+
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let mut files = 0usize;
     let mut applied = Applied::default();
@@ -133,6 +164,18 @@ fn run_within(
                 );
             }
         }
+        // Each listing costs at least the blob as stored, which unpack reads through again, so
+        // a gzip layer that inflates to nothing is not free (TASK-362).
+        let over = || {
+            format!(
+                "the image's layers decompress past {total} bytes ({}) in all; refusing \
+                 (possible decompression bomb)",
+                gib(total)
+            )
+        };
+        if bytes.len() as u64 > left {
+            bail!(over());
+        }
         let tar = if media.ends_with("gzip") {
             std::borrow::Cow::Owned(gunzip(bytes, left)?)
         } else if media.ends_with("tar") {
@@ -142,13 +185,9 @@ fn run_within(
             bail!("unsupported layer media type: {}", shown(media, SHOWN_MAX));
         };
         // An uncompressed layer counts too: listed again, it is written again.
-        left = left.checked_sub(tar.len() as u64).with_context(|| {
-            format!(
-                "the image's layers decompress past {total} bytes ({}) in all; refusing \
-                 (possible decompression bomb)",
-                gib(total)
-            )
-        })?;
+        left = left
+            .checked_sub(tar.len().max(bytes.len()) as u64)
+            .with_context(over)?;
         files += apply_layer(&tar, dest, &mut applied)?;
     }
     let dest_canon =
@@ -527,7 +566,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
         .with_context(|| format!("reading {}", archive.display()))?;
     let mut budget = archive_budget(&meta);
     let pipe = !meta.is_file();
-    let mut ar = tar::Archive::new(file);
+    let mut ar = tar::Archive::new(TarGuard::new(file, budget, pipe));
     let mut blobs = HashMap::new();
     let mut index_bytes = None;
     let mut docker_manifest = None;
@@ -834,6 +873,226 @@ fn read_bounded(
     Ok(buf)
 }
 
+// The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
+// header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
+// `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI
+// layout's names are a few hundred bytes.
+const META_MAX: u64 = 1024 * 1024;
+
+// The OCI archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
+// headers and skipped entries too, and following the tar structure as it passes, so a meta entry
+// over `META_MAX` fails before tar reads its body (TASK-363). It walks the archive as tar 0.4
+// does: a PAX header's `size` sets the length of the next entry that is not an extension header,
+// a GNU sparse header's extension blocks come before its data, and the first zero block ends it.
+// Where tar itself refuses a header, it stops following, since tar stops there too.
+struct TarGuard<R> {
+    inner: R,
+    read: u64,
+    max: u64,
+    pipe: bool,
+    // Where the next header or sparse extension block starts, while it still follows tar.
+    next: Option<u64>,
+    at: Block,
+    block: Vec<u8>,
+    // The body of a PAX header that tar is reading, and where its data ends.
+    pax: Option<(Vec<u8>, u64)>,
+    // A read PAX header that applies to the next entry: the `size` it sets, if any.
+    pending: Option<Option<u64>>,
+}
+
+#[derive(Clone, Copy)]
+enum Block {
+    Header,
+    // A GNU sparse extension block, with the blocks the chain may still take and the length of
+    // the data that follows the chain.
+    SparseExt { left: u64, size: u64 },
+}
+
+impl<R: Read> TarGuard<R> {
+    fn new(inner: R, max: u64, pipe: bool) -> Self {
+        TarGuard {
+            inner,
+            read: 0,
+            max,
+            pipe,
+            next: Some(0),
+            at: Block::Header,
+            block: Vec::with_capacity(512),
+            pax: None,
+            pending: None,
+        }
+    }
+
+    // Follow `data`, the bytes tar just read, which end at `self.read`.
+    fn follow(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        let mut pos = self.read - data.len() as u64;
+        while !data.is_empty() {
+            let Some(next) = self.next else {
+                return Ok(());
+            };
+            if pos < next {
+                let n = usize::try_from(next - pos).map_or(data.len(), |gap| gap.min(data.len()));
+                if let Some((body, end)) = &mut self.pax {
+                    if pos < *end {
+                        let keep = usize::try_from(*end - pos).map_or(n, |left| left.min(n));
+                        body.extend_from_slice(&data[..keep]);
+                    }
+                }
+                pos += n as u64;
+                data = &data[n..];
+                continue;
+            }
+            let n = (512 - self.block.len()).min(data.len());
+            self.block.extend_from_slice(&data[..n]);
+            pos += n as u64;
+            data = &data[n..];
+            if self.block.len() == 512 {
+                let block = std::mem::take(&mut self.block);
+                match self.at {
+                    Block::Header => self.header(&block, pos)?,
+                    Block::SparseExt { left, size } => self.sparse_ext(&block, pos, left, size)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // A header block that ends at `end`.
+    fn header(&mut self, block: &[u8], end: u64) -> std::io::Result<()> {
+        if block.iter().all(|&b| b == 0) {
+            self.next = None;
+            return Ok(());
+        }
+        let header = tar::Header::from_byte_slice(block);
+        let sum = block[..148]
+            .iter()
+            .chain(&block[156..])
+            .fold(0u32, |a, &b| a + u32::from(b))
+            + 8 * 32;
+        let Ok(mut size) = header.entry_size() else {
+            self.next = None;
+            return Ok(());
+        };
+        if header.cksum().ok() != Some(sum) {
+            self.next = None;
+            return Ok(());
+        }
+        let kind = header.entry_type();
+        let recognized = header.as_gnu().is_some() || header.as_ustar().is_some();
+        let extension = kind.is_gnu_longname()
+            || kind.is_gnu_longlink()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions();
+        if let Some((body, _)) = self.pax.take() {
+            self.pending = Some(pax_size(&body));
+        }
+        if !extension {
+            if let Some(Some(pax)) = self.pending {
+                size = pax;
+            }
+        }
+        let buffered = recognized
+            && (kind.is_gnu_longname() || kind.is_gnu_longlink() || kind.is_pax_local_extensions());
+        if buffered && size > META_MAX {
+            let what = if kind.is_pax_local_extensions() {
+                "PAX header"
+            } else if kind.is_gnu_longname() {
+                "GNU long name"
+            } else {
+                "GNU long link"
+            };
+            return Err(std::io::Error::other(format!(
+                "refusing a {what} of {size} bytes in the OCI archive, over the limit of \
+                 {META_MAX}; an OCI layout's names are a few hundred bytes"
+            )));
+        }
+        if !buffered {
+            // tar hands this entry to `read_archive`, with any PAX header before it.
+            self.pending = None;
+        }
+        if recognized && kind.is_pax_local_extensions() {
+            self.pax = Some((Vec::new(), end + size));
+        }
+        if !buffered && kind.is_gnu_sparse() {
+            match header.as_gnu() {
+                Some(gnu) if gnu.is_extended() => {
+                    self.next = Some(end);
+                    self.at = Block::SparseExt {
+                        left: META_MAX / 512,
+                        size,
+                    };
+                    return Ok(());
+                }
+                Some(_) => {}
+                None => {
+                    self.next = None;
+                    return Ok(());
+                }
+            }
+        }
+        self.after(end, size);
+        Ok(())
+    }
+
+    // A sparse extension block that ends at `end`.
+    fn sparse_ext(&mut self, block: &[u8], end: u64, left: u64, size: u64) -> std::io::Result<()> {
+        if left == 0 {
+            return Err(std::io::Error::other(format!(
+                "refusing a GNU sparse entry in the OCI archive whose extension blocks run past \
+                 {META_MAX} bytes"
+            )));
+        }
+        // `isextended`, at byte 504 of an extension block.
+        if block[504] == 1 {
+            self.next = Some(end);
+            self.at = Block::SparseExt {
+                left: left - 1,
+                size,
+            };
+        } else {
+            self.after(end, size);
+        }
+        Ok(())
+    }
+
+    // The next header follows `size` bytes of data that start at `start`, padded to a block.
+    fn after(&mut self, start: u64, size: u64) {
+        self.at = Block::Header;
+        self.next = size
+            .checked_add(511)
+            .and_then(|padded| start.checked_add(padded & !511));
+    }
+}
+
+// The `size` a PAX header sets, read as tar 0.4 reads it: the first `size` record, and none
+// when a record before it is malformed or its value is not a number.
+fn pax_size(body: &[u8]) -> Option<u64> {
+    for record in tar::PaxExtensions::new(body) {
+        let record = record.ok()?;
+        if record.key() != Ok("size") {
+            continue;
+        }
+        return record.value().ok()?.parse().ok();
+    }
+    None
+}
+
+impl<R: Read> Read for TarGuard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > self.max {
+            return Err(std::io::Error::other(if self.pipe {
+                format!("the piped OCI archive runs past {MAX_PIPE_BYTES} bytes (16 GiB); refusing")
+            } else {
+                "the OCI archive grew while unpack read it; refusing".to_string()
+            }));
+        }
+        self.follow(&buf[..n])?;
+        Ok(n)
+    }
+}
+
 /// Archive text for a line `unpack`'s caller prints: escaped, bounded and quoted, as this
 /// module's own errors show it.
 pub(crate) fn shown_archive_text(text: &str) -> String {
@@ -850,6 +1109,36 @@ struct Applied {
     // Directory modes without owner rwx, held back until the last layer so that a user who is
     // not root can still write into the directory. The setuid and setgid bits are masked.
     dir_modes: std::collections::BTreeMap<PathBuf, u32>,
+    // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
+    made: u64,
+    // The path bytes ever added to the two records above, against MAX_RECORD_BYTES.
+    recorded: u64,
+}
+
+impl Applied {
+    // Count `n` more files, directories or links made in the image.
+    fn make(&mut self, n: u64) -> Result<()> {
+        self.made += n;
+        if self.made > MAX_IMAGE_ENTRIES {
+            bail!(
+                "the image's layers make more than {MAX_IMAGE_ENTRIES} files, directories and \
+                 links in all; refusing"
+            );
+        }
+        Ok(())
+    }
+
+    // Charge a path newly added to the setid or dir_modes record.
+    fn record(&mut self, image: &Path) -> Result<()> {
+        self.recorded += image.as_os_str().len() as u64;
+        if self.recorded > MAX_RECORD_BYTES {
+            bail!(
+                "the image's setuid, setgid and restricted directory paths run past \
+                 {MAX_RECORD_BYTES} bytes in all; refusing"
+            );
+        }
+        Ok(())
+    }
 }
 
 // Drop everything under `path` from both records, and `path` itself unless `keep_self`: a
@@ -894,6 +1183,11 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
     let scan = scan_layer(tar_bytes)?;
+    // Refuse a layer that holds more entries than the image may make before it changes
+    // anything. The walks below count the parent directories that entries make too.
+    if applied.made + scan.entries.len() as u64 > MAX_IMAGE_ENTRIES {
+        applied.make(scan.entries.len() as u64)?;
+    }
     let markers = scan
         .markers
         .iter()
@@ -945,8 +1239,10 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
         // followed as the runtime follows it. tar resolved it on the host. A symlink from an
         // earlier layer was refused in pass 1 (TASK-315).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
-        let (parent, parent_image) = make_dir_in_root(&dest_canon, parent_rel)
+        let mut made = 0;
+        let (parent, parent_image) = make_dir_in_root(&dest_canon, parent_rel, &mut made)
             .with_context(|| format!("extracting {}", shown(path.display(), SHOWN_MAX)))?;
+        applied.make(made as u64 + 1)?;
         let image = parent_image.join(&name);
         let kind = e.header().entry_type();
         replace_existing(
@@ -959,7 +1255,9 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
         )?;
         // The mask clears the bits on disk; remember where, so the report can say so.
         if e.header().mode().is_ok_and(|m| m & 0o6000 != 0) {
-            applied.setid.insert(image.clone());
+            if applied.setid.insert(image.clone()) {
+                applied.record(&image)?;
+            }
         } else {
             applied.setid.remove(&image);
         }
@@ -1077,6 +1375,12 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
             continue;
         }
         let path = e.path()?.into_owned();
+        if path.as_os_str().len() > MAX_IMAGE_PATH {
+            bail!(
+                "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
+                shown(path.display(), SHOWN_MAX)
+            );
+        }
         let sparse = is_sparse(&mut e).with_context(|| {
             format!(
                 "refusing a malformed PAX record on entry {} in a layer",
@@ -1579,7 +1883,7 @@ fn hard_link_in_root<R: Read>(
     use rustix::fs::AtFlags;
     let (src, src_parent, src_name) = hard_link_rel(e, path)?;
     let shown_src = || shown(src.display(), SHOWN_MAX);
-    let Some((src_dir, _)) = walk_in_root(dest_canon, &src_parent, Walk::Strict)? else {
+    let Some((src_dir, _)) = walk_in_root(dest_canon, &src_parent, Walk::Strict, &mut 0)? else {
         bail!("hard link target {} does not exist", shown_src());
     };
     rustix::fs::linkat(&src_dir, &src_name, parent, name, AtFlags::empty()).with_context(|| {
@@ -1609,7 +1913,13 @@ fn hold_dir_mode(
     let fd = open_dir_handle(parent, name)
         .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
     chmod_fd(&fd, wanted | 0o700, image)?;
-    applied.dir_modes.insert(image.to_path_buf(), wanted);
+    if applied
+        .dir_modes
+        .insert(image.to_path_buf(), wanted)
+        .is_none()
+    {
+        applied.record(image)?;
+    }
     Ok(())
 }
 
@@ -1691,14 +2001,15 @@ fn safe_join(dest: &Path, rel: &Path) -> Option<PathBuf> {
 // search permission, as `canonicalize` did. Returns the directory and its path in the image;
 // `None` means absent, not a directory, or a symlink loop.
 fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<(OwnedFd, PathBuf)>> {
-    walk_in_root(root, rel, Walk::Lookup)
+    walk_in_root(root, rel, Walk::Lookup, &mut 0)
 }
 
 // The same walk for extraction: a missing directory is made, as tar made it, and what the
 // whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above the
 // image root fails too, so a link that leaves the image is refused as tar refused it.
-fn make_dir_in_root(root: &Path, rel: &Path) -> Result<(OwnedFd, PathBuf)> {
-    walk_in_root(root, rel, Walk::Make)?.with_context(|| {
+// As `walk_in_root` with `Walk::Make`, adding the directories it made to `made`.
+fn make_dir_in_root(root: &Path, rel: &Path, made: &mut usize) -> Result<(OwnedFd, PathBuf)> {
+    walk_in_root(root, rel, Walk::Make, made)?.with_context(|| {
         format!(
             "{} is not a directory in the image",
             shown(rel.display(), SHOWN_MAX)
@@ -1717,7 +2028,14 @@ enum Walk {
     Make,
 }
 
-fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, PathBuf)>> {
+// `made` counts the directories that `Walk::Make` makes, and the walk refuses more than
+// MAX_DIRS_PER_ENTRY of them, or a resolved image path past MAX_IMAGE_PATH (TASK-351, 352).
+fn walk_in_root(
+    root: &Path,
+    rel: &Path,
+    mode: Walk,
+    made: &mut usize,
+) -> Result<Option<(OwnedFd, PathBuf)>> {
     let make = mode == Walk::Make;
     let strict = mode != Walk::Lookup;
     use rustix::fs::{FileType, Mode, OFlags};
@@ -1738,6 +2056,8 @@ fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, 
     // open, so a deep tree does not run out of file descriptors: `..` opens the parent through
     // the current directory and checks that it is the one walked through.
     let mut chain: Vec<(OsString, DirId)> = Vec::new();
+    // The bytes of the image path `chain` spells, each part with its `/`.
+    let mut image_len = 0usize;
     let mut cur: Option<OwnedFd> = None;
     // `rel` is read one part at a time, so a hostile entry name costs nothing past the first
     // part that is absent. Only the parts a symlink's text adds are queued.
@@ -1752,6 +2072,9 @@ fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, 
             continue;
         }
         if name == ".." {
+            if let Some((gone, _)) = chain.last() {
+                image_len -= gone.len() + 1;
+            }
             if chain.pop().is_none() {
                 if strict {
                     bail!(
@@ -1771,8 +2094,16 @@ fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, 
         let fd = match open_path(at, &name) {
             Ok(fd) => fd,
             Err(Errno::NOENT) if make => {
+                if *made >= MAX_DIRS_PER_ENTRY {
+                    bail!(
+                        "refusing {}: extracting it makes more than {MAX_DIRS_PER_ENTRY} \
+                         directories",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
                 match rustix::fs::mkdirat(at, &name, Mode::from_raw_mode(0o777)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
+                    Ok(()) => *made += 1,
+                    Err(Errno::EXIST) => {}
                     Err(e) => return Err(e).with_context(opening),
                 }
                 open_path(at, &name).with_context(opening)?
@@ -1783,6 +2114,14 @@ fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, 
         let stat = rustix::fs::fstat(&fd).with_context(opening)?;
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Directory => {
+                image_len += name.len() + 1;
+                if image_len > MAX_IMAGE_PATH {
+                    bail!(
+                        "refusing {}: its path in the image, with its symlinks resolved, runs \
+                         past {MAX_IMAGE_PATH} bytes",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
                 chain.push((name, DirId::of(&stat)));
                 cur = Some(fd);
             }
@@ -1802,6 +2141,7 @@ fn walk_in_root(root: &Path, rel: &Path, mode: Walk) -> Result<Option<(OwnedFd, 
                 let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
                 if target.is_absolute() {
                     chain.clear();
+                    image_len = 0;
                     cur = None;
                 }
                 for part in target.iter().rev() {
@@ -4582,6 +4922,39 @@ mod tests {
         );
     }
 
+    // TASK-362 (F66): a gzip blob of empty members inflates to nothing, yet unpack reads all
+    // of it again for each listing. Each listing costs at least its stored length.
+    #[test]
+    fn a_gzip_layer_that_inflates_to_nothing_still_counts_its_stored_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blob = gzip_of(b"").repeat(500);
+        let len = blob.len() as u64;
+        let archive = archive_listing_one_layer(tmp.path(), GZIP_LAYER, &blob, 4);
+        let err = run_within(&archive, &tmp.path().join("out"), None, 4 * len - 1).unwrap_err();
+        assert!(format!("{err:#}").contains("in all"), "{err:#}");
+        let report = run_within(&archive, &tmp.path().join("ok"), None, 4 * len).unwrap();
+        assert_eq!((report.layers, report.files), (4, 0));
+    }
+
+    // TASK-362 (F66): no runtime stacks more than about 500 layers.
+    #[test]
+    fn a_manifest_with_more_layers_than_a_runtime_stacks_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = tar_of(&[("a", b"x")]);
+        let archive = archive_listing_one_layer(tmp.path(), TAR, &tar, MAX_LAYERS + 1);
+        let err = run(&archive, &tmp.path().join("out")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("lists 501 layers, over the limit of 500"),
+            "{err:#}"
+        );
+        assert!(!tmp.path().join("out").exists(), "refused before it writes");
+        let archive = archive_listing_one_layer(tmp.path(), TAR, &tar, MAX_LAYERS);
+        assert_eq!(
+            run(&archive, &tmp.path().join("ok")).unwrap().layers,
+            MAX_LAYERS
+        );
+    }
+
     #[test]
     fn the_total_budget_error_names_the_real_limit() {
         assert_eq!(gib(MAX_TOTAL_BYTES), "16 GiB");
@@ -5177,5 +5550,333 @@ mod tests {
         let archive = docker_save(tmp.path(), &[&shown], &serde_json::json!([bad]), &[]);
         let err = run(&archive, &out("path")).unwrap_err();
         assert!(format!("{err:#}").contains("not a blob"), "{err:#}");
+    }
+
+    // One raw tar entry: a GNU header of `kind` that claims `size` bytes, then `body`, padded.
+    fn raw_entry(kind: tar::EntryType, name: &str, size: u64, body: &[u8]) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_path(name).unwrap();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut out = header.as_bytes().to_vec();
+        out.extend_from_slice(body);
+        out.resize(out.len().next_multiple_of(512), 0);
+        out
+    }
+
+    // A PAX record of `key` whose whole record, length prefix included, is `len` bytes long.
+    fn pax_record(key: &str, len: usize) -> Vec<u8> {
+        let digits = len.to_string().len();
+        let value = "a".repeat(len - digits - key.len() - 3);
+        let record = format!("{len} {key}={value}\n").into_bytes();
+        assert_eq!(record.len(), len);
+        record
+    }
+
+    // The names tar reads from `bytes` through a `TarGuard`, each body read through.
+    fn guarded_names(bytes: &mut &[u8], max: u64, pipe: bool) -> std::io::Result<Vec<String>> {
+        let mut ar = tar::Archive::new(TarGuard::new(bytes, max, pipe));
+        let mut names = Vec::new();
+        for entry in ar.entries()? {
+            let mut entry = entry?;
+            names.push(entry.path()?.display().to_string());
+            std::io::copy(&mut entry, &mut std::io::sink())?;
+        }
+        Ok(names)
+    }
+
+    fn ended(mut bytes: Vec<u8>) -> Vec<u8> {
+        bytes.extend_from_slice(&[0; 1024]);
+        bytes
+    }
+
+    // TASK-363 (F67): tar reads a GNU long name, long link or PAX header whole into memory
+    // before the archive budget sees it. The guard refuses one over META_MAX at its header,
+    // before tar reads a byte of its body.
+    #[test]
+    fn a_tar_meta_entry_over_the_limit_fails_before_tar_reads_it() {
+        let big = usize::try_from(META_MAX).unwrap() + 1;
+        let file = raw_entry(tar::EntryType::Regular, "f", 1, b"x");
+        for (kind, what, body) in [
+            (
+                tar::EntryType::GNULongName,
+                "GNU long name",
+                vec![b'a'; big],
+            ),
+            (
+                tar::EntryType::GNULongLink,
+                "GNU long link",
+                vec![b'a'; big],
+            ),
+            (
+                tar::EntryType::XHeader,
+                "PAX header",
+                pax_record("comment", big),
+            ),
+        ] {
+            let mut bytes = raw_entry(kind, "././@LongLink", big as u64, &body);
+            bytes.extend_from_slice(&file);
+            let bytes = ended(bytes);
+            // tar alone reads the whole entry into memory.
+            let mut ar = tar::Archive::new(&bytes[..]);
+            assert_eq!(ar.entries().unwrap().count(), 1, "{what}");
+
+            let mut left = &bytes[..];
+            let err = guarded_names(&mut left, u64::MAX, false).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!(
+                    "refusing a {what} of {big} bytes in the OCI archive, over the limit of \
+                     {META_MAX}"
+                )),
+                "{err}"
+            );
+            assert_eq!(
+                bytes.len() - left.len(),
+                512,
+                "{what}: only its header was read"
+            );
+        }
+
+        // A long name of an honest size still reads.
+        let name = "d/".repeat(150) + "f";
+        let bytes = tar_of(&[(name.as_str(), b"x")]);
+        assert_eq!(
+            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            [name]
+        );
+    }
+
+    // TASK-363 (F67): the guard reads the archive as tar does, so a PAX `size` that sets the
+    // next entry's length moves where the next header is. Data shaped as a huge long-name
+    // header inside that entry is data, not a header.
+    #[test]
+    fn the_tar_guard_follows_a_pax_size_and_a_sparse_extension_chain() {
+        let fake = raw_entry(tar::EntryType::GNULongName, "././@LongLink", 1 << 40, &[]);
+        let data = [&fake[..], &[7; 512]].concat();
+        let record = b"13 size=1024\n";
+        let mut bytes = raw_entry(tar::EntryType::XHeader, "pax", 13, record);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_path("data").unwrap();
+        header.set_cksum();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(&data);
+        bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "after", 1, b"x"));
+        let bytes = ended(bytes);
+        assert_eq!(
+            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            ["data", "after"]
+        );
+
+        // A GNU sparse header whose extension blocks chain on: two pass, and a chain past
+        // META_MAX is refused, where tar reads one block after another.
+        let sparse = |blocks: usize| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::GNUSparse);
+            h.set_path("sparse").unwrap();
+            h.set_size(0);
+            h.set_mode(0o644);
+            let gnu = h.as_gnu_mut().unwrap();
+            gnu.set_real_size(0);
+            gnu.set_is_extended(true);
+            h.set_cksum();
+            let mut out = h.as_bytes().to_vec();
+            for n in 0..blocks {
+                let mut ext = tar::GnuExtSparseHeader::new();
+                ext.set_is_extended(n + 1 < blocks);
+                out.extend_from_slice(ext.as_bytes());
+            }
+            out.extend_from_slice(&raw_entry(tar::EntryType::Regular, "after", 1, b"x"));
+            ended(out)
+        };
+        let bytes = sparse(2);
+        assert_eq!(
+            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            ["sparse", "after"]
+        );
+        let blocks = usize::try_from(META_MAX / 512).unwrap() + 2;
+        let bytes = sparse(blocks);
+        assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 2);
+        let err = guarded_names(&mut &bytes[..], u64::MAX, false).unwrap_err();
+        assert!(
+            err.to_string().contains("extension blocks run past"),
+            "{err}"
+        );
+    }
+
+    // TASK-363 (F67): every byte tar reads counts, headers and skipped entries too.
+    #[test]
+    fn the_tar_guard_charges_headers_and_skipped_entries() {
+        let bytes = tar_of(&[("a", &[1; 600]), ("b", &[2; 600])]);
+        let len = bytes.len() as u64;
+        assert_eq!(
+            guarded_names(&mut &bytes[..], len, true).unwrap(),
+            ["a", "b"]
+        );
+        let err = guarded_names(&mut &bytes[..], 2048, true).unwrap_err();
+        assert!(
+            err.to_string().contains("the piped OCI archive runs past"),
+            "{err}"
+        );
+        let err = guarded_names(&mut &bytes[..], 2048, false).unwrap_err();
+        assert!(
+            err.to_string().contains("grew while unpack read it"),
+            "{err}"
+        );
+    }
+
+    // TASK-363 (F67): through a FIFO, whose budget is 16 GiB, a long name past META_MAX is
+    // refused before tar holds it.
+    #[test]
+    fn read_archive_refuses_a_piped_long_name_over_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("img.tar");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let big = usize::try_from(META_MAX).unwrap() * 4;
+        let mut data = raw_entry(
+            tar::EntryType::GNULongName,
+            "././@LongLink",
+            big as u64,
+            &vec![b'a'; big],
+        );
+        data.extend_from_slice(&tar_of(&[("index.json", b"{}")]));
+        let writer = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&writer)
+                .and_then(|mut w| w.write_all(&data));
+        });
+        let err = read_archive(&fifo).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing a GNU long name"),
+            "{err:#}"
+        );
+    }
+
+    // TASK-351 (F55): a symlink adds its target to the path an entry resolves to in the image,
+    // and records keep that path. The walk refuses a resolved path past MAX_IMAGE_PATH.
+    #[test]
+    fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let part = "y".repeat(255);
+        let target = vec![part.as_str(); 16].join("/");
+        std::os::unix::fs::symlink(&target, dest.join("s")).unwrap();
+        let dest = std::fs::canonicalize(&dest).unwrap();
+        // 4 KiB of link text and 61 KiB of entry path: each under the limit, past it together.
+        let rel = format!("s/{}", vec![part.as_str(); 241].join("/"));
+        assert!(rel.len() < MAX_IMAGE_PATH);
+        let mut made = 0;
+        let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut made).unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
+            "{err:#}"
+        );
+        // Without the link the same entry path resolves within the limit.
+        let other = "z".repeat(255);
+        let rel = vec![other.as_str(); 241].join("/");
+        let mut made = 0;
+        walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut made).unwrap();
+        assert_eq!(made, 241);
+    }
+
+    // TASK-352 (F56): an entry path far longer than any image holds is refused, and so is one
+    // whose parents would make more than MAX_DIRS_PER_ENTRY directories.
+    #[test]
+    fn an_entry_path_too_long_or_too_deep_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let long = format!("{}/f", "d".repeat(MAX_IMAGE_PATH));
+        let err =
+            apply_layer(&tar_of(&[(&long, b"x")]), &dest, &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("its path runs past {MAX_IMAGE_PATH} bytes")),
+            "{err:#}"
+        );
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+
+        let deep = format!("{}f", "d/".repeat(MAX_DIRS_PER_ENTRY + 1));
+        let err =
+            apply_layer(&tar_of(&[(&deep, b"x")]), &dest, &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}")
+                .contains(&format!("makes more than {MAX_DIRS_PER_ENTRY} directories")),
+            "{err:#}"
+        );
+        let ok = format!("{}f", "e/".repeat(MAX_DIRS_PER_ENTRY));
+        apply_layer(&tar_of(&[(&ok, b"x")]), &dest, &mut Applied::default()).unwrap();
+    }
+
+    // TASK-352 (F56): files, directories and links count across layers, the parent
+    // directories an entry's path makes too.
+    #[test]
+    fn the_entries_an_image_makes_stop_at_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let near = |left: u64| Applied {
+            made: MAX_IMAGE_ENTRIES - left,
+            ..Applied::default()
+        };
+        // Three entries with room for two: refused before the layer changes anything.
+        let three = tar_of(&[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let err = apply_layer(&three, &dest, &mut near(2)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("more than {MAX_IMAGE_ENTRIES} files")),
+            "{err:#}"
+        );
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        let mut applied = near(3);
+        apply_layer(&three, &dest, &mut applied).unwrap();
+        assert_eq!(applied.made, MAX_IMAGE_ENTRIES);
+
+        // One entry whose path makes three directories counts four.
+        let nested = tar_of(&[("p/q/r/f", b"x")]);
+        let err = apply_layer(&nested, &dest, &mut near(3)).unwrap_err();
+        assert!(format!("{err:#}").contains("files, directories"), "{err:#}");
+        let fresh = tmp.path().join("fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        apply_layer(&nested, &fresh, &mut near(4)).unwrap();
+    }
+
+    // TASK-351 (F55): the setuid/setgid and directory-mode records hold at most
+    // MAX_RECORD_BYTES of paths.
+    #[test]
+    fn the_records_kept_across_layers_stop_at_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let near = |left: u64| Applied {
+            recorded: MAX_RECORD_BYTES - left,
+            ..Applied::default()
+        };
+        let setid = tar_with_modes(&[("bin", tar::EntryType::Regular, 0o4755)]);
+        let err = apply_layer(&setid, &dest, &mut near(3)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("run past {MAX_RECORD_BYTES} bytes")),
+            "{err:#}"
+        );
+        apply_layer(&setid, &dest, &mut near(4)).unwrap();
+        let held = tar_with_modes(&[("dir", tar::EntryType::Directory, 0o555)]);
+        let err = apply_layer(&held, &dest, &mut near(3)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("restricted directory"),
+            "{err:#}"
+        );
+        apply_layer(&held, &dest, &mut near(4)).unwrap();
     }
 }
