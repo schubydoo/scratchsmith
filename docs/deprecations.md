@@ -7,7 +7,8 @@ and what you write instead.
 
 This page has one list for each kind of change. Two kinds change only in a major version:
 deprecated input shapes and tolerances. Refused input is a third kind, because a minor release
-can refuse input that is the attack itself. The last list, Removed in 2.0.0, shows what version
+can refuse input that is the attack itself, or a flag pair whose gate passes what it never
+checked. The last list, Removed in 2.0.0, shows what version
 2.0.0 changed after its deprecation cycle ended. Most inputs there now fail, and one gets a new
 default. It also shows five changes in 2.0.0 with no warning first:
 
@@ -67,8 +68,9 @@ refused (see [Refused without a deprecation cycle](#refused-without-a-deprecatio
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself. COMPATIBILITY.md allows a minor or patch release to refuse
-such input with no deprecation cycle, and this section lists each case.
+Some input was the attack itself, and one flag pair made a gate pass what it never checked.
+COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle,
+and this section lists each case.
 
 ### A library or an NSS module that is not a regular file
 

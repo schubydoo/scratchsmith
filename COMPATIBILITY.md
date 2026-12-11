@@ -88,7 +88,8 @@ is always a major change.** We do not try to warn our way around it.
 secret as a library to copy into the image. A minor/patch can refuse that input without a
 deprecation cycle. The changelog lists each one under **Security**, and
 [Deprecations](docs/deprecations.md) names what changed. We use this only for input that no
-working image depends on.
+working image depends on. The same holds for a flag combination whose gate passes what it never
+checked, such as `--upx` with `--scan-fail-on` on a Go program: no working gate depends on it.
 
 ## How this is enforced
 
