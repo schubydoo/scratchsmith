@@ -245,6 +245,49 @@ Now `unpack` refuses the archive and exits `1`. The error names the second entry
 stored. It refuses before it reads that entry. No OCI layout writer puts two `index.json`
 files in one archive, so no working image has one.
 
+Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
+writes `/index.json`, `a/../index.json` and `index.json` to one place, so the last one names the
+image there. `unpack` now reads each name as such a tool cleans it, so any two of them refuse the
+archive, and so do two `manifest.json` files. It also refuses a name that climbs above the
+archive's root, which those tools refuse too, and a link, a directory or a sparse entry at
+`index.json`, `manifest.json` or a blob's name, or a link or file at `blobs/` or
+`blobs/sha256/`, because a tool that follows it reads other bytes than the entry `unpack`
+verified. No OCI layout writer stores any of these.
+
+### An OCI archive whose `manifest.json` names another image
+
+`docker save` writes a Docker `manifest.json` beside the OCI layout, and `docker load` reads it
+in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an archive whose
+`manifest.json` named another image showed `unpack` one image and loaded another.
+
+Now `unpack` refuses, and exits `1`, an archive whose `manifest.json` lists an image that
+`index.json` does not, or another image for the platform `unpack` applies, or a path that is not
+one of the archive's blobs. A multi-platform archive whose `manifest.json` lists only some of its
+images still unpacks. `docker save` writes both files from one image list, so no archive it
+writes is refused.
+
+### Image JSON with a key in another case, or a key given twice
+
+Docker, containerd and skopeo read `index.json`, manifests and image configs with Go's JSON
+library, which matches a key in any case. Through 2.5.0, `unpack` matched keys exactly, so a
+manifest with both `layers` and `Layers` named one list of layers to `unpack` and another to a
+runtime.
+
+Now `unpack` refuses, and exits `1`, an index, manifest, descriptor, platform, image config or
+`manifest.json` item that gives a key it reads in another case, or any key twice. Other objects,
+such as labels and annotations, may hold any keys. Image tools write each key once, in its spec
+case, so no working image depends on the old reading.
+
+### A layer whose bytes are compressed another way than its media type says
+
+Docker and containerd pick a layer's decompression from its first bytes, not its media type.
+Through 2.5.0, `unpack` went by the media type alone, so a blob that reads both as a tar and as
+gzip, zstd, bzip2 or xz data showed `unpack` one tree and a runtime another.
+
+Now `unpack` refuses, and exits `1`, a layer whose first bytes are a compression format that its
+media type does not name. A plain tar never starts with those bytes, so no working image depends
+on the old reading.
+
 ### An identity token sent to an `http` realm, or across a redirect
 
 A Docker config can hold a login as an identity token, a refresh token that `--push` and
