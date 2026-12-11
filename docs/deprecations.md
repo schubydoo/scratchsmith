@@ -107,10 +107,23 @@ An NSS module must be a shared object too, of libc's ELF class and machine, beca
 refuses any other ELF there and exits `1`. To pack a binary whose libc directory holds such a
 file, leave the module out with `--nss`.
 
-The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too, so a name that points at
-one still stages it. A core dump, an object file (`ET_REL`), and an executable built without
-PIE do not. A file that you name with `--include` stages as before. If the binary itself also
+The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too,
+so a name that points at one still stages it. A core dump, an object file (`ET_REL`), and an
+executable built without PIE do not. A file that you name with `--include` stages as before. If the binary itself also
 names that file, the refusal comes first.
+
+### A library whose soname has a `..` part
+
+`ldconfig`, which builds the image's loader cache for a binary of the host's architecture, makes
+a link named for each library's soname (`DT_SONAME`) next to the library. The soname comes from
+the file. Through 2.5.0, a soname with a `..` part, such as `../../../bin/sh`, had `ldconfig`
+make that link elsewhere in the image, or replace a link staged there. An older `ldconfig` may
+make it outside the staging directory, on the host.
+
+Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, refuses one with a
+`..` part, and exits `1`. The loader matches a soname against the names that other files need,
+and no build tool writes `..` into one, so no working image depends on it. A soname that holds
+`/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs.
 
 ### An archive entry or a piped archive with no size limit
 

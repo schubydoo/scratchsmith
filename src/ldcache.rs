@@ -4,7 +4,7 @@
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack keeps the host's `ldconfig`.
 
-use crate::resolver::canonical_in;
+use crate::resolver::{canonical_in, printable};
 use anyhow::{Context, Result};
 use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
 use std::cmp::Ordering;
@@ -198,10 +198,145 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
     match std::fs::symlink_metadata(&at) {
         Ok(m) if !m.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(&at).is_ok_and(|t| t == name) => return Ok(()),
-        Ok(_) => std::fs::remove_file(&at).with_context(|| format!("removing {}", at.display()))?,
+        Ok(_) => {
+            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?
+        }
         Err(_) => {}
     }
-    std::os::unix::fs::symlink(name, &at).with_context(|| format!("linking {}", at.display()))
+    std::os::unix::fs::symlink(name, &at).with_context(|| format!("linking {}", printable(&at)))
+}
+
+/// Every DT_SONAME name an ELF holds, read as glibc's ldconfig (`process_elf_file`) reads it:
+/// the dynamic entries at the last PT_DYNAMIC, walked to DT_NULL, and the string table at the
+/// first DT_STRTAB less the first PT_LOAD's `p_vaddr - p_offset`. Each name runs to its NUL or
+/// to the end of the file, since ldconfig maps the file and the rest of the page reads as zeros.
+/// ldconfig reads the fields in the host's byte order, so the names are read in that order and
+/// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
+/// name that ldconfig would not read costs nothing.
+pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut names = Vec::new();
+    if bytes.len() < 16 || bytes[..4] != *b"\x7fELF" {
+        return names;
+    }
+    // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
+    // read both ways.
+    let widths: &[bool] = match bytes[4] {
+        1 => &[false],
+        2 => &[true],
+        _ => &[false, true],
+    };
+    let file_le = bytes[5] != 2;
+    for &wide in widths {
+        for le in [file_le, cfg!(target_endian = "little")] {
+            for name in sonames_read(bytes, wide, le) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+// `raw_sonames` in one byte order. A field past the end of the file reads as zeros.
+fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
+    let len = bytes.len() as u64;
+    let field = |at: u64, size: u64| -> u64 {
+        let mut v = [0u8; 8];
+        for i in 0..size {
+            let b = at
+                .checked_add(i)
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| bytes.get(at))
+                .copied()
+                .unwrap_or(0);
+            let i = i as usize;
+            v[if le { i } else { size as usize - 1 - i }] = b;
+        }
+        u64::from_le_bytes(v)
+    };
+    // ELF32 addresses wrap at 32 bits in ldconfig's arithmetic.
+    let (addr, mask) = if wide {
+        (8, u64::MAX)
+    } else {
+        (4, u64::from(u32::MAX))
+    };
+    let (phoff, phnum, phsize) = if wide {
+        (field(32, 8), field(56, 2), 56)
+    } else {
+        (field(28, 4), field(44, 2), 32)
+    };
+    let (off_at, vaddr_at, filesz_at) = if wide { (8, 16, 32) } else { (4, 8, 16) };
+    let mut loadaddr = mask;
+    let mut dynamic = None;
+    for i in 0..phnum {
+        let Some(ph) = i.checked_mul(phsize).and_then(|o| phoff.checked_add(o)) else {
+            break;
+        };
+        match field(ph, 4) {
+            1 if loadaddr == mask => {
+                loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask
+            }
+            // glibc keeps this offset in an `unsigned int`, so a 64-bit one loses its high half.
+            2 => {
+                let at = field(ph + off_at, addr) & u64::from(u32::MAX);
+                dynamic = Some((at, field(ph + filesz_at, addr)));
+            }
+            _ => {}
+        }
+    }
+    if loadaddr == mask {
+        loadaddr = 0;
+    }
+    let Some((dyn_at, dyn_size)) = dynamic else {
+        return Vec::new();
+    };
+    if dyn_size == 0 {
+        return Vec::new();
+    }
+    // The entries up to DT_NULL, each starting inside the file, as ldconfig's `check_ptr` asks.
+    let mut entries = Vec::new();
+    let mut at = dyn_at;
+    while at <= len {
+        let tag = field(at, addr);
+        if tag == 0 {
+            break;
+        }
+        entries.push((tag, field(at + addr, addr)));
+        at += 2 * addr;
+    }
+    // `file_contents + d_val - loadaddr` is pointer arithmetic, which wraps on a 64-bit host. An
+    // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
+    // ldconfig's `check_ptr` refuses a table outside the file, but a name's offset can wrap back
+    // in, so the table is not bounded here: only each name is, which errs wide.
+    let Some(strings) = entries.iter().find(|e| e.0 == 5).and_then(|e| {
+        if wide {
+            Some(e.1.wrapping_sub(loadaddr))
+        } else {
+            e.1.checked_sub(loadaddr)
+        }
+    }) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for &(tag, val) in &entries {
+        if tag != 1 && tag != 14 {
+            continue;
+        }
+        // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside the
+        // file; the names inside it are still read here, to err wide.
+        // `check_ptr` accepts a pointer at the end of the file, where the name reads as empty.
+        let start = strings.wrapping_add(val);
+        if start > len {
+            continue;
+        }
+        if tag == 14 {
+            let tail = &bytes[start as usize..];
+            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+            names.push(tail[..end].to_vec());
+        }
+    }
+    names
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
@@ -347,7 +482,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
@@ -355,6 +490,11 @@ mod tests {
     // A minimal 64-bit shared object: one PT_LOAD over the file, a PT_DYNAMIC with a string
     // table and an optional DT_SONAME. Enough for both ldconfig and goblin.
     fn tiny_dso(machine: u16, soname: Option<&str>) -> Vec<u8> {
+        tiny_dso_bytes(machine, soname.map(str::as_bytes))
+    }
+
+    // `tiny_dso` with a DT_SONAME of any bytes.
+    pub(crate) fn tiny_dso_bytes(machine: u16, soname: Option<&[u8]>) -> Vec<u8> {
         let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
         if soname.is_some() {
             dynamic.push((14, 1)); // DT_SONAME at string offset 1
@@ -364,7 +504,7 @@ mod tests {
         let str_off = dyn_off + dynamic.len() * 16;
         let mut strtab = vec![0u8];
         if let Some(s) = soname {
-            strtab.extend_from_slice(s.as_bytes());
+            strtab.extend_from_slice(s);
             strtab.push(0);
         }
         dynamic[0].1 = str_off as u64;
@@ -612,6 +752,104 @@ mod tests {
         let entries = scan(&root, &[PathBuf::from("/lib")], EM_X86_64).unwrap();
         assert!(entries.is_empty(), "{entries:?}");
         assert!(std::fs::symlink_metadata(root.join("up.so.1")).is_err());
+    }
+
+    // ldconfig reads DT_SONAME as bytes, so `raw_sonames` does too, a name that is not UTF-8
+    // included, where goblin's full parse refuses the file.
+    #[test]
+    fn raw_sonames_reads_the_bytes_ldconfig_reads() {
+        let read = |soname: Option<&[u8]>| raw_sonames(&tiny_dso_bytes(EM_X86_64, soname));
+        assert_eq!(read(Some(b"libx.so.1")), vec![b"libx.so.1".to_vec()]);
+        assert_eq!(read(Some(b"../\xff/x.so")), vec![b"../\xff/x.so".to_vec()]);
+        assert!(goblin::elf::Elf::parse(&tiny_dso_bytes(EM_X86_64, Some(b"\xff"))).is_err());
+        assert!(read(None).is_empty());
+        // A DT_SONAME offset past the file, a file cut before its names, and no ELF at all.
+        let mut far = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
+        let at = far
+            .windows(16)
+            .position(|w| w[..8] == 14u64.to_le_bytes())
+            .unwrap();
+        far[at + 8..at + 16].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        assert!(raw_sonames(&far).is_empty());
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
+        for cut in [0, 16, 64, 120] {
+            assert!(raw_sonames(&whole[..cut]).is_empty(), "cut at {cut}");
+        }
+        assert!(raw_sonames(b"not an ELF").is_empty());
+    }
+
+    // The review of F4: ldconfig reads a name with no NUL to the end of the file, takes the
+    // string table's address less the first PT_LOAD's `p_vaddr - p_offset`, and keeps the last
+    // DT_SONAME. Each reading is one `raw_sonames` returns.
+    #[test]
+    fn raw_sonames_reads_names_where_ldconfig_finds_them() {
+        // No NUL before the end of the file.
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"../../x.so"));
+        assert_eq!(
+            raw_sonames(&whole[..whole.len() - 1]),
+            vec![b"../../x.so".to_vec()]
+        );
+        // A PT_LOAD whose address is not its offset: DT_STRTAB holds the address.
+        let mut shifted = tiny_dso_bytes(EM_X86_64, Some(b"../y.so"));
+        shifted[64 + 16..64 + 24].copy_from_slice(&0x40_0000u64.to_le_bytes()); // p_vaddr
+                                                                                // `tiny_dso_bytes` puts DT_STRTAB first and DT_STRSZ second, after two program headers.
+        let strtab = 64 + 2 * 56;
+        assert_eq!(shifted[strtab..strtab + 8], 5u64.to_le_bytes());
+        let at = u64::from_le_bytes(shifted[strtab + 8..strtab + 16].try_into().unwrap());
+        shifted[strtab + 8..strtab + 16].copy_from_slice(&(at + 0x40_0000).to_le_bytes());
+        assert_eq!(raw_sonames(&shifted), vec![b"../y.so".to_vec()]);
+        // Two DT_SONAME entries: both are read.
+        let mut two = tiny_dso_bytes(EM_X86_64, Some(b"libz.so.1"));
+        let strsz = 64 + 2 * 56 + 16;
+        assert_eq!(two[strsz..strsz + 8], 10u64.to_le_bytes());
+        // Turn DT_STRSZ into a second DT_SONAME at string offset 5 (`.so.1`), before the real one.
+        two[strsz..strsz + 8].copy_from_slice(&14u64.to_le_bytes());
+        two[strsz + 8..strsz + 16].copy_from_slice(&5u64.to_le_bytes());
+        assert_eq!(
+            raw_sonames(&two),
+            vec![b".so.1".to_vec(), b"libz.so.1".to_vec()]
+        );
+        // A DT_SONAME offset that wraps the pointer back into the file: the string table
+        // moved 5 bytes on, and the name's offset is -4.
+        let mut wrapped = tiny_dso_bytes(EM_X86_64, Some(b"../w.so"));
+        let entry =
+            |b: &[u8], at: usize| u64::from_le_bytes(b[at + 8..at + 16].try_into().unwrap());
+        let table = entry(&wrapped, strtab);
+        wrapped[strtab + 8..strtab + 16].copy_from_slice(&(table + 5).to_le_bytes());
+        let soname = strtab + 32;
+        assert_eq!(wrapped[soname..soname + 8], 14u64.to_le_bytes());
+        wrapped[soname + 8..soname + 16].copy_from_slice(&(-4i64 as u64).to_le_bytes());
+        assert_eq!(raw_sonames(&wrapped), vec![b"../w.so".to_vec()]);
+        // The string table at the end of the file, which `check_ptr` accepts, and a name that
+        // wraps back to the real one.
+        let mut at_end = tiny_dso_bytes(EM_X86_64, Some(b"../e.so"));
+        let end = at_end.len() as u64;
+        let name = entry(&at_end, strtab) + 1;
+        at_end[strtab + 8..strtab + 16].copy_from_slice(&end.to_le_bytes());
+        at_end[soname + 8..soname + 16].copy_from_slice(&name.wrapping_sub(end).to_le_bytes());
+        assert_eq!(raw_sonames(&at_end), vec![b"../e.so".to_vec()]);
+        // A PT_DYNAMIC offset above 4 GiB, whose low half names the real entries.
+        let mut high = tiny_dso_bytes(EM_X86_64, Some(b"../h.so"));
+        let dynamic = 64 + 56 + 8; // the second program header's p_offset
+        let at = u64::from_le_bytes(high[dynamic..dynamic + 8].try_into().unwrap());
+        high[dynamic..dynamic + 8].copy_from_slice(&((1u64 << 32) + at).to_le_bytes());
+        assert_eq!(raw_sonames(&high), vec![b"../h.so".to_vec()]);
+        // An ELF class that is neither 32 nor 64 bits, which x86's ldconfig reads as 64.
+        let mut classless = tiny_dso_bytes(EM_X86_64, Some(b"../c.so"));
+        classless[4] = 0;
+        assert_eq!(raw_sonames(&classless), vec![b"../c.so".to_vec()]);
+    }
+
+    // F75: a link that cannot be made names its path, which comes from the soname, so the
+    // path's control characters are escaped.
+    #[test]
+    fn a_failed_soname_link_escapes_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let soname = [&b"lib\x1b[2J"[..], &[b'x'; 300]].concat();
+        let err = link_soname(tmp.path(), b"libx.so.1.0", &soname).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("linking"), "{err}");
+        assert!(!err.contains('\x1b'), "{err}");
     }
 
     #[test]
