@@ -2240,8 +2240,10 @@ than one does.</p>
 short, has data after its end, or holds a sparse entry, an entry with a <code>..</code> part, a hard link
 above the image root or a malformed PAX record, and exits <code>1</code> before that layer writes or deletes
 any file. It also refuses an entry that a container runtime would read another way: a header that
-is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, and a file entry
-whose name ends in <code>/</code>. It skips a PAX global header, as Docker does. A layer may hold at most 2 GiB once decompressed, and
+is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a file entry
+whose name ends in <code>/</code>, a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code>, an empty GNU long
+name or link, and a name prefix or mode that Go reads another way. It skips a PAX global header,
+as Docker does. A layer may hold at most 2 GiB once decompressed, and
 all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.</p>
 <p><code>unpack</code> writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
