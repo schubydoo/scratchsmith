@@ -850,6 +850,12 @@ output is empty, because only the default docker-load sink sets it. Note that <c
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
 forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code> skips them. Hooks and <code>--no-hooks</code>
 need scratchsmith v2.5.0 or later.</p>
+<p>The action turns off the runner's
+<a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
+while scratchsmith runs, so a line such as <code>::add-mask::</code> or <code>::error::</code> in its output, which can
+hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
+secret with <code>::add-mask::</code> no longer masks it, and the secret reaches the job log. Mask a secret in
+a step before this action, or keep it out of hook output.</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
