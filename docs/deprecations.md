@@ -432,11 +432,18 @@ packages and not the root's, so no working image depends on it.
 
 ### `--upx` with `--scan-fail-on`
 
-`--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. With `--upx`,
-grype reads the UPX-compressed program and may not see the Go modules inside it, so the gate
-could pass a program whose modules it never counted. Through 2.5.0, the pack ran both. Now the
-pair is a usage error and exits `2`, from the flags or the `upx` and `scan-fail-on` keys. A
-gate that cannot see the code gives no assurance, so no working pipeline relies on the pair.
+`--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. `--upx`
+compresses only the packed program: the loader, the libraries and the NSS modules stay as they
+were, and grype still reads them. But grype may not see the Go modules inside a compressed
+program, so the gate could pass a Go program whose modules it never counted, and say nothing.
+Through 2.5.0, the pack ran both. Now the pair is a usage error and exits `2`, from the flags or
+the `upx` and `scan-fail-on` keys.
+
+This refusal does break working pipelines, unlike the other entries here. A pipeline that packs
+a C or Rust program with `--upx --scan-fail-on` still had a gate that covered the libraries, and
+it now exits `2`. The project chose to refuse the pair at once rather than over a deprecation
+cycle, because the same flags on a Go program give a gate that looks green and is not. Such a
+pipeline can drop `--upx`, or run `--scan-fail-on` on a pack without `--upx`.
 
 ## Tolerances ending in 2.0
 
