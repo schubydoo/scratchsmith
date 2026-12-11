@@ -349,6 +349,46 @@ jobs:
           set -euo pipefail
           [ "$OUTCOME" = "failure" ] || { echo "::error::add-binary of a non-ELF file packed anyway — was the --add-binary wiring dropped from action.yml?"; exit 1; }
           echo "add-binary non-ELF guard verified"
+      # --deny sees a library that only an --add-binary program links (TASK-402, the CLI fix is
+      # in 2.6.0). This job runs the latest RELEASED CLI, so before 2.6.0 ships the case cannot
+      # pass: run it only when the latest release is 2.6.0 or newer, and say so when it is not.
+      # Once 2.6.0 is out the gate is always open, so this is not a lasting skip.
+      - name: Check the released CLI has the add-binary deny fix
+        id: denyaddbin-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$REPO/releases/latest" --jq .tag_name)"
+          ver="${tag#v}"
+          if [ "$(printf '%s\n%s\n' 2.6.0 "$ver" | sort -V | head -n1)" = 2.6.0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the add-binary deny case needs CLI 2.6.0, and the latest release is $tag; it runs once 2.6.0 ships"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Trip half only: curl links libcurl, which id does not, so denying libcurl.so.4 MUST fail
+      # the pack. A CLI that checked only the packed binary's libraries would pack it.
+      - name: Pack denying a library only an added binary links (must fail)
+        id: denyaddbin-trip
+        if: steps.denyaddbin-gate.outputs.run == 'true'
+        continue-on-error: true
+        uses: $/
+        with:
+          binary: /usr/bin/id
+          output: ./staged-deny-add-binary
+          add-binary: /usr/bin/curl
+          deny: |
+            libcurl.so.4
+      - name: Assert the deny gate saw the added binary's library
+        if: steps.denyaddbin-gate.outputs.run == 'true'
+        env:
+          OUTCOME: ${{ steps.denyaddbin-trip.outcome }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::denying libcurl.so.4, which only the --add-binary curl links, packed anyway — does --deny cover added binaries?"; exit 1; }
+          echo "deny covers add-binary libraries"
       # --locale stages a COMPILED locale, so the runner must be able to supply one. The runner
       # image ships no en_US directory, so localedef compiles it from /usr/share/i18n. Assert
       # that source rather than skipping when it is absent: a self-skipping selftest proves
