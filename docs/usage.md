@@ -136,7 +136,8 @@ cannot be checked, prints the report and exits `1`. The other gates work for mus
 missing library or loader, a library version the loader could not find (glibc's `version
 'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. It also fails when the
 runtime itself could not run the image, exit code 125, and when the pack has already warned that
-a staged library lacks a version the binary needs, so the image will not start. An app that
+a staged library lacks a version that the binary, an `--add-binary` file or another staged
+library needs, since that object cannot run. An app that
 starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
 container is removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive`
 or `--push` (or a `push` key in the configuration file) it is a usage error, exit code 2.

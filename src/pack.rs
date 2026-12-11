@@ -1814,11 +1814,12 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    // The pack already found a symbol version the staged libraries lack. A run that
-    // printed nothing the checks above know still must not pass.
+    // The pack already found a symbol version the staged libraries lack, for the binary,
+    // an added binary or a staged library. That object cannot run, so a run that printed
+    // nothing the checks above know still must not pass.
     if !will_not_start.is_empty() {
         bail!(
-            "smoke-run failed: the image will not start: {}",
+            "smoke-run failed: a staged object needs a library version the image lacks: {}",
             will_not_start.join("; ")
         );
     }
@@ -1991,7 +1992,7 @@ mod tests {
         let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
         let err = verdict(ran(Some(1), line), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
-        // The pack already warned that the image will not start: the run cannot pass.
+        // The pack already warned of a version gap: the run cannot pass.
         let gap =
             "/app needs GLIBC_2.38 from libc.so.6, ... so the image will not start".to_string();
         let err = verdict(ran(Some(0), ""), std::slice::from_ref(&gap)).unwrap_err();
