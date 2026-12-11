@@ -795,7 +795,7 @@ pub fn resolve_with(
             // SONAME, so it stages from there as in 1.x.
             let in_literals = |dirs: &[PathBuf], not_cached: &mut Vec<String>| {
                 if i < declared {
-                    find_cached(soname, dirs, source, not_cached)
+                    find_cached(soname, dirs, source, not_cached, &sysroot.root)
                 } else {
                     find_lib(soname, dirs, obj_dir, &sysroot.root)
                 }
@@ -836,14 +836,21 @@ pub fn resolve_with(
                 .and_then(|hit| gap_hit(soname, hit, &search, &search_gaps, &sysroot.default_dirs));
             if let Some((gap, hit)) = gap {
                 // The note says the image's cache loads it, so check that ldconfig caches it.
-                let lib = (soname.clone(), cache_miss(soname, &hit, source));
+                let lib = (
+                    soname.clone(),
+                    cache_miss(soname, &hit, source, &sysroot.root),
+                );
                 match gaps.iter_mut().find(|(g, _)| g == gap) {
                     Some((_, libs)) if !libs.iter().any(|(s, _)| s == soname) => libs.push(lib),
                     Some(_) => {}
                     None => gaps.push((gap.clone(), vec![lib])),
                 }
             }
-            if let Some(path) = found.as_ref().filter(|path| !matched && !fits(path)) {
+            // A walk that fails inside the sysroot is a missing library, never a host one. The
+            // arch check reads the walked file, so a link out of the root reads no host file.
+            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            if let Some((real, path)) = walked.as_ref().filter(|(real, _)| !matched && !fits(real))
+            {
                 let how = if soname.contains('/') {
                     "named by path"
                 } else {
@@ -863,22 +870,21 @@ pub fn resolve_with(
                          path.",
                         soname.escape_debug(),
                         printable(path),
-                        arch_of(source, path),
+                        arch_of(source, real),
                         printable(&root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
                 );
             }
-            // A walk that fails inside the sysroot is a missing library, never a host one.
-            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
             let Some((real, found)) = walked else {
                 for hint in not_cached {
                     push_unique(&mut resolution.hints, hint);
                 }
-                for hint in cpu_copy_hints(soname, &search, &search_cpu) {
+                for hint in cpu_copy_hints(soname, &search, &search_cpu, &sysroot.root) {
                     push_unique(&mut resolution.hints, hint);
                 }
-                for hint in hwcaps_hints(soname, searched_dirs(), source, &root_info) {
+                for hint in hwcaps_hints(soname, searched_dirs(), source, &root_info, &sysroot.root)
+                {
                     push_unique(&mut resolution.hints, hint);
                 }
                 // RUNPATH hides an ancestor's RPATH from this object. If the library sits
@@ -923,6 +929,7 @@ pub fn resolve_with(
                 cpu: &search_cpu,
                 gaps: &search_gaps,
                 default_dirs: &sysroot.default_dirs,
+                root: &sysroot.root,
             };
             if let Some(note) = (!matched)
                 .then(|| cpu_copy_note(soname, &found, &reach, source))
@@ -931,7 +938,14 @@ pub fn resolve_with(
                 push_unique(&mut cpu_notes, note);
             }
             if let Some(note) = (!matched)
-                .then(|| hwcaps_note(soname, &found, searched_dirs(), source, &root_info))
+                .then(|| {
+                    let at = HwcapsAt {
+                        source,
+                        root_info: &root_info,
+                        root: &sysroot.root,
+                    };
+                    hwcaps_note(soname, &found, searched_dirs(), &at)
+                })
                 .flatten()
             {
                 push_unique(&mut hwcaps_notes, note);
@@ -1580,7 +1594,7 @@ fn resolve_musl(
                 ),
                 _ => {}
             }
-            if !arch_fits(source, &found, root_info) {
+            if !arch_fits(source, &real, root_info) {
                 let effect = if i < declared {
                     "the image cannot start"
                 } else {
@@ -1594,7 +1608,7 @@ fn resolve_musl(
                          Put a {4} copy first on the search path.",
                         name.escape_debug(),
                         printable(&found),
-                        arch_of(source, &found),
+                        arch_of(source, &real),
                         printable(root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
@@ -1926,7 +1940,12 @@ fn cpu_entries(
 
 // One hint for each CPU-specific copy of a missing bare `soname`. `search` and `cpu` are index
 // for index, as `search` and `search_gaps` are in the walk.
-fn cpu_copy_hints(soname: &str, search: &[PathBuf], cpu: &[Option<CpuEntry>]) -> Vec<String> {
+fn cpu_copy_hints(
+    soname: &str,
+    search: &[PathBuf],
+    cpu: &[Option<CpuEntry>],
+    root: &Path,
+) -> Vec<String> {
     if soname.contains('/') {
         return Vec::new();
     }
@@ -1940,7 +1959,7 @@ fn cpu_copy_hints(soname: &str, search: &[PathBuf], cpu: &[Option<CpuEntry>]) ->
             entry
                 .dirs
                 .iter()
-                .filter(|(_, alt)| alt.join(soname).exists())
+                .filter(|(_, alt)| exists_in(root, &alt.join(soname)))
                 .map(move |(name, alt)| {
                     format!(
                         "`{s}` is in {}, which {} names only on an Intel CPU that glibc names \
@@ -1962,6 +1981,8 @@ struct CpuReach<'a> {
     cpu: &'a [Option<CpuEntry>],
     gaps: &'a [Option<Gap>],
     default_dirs: &'a [PathBuf],
+    // The sysroot root: each copy is tested by the walk inside it (`canonical_in`).
+    root: &'a Path,
 }
 
 // A note when bare `soname` ships from `found` while ld.so, on an Intel CPU that glibc names
@@ -1979,7 +2000,7 @@ fn cpu_copy_note(
     if soname.contains('/') {
         return None;
     }
-    let real = canonical(found);
+    let real = canonical_in(reach.root, found)?;
     let searched = || {
         reach
             .search
@@ -1998,11 +2019,11 @@ fn cpu_copy_note(
                     None => (None, dir.join(soname)),
                 })
                 .chain(reach.default_dirs.iter().map(|d| (None, d.join(soname))))
-                .find(|(_, copy)| copy.exists())?;
+                .find(|(_, copy)| exists_in(reach.root, copy))?;
             // Only a hit through a `$PLATFORM` entry differs by CPU. Any other hit is the same
             // file on every CPU, and a gap there has its own note.
             let entry = entry?;
-            (canonical(&copy) != real).then_some((entry, name, copy))
+            (canonical_in(reach.root, &copy).as_ref() != Some(&real)).then_some((entry, name, copy))
         })
         .collect();
     if copies.is_empty() {
@@ -2021,7 +2042,7 @@ fn cpu_copy_note(
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
     let direct = searched().any(|(dir, cpu)| cpu.is_none() && dir == shipped_dir)
         || reach.default_dirs.iter().any(|d| d == shipped_dir);
-    match cache_miss(soname, found, source).filter(|_| !direct) {
+    match cache_miss(soname, found, source, reach.root).filter(|_| !direct) {
         Some(miss) => note.push_str(&format!(
             ". On such a CPU the image's ld.so cannot find `{s}` at all, because ldconfig does \
              not cache the shipped copy under that name: {miss}"
@@ -2038,30 +2059,37 @@ fn cpu_copy_note(
 // copy only earns a note or a hint.
 const GLIBC_HWCAPS: &str = "glibc-hwcaps";
 
-// The level copies of bare `soname` under `dir`, by level name, that fit the binary.
-fn hwcaps_copies(
-    dir: &Path,
-    soname: &str,
-    source: &dyn LinkInfoSource,
-    root_info: &ElfInfo,
-) -> Vec<PathBuf> {
-    let Ok(levels) = std::fs::read_dir(dir.join(GLIBC_HWCAPS)) else {
+// What a glibc-hwcaps scan reads with: the binary, to match a copy's arch, and the sysroot root,
+// inside which every link is walked (`canonical_in`), so a link out of it lists no host directory.
+struct HwcapsAt<'a> {
+    source: &'a dyn LinkInfoSource,
+    root_info: &'a ElfInfo,
+    root: &'a Path,
+}
+
+// The level copies of bare `soname` under `dir`, by level name, that fit the binary. Each is the
+// name under `dir`, paired with the file it walks to inside the root.
+fn hwcaps_copies(dir: &Path, soname: &str, at: &HwcapsAt) -> Vec<(PathBuf, PathBuf)> {
+    let hwcaps = dir.join(GLIBC_HWCAPS);
+    let Some(Ok(levels)) = canonical_in(at.root, &hwcaps).map(std::fs::read_dir) else {
         return Vec::new();
     };
-    let mut copies: Vec<PathBuf> = levels
+    let mut copies: Vec<(PathBuf, PathBuf)> = levels
         .filter_map(Result::ok)
-        .map(|level| level.path().join(soname))
-        .filter(|copy| copy.is_file() && arch_fits(source, copy, root_info))
+        .map(|level| hwcaps.join(level.file_name()).join(soname))
+        .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
+        .filter(|(real, _)| real.is_file() && arch_fits(at.source, real, at.root_info))
+        .map(|(real, copy)| (copy, real))
         .collect();
     copies.sort();
     copies
 }
 
 // The level names of `copies`, for a message: `x86-64-v3` and `x86-64-v4`.
-fn hwcaps_levels(copies: &[PathBuf]) -> String {
+fn hwcaps_levels(copies: &[(PathBuf, PathBuf)]) -> String {
     let names: Vec<String> = copies
         .iter()
-        .filter_map(|copy| copy.parent()?.file_name())
+        .filter_map(|(copy, _)| copy.parent()?.file_name())
         .map(|name| format!("`{}`", name.to_string_lossy().escape_debug()))
         .collect();
     match names.split_last() {
@@ -2078,22 +2106,21 @@ fn hwcaps_note<'a>(
     soname: &str,
     found: &Path,
     searched: impl Iterator<Item = &'a Path>,
-    source: &dyn LinkInfoSource,
-    root_info: &ElfInfo,
+    at: &HwcapsAt,
 ) -> Option<String> {
     if soname.contains('/') {
         return None;
     }
-    let real = canonical(found);
+    let real = canonical_in(at.root, found)?;
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
     let (dir, copies) = searched
         .take_while(|dir| *dir != shipped_dir)
         .map(Path::to_path_buf)
         .chain(std::iter::once(shipped_dir.to_path_buf()))
         .find_map(|dir| {
-            let copies: Vec<PathBuf> = hwcaps_copies(&dir, soname, source, root_info)
+            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at)
                 .into_iter()
-                .filter(|copy| canonical(copy) != real)
+                .filter(|(_, copy_real)| *copy_real != real)
                 .collect();
             (!copies.is_empty()).then_some((dir, copies))
         })?;
@@ -2114,6 +2141,7 @@ fn hwcaps_hints<'a>(
     searched: impl Iterator<Item = &'a Path>,
     source: &dyn LinkInfoSource,
     root_info: &ElfInfo,
+    root: &Path,
 ) -> Vec<String> {
     if soname.contains('/') {
         return Vec::new();
@@ -2121,7 +2149,12 @@ fn hwcaps_hints<'a>(
     let s = soname.escape_debug();
     let mut hints = Vec::new();
     for dir in searched {
-        let copies = hwcaps_copies(dir, soname, source, root_info);
+        let at = HwcapsAt {
+            source,
+            root_info,
+            root,
+        };
+        let copies = hwcaps_copies(dir, soname, &at);
         if copies.is_empty() {
             continue;
         }
@@ -2250,15 +2283,16 @@ fn find_cached(
     dirs: &[PathBuf],
     source: &dyn LinkInfoSource,
     not_cached: &mut Vec<String>,
+    root: &Path,
 ) -> Option<PathBuf> {
     if soname.contains('/') {
         return None;
     }
     for candidate in dirs.iter().map(|dir| dir.join(soname)) {
-        if !candidate.exists() {
+        if !exists_in(root, &candidate) {
             continue;
         }
-        let Some(why) = cache_miss(soname, &candidate, source) else {
+        let Some(why) = cache_miss(soname, &candidate, source, root) else {
             return Some(candidate);
         };
         not_cached.push(format!(
@@ -2276,7 +2310,12 @@ fn find_cached(
 // Why ldconfig would not cache `candidate` under the name `soname`, or `None` when it would.
 // A file that is not regular, or does not read as an ELF, counts as cached: the walk refuses
 // it with its own error.
-fn cache_miss(soname: &str, candidate: &Path, source: &dyn LinkInfoSource) -> Option<String> {
+fn cache_miss(
+    soname: &str,
+    candidate: &Path,
+    source: &dyn LinkInfoSource,
+    root: &Path,
+) -> Option<String> {
     if !ldconfig_caches_name(soname) {
         return Some(
             "it caches only names that start with `lib` or `ld-` and hold `.so`, or start with \
@@ -2284,9 +2323,10 @@ fn cache_miss(soname: &str, candidate: &Path, source: &dyn LinkInfoSource) -> Op
                 .to_string(),
         );
     }
-    let read = candidate
-        .is_file()
-        .then(|| source.read(&canonical(candidate)));
+    // Read through the walk inside the root, so a link out of a sysroot reads no host file.
+    let read = canonical_in(root, candidate)
+        .filter(|real| real.is_file())
+        .map(|real| source.read(&real));
     match read {
         Some(Ok(Some(ElfInfo {
             soname: Some(own), ..
@@ -5098,11 +5138,198 @@ mod tests {
         assert!(res.notes.is_empty(), "{:?}", res.notes);
     }
 
+    // A source that records every path it reads, for tests that a walk under a sysroot never
+    // reads a host file.
+    struct Recording {
+        map: MapSource,
+        reads: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    impl LinkInfoSource for Recording {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            self.reads.lock().unwrap().push(path.to_path_buf());
+            self.map.read(path)
+        }
+    }
+
+    #[test]
+    fn links_out_of_a_sysroot_name_and_read_no_host_file_in_hints_or_warnings() {
+        // TASK-349 (F53), TASK-365 (F69), TASK-366 (F70). Each link below leads out of the
+        // root to a "host" directory beside it. Before the fix, the glibc-hwcaps hint listed the
+        // host directory's level names, the `$PLATFORM` hint said whether a host file exists,
+        // the arch warning read a host ELF and printed its machine, and the whole-string dir
+        // hint read a host ELF's SONAME. Now each walks inside the root, finds nothing, and the
+        // library is just missing.
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        let host = base.join("host");
+        let exe = root.join("a/exe");
+        touch(&exe);
+        for f in [
+            "hw/x86-64-v3/libhw.so.1",
+            "copy/libhw.so.1",
+            "haswell/libcpu.so.1",
+            "libarch.so.1",
+            "libcolon.so.1",
+        ] {
+            touch(&host.join(f));
+        }
+        let lib = root.join("a/lib");
+        fs::create_dir_all(lib.join("glibc-hwcaps/x86-64-v4")).unwrap();
+        // The whole glibc-hwcaps dir of one search dir, and one level copy of another.
+        fs::create_dir_all(root.join("a/hw")).unwrap();
+        symlink(host.join("hw"), root.join("a/hw/glibc-hwcaps")).unwrap();
+        symlink(
+            host.join("copy/libhw.so.1"),
+            lib.join("glibc-hwcaps/x86-64-v4/libhw.so.1"),
+        )
+        .unwrap();
+        // A `$PLATFORM` dir, by a relative link that climbs out.
+        symlink("../../host/haswell", root.join("a/haswell")).unwrap();
+        // A wrong-arch copy and a whole-string dir copy, by absolute links.
+        symlink(host.join("libarch.so.1"), lib.join("libarch.so.1")).unwrap();
+        fs::create_dir_all(root.join("a/x:y")).unwrap();
+        symlink(host.join("libcolon.so.1"), root.join("a/x:y/libcolon.so.1")).unwrap();
+
+        let mut infos = HashMap::new();
+        infos.insert(
+            exe.clone(),
+            elf(
+                &[
+                    "libhw.so.1",
+                    "libcpu.so.1",
+                    "libarch.so.1",
+                    "libcolon.so.1",
+                    "libcolon2.so.1",
+                ],
+                &[],
+                &[
+                    "$ORIGIN/hw:$ORIGIN/lib:$ORIGIN/$PLATFORM:$ORIGIN/arch",
+                    "$ORIGIN/x:y",
+                ],
+                None,
+            ),
+        );
+        for f in [
+            "hw/x86-64-v3/libhw.so.1",
+            "copy/libhw.so.1",
+            "haswell/libcpu.so.1",
+        ] {
+            infos.insert(host.join(f), elf(&[], &[], &[], None));
+        }
+        let mut arm = elf(&[], &[], &[], None);
+        arm.machine = goblin::elf::header::EM_AARCH64;
+        infos.insert(host.join("libarch.so.1"), arm.clone());
+        // An absolute link means one place in the root and another on the host. The copy it
+        // names in the root fits, so it resolves; the host's walk reached a 64-bit ARM file.
+        let in_root = root.join(host.strip_prefix("/").unwrap());
+        touch(&in_root.join("libarch.so.1"));
+        infos.insert(in_root.join("libarch.so.1"), elf(&[], &[], &[], None));
+        symlink(&host, root.join("a/arch")).unwrap();
+        // A whole-string dir copy of another arch, named under the name it is needed by.
+        touch(&host.join("libcolon2.so.1"));
+        symlink(
+            host.join("libcolon2.so.1"),
+            root.join("a/x:y/libcolon2.so.1"),
+        )
+        .unwrap();
+        infos.insert(host.join("libcolon2.so.1"), arm);
+        let mut renamed = elf(&[], &[], &[], None);
+        renamed.soname = Some("libsecret.so.9".into());
+        infos.insert(host.join("libcolon.so.1"), renamed);
+        let source = Recording {
+            map: MapSource { infos },
+            reads: Default::default(),
+        };
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &source).unwrap();
+
+        assert_eq!(
+            res.missing,
+            [
+                "libhw.so.1",
+                "libcpu.so.1",
+                "libcolon.so.1",
+                "libcolon2.so.1"
+            ],
+            "{res:?}"
+        );
+        let arch = res.libs.iter().find(|l| l.soname == "libarch.so.1");
+        assert_eq!(
+            arch.map(|l| l.path.clone()),
+            Some(in_root.join("libarch.so.1")),
+            "{res:?}"
+        );
+        assert!(res.hints.is_empty(), "{:?}", res.hints);
+        assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+        let reads = source.reads.lock().unwrap();
+        let host_reads: Vec<_> = reads
+            .iter()
+            .filter(|p| canonical(p).starts_with(&host))
+            .collect();
+        assert!(host_reads.is_empty(), "{host_reads:?}");
+    }
+
+    #[test]
+    fn hints_and_notes_still_follow_links_that_stay_in_the_sysroot() {
+        // The same shapes as above with every link inside the root: each hint and the arch
+        // warning still come, read from the file in the root.
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let exe = root.join("a/exe");
+        touch(&exe);
+        let store = root.join("store");
+        for f in [
+            "hw/x86-64-v3/libhw.so.1",
+            "haswell/libcpu.so.1",
+            "libarch.so.1",
+        ] {
+            touch(&store.join(f));
+        }
+        fs::create_dir_all(root.join("a/hw")).unwrap();
+        fs::create_dir_all(root.join("a/lib")).unwrap();
+        // Absolute targets restart at the root.
+        symlink("/store/hw", root.join("a/hw/glibc-hwcaps")).unwrap();
+        symlink("/store/haswell", root.join("a/haswell")).unwrap();
+        symlink("/store/libarch.so.1", root.join("a/lib/libarch.so.1")).unwrap();
+        let mut infos = HashMap::new();
+        infos.insert(
+            exe.clone(),
+            elf(
+                &["libhw.so.1", "libcpu.so.1", "libarch.so.1"],
+                &[],
+                &["$ORIGIN/hw:$ORIGIN/lib:$ORIGIN/$PLATFORM"],
+                None,
+            ),
+        );
+        for f in ["hw/x86-64-v3/libhw.so.1", "haswell/libcpu.so.1"] {
+            infos.insert(store.join(f), elf(&[], &[], &[], None));
+        }
+        let mut arm = elf(&[], &[], &[], None);
+        arm.machine = goblin::elf::header::EM_AARCH64;
+        infos.insert(store.join("libarch.so.1"), arm);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.missing, ["libhw.so.1", "libcpu.so.1"], "{res:?}");
+        assert_eq!(res.hints.len(), 2, "{:?}", res.hints);
+        assert!(res.hints[0].contains("`x86-64-v3`"), "{:?}", res.hints);
+        assert!(res.hints[1].contains("`haswell`"), "{:?}", res.hints);
+        assert_eq!(res.arch_warnings.len(), 1, "{:?}", res.arch_warnings);
+        assert!(
+            res.arch_warnings[0].contains("64-bit AARCH64"),
+            "{:?}",
+            res.arch_warnings
+        );
+    }
+
     #[test]
     fn glibc_hwcaps_levels_read_as_a_list() {
-        let copies: Vec<PathBuf> = ["v2", "v3", "v4"]
+        let copies: Vec<(PathBuf, PathBuf)> = ["v2", "v3", "v4"]
             .iter()
             .map(|v| PathBuf::from(format!("/l/glibc-hwcaps/x86-64-{v}/libfoo.so.1")))
+            .map(|copy| (copy.clone(), copy))
             .collect();
         assert_eq!(
             hwcaps_levels(&copies),
