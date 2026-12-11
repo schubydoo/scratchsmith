@@ -405,6 +405,12 @@ certificates, which you add separately with `--ca-certs`. `--nss none` also skip
 module, user and group lookups do not work there. musl has no NSS, so `--nss` is refused for a
 musl binary (see [Pack a musl binary](#pack-a-musl-binary)).
 
+The modules come from the directory of glibc's `libc.so.6`, so they match the staged libc. A
+module that is missing there is a warning. A module that is there must be a shared object of
+libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
+link to a host file, refuses the pack with exit `1` (see
+[Refused without a deprecation cycle](deprecations.md#refused-without-a-deprecation-cycle)).
+
 ## Add a writable /tmp
 
 A scratch image has no `/tmp`, and many programs exit at startup without one. `--tmp` adds an

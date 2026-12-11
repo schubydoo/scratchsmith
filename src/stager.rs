@@ -950,17 +950,20 @@ pub fn stage_default_includes(
     // to match against, so there is nothing to do here.
     let modules = nss.modules();
     if !modules.is_empty() {
-        match libc_dir(resolution) {
-            Some(dir) => {
+        match glibc(resolution) {
+            Some(libc) => {
+                let dir = libc.path.parent().unwrap_or(Path::new("/"));
+                let libc_info = crate::resolver::read_elf_info(&libc.path)?;
                 for name in modules {
                     let src = dir.join(name);
                     // Under --sysroot a module's links are walked inside the root: the host's
                     // copy would not match the staged libc.
                     let real = match resolution.sysroot.as_os_str().is_empty() {
-                        true => Some(src.clone()),
+                        true => std::fs::canonicalize(&src).ok(),
                         false => crate::resolver::canonical_in(&resolution.sysroot, &src),
                     };
                     if let Some(real) = real.filter(|real| real.exists()) {
+                        check_nss_module(name, &real, &libc_info)?;
                         copy_into(&real, dest, &resolution.image_path(&src))?;
                         crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
                         report.staged.push(src);
@@ -1198,13 +1201,57 @@ fn display_image_path(dest: &Path, staged: &Path) -> String {
         .unwrap_or_else(|_| staged.display().to_string())
 }
 
-// The directory libc resolved from — the version-matched source for NSS modules.
-fn libc_dir(resolution: &Resolution) -> Option<PathBuf> {
-    resolution
-        .libs
-        .iter()
-        .find(|l| l.soname.starts_with("libc.so"))
-        .and_then(|l| l.path.parent().map(Path::to_path_buf))
+// glibc's `libc.so.6`, whose directory holds the version-matched NSS modules. Only that
+// exact name: another name that starts `libc.so` is any library a search path reached.
+fn glibc(resolution: &Resolution) -> Option<&ResolvedLib> {
+    resolution.libs.iter().find(|l| l.soname == "libc.so.6")
+}
+
+// glibc loads an NSS module by a fixed name from libc's directory, so the module gets the
+// checks a library the binary named gets. The name can be a link to any host file, such as
+// `~/.docker/config.json`, which would ship in the image. `real` is the module's real path.
+// The module must be a regular file and a shared object of libc's class and machine, the
+// only file glibc's `dlopen` loads there.
+fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) -> Result<()> {
+    use std::io::Read;
+    let refuse = |what: &str| {
+        anyhow::anyhow!(
+            "the NSS module `{name}` beside libc resolved to {}, and {what}. Refusing it, \
+             because that name can point at any host file. Put glibc's own module there, or \
+             leave it out with `--nss`.",
+            crate::resolver::printable(real)
+        )
+    };
+    // Stat before the open: the open of a FIFO with no writer never returns.
+    let meta =
+        std::fs::metadata(real).with_context(|| format!("cannot read {}", real.display()))?;
+    if !meta.is_file() {
+        return Err(refuse("that is not a regular file"));
+    }
+    // The magic first, so a large host file is refused after four bytes, not read whole.
+    let mut file =
+        std::fs::File::open(real).with_context(|| format!("cannot read {}", real.display()))?;
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() || magic != *b"\x7fELF" {
+        return Err(refuse("that file is not an ELF"));
+    }
+    let mut bytes = magic.to_vec();
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read {}", real.display()))?;
+    let info = crate::resolver::parse_elf_info(&bytes)
+        .map_err(|e| refuse(&format!("that file cannot be parsed as an ELF ({e:#})")))?;
+    if info.e_type != goblin::elf::header::ET_DYN {
+        return Err(refuse(&format!(
+            "that file is {}, not a shared object",
+            crate::resolver::elf_type_name(info.e_type)
+        )));
+    }
+    if (info.is_64, info.machine) != (libc.is_64, libc.machine) {
+        return Err(refuse(
+            "that file is built for another ELF class or machine than libc",
+        ));
+    }
+    Ok(())
 }
 
 // File placement only — no ld.so.cache — so the copy and symlink logic is testable
@@ -1795,6 +1842,14 @@ mod tests {
             b.extend(interp.as_bytes());
             b.push(0);
         }
+        b
+    }
+
+    // A minimal 64-bit shared object (`ET_DYN`) for the ELF machine `machine`.
+    fn tiny_so(machine: u16) -> Vec<u8> {
+        let mut b = tiny_elf(None);
+        b[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        b[18..20].copy_from_slice(&machine.to_le_bytes());
         b
     }
 
@@ -3098,9 +3153,9 @@ mod tests {
         let libdir = tmp.path().join("usr/lib/x86_64-linux-gnu");
         let dest = tmp.path().join("dest");
         // libc and its version-matched NSS modules share a directory.
-        let libc = make_file(&libdir.join("libc.so.6"), b"LIBC");
+        let libc = make_file(&libdir.join("libc.so.6"), &tiny_so(62));
         for m in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
-            make_file(&libdir.join(m), b"NSS");
+            make_file(&libdir.join(m), &tiny_so(62));
         }
 
         let res = Resolution {
@@ -3137,12 +3192,131 @@ mod tests {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 
+    // F1: an NSS module's name is fixed, but the file at it can be a link to any host file.
+    // Each module that is not a shared object of libc's class and machine refuses the pack,
+    // and nothing of it reaches the image.
+    #[test]
+    fn an_nss_module_that_glibc_cannot_load_refuses_the_pack() {
+        let secret = b"{\"auths\":{\"registry\":{\"auth\":\"SECRET\"}}}";
+        type Plant = fn(&Path, &Path);
+        let cases: [(&str, Plant, &str); 6] = [
+            (
+                "a link to a host secret",
+                |module, outside| {
+                    std::os::unix::fs::symlink(outside.join("config.json"), module).unwrap()
+                },
+                "that file is not an ELF",
+            ),
+            (
+                "a FIFO",
+                |module, _| {
+                    rustix::fs::mknodat(
+                        rustix::fs::CWD,
+                        module,
+                        rustix::fs::FileType::Fifo,
+                        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+                        0,
+                    )
+                    .unwrap()
+                },
+                "that is not a regular file",
+            ),
+            (
+                "a directory",
+                |module, _| fs::create_dir(module).unwrap(),
+                "that is not a regular file",
+            ),
+            (
+                "an executable",
+                |module, _| fs::write(module, tiny_elf(None)).unwrap(),
+                "that file is an executable (ET_EXEC), not a shared object",
+            ),
+            (
+                "a shared object for another machine",
+                |module, _| fs::write(module, tiny_so(183)).unwrap(),
+                "built for another ELF class or machine than libc",
+            ),
+            (
+                "a truncated ELF",
+                |module, _| fs::write(module, b"\x7fELF\x02\x01").unwrap(),
+                "that file cannot be parsed as an ELF",
+            ),
+        ];
+        for (what, plant, want) in cases {
+            let (tmp, res, dest) = nss_fixture();
+            let outside = tmp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("config.json"), secret).unwrap();
+            let module = res.libs[0].path.parent().unwrap().join("libnss_dns.so.2");
+            fs::remove_file(&module).unwrap();
+            plant(&module, &outside);
+
+            let err = stage_default_includes(&res, &dest, &NssSelection::default())
+                .expect_err(what)
+                .to_string();
+            assert!(err.contains("`libnss_dns.so.2`"), "{what}: {err}");
+            assert!(err.contains(want), "{what}: {err}");
+            assert!(!under(&dest, &module).exists(), "{what}: staged");
+            let staged = walk_files(&dest);
+            assert!(
+                staged.iter().all(|f| fs::read(f).unwrap() != secret),
+                "{what}: the secret shipped"
+            );
+        }
+    }
+
+    // Every regular file under `root`, links not followed.
+    fn walk_files(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let kind = entry.file_type().unwrap();
+                match (kind.is_dir(), kind.is_file()) {
+                    (true, _) => todo.push(entry.path()),
+                    (_, true) => files.push(entry.path()),
+                    _ => {}
+                }
+            }
+        }
+        files
+    }
+
+    // Only glibc's own `libc.so.6` names the NSS directory. A library whose name merely starts
+    // `libc.so` is any file a search path reached, and the modules beside it are not staged.
+    #[test]
+    fn a_library_named_like_libc_gives_no_nss_directory() {
+        let (_tmp, mut res, dest) = nss_fixture();
+        res.libs[0].soname = "libc.so.evil".into();
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        let dir = res.libs[0].path.parent().unwrap();
+        assert!(!under(&dest, &dir.join("libnss_dns.so.2")).exists());
+        assert!(
+            report.warnings.iter().any(|w| w.contains("links no libc")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    // A module that is a link to glibc's own module elsewhere still stages, from its real path.
+    #[test]
+    fn an_nss_module_link_to_a_shared_object_stages() {
+        let (tmp, res, dest) = nss_fixture();
+        let real = make_file(&tmp.path().join("opt/glibc/libnss_dns.so.2"), &tiny_so(62));
+        let module = res.libs[0].path.parent().unwrap().join("libnss_dns.so.2");
+        fs::remove_file(&module).unwrap();
+        std::os::unix::fs::symlink(&real, &module).unwrap();
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(fs::read(under(&dest, &module)).unwrap(), tiny_so(62));
+    }
+
     #[test]
     fn missing_nss_modules_warn_but_do_not_fail() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("dest");
         // libc with no NSS modules beside it.
-        let libc = make_file(&tmp.path().join("usr/lib/libc.so.6"), b"LIBC");
+        let libc = make_file(&tmp.path().join("usr/lib/libc.so.6"), &tiny_so(62));
 
         let res = Resolution {
             sysroot: PathBuf::new(),
@@ -3172,9 +3346,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let libdir = tmp.path().join("usr/lib/x86_64-linux-gnu");
         let dest = tmp.path().join("dest");
-        let libc = make_file(&libdir.join("libc.so.6"), b"LIBC");
+        let libc = make_file(&libdir.join("libc.so.6"), &tiny_so(62));
         for m in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
-            make_file(&libdir.join(m), b"NSS");
+            make_file(&libdir.join(m), &tiny_so(62));
         }
         let res = Resolution {
             sysroot: PathBuf::new(),

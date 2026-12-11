@@ -64,6 +64,11 @@ FIFO waited forever for a writer, or read a writer's stream with no end. Now `pa
 refuse such a library before they open it, and exit `1`. No library is a FIFO, so no working
 image depends on one.
 
+`pack` also stages the NSS modules that glibc loads by name from libc's directory
+(`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2`, as `--nss` selects). Through 2.5.0,
+it copied whatever sat at those names. Now a module that is not a regular file refuses the pack
+in the same way.
+
 A FIFO that you name with `--include` is still read, so `graph --include <(cat libplugin.so)`
 works. `pack` reads it too, but then it refuses to stage it, because it is not a regular file, and
 exits `1`. Both commands open the FIFO and wait for a writer, as `cat` does. With no writer they
@@ -80,6 +85,12 @@ Now `pack` and `graph` refuse such a file and exit `1`. The loader cannot start 
 needs it, so no working image depends on it. A data file that you name with `--include` still
 stages. A library deeper in the tree that names the same file then resolves to that staged copy.
 
+An NSS module's name can point at any host file in the same way, through a link at that name.
+Through 2.5.0, `pack` followed the link and staged the file. Now `pack` refuses an NSS module
+that is not an ELF and exits `1`. glibc cannot load such a module, so name lookups through it
+never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
+2.5.0, any library whose name began with `libc.so` could name it.
+
 ### An ELF that the loader cannot load, named by the binary or a library
 
 The same names can point at a host file that is an ELF but not a library, such as a core dump.
@@ -91,7 +102,12 @@ Now `pack` and `graph` refuse such a file and exit `1`. A library must be a shar
 working image depends on one. A program interpreter must be `ET_DYN` or `ET_EXEC`, because the
 kernel loads both.
 
-This check reads the ELF type only. A PIE executable is `ET_DYN` too, so a name that points at
+An NSS module must be a shared object too, of libc's ELF class and machine, because glibc's
+`dlopen` loads nothing else. Through 2.5.0, `pack` staged any file at a module's name. Now it
+refuses any other ELF there and exits `1`. To pack a binary whose libc directory holds such a
+file, leave the module out with `--nss`.
+
+The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too, so a name that points at
 one still stages it. A core dump, an object file (`ET_REL`), and an executable built without
 PIE do not. A file that you name with `--include` stages as before. If the binary itself also
 names that file, the refusal comes first.

@@ -2481,8 +2481,8 @@ fn dirs_for_display(dirs: &[PathBuf]) -> String {
     shown.join(", ")
 }
 
-// A readable name for an ELF `e_type`, for the refusal messages above.
-fn elf_type_name(e_type: u16) -> String {
+// A readable name for an ELF `e_type`, for the refusal messages above and the stager's.
+pub(crate) fn elf_type_name(e_type: u16) -> String {
     use goblin::elf::header::{ET_CORE, ET_EXEC, ET_REL};
     match e_type {
         ET_EXEC => "an executable (ET_EXEC)".into(),

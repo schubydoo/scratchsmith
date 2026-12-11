@@ -2193,6 +2193,49 @@ fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
     assert!(format!("{err:#}").contains(&lib.soname), "{err:#}");
 }
 
+// TASK-310 (F1): under `--sysroot`, an NSS module that is a link to a file in the root that
+// glibc cannot load, here a registry credential, refuses the pack and does not ship.
+#[test]
+fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let resolution = mirror_libraries(bin, &root);
+    let module = root.join(
+        libc_dir(&resolution)
+            .join("libnss_dns.so.2")
+            .strip_prefix("/")
+            .unwrap(),
+    );
+    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
+    let secret: &[u8] = b"{\"auths\":{\"registry\":\"secret-token-nss\"}}";
+    std::fs::write(root.join("root/.docker/config.json"), secret).unwrap();
+    let _ = std::fs::remove_file(&module);
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/root/.docker/config.json", &module).unwrap();
+    let opts = PackOptions {
+        sysroot: Some(root.clone()),
+        ..Default::default()
+    };
+    let out = tmp.path().join("out");
+    let err = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("`libnss_dns.so.2`") && err.contains("not an ELF"),
+        "{err}"
+    );
+    assert!(
+        !walkdir::WalkDir::new(&out)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == secret)),
+        "the secret shipped"
+    );
+}
+
 // TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
 // the host itself, so every file read under the root lands at its path without the prefix.
 #[test]
