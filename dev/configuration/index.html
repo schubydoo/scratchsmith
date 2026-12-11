@@ -1079,7 +1079,8 @@ after it. Each command is a list that starts with the program, and it runs with 
 <a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">timeout-secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">900</span>
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you
-run scratchsmith, not from the directory of the file. A bare name, such as <code>go</code>, is looked up
+run scratchsmith, not from the directory of the file. In GitHub Actions, a workflow command such
+as <code>::add-mask::</code> in a hook's output does nothing (see <a href="../usage/#in-ci">Usage</a>). A bare name, such as <code>go</code>, is looked up
 in <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only
 for a file you trust. In this release, a <code>[hooks]</code> table that lists a command fails the pack
 with exit code 2 together with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>; pass <code>--no-hooks</code> or set

@@ -2471,7 +2471,8 @@ shell, in the order the list gives:</p>
   scratchsmith is killed while a <code>post-pack</code> hook runs, the file stays behind.</li>
 <li><strong>Output.</strong> A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and <code>--format json</code> stays one JSON value. Scratchsmith prints each
-  command on standard error before it runs.</li>
+  command on standard error before it runs. In GitHub Actions, a workflow command in hook
+  output does nothing (see <a href="#in-ci">In CI</a>).</li>
 <li><strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
@@ -2495,6 +2496,18 @@ trust. In CI, do not pass it a file from a pull request you have not read.</p>
 <h2 id="in-ci">In CI<a class="headerlink" href="#in-ci" title="Permanent link">&para;</a></h2>
 <p>To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
 see <strong><a href="../github-action/">GitHub Action</a></strong>.</p>
+<p>When <code>GITHUB_ACTIONS</code> is <code>true</code>, as on every GitHub Actions runner, scratchsmith rewrites the
+runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
+in its output, and in the output of every program it runs, hooks included. Its output can hold
+names from the packed binary and its libraries, and a line such as <code>::add-mask::</code> or
+<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line becomes
+<code>:\u003a</code>, and <code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a
+string, where it reads back as the same text, so a JSON parser sees the same values. A hook
+that masks a secret with <code>::add-mask::</code> no longer masks it, so mask a secret in a step before
+the one that runs scratchsmith, or keep it out of hook output. A container that a <code>run:</code> step
+starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a>,
+does not see the runner's variables, so pass <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code>
+or a <code>uses: docker://</code> step gets the variable from the runner.</p>
 <h2 id="run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container — the <code>:toolbox</code> image<a class="headerlink" href="#run-pack-in-a-container-the-toolbox-image" title="Permanent link">&para;</a></h2>
 <p>The <code>FROM scratch</code> release image carries the binary and nothing else: no shell, no tools, and no
 certificate store. It runs every subcommand that needs no external tool. That is <code>lint</code>,

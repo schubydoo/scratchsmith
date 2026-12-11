@@ -855,7 +855,9 @@ need scratchsmith v2.5.0 or later.</p>
 while scratchsmith runs, so a line such as <code>::add-mask::</code> or <code>::error::</code> in its output, which can
 hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
 secret with <code>::add-mask::</code> no longer masks it, and the secret reaches the job log. Mask a secret in
-a step before this action, or keep it out of hook output.</p>
+a step before this action, or keep it out of hook output. scratchsmith itself also rewrites such
+lines when it runs in GitHub Actions, from this action or from a <code>run:</code> step. A container that
+<code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for that (see <a href="../usage/#in-ci">Usage</a>).</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
