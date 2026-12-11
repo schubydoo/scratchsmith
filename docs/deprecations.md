@@ -124,9 +124,11 @@ paths, its loader and its soname. Every entry of a crafted file can name one lon
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.
 
 Now scratchsmith refuses, and exits `1`, an ELF with a name over 4096 bytes, or with more than
-65536 names or 1 MiB of names in all. No loader opens a name over `PATH_MAX` (4096 bytes), and a
-real binary holds tens of names, so no working binary is refused. The glibc version warning reads
-the version names under the same limits, and skips a file past them.
+65536 names or 1 MiB of names in all. A `DT_RPATH` or `DT_RUNPATH` value is a list of paths
+separated by `:`, so the 4096-byte limit applies to each path in it, not to the whole list. No
+loader opens a library name or a path over `PATH_MAX` (4096 bytes), and a real binary holds tens
+of names, so no working binary is refused. The glibc version warning reads the version names
+under the same limits, and skips a file past them.
 
 ### A library whose soname has a `..` part
 

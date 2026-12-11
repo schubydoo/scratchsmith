@@ -8,11 +8,16 @@ fuzz_target!(|data: &[u8]| {
     let _ = scratchsmith::ldcache::raw_sonames(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
-        // string: no name over 4096 bytes, and 1 MiB in all.
+        // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536
+        // names, and 1 MiB in all.
+        let lists = info.rpaths.iter().chain(&info.runpaths);
+        assert!(lists.flat_map(|l| l.split(':')).all(|e| e.len() <= 4096));
         let names = info.needed.iter().chain(&info.rpaths).chain(&info.runpaths);
         let names: Vec<&String> = names.chain(&info.interpreter).chain(&info.soname).collect();
-        assert!(names.iter().all(|n| n.len() <= 4096), "a name over 4096 bytes");
+        let mut single = info.needed.iter().chain(&info.interpreter).chain(&info.soname);
+        assert!(single.all(|n| n.len() <= 4096), "a name over 4096 bytes");
         assert!(names.iter().map(|n| n.len()).sum::<usize>() <= 1 << 20);
+        assert!(names.len() <= 1 << 16, "{} names copied", names.len());
         // Also drive the accessors that classify the parsed (untrusted) facts.
         let _ = info.linking();
         let _ = info.uses_libc();
