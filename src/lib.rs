@@ -5,6 +5,7 @@
 //! Modules mirror the pack pipeline: resolver -> stager -> image -> registry, with
 //! lint / supplychain / report as cross-cutting steps.
 
+pub mod actions;
 pub mod cli;
 pub mod config;
 pub mod diff;

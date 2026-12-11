@@ -498,6 +498,12 @@ pub fn run() -> Result<()> {
     dispatch(Cli::parse())
 }
 
+/// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
+/// or a parse error, happens before the output is routed through a filter it would bypass.
+pub fn run_parsed(cli: Cli) -> Result<()> {
+    dispatch(cli)
+}
+
 // Write a shell completion script for `shell` to `out`. Split out so tests can
 // capture the output into a buffer instead of stdout.
 fn write_completions<W: std::io::Write>(shell: Shell, out: &mut W) {
