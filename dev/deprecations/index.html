@@ -716,6 +716,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-path-that-leads-out-of-the-root" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot path that leads out of the root
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1210,6 +1221,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-sysroot-path-that-leads-out-of-the-root" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A --sysroot path that leads out of the root
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1609,6 +1631,17 @@ a loopback address for a local registry, and a redirect from it is refused, not 
 Either one fails the command with exit <code>1</code>. A registry that asks for Basic auth, or for none,
 still gets the login directly. Hosted registries name an <code>https</code> realm, and a local test
 registry keeps working, so no working push depends on the refused realm.</p>
+<h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
+<p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
+2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
+<code>--add-file</code> named under the root followed a link there through the host, so an absolute link
+or a <code>..</code> link in the root shipped a host file in the image. A <code>PT_INTERP</code> that was not an
+absolute path was read from the working directory. A <code>$ORIGIN</code> entry in a file at the top of the
+root, such as <code>$ORIGIN-x</code>, named a directory beside the root.</p>
+<p>Now each one stays in the root. A binary or added file whose link leads out of the root fails
+the pack with exit <code>1</code>, a relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and
+<code>$ORIGIN</code> reads the root's own directory. A root is a tree of the target system, where a link
+that names a host file is broken anyway, so no working image depends on the old reading.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>

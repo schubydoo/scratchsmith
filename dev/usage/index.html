@@ -1994,10 +1994,15 @@ root you keep pinned for your builds:</p>
 <li><strong>Paths.</strong> Search paths, <code>RPATH</code>, <code>RUNPATH</code> and the loader's <code>PT_INTERP</code> are read under
   <code>DIR</code>, and so is every link value, so an absolute link inside <code>DIR</code> stays inside it. An
   entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it, so
-  a binary outside <code>DIR</code> finds its own libraries beside it. A file
-  read under <code>DIR</code> sits in the image at its path without the prefix. The binary, <code>--include</code>
-  and <code>--add-binary</code> paths are host paths: under <code>DIR</code> they lose the prefix too, and outside
-  it they keep their own path.</li>
+  a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
+  is that directory as a chroot of <code>DIR</code> names it, so a file at the top of <code>DIR</code> reads
+  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. A <code>PT_INTERP</code> that is not an
+  absolute path names no file under <code>DIR</code>, so the pack fails with it as an unresolved
+  dependency. A file read under <code>DIR</code> sits in the image at its path without the prefix. The
+  binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths: under <code>DIR</code> they
+  lose the prefix too, and outside it they keep their own path. A link at such a path under
+  <code>DIR</code> is followed as <code>DIR</code> sees it, so a link that leads out of <code>DIR</code> fails the pack with
+  exit <code>1</code>, and no host file ships in its place.</li>
 <li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
   <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
 <li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
