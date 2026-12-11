@@ -36,13 +36,13 @@ fragment from an earlier one. A yank alone writes no fragment: it is no security
 """
 
 import datetime
+import http.client
 import json
 import pathlib
 import subprocess
 import sys
 import time
 import tomllib
-import urllib.error
 import urllib.parse
 import urllib.request
 from typing import NoReturn
@@ -110,7 +110,8 @@ def published(name: str, version: str) -> datetime.datetime | None:
         with urllib.request.urlopen(req, timeout=30) as resp:
             created = json.load(resp)["version"]["created_at"]
         return datetime.datetime.fromisoformat(created.replace("Z", "+00:00"))
-    except (urllib.error.URLError, TimeoutError, KeyError, TypeError, ValueError) as e:
+    # URLError and TimeoutError are OSErrors; a body read can also raise HTTPException.
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError) as e:
         print(f"::warning::could not read the publish time of {name} {version}: {e}")
         return None
     finally:
