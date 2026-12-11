@@ -70,8 +70,12 @@ jobs:
             # Fail CLOSED: if the label can't be determined (API hiccup), skip rather than risk
             # downgrading a pinned release. A false skip just defers the refresh to the next
             # push/dispatch; a false proceed silently downgrades (the v0.1.4 incident).
-            if pinned=$(gh pr list --repo "$GITHUB_REPOSITORY" --head release --state open \
-                 --json labels --jq 'any(.[].labels[]; .name=="release-pinned")' 2>/dev/null); then
+            # `--head` matches the branch name only, so a fork PR from a branch named `release`
+            # matches too. Read only this repository's release PR (TASK-360 F64).
+            if pinned=$(gh pr list --repo "$GITHUB_REPOSITORY" --head release --base main --state open \
+                 --json labels,isCrossRepository \
+                 --jq 'map(select(.isCrossRepository | not)) | any(.[].labels[]; .name=="release-pinned")' \
+                 2>/dev/null); then
               if [ "$pinned" = "true" ]; then
                 has=false
                 echo "::notice::Release PR is pinned (release-pinned); leaving it untouched. Re-dispatch knope-prepare (with override_version) to change it."
@@ -140,10 +144,13 @@ jobs:
             # token needs just pull-requests: write. Fail LOUD if the pin doesn't stick — an
             # unpinned override PR is exactly what the guard exists to prevent. Retry the PR
             # lookup: knope has just opened/updated it and API visibility can lag.
+            # Pin only this repository's release PR, never a fork PR from a branch named
+            # `release` (TASK-374 F78). `// empty` keeps "no PR" from reading as the PR "null".
             pr=""
             for _ in 1 2 3 4 5; do
-              pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head release --state open \
-                --json number --jq '.[0].number' 2>/dev/null || echo "")
+              pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head release --base main --state open \
+                --json number,isCrossRepository \
+                --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty' 2>/dev/null || echo "")
               [ -n "$pr" ] && break
               sleep 3
             done
