@@ -1539,9 +1539,10 @@ it into the image. Through 2.5.0, a link swapped in at that path between the two
 the file it named. Now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from
 the first read and copies that open file, so a swap at the path changes nothing. An NSS module
 that is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.
-Past 256 held files, and for any other NSS module, <code>pack</code> copies by path, reads the copy once
-more and refuses one that is no longer the kind of ELF that it read first, with exit <code>1</code>. Such a swap needs someone
-else who can write the directory while <code>pack</code> runs, so no working pack depends on it.</p>
+Past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads instead, and
+refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is hashed when <code>pack</code>
+checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
+write the directory while <code>pack</code> runs, so no working pack depends on it.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-or-a-library">An ELF that the loader cannot load, named by the binary or a library<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-or-a-library" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
