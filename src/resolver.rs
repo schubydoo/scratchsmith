@@ -521,12 +521,16 @@ impl PinnedFile {
     // A slot under `MAX_PINS` for this file, or `None` and the file closes.
     fn hold(file: std::fs::File) -> Option<std::sync::Arc<Self>> {
         use std::sync::atomic::Ordering;
-        LIVE_PINS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_PINS).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| std::sync::Arc::new(Self(file)))
+        // A plain CAS loop: `fetch_update` is deprecated on newer toolchains, and its
+        // replacement `try_update` is newer than the MSRV.
+        let mut n = LIVE_PINS.load(Ordering::Acquire);
+        while n < MAX_PINS {
+            match LIVE_PINS.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(std::sync::Arc::new(Self(file))),
+                Err(seen) => n = seen,
+            }
+        }
+        None
     }
 
     /// The open file.
