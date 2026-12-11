@@ -81,7 +81,7 @@ pub fn push_to_registry(
         .build()
         .context("tokio runtime for registry push")?;
     let digest_ref = rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, &http).await?;
+        let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
         // The pack report is the single user-facing line (like the other sinks); don't
         // print here too.
         let pushed = client
@@ -236,7 +236,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
         .build()
         .context("tokio runtime for the registry read")?;
     let (raw, served) = rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, &http).await?;
+        let auth = resolve_auth(plan, &endpoint, &repository, Access::Pull, &http).await?;
         client
             .pull_manifest_raw(reference, &auth, CHILD_MANIFEST_TYPES)
             .await
@@ -345,7 +345,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         .build()
         .context("tokio runtime for the index push")?;
     rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, &http).await?;
+        let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
         let mut children = Vec::with_capacity(source_refs.len());
         for (source, r) in &source_refs {
             children.push(fetch_child(&client, r, &auth, source).await?);
@@ -725,20 +725,39 @@ fn plan_credential(cred: Option<docker_credential::DockerCredential>) -> Credent
     }
 }
 
+/// What a token is asked for: a read (`resolve`, so `verify`) asks for pull only, a push or an
+/// index push for pull and push.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    Pull,
+    Push,
+}
+
+impl Access {
+    fn scope(self, repository: &str) -> String {
+        match self {
+            Access::Pull => format!("repository:{repository}:pull"),
+            Access::Push => format!("repository:{repository}:pull,push"),
+        }
+    }
+}
+
 async fn resolve_auth(
     plan: CredentialPlan,
     endpoint: &str,
     repository: &str,
+    access: Access,
     http: &reqwest::Client,
 ) -> Result<RegistryAuth> {
+    let scope = access.scope(repository);
     match plan {
         CredentialPlan::Ready(auth) => Ok(auth),
         CredentialPlan::IdentityToken(token) => {
-            let access = exchange_identity_token(http, endpoint, repository, &token).await?;
+            let access = exchange_identity_token(http, endpoint, &scope, &token).await?;
             Ok(RegistryAuth::Bearer(access))
         }
         CredentialPlan::Login(user, pass) => {
-            login_with_password(http, endpoint, repository, user, pass).await
+            login_with_password(http, endpoint, &scope, user, pass).await
         }
     }
 }
@@ -754,7 +773,7 @@ async fn resolve_auth(
 async fn login_with_password(
     http: &reqwest::Client,
     endpoint: &str,
-    repository: &str,
+    scope: &str,
     user: String,
     pass: String,
 ) -> Result<RegistryAuth> {
@@ -773,7 +792,7 @@ async fn login_with_password(
         extract_challenge_param(&challenge, "service").unwrap_or_else(|| endpoint.to_string());
     url.query_pairs_mut()
         .append_pair("service", &service)
-        .append_pair("scope", &format!("repository:{repository}:pull,push"));
+        .append_pair("scope", scope);
     let res = http
         .get(url.clone())
         .basic_auth(&user, Some(&pass))
@@ -814,7 +833,7 @@ async fn bearer_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Opti
 async fn exchange_identity_token(
     http: &reqwest::Client,
     endpoint: &str,
-    repository: &str,
+    scope: &str,
     refresh_token: &str,
 ) -> Result<String> {
     let scheme = registry_scheme(endpoint);
@@ -846,11 +865,10 @@ async fn exchange_identity_token(
         extract_challenge_param(&challenge, "service").unwrap_or_else(|| endpoint.to_string());
 
     // 2. Run the refresh-token grant and pull the access token out of the response.
-    let scope = format!("repository:{repository}:pull,push");
     let params = [
         ("grant_type", "refresh_token"),
         ("service", service.as_str()),
-        ("scope", scope.as_str()),
+        ("scope", scope),
         ("client_id", "scratchsmith"),
         ("refresh_token", refresh_token),
     ];
@@ -1698,6 +1716,7 @@ mod tests {
                 CredentialPlan::IdentityToken("refresh-xyz".into()),
                 &endpoint,
                 repository,
+                Access::Push,
                 &test_token_client(),
             )
             .await
@@ -1761,6 +1780,7 @@ mod tests {
                 CredentialPlan::IdentityToken("refresh-xyz".into()),
                 &endpoint,
                 "owner/img",
+                Access::Push,
                 &test_token_client(),
             )
             .await
@@ -1803,6 +1823,7 @@ mod tests {
                 CredentialPlan::IdentityToken("refresh-xyz".into()),
                 &endpoint,
                 "owner/img",
+                Access::Push,
                 &http,
             )
             .await;
@@ -1857,6 +1878,7 @@ mod tests {
                 CredentialPlan::Login("u".into(), "s3cret".into()),
                 &endpoint,
                 "owner/img",
+                Access::Push,
                 &test_token_client(),
             )
             .await;
@@ -1897,6 +1919,7 @@ mod tests {
         let got = block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
+            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
             Mock::given(method("GET"))
                 .and(path("/v2/"))
                 .respond_with(ResponseTemplate::new(401).insert_header(
@@ -1909,17 +1932,18 @@ mod tests {
                 .and(path("/token"))
                 .and(header("authorization", "Basic dTpzM2NyZXQ="))
                 .and(query_param("scope", "repository:owner/img:pull,push"))
+                .and(query_param("service", endpoint.as_str()))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(serde_json::json!({ "access_token": "a" })),
                 )
                 .mount(&server)
                 .await;
-            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
             let got = resolve_auth(
                 CredentialPlan::Login("u".into(), "s3cret".into()),
                 &endpoint,
                 "owner/img",
+                Access::Push,
                 &test_token_client(),
             )
             .await;
@@ -1927,6 +1951,46 @@ mod tests {
         });
         // No service in the challenge: the endpoint stands in, and the login still works.
         assert_eq!(bearer(got.expect("matched login")), "a");
+    }
+
+    // A read (`resolve`, behind `verify`) asks the realm for pull only; a push asks for pull
+    // and push. Both credential kinds take the scope from the same place.
+    #[test]
+    fn a_read_asks_for_pull_only() {
+        assert_eq!(Access::Pull.scope("o/i"), "repository:o/i:pull");
+        assert_eq!(Access::Push.scope("o/i"), "repository:o/i:pull,push");
+        let got = block_on(async {
+            let server = MockServer::start().await;
+            let realm = format!("{}/token", server.uri());
+            Mock::given(method("GET"))
+                .and(path("/v2/"))
+                .respond_with(ResponseTemplate::new(401).insert_header(
+                    "WWW-Authenticate",
+                    format!(r#"Bearer realm="{realm}",service="reg""#).as_str(),
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(query_param("scope", "repository:owner/img:pull"))
+                .and(query_param("service", "reg"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "access_token": "r" })),
+                )
+                .mount(&server)
+                .await;
+            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
+            resolve_auth(
+                CredentialPlan::Login("u".into(), "s3cret".into()),
+                &endpoint,
+                "owner/img",
+                Access::Pull,
+                &test_token_client(),
+            )
+            .await
+        });
+        assert_eq!(bearer(got.expect("a pull-only login")), "r");
     }
 
     #[test]
@@ -2102,6 +2166,7 @@ mod tests {
             CredentialPlan::Ready(RegistryAuth::Anonymous),
             "ghcr.io",
             "owner/img",
+            Access::Push,
             &reqwest::Client::new(),
         ))
         .expect("a ready credential needs no network");
@@ -2208,6 +2273,7 @@ mod tests {
             CredentialPlan::IdentityToken("refresh-xyz".into()),
             "127.0.0.1:1",
             "owner/img",
+            Access::Push,
             &reqwest::Client::new(),
         ))
         .expect_err("an unreachable registry must error");
@@ -2242,8 +2308,13 @@ mod tests {
             .build()
             .unwrap();
         let started = std::time::Instant::now();
-        let err = block_on(exchange_identity_token(&http, &endpoint, "owner/img", "t"))
-            .expect_err("a stalled connect must error");
+        let err = block_on(exchange_identity_token(
+            &http,
+            &endpoint,
+            "repository:owner/img:pull,push",
+            "t",
+        ))
+        .expect_err("a stalled connect must error");
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -2269,8 +2340,13 @@ mod tests {
             .build()
             .unwrap();
         let started = std::time::Instant::now();
-        let err = block_on(exchange_identity_token(&http, &endpoint, "owner/img", "t"))
-            .expect_err("a stalled token host must error");
+        let err = block_on(exchange_identity_token(
+            &http,
+            &endpoint,
+            "repository:owner/img:pull,push",
+            "t",
+        ))
+        .expect_err("a stalled token host must error");
         assert!(
             started.elapsed() < Duration::from_secs(4),
             "{:?}",
