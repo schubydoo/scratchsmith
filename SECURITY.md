@@ -49,7 +49,10 @@ or an ELF that makes `pack`, `graph` or `lint` copy more than
 [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
 Also report a `--sysroot` pack that reads or ships a host file, a registry login or token sent to
 anything but an `https` realm (or a loopback `http` one), and, on GitHub Actions, output from
-scratchsmith, a hook or a tool it runs that the runner reads as a workflow command.
+scratchsmith, a hook or a tool it runs that the runner reads as a workflow command. Also report
+a file name, tool output or registry answer that forges a line of scratchsmith's own output or
+reaches the terminal as a control sequence, and a pack whose staged files another local user can
+read.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. It does not sandbox that build. Report a version that is

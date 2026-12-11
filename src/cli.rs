@@ -256,8 +256,8 @@ pub enum Command {
         /// Working directory inside the image.
         #[arg(long, value_name = "DIR")]
         workdir: Option<String>,
-        /// Image user `UID[:GID]` (defaults to a non-root user; root, or an empty or
-        /// whitespace-only uid, warns).
+        /// Image user `UID[:GID]` (defaults to a non-root user). Root warns. An empty or
+        /// whitespace-only uid is deprecated, and 3.0 refuses it.
         #[arg(long, value_name = "USER")]
         user: Option<String>,
         /// Container engine for the default load + `--smoke` run (docker/podman/nerdctl;
@@ -357,8 +357,8 @@ pub enum Command {
             value_name = "OUTPUTS"
         )]
         packages: Vec<crate::packages::PackagesOutput>,
-        /// Fail the pack if this library ships — resolved libs, the loader, NSS modules and
-        /// --add-binary libraries are all in scope. Matches any soname or file name the
+        /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules
+        /// and --add-binary libraries are all in scope. Matches any soname or file name the
         /// library has in the image; repeatable.
         #[arg(long = "deny", value_name = "SONAME")]
         deny: Vec<String>,

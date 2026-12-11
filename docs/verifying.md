@@ -54,7 +54,7 @@ To also tie the signature to the commit that the tag names, add `--certificate-g
 
 ### The toolbox image
 
-The `:toolbox` image carries the same signature. For `:<ver>-toolbox`, keep the identity at
+The toolbox images are signed by the same workflow, under the same identity. For `:<ver>-toolbox`, keep the identity at
 `refs/tags/v<ver>`, with the bare version and no `-toolbox`. For `:toolbox` and `:X.Y-toolbox`,
 use the `vX.Y.Z` pattern above. Like `:latest`, they move only for a `vX.Y.Z` release.
 
