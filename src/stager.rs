@@ -2,7 +2,7 @@
 //! at the paths the runtime expects, recreate soname symlinks, and regenerate the
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
-use crate::resolver::{MuslSearch, Resolution, ResolvedLib, MUSL_DEFAULT_DIRS};
+use crate::resolver::{printable, MuslSearch, Resolution, ResolvedLib, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -209,7 +209,7 @@ fn stage_tmp(dest: &Path) -> Result<()> {
     match std::fs::create_dir(&tmp) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e).with_context(|| format!("creating {}", tmp.display())),
+        Err(e) => return Err(e).with_context(|| format!("creating {}", printable(&tmp))),
     }
     let fd = match rustix::fs::open(
         &tmp,
@@ -218,10 +218,10 @@ fn stage_tmp(dest: &Path) -> Result<()> {
     ) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => return Err(not_a_dir()),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", tmp.display())),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", printable(&tmp))),
     };
     rustix::fs::fchmod(&fd, Mode::from_raw_mode(TMP_MODE))
-        .with_context(|| format!("setting the mode of {}", tmp.display()))
+        .with_context(|| format!("setting the mode of {}", printable(&tmp)))
 }
 
 // Where `--init` looks for tini. The static builds come first so that, between two
@@ -268,7 +268,7 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
             format!(
                 "--init: {} is built for {}, and the image is {}, so /tini will not start. Pack \
                  with --sysroot and a root that has tini",
-                tini.display(),
+                printable(&tini),
                 goblin::elf::header::machine_to_str(theirs),
                 goblin::elf::header::machine_to_str(machine),
             )
@@ -304,7 +304,7 @@ fn pick_tini(candidates: impl IntoIterator<Item = PathBuf>) -> Result<(PathBuf, 
     let warning = format!(
         "--init: {} is not a static binary, so it starts only if the image holds its loader \
          and libraries; install tini-static for an init that needs nothing from the image",
-        path.display()
+        printable(&path)
     );
     Ok((path, Some(warning)))
 }
@@ -431,7 +431,7 @@ pub fn stage_added_files_in(
         // symlink_metadata describes the link itself, so this runs BEFORE any decision to
         // follow it. metadata() would error on a broken link that Preserve can still honor.
         let link_md = std::fs::symlink_metadata(&file.src)
-            .with_context(|| format!("{flag}: cannot read {}", file.src.display()))?;
+            .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
 
         if link_md.file_type().is_symlink() && mode != SymlinkMode::CopyAll {
             // A link must not take the place of a staged file either. The copy path checks
@@ -439,7 +439,7 @@ pub fn stage_added_files_in(
             // directory" is more useful to the user than "the destination is taken".
             ensure_not_staged(dest, &file.dst, flag)?;
             let value = std::fs::read_link(&file.src)
-                .with_context(|| format!("{flag}: reading link {}", file.src.display()))?;
+                .with_context(|| format!("{flag}: reading link {}", printable(&file.src)))?;
             let safe = link_target_in_image(dest, &file.dst, &value);
             match mode {
                 SymlinkMode::Preserve => {
@@ -447,8 +447,8 @@ pub fn stage_added_files_in(
                         warnings.push(format!(
                             "{flag}: {} is a symlink to {}, which is not in the image, so it \
                              will dangle",
-                            file.dst.display(),
-                            value.display()
+                            printable(&file.dst),
+                            printable(&value)
                         ));
                     }
                     place_symlink(dest, &file.dst, &value)?;
@@ -465,8 +465,8 @@ pub fn stage_added_files_in(
                         warnings.push(format!(
                             "{flag}: skipped {}: it is a symlink to {}, which is not in the \
                              image",
-                            file.dst.display(),
-                            value.display()
+                            printable(&file.dst),
+                            printable(&value)
                         ));
                     }
                     continue;
@@ -491,7 +491,7 @@ pub fn stage_added_files_in(
             })?,
         };
         let md = std::fs::metadata(&src)
-            .with_context(|| format!("{flag}: cannot read {}", file.src.display()))?;
+            .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
         if !md.is_file() {
             let kind = if md.is_dir() {
                 "a directory"
@@ -500,15 +500,15 @@ pub fn stage_added_files_in(
             };
             bail!(
                 "{flag}: {} is {kind}; {flag} takes regular files",
-                file.src.display()
+                printable(&file.src)
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
         copy_into(&src, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
-                file.src.display(),
-                file.dst.display()
+                printable(&file.src),
+                printable(&file.dst)
             )
         })?;
     }
@@ -523,7 +523,7 @@ fn ensure_not_staged(dest: &Path, image_path: &Path, flag: &str) -> Result<()> {
         bail!(
             "{flag}: {} is already in the image; {flag} will not replace a staged \
              file, and each image path can be given only once",
-            image_path.display()
+            printable(image_path)
         );
     }
     Ok(())
@@ -593,7 +593,7 @@ fn relative_link_value(from_dir: &Path, target: &Path) -> PathBuf {
 fn place_symlink(dest: &Path, image_path: &Path, value: &Path) -> Result<()> {
     let link = staged_path(dest, image_path, true)?;
     std::os::unix::fs::symlink(value, &link)
-        .with_context(|| format!("linking {} -> {}", image_path.display(), value.display()))?;
+        .with_context(|| format!("linking {} -> {}", printable(image_path), printable(value)))?;
     Ok(())
 }
 
@@ -643,8 +643,9 @@ fn stage_locales_with_host(
         if root != Path::new("/") {
             let at = root.join(image.strip_prefix("/").unwrap_or(&image));
             if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
-                copy_dir_into(&dir, &target)
-                    .with_context(|| format!("--locale: staging {name} from {}", dir.display()))?;
+                copy_dir_into(&dir, &target).with_context(|| {
+                    format!("--locale: staging {name} from {}", printable(&dir))
+                })?;
                 continue;
             }
             warnings.push(format!(
@@ -656,8 +657,9 @@ fn stage_locales_with_host(
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
         if host_dir.is_dir() {
-            copy_dir_into(&host_dir, &target)
-                .with_context(|| format!("--locale: staging {name} from {}", host_dir.display()))?;
+            copy_dir_into(&host_dir, &target).with_context(|| {
+                format!("--locale: staging {name} from {}", printable(&host_dir))
+            })?;
             continue;
         }
         compile_locale(name, &target)?;
@@ -766,11 +768,11 @@ fn copy_dir_into(src: &Path, target: &Path) -> Result<()> {
             copy_dir_into(&from, &to)?;
         } else if ty.is_file() {
             std::fs::copy(&from, &to)
-                .with_context(|| format!("copying {} -> {}", from.display(), to.display()))?;
+                .with_context(|| format!("copying {} -> {}", printable(&from), printable(&to)))?;
         } else {
             bail!(
                 "--locale: {} is neither a file nor a directory",
-                from.display()
+                printable(&from)
             );
         }
     }
@@ -1190,7 +1192,7 @@ fn is_elf(path: &Path) -> Result<bool> {
     match read {
         Ok(()) => Ok(magic == *b"\x7fELF"),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => Err(e).with_context(|| format!("reading {}", printable(path))),
     }
 }
 
@@ -1214,7 +1216,7 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
     if !out.status.success() {
         bail!(
             "{program} failed on {}: {}",
-            path.display(),
+            printable(path),
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
@@ -1252,20 +1254,20 @@ fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) ->
     };
     // Stat before the open: the open of a FIFO with no writer never returns.
     let meta =
-        std::fs::metadata(real).with_context(|| format!("cannot read {}", real.display()))?;
+        std::fs::metadata(real).with_context(|| format!("cannot read {}", printable(real)))?;
     if !meta.is_file() {
         return Err(refuse("that is not a regular file"));
     }
     // The magic first, so a large host file is refused after four bytes, not read whole.
     let mut file =
-        std::fs::File::open(real).with_context(|| format!("cannot read {}", real.display()))?;
+        std::fs::File::open(real).with_context(|| format!("cannot read {}", printable(real)))?;
     let mut magic = [0u8; 4];
     if file.read_exact(&mut magic).is_err() || magic != *b"\x7fELF" {
         return Err(refuse("that file is not an ELF"));
     }
     let mut bytes = magic.to_vec();
     file.read_to_end(&mut bytes)
-        .with_context(|| format!("cannot read {}", real.display()))?;
+        .with_context(|| format!("cannot read {}", printable(real)))?;
     let info = crate::resolver::parse_elf_info(&bytes)
         .map_err(|e| refuse(&format!("that file cannot be parsed as an ELF ({e:#})")))?;
     if info.e_type != goblin::elf::header::ET_DYN {
@@ -1312,7 +1314,7 @@ fn stage_files_at(
     // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
     // that same absolute path is the default entrypoint.
     let binary_host =
-        std::fs::canonicalize(binary).with_context(|| format!("locating {}", binary.display()))?;
+        std::fs::canonicalize(binary).with_context(|| format!("locating {}", printable(binary)))?;
     // A binary under `--sysroot` sits in the image without the prefix, as its libraries do.
     let binary_real = match at {
         Some(at) => at.to_path_buf(),
@@ -1422,7 +1424,7 @@ fn stage_files_at(
 fn named_binary_path(binary: &Path) -> Result<PathBuf> {
     use std::path::Component;
     let named =
-        std::path::absolute(binary).with_context(|| format!("resolving {}", binary.display()))?;
+        std::path::absolute(binary).with_context(|| format!("resolving {}", printable(binary)))?;
     if !named.components().any(|c| c == Component::ParentDir) {
         return Ok(named);
     }
@@ -1430,7 +1432,7 @@ fn named_binary_path(binary: &Path) -> Result<PathBuf> {
     let (Some(dir), Some(name)) = (named.parent(), named.file_name()) else {
         return Ok(named);
     };
-    let dir = std::fs::canonicalize(dir).with_context(|| format!("locating {}", dir.display()))?;
+    let dir = std::fs::canonicalize(dir).with_context(|| format!("locating {}", printable(dir)))?;
     Ok(dir.join(name))
 }
 
@@ -1477,7 +1479,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
     let shown = |p: &Path| crate::resolver::escape_for_display(&p.to_string_lossy());
     // The walk creates one directory at a time under the root, so the root comes first.
     if create {
-        std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
+        std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     }
     let mut todo = Vec::new();
     push(&mut todo, dir);
@@ -1504,7 +1506,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
                             bail!("{}: too many levels of links", shown(&next));
                         }
                         let value = std::fs::read_link(&host)
-                            .with_context(|| format!("reading the link {}", host.display()))?;
+                            .with_context(|| format!("reading the link {}", printable(&host)))?;
                         // A relative value resolves against `at`, the link's own directory.
                         push(&mut todo, &value);
                     }
@@ -1513,13 +1515,15 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if create {
                             std::fs::create_dir(&host)
-                                .with_context(|| format!("creating {}", host.display()))?;
+                                .with_context(|| format!("creating {}", printable(&host)))?;
                         } else {
                             missing = true;
                         }
                         at = next;
                     }
-                    Err(e) => return Err(e).with_context(|| format!("reading {}", host.display())),
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("reading {}", printable(&host)))
+                    }
                 }
             }
         }
@@ -1613,7 +1617,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
     if !cache.exists() {
-        bail!("ldconfig produced no cache at {}", cache.display());
+        bail!("ldconfig produced no cache at {}", printable(&cache));
     }
     crate::verbose::line(|| {
         let shown: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
@@ -1666,16 +1670,16 @@ fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     let mut tmp = tempfile::Builder::new()
         .prefix(".scratchsmith-")
         .tempfile_in(dir)
-        .with_context(|| format!("creating a file in {}", dir.display()))?;
+        .with_context(|| format!("creating a file in {}", printable(dir)))?;
     tmp.write_all(body)
-        .with_context(|| format!("writing {}", target.display()))?;
+        .with_context(|| format!("writing {}", printable(&target)))?;
     // A generated file is world-readable, as `std::fs::write` left it under the usual umask.
     use std::os::unix::fs::PermissionsExt;
     tmp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o644))
-        .with_context(|| format!("writing {}", target.display()))?;
+        .with_context(|| format!("writing {}", printable(&target)))?;
     tmp.persist(&target)
-        .with_context(|| format!("replacing {}", target.display()))?;
+        .with_context(|| format!("replacing {}", printable(&target)))?;
     Ok(())
 }
 
@@ -1701,22 +1705,22 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
     }
     let link = under(dest, &at);
     if link.symlink_metadata().is_ok_and(|md| !md.is_dir()) {
-        std::fs::remove_file(&link).with_context(|| format!("replacing {}", link.display()))?;
+        std::fs::remove_file(&link).with_context(|| format!("replacing {}", printable(&link)))?;
     }
     let value = relative_link_value(&dir, loader);
     std::os::unix::fs::symlink(&value, &link)
-        .with_context(|| format!("linking {} -> {}", at.display(), value.display()))
+        .with_context(|| format!("linking {} -> {}", printable(&at), printable(&value)))
 }
 
 fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<()> {
     // `fs::copy` refuses anything but a regular file only after it opens it, and the open of
     // a FIFO with no writer never returns. The resolver already read an --include'd FIFO to
     // its end, so its writer is gone. `metadata` does not open the file.
-    let md = std::fs::metadata(src).with_context(|| format!("cannot read {}", src.display()))?;
+    let md = std::fs::metadata(src).with_context(|| format!("cannot read {}", printable(src)))?;
     if !md.is_file() {
         bail!(
             "{} is not a regular file, so it cannot be staged",
-            src.display()
+            printable(src)
         );
     }
     let target = staged_path(root, abs_target, true)?;
@@ -1728,12 +1732,12 @@ fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<()> {
     let tmp = tempfile::Builder::new()
         .prefix(".scratchsmith-")
         .tempfile_in(dir)
-        .with_context(|| format!("creating a file in {}", dir.display()))?;
+        .with_context(|| format!("creating a file in {}", printable(dir)))?;
     // `fs::copy` gives the sibling the mode of the source, which the rename keeps.
     std::fs::copy(src, tmp.path())
-        .with_context(|| format!("copying {} -> {}", src.display(), target.display()))?;
+        .with_context(|| format!("copying {} -> {}", printable(src), printable(&target)))?;
     tmp.persist(&target)
-        .with_context(|| format!("replacing {}", target.display()))?;
+        .with_context(|| format!("replacing {}", printable(&target)))?;
     Ok(())
 }
 
@@ -1831,7 +1835,7 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::io::Read;
     for entry in walkdir::WalkDir::new(root).follow_links(false) {
-        let entry = entry.with_context(|| format!("reading {}", root.display()))?;
+        let entry = entry.with_context(|| format!("reading {}", printable(root)))?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -1844,7 +1848,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         if !elf {
             continue;
         }
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
         for soname in crate::ldcache::raw_sonames(&bytes) {
             if !soname.split(|&b| b == b'/').any(|part| part == b"..") {
                 continue;
@@ -3827,6 +3831,34 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn untrusted_paths_in_stager_messages_cannot_break_a_line() {
+        // TASK-334, TASK-337, TASK-338, TASK-340 (F21, F24, F45, F47). A link value and a
+        // source path are names from the user's tree or a --sysroot root. Each warning and
+        // error quotes them escaped, so a newline or a terminal escape cannot forge a line.
+        let (tmp, dest) = symlink_fixture();
+        let src = tmp.path().join("src/forged-link");
+        std::os::unix::fs::symlink("/gone\nerror: forged\x1b[2J", &src).unwrap();
+        for mode in [SymlinkMode::Preserve, SymlinkMode::SkipUnsafe] {
+            let warnings = add_link(&dest, src.clone(), "/etc/forged", mode).unwrap();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("/gone\\nerror: forged\\u{1b}[2J"),
+                "{warnings:?}"
+            );
+            assert!(!warnings[0].chars().any(char::is_control), "{warnings:?}");
+            let _ = fs::remove_file(dest.join("etc/forged"));
+        }
+        // A source that is not a regular file, and one that cannot be read.
+        let odd = tmp.path().join("odd\ndir");
+        fs::create_dir_all(&odd).unwrap();
+        for src in [odd.clone(), odd.join("gone\x1b")] {
+            let err = format!("{:#}", copy_into(&src, &dest, Path::new("/x")).unwrap_err());
+            assert!(err.contains("odd\\ndir"), "{err}");
+            assert!(!err.chars().any(char::is_control), "{err}");
+        }
     }
 
     #[test]

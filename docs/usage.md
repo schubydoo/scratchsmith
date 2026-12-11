@@ -227,7 +227,9 @@ The other fields of the pack report:
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An `--add-binary` program's libraries are
   included, and the added program itself is not.
-- `warnings`: a list of warning lines, empty when there are none.
+- `warnings`: a list of warning lines, empty when there are none. A path that a warning or an
+  error quotes is escaped, as are the warning lines of the text report, so a file or link name
+  with a newline or a terminal control character cannot forge a line or change the terminal.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
