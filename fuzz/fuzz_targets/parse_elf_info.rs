@@ -6,6 +6,8 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     // The byte-level DT_SONAME read that runs on every staged ELF before the host's ldconfig.
     let _ = scratchsmith::ldcache::raw_sonames(data);
+    // TASK-401: the Go build info search, which reads the same untrusted ELF.
+    let _ = scratchsmith::resolver::has_go_build_info(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536

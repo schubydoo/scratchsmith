@@ -3385,10 +3385,12 @@ fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
     );
 }
 
-// TASK-387 (F301, decision-079): a grype gate on a UPX-compressed program could pass the Go
-// modules UPX hides, so the pair is a usage error, from the flags or the config file.
+// TASK-401 (F301, decision-084): a grype gate on a UPX-compressed Go program could pass the
+// modules UPX hides. `pack go` always builds a Go program, so the pair is a usage error before
+// the build, from the flags or the config file. A C program is not refused: its gate still
+// counts the uncompressed libraries, so it only warns until 3.0.
 #[test]
-fn upx_with_a_scan_gate_is_a_usage_error() {
+fn upx_with_a_scan_gate_is_refused_for_a_go_program_and_warns_for_c() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = tmp.path().join("s.toml");
     std::fs::write(&cfg, "upx = true\nscan-fail-on = \"high\"\n").unwrap();
@@ -3403,14 +3405,25 @@ fn upx_with_a_scan_gate_is_a_usage_error() {
             .args(flags)
             .arg("-o")
             .arg(tmp.path().join(format!("rootfs-{i}")))
-            .arg("/nonexistent-binary")
+            .args(["go", "example.com/m@v1.0.0"])
+            .env("PATH", "/nonexistent")
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{flags:?}: {stderr}");
         assert!(
-            stderr.contains("cannot go with --scan-fail-on"),
+            stderr.contains("cannot go with --scan-fail-on (or `scan-fail-on`) for a Go program"),
             "{flags:?}: {stderr}"
         );
     }
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "--packages", "none"])
+        .args(["--upx", "--scan-fail-on", "high", "-o"])
+        .arg(tmp.path().join("rootfs-c"))
+        .arg("/usr/bin/id")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("cannot go with"), "{stderr}");
+    assert!(stderr.contains("3.0 will refuse it"), "{stderr}");
 }

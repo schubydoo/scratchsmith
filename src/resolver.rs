@@ -284,6 +284,57 @@ fn references_dlopen(elf: &goblin::elf::Elf) -> bool {
         .any(|name| name == "dlopen" || name == "dlmopen")
 }
 
+/// Whether an ELF holds a Go build info blob: the module list that `go version -m`, syft and
+/// grype read from a Go program (TASK-401). The search follows Go's `debug/buildinfo`: the
+/// `.go.buildinfo` section when there is one, else the first writable, non-executable
+/// `PT_LOAD`, so a stripped program, or one without section headers, is still found. The
+/// bytes are untrusted: a malformed ELF is `false`, never a panic.
+pub fn has_go_build_info(bytes: &[u8]) -> bool {
+    use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
+    use goblin::elf::section_header::SHT_NOBITS;
+    const MAGIC: &[u8] = b"\xff Go buildinf:";
+    // Go reads a 32-byte header at a 16-byte-aligned address.
+    const ALIGN: u64 = 16;
+    const HEADER: usize = 32;
+    let Ok(elf) = goblin::elf::Elf::parse(bytes) else {
+        return false;
+    };
+    let section = elf
+        .section_headers
+        .iter()
+        .find(|s| elf.shdr_strtab.get_at(s.sh_name) == Some(".go.buildinfo"));
+    let (addr, offset, size) = match section {
+        // Go searches only this section when it is there, as here.
+        Some(s) if s.sh_type == SHT_NOBITS => return false,
+        Some(s) => (s.sh_addr, s.sh_offset, s.sh_size),
+        None => match elf
+            .program_headers
+            .iter()
+            .find(|p| p.p_type == PT_LOAD && p.p_flags & (PF_X | PF_W) == PF_W)
+        {
+            Some(p) => (p.p_vaddr, p.p_offset, p.p_filesz),
+            None => return false,
+        },
+    };
+    let (Ok(offset), Ok(size)) = (usize::try_from(offset), usize::try_from(size)) else {
+        return false;
+    };
+    let Some(region) = bytes.get(offset..) else {
+        return false;
+    };
+    let region = &region[..region.len().min(size)];
+    // The alignment is of the address; skip to the first aligned one.
+    let skip = usize::try_from(addr.wrapping_neg() % ALIGN).unwrap_or(0);
+    region
+        .get(skip..)
+        .unwrap_or_default()
+        .chunks(ALIGN as usize)
+        .enumerate()
+        .any(|(i, chunk)| {
+            chunk.starts_with(MAGIC) && region.len() - skip - i * ALIGN as usize >= HEADER
+        })
+}
+
 /// The symbol versions an ELF object needs from other objects (`DT_VERNEED`) and the ones it
 /// defines itself (`DT_VERDEF`). ld.so refuses to start a program when an object needs a
 /// version that the object it names does not define, so these two lists are what it checks.
