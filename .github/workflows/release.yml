@@ -10,8 +10,8 @@ name: Release
 # exists, so the GitHub Release locks immutable with its assets). knope creates the
 # tag at publish as the scratchsmith-ci App; that tag push triggers this workflow.
 #
-# Verifying the GHCR image (identity is THIS workflow on a vX.Y.Z tag ref; the guard steps
-# below refuse any other ref):
+# Verifying the GHCR image (identity is THIS workflow on the image's own tag ref, vX.Y.Z or a
+# pre-release such as v2.6.0-rc.1; the guard steps below refuse any other ref):
 #   cosign verify ghcr.io/schubydoo/scratchsmith:<version> \
 #     --certificate-identity 'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v<version>' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -49,6 +49,10 @@ jobs:
     # no release to source binaries from, so the guard step below fails it loud
     # (skipping the job would report a misleading green "success").
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    # The signing job runs only where the environment's rule allows: v* tags (TASK-406). The
+    # cosign identity stays this workflow at the tag; the environment does not change it. A
+    # branch dispatch can stop here first, with the environment's own error, not the guard's.
+    environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -69,10 +73,11 @@ jobs:
             echo "::error::Dispatch Release FROM A TAG — the 'Use workflow from' picker lists tags. Running it from a branch has no published release to pack into the image."
             exit 1
           fi
-          # Verifiers accept this workflow's signature only at a vX.Y.Z tag (TASK-381 F85), so
-          # an image signed from any other tag would fail every documented check.
-          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release runs only from a vX.Y.Z release tag, not '$REF_NAME'."
+          # Verifiers accept this workflow's signature only at the image's own v tag, a vX.Y.Z
+          # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
+          # signed from any other tag would fail every documented check.
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF_NAME'."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,8 +93,9 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
-          # flavor.latest defaults to `auto`: :latest is emitted for a stable semver tag.
-          # The guard above admits only vX.Y.Z, so every run emits :latest.
+          # flavor.latest defaults to `auto`: :latest is emitted for a stable semver tag only. A
+          # pre-release (v2.6.0-rc.1) gets just its own version tag: never :latest, and never
+          # :X.Y, which metadata-action leaves out for a pre-release.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -154,6 +160,9 @@ jobs:
     # (apk add), so the arm64 leg needs QEMU emulation (hence the longer timeout).
     name: Signed :toolbox image → GHCR
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    # Same v* tag rule as the image job (TASK-406). A branch dispatch can stop here first,
+    # with the environment's own error, not the guard's.
+    environment: release-signing
     runs-on: ubuntu-latest
     timeout-minutes: 25 # the arm64 `apk add` runs under QEMU emulation
     permissions:
@@ -170,10 +179,11 @@ jobs:
             echo "::error::Dispatch Release FROM A TAG — the :toolbox image packs the published release binary."
             exit 1
           fi
-          # Verifiers accept this workflow's signature only at a vX.Y.Z tag (TASK-381 F85), so
-          # an image signed from any other tag would fail every documented check.
-          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release runs only from a vX.Y.Z release tag, not '$REF_NAME'."
+          # Verifiers accept this workflow's signature only at the image's own v tag, a vX.Y.Z
+          # release or a pre-release such as v2.6.0-rc.1 (TASK-381 F85, TASK-407), so an image
+          # signed from any other tag would fail every documented check.
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Release runs only from a vX.Y.Z or vX.Y.Z-<pre-release> tag, not '$REF_NAME'."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,12 +200,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
-          # Distinct `-toolbox` tags; never :latest (that's the scratch image).
+          # Distinct `-toolbox` tags; never :latest (that's the scratch image). The floating
+          # :toolbox moves only for a vX.Y.Z release, never for a pre-release (TASK-407).
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},suffix=-toolbox
             type=semver,pattern={{major}}.{{minor}},suffix=-toolbox
-            type=raw,value=toolbox
+            type=raw,value=toolbox,enable=${{ !contains(github.ref_name, '-') }}
       - name: Smoke-run the amd64 toolbox before publishing
         # Build the amd64 leg locally (load, no push) and run a real daemonless pack inside it,
         # so a broken toolbox can't be pushed and signed. buildx caches the layers for the
