@@ -442,9 +442,11 @@ the pair is a usage error for a Go program and exits `2`, from the flags or the 
 into it, which syft reads too, and finds it in a stripped program. `pack go` is refused before
 the build.
 
-A gate on such a program never counted its modules, so no working gate depends on the pair. A C
-or Rust program is not refused: its gate still counts the libraries, so the pair only warns,
-as in the table above, and 3.0 refuses it.
+A gate on such a program never counted its modules, so no working gate depends on the pair. A
+program that is not Go is not refused: its gate still counts the libraries, so the pair only
+warns, as in the table above, and 3.0 refuses it. A Rust program built with `cargo auditable`
+keeps its crate list inside the program too, and the compression may hide that list from syft
+in the same way, so its gate may also miss crates until 3.0 refuses the pair.
 
 ## Tolerances ending in 2.0
 

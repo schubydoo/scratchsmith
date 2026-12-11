@@ -547,7 +547,7 @@ pub(crate) const GO_UPX_SCAN_GATE: &str = "--upx (or `upx = true`) cannot go wit
 fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
     (opts.upx && (opts.sbom.is_some() || opts.scan.is_some())).then_some(
         "--upx with --sbom or --scan is deprecated, and 3.0 will refuse it: syft and grype read \
-         the compressed program, and may not list the Go modules inside it. Write the SBOM and \
+         the compressed program, and may not list what it was built from. Write the SBOM and \
          scan without --upx",
     )
 }
