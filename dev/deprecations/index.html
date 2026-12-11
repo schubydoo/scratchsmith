@@ -552,6 +552,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-whose-names-exceed-what-any-loader-opens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF whose names exceed what any loader opens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-library-whose-soname-has-a-part" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1068,6 +1079,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-whose-names-exceed-what-any-loader-opens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF whose names exceed what any loader opens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-library-whose-soname-has-a-part" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1472,8 +1494,18 @@ refuses any other ELF there and exits <code>1</code>. To pack a binary whose lib
 file, leave the module out with <code>--nss</code>.</p>
 <p>The library and interpreter check reads the ELF type only. A PIE executable is <code>ET_DYN</code> too,
 so a name that points at one still stages it. A core dump, an object file (<code>ET_REL</code>), and an
-executable built without PIE do not. A file that you name with <code>--include</code> stages as before. If the binary itself also
-names that file, the refusal comes first.</p>
+executable built without PIE do not. A file that you name with <code>--include</code> stages as before.
+If the binary itself also names that file, the refusal comes first.</p>
+<h3 id="an-elf-whose-names-exceed-what-any-loader-opens">An ELF whose names exceed what any loader opens<a class="headerlink" href="#an-elf-whose-names-exceed-what-any-loader-opens" title="Permanent link">&para;</a></h3>
+<p><code>pack</code>, <code>graph</code> and <code>lint</code> copy the names an ELF holds: each <code>DT_NEEDED</code> library, its search
+paths, its loader and its soname. Every entry of a crafted file can name one long string, so a
+1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.</p>
+<p>Now scratchsmith refuses, and exits <code>1</code>, an ELF with a name over 4096 bytes, or with more than
+65536 names or 1 MiB of names in all. A <code>DT_RPATH</code> or <code>DT_RUNPATH</code> value is a list of paths
+separated by <code>:</code>, so the 4096-byte limit applies to each path in it, not to the whole list. No
+loader opens a library name or a path over <code>PATH_MAX</code> (4096 bytes), and a real binary holds tens
+of names, so no working binary is refused. The glibc version warning reads the version names
+under the same limits, and skips a file past them.</p>
 <h3 id="a-library-whose-soname-has-a-part">A library whose soname has a <code>..</code> part<a class="headerlink" href="#a-library-whose-soname-has-a-part" title="Permanent link">&para;</a></h3>
 <p><code>ldconfig</code>, which builds the image's loader cache for a binary of the host's architecture, makes
 a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname comes from
