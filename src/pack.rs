@@ -895,7 +895,11 @@ fn lookup_owners(
             Some(owners)
         }
         Err(err) if selection.requires_records() => {
-            return Err(err.context(format!("--packages {asked}: the package lookup failed")));
+            // Escaped whole, as below: a cause can quote the database's own strings.
+            bail!(
+                "--packages {asked}: the package lookup failed: {}",
+                format!("{err:#}").escape_debug()
+            );
         }
         Err(err) => {
             // The package manager's own words can quote a path back, so they are escaped.
@@ -1700,15 +1704,15 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
                 "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
                  emulator registered for that architecture. Register a static qemu-user \
                  emulator for it with binfmt_misc, such as the qemu-user-static package \
-                 installs, or drop --smoke.\n{}",
+                 installs, or drop --smoke. Its messages:{}",
                 opts.runtime.binary(),
-                outcome.stderr.trim()
+                crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
             );
         }
         if outcome.loader_failed() {
             bail!(
-                "smoke-run failed: the image could not start the binary.\n{}",
-                outcome.stderr.trim()
+                "smoke-run failed: the image could not start the binary. Its messages:{}",
+                crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
             );
         }
         smoked = true;

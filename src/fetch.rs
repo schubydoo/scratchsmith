@@ -337,9 +337,9 @@ fn go_env() -> Result<GoEnv> {
     };
     if !out.status.success() {
         bail!(
-            "go env failed ({}): {}",
+            "go env failed ({}):{}",
             out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     serde_json::from_slice(&out.stdout).context("reading the output of go env -json")
@@ -611,9 +611,9 @@ fn build_info(binary: &Path) -> Result<BuildInfo> {
         .context("running go version -m")?;
     if !out.status.success() {
         bail!(
-            "go version -m failed ({}): {}",
+            "go version -m failed ({}):{}",
             out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     parse_build_info(&String::from_utf8_lossy(&out.stdout))

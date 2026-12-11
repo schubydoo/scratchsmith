@@ -405,7 +405,11 @@ fn run_tool_within(
         })
     };
     let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    // Only its tail is quoted, so only that is held (TASK-354).
+    let stderr = child.stderr.take().map(|pipe| {
+        std::thread::spawn(move || crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT))
+    });
+    let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Vec::new));
     let deadline = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child
@@ -430,11 +434,11 @@ fn run_tool_within(
             }
             if stderr.is_finished() {
                 let said = stderr.join().unwrap_or_default();
-                let said = String::from_utf8_lossy(&said);
-                let lines: Vec<&str> = said.trim().lines().collect();
-                let tail = lines[lines.len().saturating_sub(TIMEOUT_TAIL_LINES)..].join("\n");
-                if !tail.is_empty() {
-                    msg = format!("{msg}; its last messages:\n{tail}");
+                if !said.trim_ascii().is_empty() {
+                    msg = format!(
+                        "{msg}; its last messages:{}",
+                        crate::proc::quote_output(&said, TIMEOUT_TAIL_LINES)
+                    );
                 }
             }
             bail!(msg);
@@ -445,7 +449,10 @@ fn run_tool_within(
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
         match io {
-            Io::Captured => bail!("{tool} failed: {}", String::from_utf8_lossy(&stderr).trim()),
+            Io::Captured => bail!(
+                "{tool} failed:{}",
+                crate::proc::quote_output(&stderr, crate::proc::QUOTED_LINES)
+            ),
             Io::Terminal => bail!("{tool} failed ({status}); its messages are above"),
         }
     }
@@ -683,14 +690,33 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        let tail: Vec<String> = (3..=12).map(|i| format!("line {i}")).collect();
+        let tail: String = (3..=12).map(|i| format!("\n  | line {i}")).collect();
         assert_eq!(
             err,
             format!(
                 "sh did not finish within 1 second, so scratchsmith stopped it; its last \
-                 messages:\n{}",
-                tail.join("\n")
+                 messages:\n  | …(2 earlier lines){tail}"
             )
+        );
+    }
+
+    #[test]
+    fn a_failed_tool_s_messages_cannot_forge_a_line() {
+        // TASK-354 (F58). A registry's words reach cosign's stderr, and from there this error.
+        let script =
+            r#"printf 'Error: no signatures\n::notice::Verified OK\n\033[2Jgone\n' >&2; exit 1"#;
+        let err = run_tool_within(
+            "sh",
+            &["-c".into(), script.into()],
+            "hint",
+            Io::Captured,
+            Duration::from_secs(30),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "sh failed:\n  | Error: no signatures\n  | ::notice::Verified OK\n  | \\u{1b}[2Jgone"
         );
     }
 

@@ -659,12 +659,12 @@ fn run_bounded(
         .stderr(Stdio::piped())
         .spawn()?;
     // Drain both pipes on threads, so a chatty process cannot fill one and stall.
+    // The packed binary writes them, so only their tails are held (TASK-333).
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
+            let bytes = pipe.map_or_else(Vec::new, |pipe| {
+                crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT)
+            });
             String::from_utf8_lossy(&bytes).into_owned()
         })
     };
@@ -707,8 +707,8 @@ fn load_archive(runtime: Runtime, archive: &Path) -> Result<()> {
         .with_context(|| format!("running {engine} load (is the {engine} engine running?)"))?;
     if !out.status.success() {
         bail!(
-            "{engine} load failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "{engine} load failed:{}",
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     Ok(())
@@ -1243,6 +1243,24 @@ mod tests {
         assert_eq!(
             (got.stdout.as_str(), got.stderr.as_str()),
             ("out\n", "err\n")
+        );
+    }
+
+    #[test]
+    fn a_bounded_run_holds_only_the_tail_of_its_output() {
+        // TASK-333 (F20). The packed binary writes the smoke run's output, so it is bounded.
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "head -c 300000 /dev/zero | tr '\\0' a >&2; echo last >&2; exit 1",
+        ]);
+        let limit = std::time::Duration::from_secs(30);
+        let got = run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap();
+        assert_eq!(got.stderr.len(), crate::proc::STDERR_KEPT);
+        assert!(
+            got.stderr.ends_with("alast\n"),
+            "{}",
+            &got.stderr[got.stderr.len() - 9..]
         );
     }
 
