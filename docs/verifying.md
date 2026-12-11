@@ -40,9 +40,13 @@ sha256sum -c --ignore-missing checksums.txt   # then check the hashes of the fil
 
 # The signed GHCR image
 cosign verify ghcr.io/schubydoo/scratchsmith:<ver> \
-  --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/' \
+  --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+The image check accepts only the release workflow at a `vX.Y.Z` tag. To also tie the signature to
+the commit that the tag names, add `--certificate-github-workflow-sha "$sha"`, with
+`sha=$(gh api repos/schubydoo/scratchsmith/commits/v<ver> --jq .sha)`.
 
 ### Verifying from the bundle
 

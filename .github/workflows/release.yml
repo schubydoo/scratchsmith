@@ -10,9 +10,10 @@ name: Release
 # exists, so the GitHub Release locks immutable with its assets). knope creates the
 # tag at publish as the scratchsmith-ci App; that tag push triggers this workflow.
 #
-# Verifying the GHCR image (identity is THIS workflow on the tag ref):
+# Verifying the GHCR image (identity is THIS workflow on a vX.Y.Z tag ref; the guard steps
+# below refuse any other ref):
 #   cosign verify ghcr.io/schubydoo/scratchsmith:<version> \
-#     --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/' \
+#     --certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 # Verifying a downloaded release TARBALL is documented in knope-release.yml.
 #
@@ -59,11 +60,21 @@ jobs:
       # this job sources binaries from a published release, which only exists for a
       # tag. Silently skipping would look green while doing nothing — the opposite of
       # this project's "fail loud, never silently" invariant.
-      - name: Require a tag ref
-        if: github.ref_type != 'tag'
+      - name: Require a release tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          echo "::error::Dispatch Release FROM A TAG — the 'Use workflow from' picker lists tags. Running it from a branch has no published release to pack into the image."
-          exit 1
+          if [ "$REF_TYPE" != tag ]; then
+            echo "::error::Dispatch Release FROM A TAG — the 'Use workflow from' picker lists tags. Running it from a branch has no published release to pack into the image."
+            exit 1
+          fi
+          # Verifiers accept this workflow's signature only at a vX.Y.Z tag (TASK-381 F85), so
+          # an image signed from any other tag would fail every documented check.
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release runs only from a vX.Y.Z release tag, not '$REF_NAME'."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -150,11 +161,21 @@ jobs:
       packages: write # push to GHCR
       id-token: write # cosign keyless
     steps:
-      - name: Require a tag ref
-        if: github.ref_type != 'tag'
+      - name: Require a release tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          echo "::error::Dispatch Release FROM A TAG — the :toolbox image packs the published release binary."
-          exit 1
+          if [ "$REF_TYPE" != tag ]; then
+            echo "::error::Dispatch Release FROM A TAG — the :toolbox image packs the published release binary."
+            exit 1
+          fi
+          # Verifiers accept this workflow's signature only at a vX.Y.Z tag (TASK-381 F85), so
+          # an image signed from any other tag would fail every documented check.
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release runs only from a vX.Y.Z release tag, not '$REF_NAME'."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
