@@ -1576,7 +1576,10 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
             let cache = crate::ldcache::build(dest, &dirs, machine)?;
             write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
         }
-        None => run_ldconfig(dest)?,
+        None => {
+            refuse_climbing_sonames(dest)?;
+            run_ldconfig(dest)?
+        }
     }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
@@ -1724,10 +1727,10 @@ fn symlink_soname(root: &Path, real_abs: &Path, soname: &str) -> Result<()> {
     let target = relative_link_value(link_dir, &real_image);
     std::os::unix::fs::symlink(&target, &link).with_context(|| {
         format!(
-            "soname {}: linking {} -> {:?}",
+            "soname {}: linking {} -> {}",
             crate::resolver::escape_for_display(soname),
-            link.display(),
-            target
+            crate::resolver::printable(&link),
+            crate::resolver::printable(&target)
         )
     })?;
     Ok(())
@@ -1785,6 +1788,49 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     let dir = raw.parent().unwrap_or(Path::new("/"));
     let dir = image_dir(root, dir, false).with_context(|| format!("soname {}", shown()))?;
     Ok(dir.join(name))
+}
+
+// The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
+// does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
+// the root, but a `..` in the name still puts it anywhere in the image, over a link staged
+// there, and an older ldconfig may walk out of the root. DT_SONAME comes from the file, so a
+// name with a `..` part is refused. No library needs one: the loader matches DT_SONAME against
+// DT_NEEDED names, and a name with `..` is one no build tool writes. ldconfig scans more than
+// the listed directories (its own system and hwcaps directories), and a library link can
+// lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
+// (`ldcache`) makes no link for a name with `/`.
+fn refuse_climbing_sonames(root: &Path) -> Result<()> {
+    use std::io::Read;
+    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+        let entry = entry.with_context(|| format!("reading {}", root.display()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let mut magic = [0u8; 4];
+        let elf = std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && magic == *b"\x7fELF";
+        if !elf {
+            continue;
+        }
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let Some(soname) = crate::ldcache::raw_soname(&bytes) else {
+            continue;
+        };
+        if soname.split(|&b| b == b'/').any(|part| part == b"..") {
+            let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
+            bail!(
+                "{} has the soname {}, and its `..` would have ldconfig make a link outside the \
+                 library's directory. Refusing it, because the name comes from the file. \
+                 Rebuild the library with a plain soname.",
+                crate::resolver::printable(&image),
+                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname))
+            );
+        }
+    }
+    Ok(())
 }
 
 // Run ldconfig against `root`. ldconfig lives in a system sbin that is not always
@@ -3280,6 +3326,61 @@ mod tests {
             }
         }
         files
+    }
+
+    // F4: the host's ldconfig makes a link named for a library's DT_SONAME. With `..` in it,
+    // glibc 2.39's ldconfig put that link at the root of the image (and an older one may walk
+    // out of it). The soname is refused before ldconfig runs, so no link is made.
+    #[test]
+    fn a_soname_with_a_dotdot_part_is_refused_before_ldconfig_runs() {
+        use crate::ldcache::tests::tiny_dso_bytes;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        let lib = "/usr/lib/libfoo.so.1.0";
+        let res = Resolution {
+            libs: vec![ResolvedLib {
+                soname: "libfoo.so.1".into(),
+                path: PathBuf::from(lib),
+            }],
+            ..Default::default()
+        };
+        for soname in [&b"../../../ESCAPED.so"[..], b"..", b"sub/../../\x1b[2Jx.so"] {
+            let _ = fs::remove_dir_all(&dest);
+            make_file(
+                &under(&dest, Path::new(lib)),
+                &tiny_dso_bytes(62, Some(soname)),
+            );
+            let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
+            assert!(
+                err.contains("/usr/lib/libfoo.so.1.0 has the soname"),
+                "{err}"
+            );
+            assert!(!err.contains('\x1b'), "{err}");
+            assert!(fs::symlink_metadata(dest.join("ESCAPED.so")).is_err());
+        }
+        // A plain soname, and one that holds `/` but no `..`, still build the cache.
+        for soname in [&b"libfoo.so.1"[..], b"/opt/lib/libfoo.so.1"] {
+            let _ = fs::remove_dir_all(&dest);
+            make_file(
+                &under(&dest, Path::new(lib)),
+                &tiny_dso_bytes(62, Some(soname)),
+            );
+            refuse_climbing_sonames(&dest).unwrap();
+        }
+    }
+
+    // F65: a soname link that cannot be made names the link path, and that path comes from
+    // the soname, so its control characters are escaped like the soname's.
+    #[test]
+    fn a_failed_soname_link_escapes_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        let real = Path::new("/usr/lib/libx.so.1.0");
+        make_file(&under(&dest, real), b"X");
+        let err = symlink_soname(&dest, real, "gap\x1b[2J/libx.so.1").unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("linking"), "{err}");
+        assert!(!err.contains('\x1b'), "{err}");
     }
 
     // Only glibc's own `libc.so.6` names the NSS directory. A library whose name merely starts

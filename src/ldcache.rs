@@ -4,7 +4,7 @@
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack keeps the host's `ldconfig`.
 
-use crate::resolver::canonical_in;
+use crate::resolver::{canonical_in, printable};
 use anyhow::{Context, Result};
 use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
 use std::cmp::Ordering;
@@ -198,10 +198,32 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
     match std::fs::symlink_metadata(&at) {
         Ok(m) if !m.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(&at).is_ok_and(|t| t == name) => return Ok(()),
-        Ok(_) => std::fs::remove_file(&at).with_context(|| format!("removing {}", at.display()))?,
+        Ok(_) => {
+            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?
+        }
         Err(_) => {}
     }
-    std::os::unix::fs::symlink(name, &at).with_context(|| format!("linking {}", at.display()))
+    std::os::unix::fs::symlink(name, &at).with_context(|| format!("linking {}", printable(&at)))
+}
+
+/// An ELF's DT_SONAME as ldconfig reads it: the bytes at that offset in the dynamic string
+/// table, up to the NUL. Read from the program headers alone, so a name that is not UTF-8 is
+/// still read (goblin's full parse refuses the whole file then). `None` with no dynamic
+/// section, no DT_SONAME, or an offset outside the file. The bytes are untrusted.
+pub fn raw_soname(bytes: &[u8]) -> Option<Vec<u8>> {
+    use goblin::container::Ctx;
+    use goblin::elf::dynamic::{Dynamic, DT_SONAME};
+    use goblin::elf::program_header::ProgramHeader;
+    let header = goblin::elf::Elf::parse_header(bytes).ok()?;
+    let ctx = Ctx::new(header.container().ok()?, header.endianness().ok()?);
+    let phoff = usize::try_from(header.e_phoff).ok()?;
+    let phdrs = ProgramHeader::parse(bytes, phoff, header.e_phnum.into(), ctx).ok()?;
+    let dynamic = Dynamic::parse(bytes, &phdrs, ctx).ok()??;
+    let at = dynamic.dyns.iter().find(|d| d.d_tag == DT_SONAME)?.d_val;
+    let start = dynamic.info.strtab.checked_add(usize::try_from(at).ok()?)?;
+    let tail = bytes.get(start..)?;
+    let end = tail.iter().position(|&b| b == 0)?;
+    Some(tail[..end].to_vec())
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
@@ -347,7 +369,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
@@ -355,6 +377,11 @@ mod tests {
     // A minimal 64-bit shared object: one PT_LOAD over the file, a PT_DYNAMIC with a string
     // table and an optional DT_SONAME. Enough for both ldconfig and goblin.
     fn tiny_dso(machine: u16, soname: Option<&str>) -> Vec<u8> {
+        tiny_dso_bytes(machine, soname.map(str::as_bytes))
+    }
+
+    // `tiny_dso` with a DT_SONAME of any bytes.
+    pub(crate) fn tiny_dso_bytes(machine: u16, soname: Option<&[u8]>) -> Vec<u8> {
         let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
         if soname.is_some() {
             dynamic.push((14, 1)); // DT_SONAME at string offset 1
@@ -364,7 +391,7 @@ mod tests {
         let str_off = dyn_off + dynamic.len() * 16;
         let mut strtab = vec![0u8];
         if let Some(s) = soname {
-            strtab.extend_from_slice(s.as_bytes());
+            strtab.extend_from_slice(s);
             strtab.push(0);
         }
         dynamic[0].1 = str_off as u64;
@@ -612,6 +639,42 @@ mod tests {
         let entries = scan(&root, &[PathBuf::from("/lib")], EM_X86_64).unwrap();
         assert!(entries.is_empty(), "{entries:?}");
         assert!(std::fs::symlink_metadata(root.join("up.so.1")).is_err());
+    }
+
+    // ldconfig reads DT_SONAME as bytes, so `raw_soname` does too, a name that is not UTF-8
+    // included, where goblin's full parse refuses the file.
+    #[test]
+    fn raw_soname_reads_the_bytes_ldconfig_reads() {
+        let read = |soname: Option<&[u8]>| raw_soname(&tiny_dso_bytes(EM_X86_64, soname));
+        assert_eq!(read(Some(b"libx.so.1")), Some(b"libx.so.1".to_vec()));
+        assert_eq!(read(Some(b"../\xff/x.so")), Some(b"../\xff/x.so".to_vec()));
+        assert!(goblin::elf::Elf::parse(&tiny_dso_bytes(EM_X86_64, Some(b"\xff"))).is_err());
+        assert_eq!(read(None), None);
+        // A DT_SONAME offset past the file, a file cut short, and no ELF at all.
+        let mut far = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
+        let at = far
+            .windows(16)
+            .position(|w| w[..8] == 14u64.to_le_bytes())
+            .unwrap();
+        far[at + 8..at + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(raw_soname(&far), None);
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
+        for cut in [0, 16, 64, 120, whole.len() - 1] {
+            assert_eq!(raw_soname(&whole[..cut]), None, "cut at {cut}");
+        }
+        assert_eq!(raw_soname(b"not an ELF"), None);
+    }
+
+    // F75: a link that cannot be made names its path, which comes from the soname, so the
+    // path's control characters are escaped.
+    #[test]
+    fn a_failed_soname_link_escapes_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let soname = [&b"lib\x1b[2J"[..], &[b'x'; 300]].concat();
+        let err = link_soname(tmp.path(), b"libx.so.1.0", &soname).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("linking"), "{err}");
+        assert!(!err.contains('\x1b'), "{err}");
     }
 
     #[test]
