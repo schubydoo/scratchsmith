@@ -379,9 +379,12 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     // path, so the root is made absolute first. A failure to do so is an error, never a
     // fallback to the path as given.
     let root = std::fs::canonicalize(tmp.path())
-        .with_context(|| format!("resolving {}", tmp.path().display()))?;
+        .with_context(|| format!("resolving {}", crate::resolver::printable(tmp.path())))?;
     if !root.is_absolute() || root == Path::new("/") {
-        bail!("refusing to build the rpm database in {}", root.display());
+        bail!(
+            "refusing to build the rpm database in {}",
+            crate::resolver::printable(&root)
+        );
     }
     let mut child = Command::new("rpmdb")
         .arg("--importdb")
@@ -413,8 +416,8 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 
     let db_dir = root.join(db.strip_prefix("/").unwrap_or(&db));
     let mut files = Vec::new();
-    for entry in
-        std::fs::read_dir(&db_dir).with_context(|| format!("reading {}", db_dir.display()))?
+    for entry in std::fs::read_dir(&db_dir)
+        .with_context(|| format!("reading {}", crate::resolver::printable(&db_dir)))?
     {
         let entry = entry?;
         let name = entry.file_name();

@@ -2975,7 +2975,9 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
                 printable(path)
             )
         }),
-        None => std::fs::canonicalize(path).with_context(|| format!("locating {}", path.display())),
+        None => {
+            std::fs::canonicalize(path).with_context(|| format!("locating {}", printable(path)))
+        }
     }
 }
 
@@ -3040,6 +3042,19 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_path_you_typed_is_escaped_when_it_cannot_be_located() {
+        // With no --sysroot the path is the host's, and its error escapes it like a root's.
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("John's\napp");
+        let err = format!("{:#}", locate(Path::new("/"), &missing).unwrap_err());
+        assert!(
+            err.contains("locating ") && err.contains("John\\'s\\napp"),
+            "{err}"
+        );
+        assert!(!err.contains('\n'), "{err}");
+    }
 
     #[test]
     fn a_file_past_the_cap_is_kept_by_its_digest() {

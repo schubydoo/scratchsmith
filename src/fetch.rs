@@ -369,7 +369,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let dir = crate::stager::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
     let bin = dir.path().join("bin");
-    std::fs::create_dir(&bin).with_context(|| format!("creating {}", bin.display()))?;
+    std::fs::create_dir(&bin)
+        .with_context(|| format!("creating {}", crate::resolver::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
     eprintln!("building {target} with go install");
     let mut command = Command::new("go");
@@ -387,7 +388,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     }
     let binary = bin.join(&spec.name);
     let built: Vec<_> = std::fs::read_dir(&bin)
-        .with_context(|| format!("reading {}", bin.display()))?
+        .with_context(|| format!("reading {}", crate::resolver::printable(&bin)))?
         .filter_map(|e| e.ok().map(|e| e.file_name()))
         .collect();
     if built.len() != 1 || !binary.is_file() {

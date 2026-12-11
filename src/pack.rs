@@ -1585,7 +1585,7 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
 /// exists but is not a directory is refused too. An absent directory is created here, so
 /// the pack owns it before any file is staged.
 fn check_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = out_dir.display();
+    let shown = resolver::printable(out_dir);
     let meta = match std::fs::metadata(out_dir) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return claim_output_dir(out_dir),
@@ -1606,7 +1606,7 @@ fn check_output_dir(out_dir: &Path) -> Result<()> {
 /// Create the absent output directory. `create_dir` on the last name fails when something
 /// made it after the check, or when it is a dangling link, so neither slips a used tree in.
 fn claim_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = out_dir.display();
+    let shown = resolver::printable(out_dir);
     if let Some(parent) = out_dir.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| anyhow::anyhow!("cannot create the parent of {shown}: {e}"))?;
@@ -2629,6 +2629,18 @@ mod tests {
         // What a racing writer leaves between the lookup and the claim.
         let err = claim_output_dir(&out).unwrap_err().to_string();
         assert!(err.contains("Choose another directory"), "{err}");
+    }
+
+    #[test]
+    fn an_output_path_you_typed_is_escaped_in_its_error() {
+        // A name can hold a line break that would forge a line of output, and an honest
+        // apostrophe shows escaped like every other quoted path.
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("John's\nout");
+        std::fs::write(&out, b"x").unwrap();
+        let err = check_output_dir(&out).unwrap_err().to_string();
+        assert!(err.contains("John\\'s\\nout"), "{err}");
+        assert!(!err.contains('\n'), "{err}");
     }
 
     #[test]

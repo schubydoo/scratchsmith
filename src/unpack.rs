@@ -10,7 +10,7 @@
 use crate::image::hex;
 use crate::platform::Platform;
 use crate::report::UnpackReport;
-use crate::resolver::escape_for_display;
+use crate::resolver::{escape_for_display, printable};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -141,7 +141,7 @@ fn run_within(
         );
     }
 
-    std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
+    std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     let mut files = 0usize;
     let mut applied = Applied::default();
     let mut left = total;
@@ -191,7 +191,7 @@ fn run_within(
         files += apply_layer(&tar, dest, &mut applied)?;
     }
     let dest_canon =
-        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", dest.display()))?;
+        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
     settle_links(&dest_canon, &mut applied)?;
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
@@ -561,10 +561,10 @@ struct Layout {
 // extracting.
 fn read_archive(archive: &Path) -> Result<Layout> {
     let file =
-        std::fs::File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
+        std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
     let meta = file
         .metadata()
-        .with_context(|| format!("reading {}", archive.display()))?;
+        .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let pipe = !meta.is_file();
     let mut ar = tar::Archive::new(TarGuard::new(file, budget, pipe));
@@ -1193,7 +1193,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
 // then extract its real files. Both paths refuse anything that escapes `dest`.
 fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<usize> {
     let dest_canon =
-        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", dest.display()))?;
+        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
 
     // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
     // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
@@ -4092,6 +4092,28 @@ mod tests {
             err.to_string().contains("does not match its content"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_archive_or_dir_you_typed_is_escaped_in_its_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("John's\nimage.tar");
+        let err = format!("{:#}", read_archive(&missing).unwrap_err());
+        assert!(
+            err.contains("opening ") && err.contains("John\\'s\\nimage.tar"),
+            "{err}"
+        );
+        assert!(!err.contains('\n'), "{err}");
+
+        // An output directory under a file fails `resolving` it, by the same escape.
+        let file = tmp.path().join("John's\nfile");
+        std::fs::write(&file, b"x").unwrap();
+        let err = format!(
+            "{:#}",
+            apply_layer(&tar_of(&[]), &file.join("dir"), &mut Applied::default()).unwrap_err()
+        );
+        assert!(err.contains("John\\'s\\nfile"), "{err}");
+        assert!(!err.contains('\n'), "{err}");
     }
 
     #[test]

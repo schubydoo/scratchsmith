@@ -46,8 +46,10 @@ pub struct Hardening {
 
 /// Analyze the hardening posture of the ELF at `path`.
 pub fn analyze(path: &Path) -> Result<Hardening> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let elf = Elf::parse(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("reading {}", crate::resolver::printable(path)))?;
+    let elf = Elf::parse(&bytes)
+        .with_context(|| format!("parsing {}", crate::resolver::printable(path)))?;
     Ok(analyze_elf(&elf))
 }
 
