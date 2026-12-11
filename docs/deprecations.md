@@ -261,10 +261,11 @@ in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an 
 `manifest.json` named another image showed `unpack` one image and loaded another.
 
 Now `unpack` refuses, and exits `1`, an archive whose `manifest.json` lists an image that
-`index.json` does not, or another image for the platform `unpack` applies, or a path that is not
-one of the archive's blobs. The platform comes from each image's config, which `docker load`
-reads, not from a label in `index.json`, and its names are read as Docker reads them, so
-`x86_64` is `amd64` and `aarch64` is `arm64`. A multi-platform archive whose `manifest.json` lists only some of its
+`index.json` does not, or another image that a host running the applied one could also run, or
+a path that is not one of the archive's blobs. The platform comes from each image's config,
+which `docker load` reads, not from a label in `index.json`, and its names are read as Docker
+reads them, so `x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386
+images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose `manifest.json` lists only some of its
 images still unpacks. `docker save` writes both files from one image list, so no archive it
 writes is refused.
 

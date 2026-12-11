@@ -312,7 +312,6 @@ fn docker_manifest_agrees(
         Ok(Some(ConfigPlatform {
             os: part("os"),
             architecture: part("architecture"),
-            variant: Some(part("variant")).filter(|v| !v.is_empty()),
         }))
     };
     let applied_platform = config_platform(&applied)?;
@@ -360,7 +359,8 @@ fn docker_manifest_agrees(
         if same {
             bail!(
                 "manifest.json, which docker load reads, lists another image (config sha256:{}) \
-                 for the platform unpack applies; refusing, as the two name different images",
+                 that a host running the image unpack applies could run too; refusing, as the two \
+                 name different images",
                 shown(&image.config, SHOWN_MAX)
             );
         }
@@ -368,72 +368,47 @@ fn docker_manifest_agrees(
     Ok(())
 }
 
-// An image config's `os`, `architecture` and `variant`.
+// An image config's `os` and `architecture`. The variant does not matter here: one host runs
+// every variant of its arch up to its own.
 struct ConfigPlatform {
     os: String,
     architecture: String,
-    variant: Option<String>,
 }
 
 impl ConfigPlatform {
-    // The platform as containerd's `platforms.Normalize` reads it, which is how `docker load`
-    // compares one: the OS in lower case (none is the host's, linux), the arch's other names
-    // (`x86_64`, `aarch64`, `armhf` and more) mapped to Go's, and the variant that each arch
-    // implies spelled one way. arm64's `v8` reads as no variant, and arm's none as `v7`.
-    fn normalized(&self) -> (String, String, String) {
-        let mut os = self.os.to_ascii_lowercase();
-        if os.is_empty() {
-            os = "linux".to_owned();
-        } else if os == "macos" {
-            os = "darwin".to_owned();
-        }
-        let arch = self.architecture.to_ascii_lowercase();
-        let variant = self
-            .variant
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let (arch, variant) = match arch.as_str() {
-            "i386" => ("386".to_owned(), String::new()),
-            "x86_64" | "x86-64" | "amd64" => (
-                "amd64".to_owned(),
-                if variant == "v1" {
-                    String::new()
-                } else {
-                    variant
-                },
-            ),
-            "aarch64" | "arm64" => (
-                "arm64".to_owned(),
-                match variant.as_str() {
-                    "8" | "v8" | "v8.0" => String::new(),
-                    "9" | "9.0" | "v9.0" => "v9".to_owned(),
-                    _ => variant,
-                },
-            ),
-            "armhf" => ("arm".to_owned(), "v7".to_owned()),
-            "armel" => ("arm".to_owned(), "v6".to_owned()),
-            "arm" => (
-                arch,
-                match variant.as_str() {
-                    "" | "7" => "v7".to_owned(),
-                    "5" | "6" | "8" => format!("v{variant}"),
-                    _ => variant,
-                },
-            ),
-            _ => (arch, variant),
+    // The OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker
+    // compares them: the OS in lower case (none is the host's, linux, and `macos` is darwin),
+    // and the arch's other names (`x86_64`, `aarch64`, `armhf` and more) mapped to Go's.
+    fn normalized(&self) -> (String, String) {
+        let os = match self.os.to_ascii_lowercase().as_str() {
+            "" => "linux".to_owned(),
+            "macos" => "darwin".to_owned(),
+            os => os.to_owned(),
         };
-        (os, arch, variant)
+        let arch = match self.architecture.to_ascii_lowercase().as_str() {
+            "i386" => "386".to_owned(),
+            "x86_64" | "x86-64" => "amd64".to_owned(),
+            "aarch64" => "arm64".to_owned(),
+            "armhf" | "armel" => "arm".to_owned(),
+            arch => arch.to_owned(),
+        };
+        (os, arch)
     }
 
-    // Whether a host that runs `other` runs this one too, as Docker reads both. A variant that
-    // is missing after normalizing matches every variant.
+    // Whether one host could run both this and `other`, as Docker reads them. containerd's
+    // `platforms.Only` lets a host run each lower variant of its own arch, and 386 on amd64
+    // and arm on arm64, so any two variants of one arch, or of those pairs, share a host.
     fn runs_as(&self, other: &ConfigPlatform) -> bool {
-        let (os, arch, variant) = self.normalized();
-        let (their_os, their_arch, their_variant) = other.normalized();
-        os == their_os
-            && arch == their_arch
-            && (variant.is_empty() || their_variant.is_empty() || variant == their_variant)
+        let family = |p: &ConfigPlatform| {
+            let (os, arch) = p.normalized();
+            let arch = match arch.as_str() {
+                "386" => "amd64".to_owned(),
+                "arm" => "arm64".to_owned(),
+                _ => arch,
+            };
+            (os, arch)
+        };
+        family(self) == family(other)
     }
 }
 
@@ -5012,34 +4987,26 @@ mod tests {
         })
     }
 
-    // TASK-316 (F7): the platform names containerd's `platforms.Normalize` reads as one.
+    // TASK-316 (F7): the platform names containerd's `platforms.Normalize` reads as one, and
+    // the platforms one host runs, as `platforms.Only` matches them.
     #[test]
     fn config_platforms_compare_as_docker_normalizes_them() {
-        let p = |os: &str, arch: &str, variant: Option<&str>| ConfigPlatform {
+        let p = |os: &str, arch: &str| ConfigPlatform {
             os: os.to_owned(),
             architecture: arch.to_owned(),
-            variant: variant.map(str::to_owned),
         };
         let same = [
-            (p("linux", "amd64", None), p("Linux", "x86_64", None)),
-            (p("linux", "amd64", None), p("linux", "x86-64", Some("v1"))),
-            (p("linux", "arm64", None), p("linux", "aarch64", Some("8"))),
-            (
-                p("linux", "arm64", Some("v8")),
-                p("linux", "arm64", Some("v8.0")),
-            ),
-            (
-                p("linux", "arm64", Some("v9")),
-                p("linux", "aarch64", Some("9.0")),
-            ),
-            (p("linux", "arm", Some("v7")), p("linux", "armhf", None)),
-            (p("linux", "arm", Some("v7")), p("linux", "arm", None)),
-            (p("linux", "arm", Some("v6")), p("linux", "armel", None)),
-            (p("linux", "arm", Some("v5")), p("linux", "arm", Some("5"))),
-            (p("linux", "386", None), p("linux", "i386", Some("x"))),
-            (p("linux", "amd64", None), p("", "amd64", None)),
-            (p("darwin", "arm64", None), p("macos", "arm64", None)),
-            (p("linux", "amd64", Some("v3")), p("linux", "amd64", None)),
+            (p("linux", "amd64"), p("Linux", "x86_64")),
+            (p("linux", "amd64"), p("linux", "x86-64")),
+            (p("linux", "arm64"), p("linux", "AArch64")),
+            (p("linux", "arm"), p("linux", "armhf")),
+            (p("linux", "arm"), p("linux", "armel")),
+            (p("linux", "386"), p("linux", "i386")),
+            (p("linux", "amd64"), p("", "amd64")),
+            (p("darwin", "arm64"), p("macos", "arm64")),
+            // One host runs both: 386 on amd64, and arm on arm64.
+            (p("linux", "amd64"), p("linux", "i386")),
+            (p("linux", "arm64"), p("linux", "armhf")),
         ];
         for (a, b) in &same {
             assert!(
@@ -5050,10 +5017,10 @@ mod tests {
             );
         }
         let different = [
-            (p("linux", "amd64", None), p("linux", "arm64", None)),
-            (p("linux", "arm", Some("v6")), p("linux", "armhf", None)),
-            (p("linux", "arm", Some("v7")), p("linux", "arm", Some("8"))),
-            (p("windows", "amd64", None), p("linux", "amd64", None)),
+            (p("linux", "amd64"), p("linux", "arm64")),
+            (p("linux", "386"), p("linux", "arm")),
+            (p("linux", "ppc64le"), p("linux", "s390x")),
+            (p("windows", "amd64"), p("linux", "amd64")),
         ];
         for (a, b) in &different {
             assert!(
@@ -5106,7 +5073,7 @@ mod tests {
         );
         let err = run(&archive, &out("second")).unwrap_err();
         assert!(
-            format!("{err:#}").contains("for the platform unpack applies"),
+            format!("{err:#}").contains("a host running the image unpack applies"),
             "{err:#}"
         );
 
@@ -5134,7 +5101,7 @@ mod tests {
         );
         let err = run(&archive, &out("label")).unwrap_err();
         assert!(
-            format!("{err:#}").contains("for the platform unpack applies"),
+            format!("{err:#}").contains("a host running the image unpack applies"),
             "{err:#}"
         );
 
@@ -5152,7 +5119,7 @@ mod tests {
         );
         let err = run_for(&archive, &out("v8"), Some(&arm64)).unwrap_err();
         assert!(
-            format!("{err:#}").contains("for the platform unpack applies"),
+            format!("{err:#}").contains("a host running the image unpack applies"),
             "{err:#}"
         );
 
@@ -5170,9 +5137,39 @@ mod tests {
         );
         let err = run(&archive, &out("spelled")).unwrap_err();
         assert!(
-            format!("{err:#}").contains("for the platform unpack applies"),
+            format!("{err:#}").contains("a host running the image unpack applies"),
             "{err:#}"
         );
+
+        // Docker runs a 386 image on an amd64 host, and an arm/v6 image on an arm/v7 one.
+        for (who, config, beside) in [
+            (
+                "i386",
+                serde_json::json!({ "os": "linux", "architecture": "386" }),
+                &shown,
+            ),
+            (
+                "v6",
+                serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v6" }),
+                &test_image_with(
+                    serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v7" }),
+                    "v7",
+                ),
+            ),
+        ] {
+            let hidden = test_image_with(config, who);
+            let archive = docker_save(
+                tmp.path(),
+                &[beside, &hidden],
+                &serde_json::json!([loads(&hidden)]),
+                &[],
+            );
+            let err = run(&archive, &out(who)).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("a host running the image unpack applies"),
+                "{who}: {err:#}"
+            );
+        }
 
         // A manifest.json path that is not a verified blob.
         let mut bad = loads(&shown);
