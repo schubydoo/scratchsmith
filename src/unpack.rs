@@ -604,19 +604,17 @@ fn clean_marker_path(path: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
-// Read one layer's tar end to end, refusing what the extraction would get wrong, and return
-// its whiteout marker paths. A truncated entry fails as tar reads past it. tar stops at the
-// first zero block, but a reader that goes on (GNU tar `--ignore-zeros`) would find whatever
-// follows, so the rest must be zeros too. An entry with a `..` part, or a hard link whose name
-// climbs above the root, fails here too, before a whiteout deletes anything (TASK-255). A
-// sparse entry fails here, before any file is written: tar expands its holes, so a few header
-// bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
-// Docker and BuildKit use, cannot).
 // What one layer holds, read before anything is written: its whiteout markers as stored, and
-// every other entry's path in the image with whether it is a directory.
+// every other entry's path in the image with whether it is a directory and where it first
+// comes in the tar, since extraction goes in tar order.
 struct LayerScan {
     markers: Vec<PathBuf>,
-    entries: HashMap<PathBuf, bool>,
+    entries: HashMap<PathBuf, LayerEntry>,
+}
+
+struct LayerEntry {
+    dir: bool,
+    first: usize,
 }
 
 // A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
@@ -626,10 +624,18 @@ fn is_marker(path: &Path) -> bool {
         .is_some_and(|n| n.as_bytes().starts_with(b".wh."))
 }
 
+// Read one layer's tar end to end, refusing what the extraction would get wrong, and return
+// a `LayerScan` of it. A truncated entry fails as tar reads past it. tar stops at the
+// first zero block, but a reader that goes on (GNU tar `--ignore-zeros`) would find whatever
+// follows, so the rest must be zeros too. An entry with a `..` part, or a hard link whose name
+// climbs above the root, fails here too, before a whiteout deletes anything (TASK-255). A
+// sparse entry fails here, before any file is written: tar expands its holes, so a few header
+// bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
+// Docker and BuildKit use, cannot).
 fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
     let mut cursor = std::io::Cursor::new(tar_bytes);
     let mut whiteouts = Vec::new();
-    let mut entries = HashMap::new();
+    let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
     for entry in tar::Archive::new(&mut cursor).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
@@ -657,7 +663,11 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
             }
             // The legacy form of a directory, as tar unpacks it (TASK-324).
             let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
-            entries.insert(rel, dir);
+            let first = entries.len();
+            entries
+                .entry(rel)
+                .and_modify(|seen| seen.dir = dir)
+                .or_insert(LayerEntry { dir, first });
         }
     }
     let end = usize::try_from(cursor.position()).unwrap_or(usize::MAX);
@@ -685,7 +695,7 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
 //   it, where a runtime that extracts each layer on its own does not.
 fn read_paths_two_ways(
     dest: &Path,
-    entries: &HashMap<PathBuf, bool>,
+    entries: &HashMap<PathBuf, LayerEntry>,
     markers: &[PathBuf],
 ) -> Result<()> {
     // Every entry and each directory above it, to find a marker that names one.
@@ -736,7 +746,7 @@ fn read_paths_two_ways(
             }
         }
         for part in above(marker) {
-            if entries.get(&part) == Some(&false) {
+            if entries.get(&part).is_some_and(|e| !e.dir) {
                 bail!(
                     "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
                      file or symlink",
@@ -754,10 +764,11 @@ fn read_paths_two_ways(
             }
         }
     }
-    for path in entries.keys() {
+    for (path, entry) in entries {
         for part in above(path) {
-            // This layer makes that path itself, so what lies beneath is its own.
-            if entries.contains_key(&part) {
+            // This layer makes that path itself before the entry, so what lies beneath is its
+            // own. Made after it, the lower link is still there when the entry is written.
+            if entries.get(&part).is_some_and(|e| e.first < entry.first) {
                 break;
             }
             if is_link(&part) {
@@ -2159,6 +2170,40 @@ mod tests {
             );
             assert!(!dest.join("run/app.pid").exists());
             assert!(dest.join("run/old.pid").is_file());
+        }
+        // The layer makes `var/run` itself only after the entry beneath it, so the lower link
+        // is still there when that entry is written (review of PR 722).
+        for kind in [
+            tar::EntryType::Directory,
+            tar::EntryType::Regular,
+            tar::EntryType::Symlink,
+        ] {
+            let mut ar = tar::Builder::new(Vec::new());
+            let mut file = tar::Header::new_gnu();
+            file.set_size(1);
+            file.set_mode(0o644);
+            ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
+                .unwrap();
+            let mut own = tar::Header::new_gnu();
+            own.set_entry_type(kind);
+            own.set_size(0);
+            own.set_mode(0o755);
+            if kind == tar::EntryType::Symlink {
+                own.set_link_name("elsewhere").unwrap();
+            }
+            ar.append_data(&mut own, "var/run", &b""[..]).unwrap();
+            let err =
+                apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("a symlink from a lower layer"),
+                "{kind:?}: {err:#}"
+            );
+            assert!(!dest.join("run/app.pid").exists(), "{kind:?}");
+            assert!(dest
+                .join("var/run")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink());
         }
         // A layer that replaces the link with a directory owns what lies beneath it.
         let mut ar = tar::Builder::new(Vec::new());
