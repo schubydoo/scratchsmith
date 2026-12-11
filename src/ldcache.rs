@@ -297,7 +297,7 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
     // The entries up to DT_NULL, each starting inside the file, as ldconfig's `check_ptr` asks.
     let mut entries = Vec::new();
     let mut at = dyn_at;
-    while at < len {
+    while at <= len {
         let tag = field(at, addr);
         if tag == 0 {
             break;
@@ -307,18 +307,15 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
     }
     // `file_contents + d_val - loadaddr` is pointer arithmetic, which wraps on a 64-bit host. An
     // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
-    let Some(strings) = entries
-        .iter()
-        .find(|e| e.0 == 5)
-        .and_then(|e| {
-            if wide {
-                Some(e.1.wrapping_sub(loadaddr))
-            } else {
-                e.1.checked_sub(loadaddr)
-            }
-        })
-        .filter(|&s| s < len)
-    else {
+    // ldconfig's `check_ptr` refuses a table outside the file, but a name's offset can wrap back
+    // in, so the table is not bounded here: only each name is, which errs wide.
+    let Some(strings) = entries.iter().find(|e| e.0 == 5).and_then(|e| {
+        if wide {
+            Some(e.1.wrapping_sub(loadaddr))
+        } else {
+            e.1.checked_sub(loadaddr)
+        }
+    }) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -328,8 +325,9 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
         }
         // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside the
         // file; the names inside it are still read here, to err wide.
+        // `check_ptr` accepts a pointer at the end of the file, where the name reads as empty.
         let start = strings.wrapping_add(val);
-        if start >= len {
+        if start > len {
             continue;
         }
         if tag == 14 {
@@ -822,6 +820,14 @@ pub(crate) mod tests {
         assert_eq!(wrapped[soname..soname + 8], 14u64.to_le_bytes());
         wrapped[soname + 8..soname + 16].copy_from_slice(&(-4i64 as u64).to_le_bytes());
         assert_eq!(raw_sonames(&wrapped), vec![b"../w.so".to_vec()]);
+        // The string table at the end of the file, which `check_ptr` accepts, and a name that
+        // wraps back to the real one.
+        let mut at_end = tiny_dso_bytes(EM_X86_64, Some(b"../e.so"));
+        let end = at_end.len() as u64;
+        let name = entry(&at_end, strtab) + 1;
+        at_end[strtab + 8..strtab + 16].copy_from_slice(&end.to_le_bytes());
+        at_end[soname + 8..soname + 16].copy_from_slice(&name.wrapping_sub(end).to_le_bytes());
+        assert_eq!(raw_sonames(&at_end), vec![b"../e.so".to_vec()]);
         // A PT_DYNAMIC offset above 4 GiB, whose low half names the real entries.
         let mut high = tiny_dso_bytes(EM_X86_64, Some(b"../h.so"));
         let dynamic = 64 + 56 + 8; // the second program header's p_offset
