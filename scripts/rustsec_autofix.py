@@ -19,20 +19,21 @@ edits a manifest. Every advisory in the second audit is reported as remaining, n
 forced: one whose fix needs a manifest change, and one that the update itself brought in.
 A lockfile in which the update fixed nothing is restored, so it never makes a PR.
 
-Writes into <out_dir>: `body.md` (PR body) and `summary.json`
-({"fixed": [...], "remaining": [...], "held": [...], "auto_merge": bool}; a yank shows as
-`yanked:<crate>@<version>`). `auto_merge` is false when the update fixes only yanks, or moves a
-yanked crate in a lockfile where it fixes no advisory: a crate's
+Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
+[...], "held": [...], "min_age_days": int, "aged": [...], "auto_merge": bool}; a yank shows as
+`yanked:<crate>@<version>`). `aged` lists each version a yank-only update that passed the age
+check moves to, with its publish time and age in days. `auto_merge` is false when the update
+fixes only yanks, or moves a yanked crate in a lockfile where it fixes no advisory: a crate's
 publisher can yank a version at will and so pick when this job moves the lockfile, onto a
 release no person has looked at (TASK-320, decision-076). That PR waits for a person. A
 lockfile that the update moves only for yanks is also held back, unchanged, while any version
-the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published
-to go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is
-listed in `held` with the day it clears. An advisory fix skips the age check and still
-auto-merges, so a vulnerability fix is not held back. If an
-advisory in the main lockfile was fixed, also writes `.changeset/<first advisory id>.md`
-in the repo. The name is per advisory, so a later run never overwrites an unreleased
-fragment from an earlier one. A yank alone writes no fragment: it is no security fix.
+the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published to
+go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is listed
+in `held` with the day it clears. An advisory fix skips the age check and still auto-merges, so
+a vulnerability fix is not held back. If an advisory in the main lockfile was fixed, also
+writes `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later
+run never overwrites an unreleased fragment from an earlier one. A yank alone writes no
+fragment: it is no security fix.
 """
 
 import datetime
@@ -121,8 +122,9 @@ def published(name: str, version: str) -> datetime.datetime | None:
 
 def too_new(
     added: set[tuple[str, str]], now: datetime.datetime
-) -> tuple[list[str], datetime.datetime]:
-    """The added versions younger than MIN_AGE_DAYS, and the time the newest one clears.
+) -> tuple[list[str], datetime.datetime, list[dict]]:
+    """The added versions younger than MIN_AGE_DAYS, the time the newest one clears, and
+    each added version with its publish time and age, for the PR body and summary.json.
 
     A version whose publish time cannot be read counts as too new: the check fails closed,
     and the next run tries again.
@@ -130,15 +132,26 @@ def too_new(
     age = datetime.timedelta(days=MIN_AGE_DAYS)
     young: list[str] = []
     clears = now
+    checked: list[dict] = []
     for name, version in sorted(added):
         when = published(name, version)
+        checked.append(
+            {
+                "crate": name,
+                "version": version,
+                "published": when.strftime("%Y-%m-%d %H:%M UTC") if when else None,
+                "age_days": round((now - when) / datetime.timedelta(days=1), 1)
+                if when
+                else None,
+            }
+        )
         if when is None:
             young.append(f"{name} {version} (publish time unknown)")
             clears = max(clears, now + age)
         elif now - when < age:
             young.append(f"{name} {version}")
             clears = max(clears, when + age)
-    return young, clears
+    return young, clears, checked
 
 
 def ident(v: dict) -> str:
@@ -170,6 +183,9 @@ def main() -> None:
     fixed: list[dict] = []
     remaining: list[dict] = []
     held: list[dict] = []
+    # Every version a yank-only update added, with its age, for an update that passed the
+    # age check and so opens a PR (TASK-399). A held update is listed in `held` instead.
+    aged: list[dict] = []
     now = datetime.datetime.now(datetime.timezone.utc)
     for ws in WORKSPACES:
         original = (ws / "Cargo.lock").read_text()
@@ -218,8 +234,10 @@ def main() -> None:
         # the yanked crate's and any dependency --recursive moved, is old enough. An
         # advisory fix in the same lockfile skips the age check, and so do its yanks.
         if ws_rows and all(is_yank(r) for r in ws_rows):
-            young, clears = too_new(locked_after - locked_before, now)
-            if young:
+            young, clears, checked = too_new(locked_after - locked_before, now)
+            if not young:
+                aged += [{"workspace": str(ws), **c} for c in checked]
+            else:
                 until = clears.strftime("%Y-%m-%d %H:%M UTC")
                 print(
                     f"::notice::holding the yank fix in {ws / 'Cargo.lock'} until {until}: "
@@ -275,6 +293,27 @@ def main() -> None:
                 "before you merge it."
             ),
         ]
+    if aged:
+        lines += [
+            "",
+            (
+                f"Each version this yank fix moves to is at least {MIN_AGE_DAYS} days old on "
+                "crates.io:"
+            ),
+            "",
+            "| Lockfile | Crate | Version | Published | Age when checked (days) |",
+            "|---|---|---|---|---|",
+        ]
+        for a in sorted(aged, key=lambda a: (a["workspace"], a["crate"], a["version"])):
+            lock = (
+                "Cargo.lock"
+                if a["workspace"] == "."
+                else f"{a['workspace']}/Cargo.lock"
+            )
+            lines.append(
+                f"| `{lock}` | {a['crate']} | {a['version']} | {a['published']} "
+                f"| {a['age_days']} |"
+            )
     if held:
         lines += [
             "",
@@ -320,6 +359,8 @@ def main() -> None:
         "fixed": sorted({r["id"] for r in fixed}),
         "remaining": sorted({r["id"] for r in remaining}),
         "held": sorted({f"{r['id']} until {r['until']}" for r in held}),
+        "min_age_days": MIN_AGE_DAYS,
+        "aged": sorted(aged, key=lambda a: (a["workspace"], a["crate"], a["version"])),
         "auto_merge": auto_merge,
     }
     (out / "summary.json").write_text(json.dumps(summary))
