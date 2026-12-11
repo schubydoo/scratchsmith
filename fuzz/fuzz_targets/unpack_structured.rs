@@ -134,6 +134,15 @@ fn dir_and_base(path: &str) -> (String, String) {
     }
 }
 
+// An opaque marker's directory. One at the root refuses the layer, so keep it off the root and
+// let the rest of the layer run.
+fn opaque_dir(path: &str) -> String {
+    match dir_and_base(path).0 {
+        d if d.is_empty() => "o/".into(),
+        d => d,
+    }
+}
+
 fn hex(d: impl AsRef<[u8]>) -> String {
     use std::fmt::Write as _;
     d.as_ref().iter().fold(String::new(), |mut s, b| {
@@ -193,7 +202,7 @@ fn layer_tar(spec: &LayerSpec) -> Built {
                 let (dir, b) = dir_and_base(&base);
                 format!("{dir}.wh.{b}")
             }
-            Kind::Opaque => format!("{}.wh..wh..opq", dir_and_base(&base).0),
+            Kind::Opaque => format!("{}.wh..wh..opq", opaque_dir(&base)),
             _ => base.clone(),
         };
         let appended = match &e.kind {
@@ -228,7 +237,7 @@ fn layer_tar(spec: &LayerSpec) -> Built {
                 ar.append_data(&mut h, format!("{dir}.wh.{b}"), &b""[..])
             }
             Kind::Opaque => {
-                let (dir, _) = dir_and_base(&base);
+                let dir = opaque_dir(&base);
                 let mut h = header(0, tar::EntryType::Regular);
                 h.set_cksum();
                 ar.append_data(&mut h, format!("{dir}.wh..wh..opq"), &b""[..])
