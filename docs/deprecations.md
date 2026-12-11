@@ -34,7 +34,7 @@ names each one.
 | A digest in the `--push` reference (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed` |
-| An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | `--upx` (or `upx = true`) with `--sbom` or `--scan`, and with `--scan-fail-on` for a program that is not Go | 2.6.0 | Refused | The SBOM and the scan of a pack without `--upx` |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
@@ -56,7 +56,8 @@ compare it with the one your `pack --push` reported.
 
 An empty uid is not the non-root default. The image's config keeps the empty value, and the
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
-`--user 0`.
+`--user 0`. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
+image's passwd, finds none, and does not start the container, so the pack does not call it root.
 
 syft and grype read the program that the image ships. After `--upx`, that is the compressed
 program, and they may not find a Go program's module list inside it. The SBOM can then leave

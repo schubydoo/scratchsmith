@@ -1469,6 +1469,38 @@ fn an_empty_or_zero_spelled_user_warns_as_root() {
     }
 }
 
+// TASK-403 (F303): a uid of only whitespace is deprecated like an empty one. Docker does not
+// start such an image, so it gets no root warning.
+#[test]
+fn a_uid_of_only_whitespace_is_deprecated() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    for user in [" ", "\t:1000", "65532"] {
+        let archive = tmp.path().join("img.tar");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--user", user, "--format", "json", "--oci-archive"])
+            .arg(&archive)
+            .arg(bin)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "pack should succeed: {stderr}");
+        assert_eq!(
+            stderr.contains("a uid of only whitespace in --user (or the user key) is deprecated"),
+            user != "65532",
+            "{user:?}: {stderr}"
+        );
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let root = report["warnings"].as_array().unwrap().iter();
+        let root = root.filter(|w| w.as_str().unwrap().contains("runs the image as root"));
+        assert_eq!(root.count(), 0, "{user:?}: {stdout}");
+    }
+}
+
 #[test]
 fn docker_load_sink_via_pack() {
     if !docker_available() {
