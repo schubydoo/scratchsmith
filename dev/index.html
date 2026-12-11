@@ -948,7 +948,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Rootfs diff</strong>: <code>diff &lt;a&gt; &lt;b&gt;</code> (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and <code>--exit-code</code> gates CI. To compare images, <code>unpack</code> them first)</td>
+<td><strong>Rootfs diff</strong>: <code>diff &lt;a&gt; &lt;b&gt;</code> (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and <code>--exit-code</code> gates CI. To compare images, <code>unpack</code> them first, and compare their <code>stripped_setid</code> lists for setuid changes)</td>
 <td>✅</td>
 </tr>
 <tr>
@@ -956,7 +956,7 @@ limitations</a>.</p>
 <td>✅</td>
 </tr>
 <tr>
-<td><strong>Unpack an OCI image</strong>: <code>unpack &lt;archive&gt; &lt;dir&gt;</code> (extract the layers of an OCI archive or a <code>docker save</code> archive to audit an image you did not build; <code>--platform</code> picks one image of a multi-arch archive)</td>
+<td><strong>Unpack an OCI image</strong>: <code>unpack &lt;archive&gt; &lt;dir&gt;</code> (extract the layers of an OCI archive or a <code>docker save</code> archive from Docker 25 or later to audit an image you did not build; <code>--platform</code> picks one image of a multi-arch archive)</td>
 <td>✅</td>
 </tr>
 </tbody>

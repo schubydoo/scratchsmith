@@ -843,7 +843,7 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
    open at once, well under the usual limit of 1024 open files. Past that, it keeps the
    SHA-256 of the bytes it read, and the staged copy must have the same bytes. An NSS module
    that is also one of those libraries copies from the same open file. Any other NSS module is
-   hashed when it is checked, and its copy must match that hash. A copy must also still be the
+   hashed when it is checked, and its copy must match that hash. An ELF's copy must also still be the
    kind of ELF that was read first. The host's <code>ldconfig</code> writes the cache for a binary of the host's architecture. It names a link after each library's soname, so before it
    runs, Scratchsmith refuses any ELF in the tree whose soname has a <code>..</code> part. For another
    architecture, packed from a

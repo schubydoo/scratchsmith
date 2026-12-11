@@ -915,9 +915,11 @@ the <strong><code>:toolbox</code></strong> image instead (Wolfi base + the tools
 <code>pack go</code>). The <a href="../usage/#run-pack-in-a-container-the-toolbox-image">toolbox section in Usage</a>
 lists which subcommands run where.</p>
 <p>To pin a release, use <code>:X.Y.Z</code> or <code>:X.Y</code> (for example <code>:2.2.0</code> or <code>:2.2</code>). The toolbox
-equivalents are <code>:X.Y.Z-toolbox</code> and <code>:X.Y-toolbox</code>. There is no major-only tag. Both images are
-multi-arch (amd64 and arm64) and signed. Verify them with the <code>cosign verify</code> command in
-<a href="../verifying/">Verifying releases</a>.</p>
+equivalents are <code>:X.Y.Z-toolbox</code> and <code>:X.Y-toolbox</code>. There is no major-only tag. A pre-release
+such as <code>2.6.0-rc.1</code> gets only its own tags (<code>:2.6.0-rc.1</code>, <code>:2.6.0-rc.1-toolbox</code>), never
+<code>:latest</code>, <code>:X.Y</code> or <code>:toolbox</code>. Both images are multi-arch (amd64 and arm64) and signed. Verify
+them with the <code>cosign verify</code> command in <a href="../verifying/">Verifying releases</a>, which also covers
+<a href="../verifying/#the-toolbox-image">the toolbox tags</a>.</p>
 <h2 id="build-from-source">Build from source<a class="headerlink" href="#build-from-source" title="Permanent link">&para;</a></h2>
 <p>Rust <strong>1.96+</strong>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/schubydoo/scratchsmith

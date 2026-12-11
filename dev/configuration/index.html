@@ -786,7 +786,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>fetch.cgo</code></td>
 <td><code>--cgo</code></td>
-<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. With <code>sysroot</code> it fails the pack with exit code 2. When the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the pack with exit code 1 before the build. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. The module's C code runs with your file access and can copy any file you can read into the image, so set it only for code you trust (see <a href="../usage/#build-with-cgo">Usage</a>). With <code>sysroot</code> it fails the pack with exit code 2. When the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the pack with exit code 1 before the build. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>entrypoint</code></td>
@@ -811,7 +811,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace.</td>
+<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as <code>65532</code>, or leave <code>user</code> out.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
@@ -831,7 +831,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>--upx</code></td>
-<td>Compress the packed binary with UPX (it self-decompresses at runtime). Cannot go with <code>scan-fail-on</code> for a Go program. With <code>sbom</code> or <code>scan</code> it is otherwise deprecated (see <a href="../usage/#supply-chain-output-smoke-run-and-size-gates">Supply-chain output</a>).</td>
+<td>Compress the packed binary with UPX (it self-decompresses at runtime). Cannot go with <code>scan-fail-on</code> for a Go program. With <code>sbom</code> or <code>scan</code> it is deprecated, except the refused Go gate pair, and 3.0 refuses it (see <a href="../usage/#supply-chain-output-smoke-run-and-size-gates">Supply-chain output</a>).</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
@@ -896,7 +896,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>locale</code></td>
 <td><code>--locale</code></td>
-<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code> to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</td>
+<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code> to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. A module there that is not a shared object of libc's class and machine fails the pack with exit <code>1</code>; leave it out here.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
@@ -926,7 +926,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>deny</code></td>
 <td><code>--deny</code></td>
-<td>If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope, matched by any name the library has in the image: a soname it was asked for, the last part of one that is a path, its own <code>DT_SONAME</code>, or its file name. This is a CI policy gate. Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules.</td>
+<td>If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope, matched by any name the library has in the image: a soname it was asked for, the last part of one that is a path, its own <code>DT_SONAME</code>, or its file name. This is a CI policy gate. Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules or the libraries of an <code>add-binary</code> program, so read those from the pack report.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
@@ -1080,8 +1080,9 @@ after it. Each command is a list that starts with the program, and it runs with 
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you
 run scratchsmith, not from the directory of the file. In GitHub Actions, a workflow command such
-as <code>::add-mask::</code> in a hook's output does nothing (see <a href="../usage/#in-ci">Usage</a>). A bare name, such as <code>go</code>, is looked up
-in <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only
+as <code>::add-mask::</code> or <code>::group::</code> in a hook's output does nothing, while <code>$GITHUB_OUTPUT</code> and the
+other file commands still work (see <a href="../usage/#in-ci">Usage</a>). A bare name, such as <code>go</code>, is
+looked up in <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only
 for a file you trust. In this release, a <code>[hooks]</code> table that lists a command fails the pack
 with exit code 2 together with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>; pass <code>--no-hooks</code> or set
 <code>enabled = false</code> for those packs.

@@ -1438,13 +1438,15 @@ parseable. A failed cosign run is reported with its exit status, and its own mes
 <a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--fail-on<span class="w"> </span>no-pie<span class="w"> </span>--fail-on<span class="w"> </span>no-relro<span class="w"> </span>./app<span class="w">   </span><span class="c1"># hardening gate for CI</span>
 <a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>scratchsmith<span class="w"> </span>lint<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>--fail-on<span class="w"> </span>no-fortify<span class="w"> </span>./app<span class="w">     </span><span class="c1"># the same report as JSON</span>
 </code></pre></div>
-<p><code>--upx</code> cannot go with <code>--scan-fail-on</code> for a Go program, and the pack exits <code>2</code>. UPX compresses
+<p><code>--upx</code> cannot go with <code>--scan-fail-on</code> for a Go program: the pack exits <code>2</code>. UPX compresses
 the program, and syft and grype cannot read the Go modules inside it, so the gate could pass
 vulnerabilities that it never counted. scratchsmith tells a Go program by the build info that Go
-writes into it, which <code>strip</code> keeps. <code>pack go</code> always builds one. For any other program,
-<code>--upx</code> with <code>--sbom</code> or <code>--scan</code>, <code>--scan-fail-on</code> included, is deprecated: the libraries stay
-uncompressed and the gate still counts them, but the program itself may hide what it was built
-from. It prints a warning, and 3.0 refuses it. Write the SBOM and scan without <code>--upx</code>.</p>
+writes into it, which <code>strip</code> keeps, and <code>pack go</code> always builds one. For a binary given by path,
+the refusal comes when the pack reads it, after any <code>pre-pack</code> hook. <code>--upx</code> with <code>--sbom</code> or
+<code>--scan</code> is deprecated for every program, and so is <code>--scan-fail-on</code> for a program that is not
+Go. It prints a warning on standard error, and 3.0 refuses it. The libraries stay uncompressed,
+so a gate still counts them, but the compressed program may hide what it was built from. Write
+the SBOM and scan from a pack without <code>--upx</code>.</p>
 <p><code>lint --format json</code> prints one object: <code>binary</code> (the path as given), <code>hardening</code> (<code>pie</code>, <code>nx</code>,
 <code>canary</code> and <code>fortify</code> as booleans, <code>relro</code> as <code>"full"</code>, <code>"partial"</code> or <code>"none"</code>), <code>fail_on</code>
 (the gates asked for) and <code>violations</code> (the gates this binary fails). Gates use the <code>--fail-on</code>
@@ -1472,7 +1474,7 @@ flag. The report prints in full before a failing gate exits <code>1</code>. The 
 </tr>
 <tr>
 <td><code>no-nx</code></td>
-<td>its stack is executable: it has no <code>PT_GNU_STACK</code> entry, or any of them marks the stack executable</td>
+<td>it has no <code>PT_GNU_STACK</code> entry, or any of them marks the stack executable, even one before a clean last entry</td>
 </tr>
 <tr>
 <td><code>no-canary</code></td>
@@ -1507,8 +1509,8 @@ An image for another architecture runs under an emulator, as
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.</p>
-<p>When syft, grype, <code>cosign verify</code>, <code>strip</code>, <code>upx</code>, <code>ldconfig</code>, <code>localedef</code>, <code>dpkg-query</code>, <code>rpm</code>
-or the engine's <code>load</code> fails, the error quotes the last 20 lines of its messages, 10 for a tool
+<p>When syft, grype, <code>cosign verify</code>, <code>strip</code>, <code>upx</code>, <code>ldconfig</code>, <code>localedef</code>, <code>dpkg-query</code>, <code>rpm</code>,
+the engine's <code>load</code>, or <code>go env</code> and <code>go version -m</code> for <code>pack go</code> fails, the error quotes the last 20 lines of its messages, 10 for a tool
 stopped at its limit. So does a failed <code>--smoke</code> run, with the container's messages. One line
 stays on the error's own line, and two or more go on lines of their own behind <code>|</code>. Each is cut
 at 512 bytes and escaped when it holds a character that breaks or reorders a line, so a tool's
@@ -1516,12 +1518,22 @@ output, or text a registry or a packed binary gave it, cannot pass for a line of
 own. <code>cosign sign</code> and <code>cosign attest</code> are the exception: they print to the terminal as they
 are, because keyless signing shows a login link there, and their error says that their messages
 are above.</p>
+<p>scratchsmith keeps only the last 64 KiB of those messages. When there were more lines than it
+quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in <code>…(+N bytes)</code>, and a
+tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that fails with only a
+warning puts the tool's lines on one line, separated by <code>|</code>.</p>
+<p>scratchsmith escapes every path that it quotes in its own errors and warnings: a newline shows as
+<code>\n</code>, a tab as <code>\t</code>, an escape character as <code>\u{1b}</code>, and a quote, apostrophe or backslash as
+<code>\"</code>, <code>\'</code> or <code>\\</code>, also in an honest name such as <code>/opt/John's app</code>. Bytes that are not UTF-8
+show as <code>�</code>. The <code>warnings</code> list in <code>--format json</code> holds the same escaped text, so a script that
+matches a path in a warning must match the escaped form. The text report also escapes any whole
+warning line that still holds a character that breaks or reorders a line.</p>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>
 file later with <code>grype sbom:</code>, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.</p>
-<p><code>--push</code> and <code>index</code> give up on a registry or token host that does not accept the connection
+<p><code>--push</code>, <code>index</code> and <code>verify</code> give up on a registry or token host that does not accept the connection
 within 30 seconds, and the error names the endpoint. The token exchange for a login also fails
 after 60 seconds of silence from the token host. Talking to the registry itself has no read
 limit, so a slow upload of a large layer is not cut off, and a registry that accepts the
@@ -1530,8 +1542,9 @@ connection and then sends nothing still keeps the command waiting.</p>
 access token at the realm the registry names. So is a username and password, at a registry that
 asks for a token, as Docker Hub and GHCR do. scratchsmith sends either one only to an <code>https</code>
 realm, or to a loopback <code>http</code> realm for a local registry, and follows no redirect from that
-realm. A registry that asks for Basic auth, or for none, gets the username and password
-directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
+realm. The error names the realm that the registry sent. If it is your own registry, configure its
+token service to advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>. A
+registry that asks for Basic auth, or for none, gets the username and password directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
 way.</p>
 <p>The report names the loader the image carries, because the binary's <code>PT_INTERP</code> chooses that
@@ -1620,9 +1633,10 @@ timings.</p>
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An <code>--add-binary</code> program's libraries are
   included, and the added program itself is not.</li>
-<li><code>warnings</code>: a list of warning lines, empty when there are none. A path that a warning or an
-  error quotes is escaped, as are the warning lines of the text report, so a file or link name
-  with a newline or a terminal control character cannot forge a line or change the terminal.</li>
+<li><code>warnings</code>: a list of warning lines, empty when there are none. Paths in them are escaped, as
+  <a href="#supply-chain-output-smoke-run-and-size-gates">the paragraph on messages</a> says, so a file or
+  link name with a newline or a terminal control character cannot forge a line or change the
+  terminal.</li>
 <li><code>smoke_ok</code>: <code>true</code> after a passing <code>--smoke</code>, otherwise null.</li>
 <li><code>sbom</code>: the SBOM path with <code>--sbom</code>, otherwise null.</li>
 <li><code>scan</code>: with <code>--scan</code>, the finding counts <code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>negligible</code>,
@@ -1787,8 +1801,10 @@ advisory.</p>
   Linux 2, does not have it. On those hosts <code>report</code> works and the <code>image</code> output fails. If
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
-<li>A pack that writes no records, with only the <code>report</code> output on, does not read them, from
-  dpkg or from rpm. A record that the host cannot give then leaves the report's list as it is.</li>
+<li>When the pack writes no records (only the <code>report</code> output, such as <code>--packages report</code>, or the
+  default without <code>--sbom</code> or <code>--scan</code>), scratchsmith asks dpkg or rpm only which package owns
+  each file and reads no package records, so a record that the database cannot give no longer
+  empties the report's list.</li>
 <li>If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
   keeps it and does not replace or remove it. It can be a file that you add with <code>--add-file</code>.
   When the host keeps the program or a library at that path, it can be that file too. A
@@ -1853,7 +1869,8 @@ musl binary (see <a href="#pack-a-musl-binary">Pack a musl binary</a>).</p>
 <p>The modules come from the directory of glibc's <code>libc.so.6</code>, so they match the staged libc. A
 module that is missing there is a warning. A module that is there must be a shared object of
 libc's ELF class and machine, the only file glibc loads. Anything else at that name, such as a
-link to a host file, refuses the pack with exit <code>1</code> (see
+link to a host file that is not a library, refuses the pack with exit <code>1</code>. To pack anyway, leave
+that module out with <code>--nss</code> (see
 <a href="../deprecations/#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>).</p>
 <h2 id="add-a-writable-tmp">Add a writable /tmp<a class="headerlink" href="#add-a-writable-tmp" title="Permanent link">&para;</a></h2>
 <p>A scratch image has no <code>/tmp</code>, and many programs exit at startup without one. <code>--tmp</code> adds an
@@ -1898,8 +1915,9 @@ libraries it needs, so it fails in the image with <code>error while loading shar
 rules of its own loader (glibc's or musl's). An added shared library names no loader, so it
 follows the packed binary's libc. In a musl image, its libraries resolve as musl finds them when
 the packed program <code>dlopen</code>s it: the library's own search path, then the program's, then musl's
-system path, and a name the program already loaded needs no search. <code>--smoke</code> only checks that
-the entrypoint starts, so run the image on a path that loads the library to check it.</p>
+system path, and a name the program already loaded needs no search. <code>--smoke</code> starts only the
+entrypoint. It fails for an added library only when the pack already warned that the library
+needs a version the image lacks, so run the image on a path that loads the library to check it.</p>
 <p><code>$ORIGIN</code> in an added file's RPATH or RUNPATH names its real directory on the host, and the
 loader reads it from the program's directory in the image. So the pack fails when a program that
 uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code> to use.</p>
@@ -2039,8 +2057,10 @@ root you keep pinned for your builds:</p>
   no packages: an explicit <code>report</code> warns, and an explicit <code>sbom</code> or <code>image</code> fails the pack.
   That host tool follows links the host's way, so a link in the database that leads out of
   <code>DIR</code>, or an absolute one, would read a host file. Scratchsmith refuses such a database
-  before the tool runs: an explicit <code>sbom</code> or <code>image</code> fails the pack, and otherwise the
-  report warns and names no packages. A relative link that stays in <code>DIR</code> is fine.</li>
+  before the tool runs, and the error names the link: an explicit <code>sbom</code> or <code>image</code> fails the
+  pack with exit <code>1</code>, and otherwise the report warns and names no packages. Replace the link in
+  <code>DIR</code> with the file it names, or pack without <code>--packages</code>. A relative link that stays in
+  <code>DIR</code> is fine.</li>
 <li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.
@@ -2124,7 +2144,9 @@ exits <code>1</code> and says how to build a Go program instead.</p>
   <code>$TMPDIR</code> (or <code>/tmp</code>), stays behind after such an end, during the build or the pack after
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
-  first.</li>
+  first. <code>pack</code> stages the image, the archive it hands the engine, and a <code>pack go</code> build in
+  directories under <code>$TMPDIR</code> (or <code>/tmp</code>) that only your user can open (mode 0700, and 0600 for
+  the archive), whatever your umask.</li>
 <li><strong>A static program.</strong> With cgo off, the program is static. The image gets no loader, no
   libraries and no <code>ld.so.cache</code>, and the pack does not need <code>ldconfig</code>, so it works on
   Alpine too. An <code>--add-binary</code> library that brings libraries of its own still gets the
@@ -2233,7 +2255,8 @@ shared libraries added with <code>--add-binary</code> are all in scope. A librar
 has in the image: each soname it was asked for, the last part of one that is a path, its own
 <code>DT_SONAME</code>, and its file name. So a binary that names <code>libssl.so.3</code> by a path or by another link
 is still caught by <code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The
-NSS modules are not in <code>graph</code>, so read those from the pack report.
+NSS modules and the libraries of an <code>--add-binary</code> program are not in <code>graph</code>, so read those from
+the pack report.
 The same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
 <h2 id="diff-two-builds">Diff two builds<a class="headerlink" href="#diff-two-builds" title="Permanent link">&para;</a></h2>
 <p>To catch image drift, stage two builds and compare their rootfs directories:</p>
@@ -2311,23 +2334,35 @@ short, has data after its end, or holds a sparse entry, an entry with a <code>..
 above the image root or a malformed PAX record, and exits <code>1</code> before that layer writes or deletes
 any file. It also refuses an entry that a container runtime would read another way: a header that
 is neither ustar nor GNU, a directory, link, device or FIFO entry with a size, a file entry
-whose name ends in <code>/</code>, a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code>, an empty GNU long
+whose name ends in <code>/</code>, a repeated or empty PAX <code>path</code>, <code>linkpath</code> or <code>size</code>, a PAX <code>size</code> that
+is not a number or differs from the header's, an empty GNU long
 name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
-at the image root, a whiteout and an entry for the same path, and a whiteout beneath a file or
-symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
+at the image root, a whiteout and an entry for the same path or beneath it, and a whiteout
+beneath a file or symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
 layer whose first bytes are a compression format that its media type does not name, because
 runtimes decompress by those bytes, and image JSON that gives a key <code>unpack</code> reads in another
 case, or any key twice, because Go-based tools match keys in any case. It reads each archive
 entry's name as an extracting tool cleans it, so <code>/index.json</code> counts as a second <code>index.json</code>.
-A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A layer that the manifest lists twice counts twice.
+It also refuses a second <code>manifest.json</code>, a name that climbs above the archive's root, a link,
+directory or sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name, a link or file at
+<code>blobs/</code> or <code>blobs/sha256/</code>, and a <code>manifest.json</code> that names a path that is not one of the
+archive's blobs.
+A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A
+layer that the manifest lists twice counts twice.
 Each listing counts at least the layer's stored size, so a gzip layer that inflates to less
 still counts what <code>unpack</code> reads. A manifest may list at most 500 layers. The layers may make at
 most 4,000,000 files, directories and links in all, counting the parent directories that an
-entry's path makes. An entry's path may run to 64 KiB, before and after its symlinks resolve,
+entry's path makes. An entry's path may run to 64 KiB, before or after its symlinks resolve,
 and one entry may make at most 1,024 parent directories. The setuid, setgid and restricted
-directory paths and the hard link names that <code>unpack</code> records may hold at most 64 MiB in all. In the archive itself, a GNU long name
-or long link, a PAX header, or a sparse entry's extension blocks may hold at most 1 MiB, and
-every byte read, headers and skipped entries too, counts toward the archive's limit.</p>
+directory paths and the hard link names that <code>unpack</code> records may hold at most 64 MiB in all.
+In the archive itself, a GNU long name or long link, a PAX header, or a sparse entry's extension
+blocks may hold at most 1 MiB, and every byte read, headers and skipped entries too, counts
+toward the archive's limit: the archive file's own size, or 16 GiB in all for an archive read
+from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB.</p>
+<p>Each refusal names the entry or file and exits <code>1</code>. Docker, BuildKit, skopeo and
+<code>pack --oci-archive</code> write none of these, so treat a refused image as crafted and do not run it
+until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
+bug.</p>
 <p><code>unpack</code> writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through <code>/proc</code>, which a
 container runtime mounts by default. Without <code>/proc</code>, <code>unpack</code> fails and names the entry.</p>
@@ -2335,9 +2370,9 @@ container runtime mounts by default. Without <code>/proc</code>, <code>unpack</c
 image cannot then plant a setuid program owned by the user who unpacks it. <code>unpack</code> prints one
 warning line on standard error for each path in the final image that had one of those bits.
 The <code>stripped_setid</code> field of <code>--format json</code> lists the same paths.
-A hard link entry sets the mode of the file it shares with its target, as Docker does, so a
-setuid link to a plain file is listed under both names, and a plain link to a setuid file
-clears it under both. The other fields are
+A hard link entry sets the mode of the file it shares with its target, as Docker does. So a
+setuid link to a plain file is listed under both names, and a plain link to a setuid file makes
+the file plain, so neither name is listed. The report's other fields are
 <code>source</code> (the archive), <code>dir</code> (where it was extracted), <code>layers</code> (how many were applied) and
 <code>files</code> (how many files and symlinks were written).</p>
 <p><code>unpack</code> applies the mode of each directory after the last layer, so a directory without owner
@@ -2368,7 +2403,7 @@ daemonless equivalent of <code>docker manifest create</code>, with no Docker or 
 cross-arch resolution happens. The sources must already be pushed, and must live in the
 <strong>target's repository</strong>. An index references its children by digest within one repository, so
 this is typically the same repo with a different tag, as above. Add <code>--sign</code> to cosign-sign the
-index by digest.</p>
+index, and then name each source by digest, as below.</p>
 <p>With <code>--sign</code>, name each source by digest. <code>index</code> lists the digest the registry serves for each
 source, and for a tag that is whatever image the tag names at that moment, so the signature
 would vouch for an image that someone with push access may have swapped in. <code>pack --push</code> reports
@@ -2407,6 +2442,9 @@ image. Scratchsmith does not check either one.</p>
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
 <code>healthcheck = ["/opt/app/bin/app", "--health"]</code> in the <a href="../configuration/">configuration file</a>.</p>
+<p><code>--user</code> warns when the image runs as root: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an
+empty uid such as <code>:1000</code>. An empty uid, or one of only whitespace, is deprecated, and 3.0
+refuses it. See <a href="../deprecations/#deprecated-input-shapes">Deprecations</a>.</p>
 <p>Each <code>--env</code> and <code>--label</code> entry needs an <code>=</code>. An entry with no <code>=</code> is an error with exit code 2.
 To set an empty value, end the entry with <code>=</code>, as in <code>--label build=</code>.</p>
 <h2 id="pack-again-on-every-change">Pack again on every change<a class="headerlink" href="#pack-again-on-every-change" title="Permanent link">&para;</a></h2>
@@ -2457,7 +2495,8 @@ shell, in the order the list gives:</p>
 <li><strong>When.</strong> <code>pre-pack</code> runs after every check of the flags and the configuration file, before
   the pack reads the binary, so a hook can write the binary. A pack refused for its flags or
   its configuration file runs no hook. The checks that read the binary or the <code>--sysroot</code>
-  root, such as a musl binary with <code>--nss</code>, and the check that the <code>-o</code> directory is empty
+  root, such as a musl binary with <code>--nss</code> or <code>--upx --scan-fail-on</code> on a Go program, and the
+  check that the <code>-o</code> directory is empty
   come after <code>pre-pack</code>, so <code>pre-pack</code> has run when one of them refuses the pack.
   <code>post-pack</code> runs only when the pack succeeded, after every delivery step: the load or push,
   the archive, the signature and the smoke run.</li>
@@ -2500,11 +2539,14 @@ see <strong><a href="../github-action/">GitHub Action</a></strong>.</p>
 runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
 in its output, and in the output of every program it runs, hooks included. Its output can hold
 names from the packed binary and its libraries, and a line such as <code>::add-mask::</code> or
-<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line becomes
+<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line, after any leading spaces, becomes
 <code>:\u003a</code>, and <code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a
 string, where it reads back as the same text, so a JSON parser sees the same values. A hook
 that masks a secret with <code>::add-mask::</code> no longer masks it, so mask a secret in a step before
-the one that runs scratchsmith, or keep it out of hook output. A container that a <code>run:</code> step
+the one that runs scratchsmith, or keep it out of hook output. This covers every workflow
+command, such as <code>::group::</code> and <code>::notice::</code>, so a hook that folds its log or annotates the job
+no longer does. File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>,
+<code>$GITHUB_ENV</code> and <code>$GITHUB_STEP_SUMMARY</code>. A container that a <code>run:</code> step
 starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a>,
 does not see the runner's variables, so pass <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code>
 or a <code>uses: docker://</code> step gets the variable from the runner.</p>
@@ -2554,8 +2596,8 @@ it only where you trust the workflow:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>
-<p>Tags: <code>:toolbox</code> (latest), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its signature exactly like the
-scratch image. See <a href="../verifying/">Verifying releases</a>.</p>
+<p>Tags: <code>:toolbox</code> (latest), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its signature as the
+<a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
 
 
 

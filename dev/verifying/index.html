@@ -523,6 +523,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#the-toolbox-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The toolbox image
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#verifying-from-the-bundle" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -753,6 +764,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#the-toolbox-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The toolbox image
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#verifying-from-the-bundle" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -878,6 +900,10 @@ any <code>vX.Y.Z</code> release tag instead, with
 <code>--certificate-identity-regexp '^https://github\.com/schubydoo/scratchsmith/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'</code>.
 To also tie the signature to the commit that the tag names, add <code>--certificate-github-workflow-sha "$sha"</code>, with
 <code>sha=$(gh api repos/schubydoo/scratchsmith/commits/v&lt;ver&gt; --jq .sha)</code>.</p>
+<h3 id="the-toolbox-image">The toolbox image<a class="headerlink" href="#the-toolbox-image" title="Permanent link">&para;</a></h3>
+<p>The <code>:toolbox</code> image carries the same signature. For <code>:&lt;ver&gt;-toolbox</code>, keep the identity at
+<code>refs/tags/v&lt;ver&gt;</code>, with the bare version and no <code>-toolbox</code>. For <code>:toolbox</code> and <code>:X.Y-toolbox</code>,
+use the <code>vX.Y.Z</code> pattern above. Like <code>:latest</code>, they move only for a <code>vX.Y.Z</code> release.</p>
 <h3 id="verifying-from-the-bundle">Verifying from the bundle<a class="headerlink" href="#verifying-from-the-bundle" title="Permanent link">&para;</a></h3>
 <p>To check the provenance against the <code>scratchsmith.intoto.jsonl</code> that ships in the release, instead
 of fetching it from GitHub, pass it with <code>--bundle</code>:</p>
@@ -952,6 +978,8 @@ cosign's names for the identity and issuer flags:</p>
   check the images that the index lists, and <code>--sbom</code> is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
   <a href="../usage/#multi-arch-images">Multi-arch images</a> explains.</li>
+<li><strong>A private image:</strong> <code>verify</code> reads the registry login from your Docker config, as <code>--push</code>
+  does, under the same rules (see <a href="../usage/#supply-chain-output-smoke-run-and-size-gates">Usage</a>).</li>
 </ul>
 <p>It exits <code>0</code> when every check passed, <code>1</code> when a check failed or could not run (for example the
 image is not found), and <code>2</code> when the command line is refused. <code>--format json</code> prints <code>requested</code>

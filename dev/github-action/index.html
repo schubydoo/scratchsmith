@@ -826,6 +826,9 @@ pass its path as <code>binary</code>:</p>
 <a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">    </span><span class="no">echo "$RUNNER_TEMP/scratchsmith" &gt;&gt; "$GITHUB_PATH"</span>
 <a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scratchsmith pack go github.com/you/tool/cmd/tool@v1.4.2 --oci-archive tool.oci.tar</span>
 </code></pre></div>
+<p>Add <code>--cgo</code> only for a module you trust. Its C code can copy any file that the job can read, such
+as a registry login that an earlier step wrote, into the image (see
+<a href="../usage/#build-with-cgo">Build with cgo</a>).</p>
 <p><code>pack go</code> needs scratchsmith v2.5.0 or later, so <code>VERSION</code> must name v2.5.0 or a later release.
 The script comes from that release's tag too, not <code>main</code>, so a later change to it cannot
 change what the job runs.</p>
@@ -855,7 +858,9 @@ need scratchsmith v2.5.0 or later.</p>
 while scratchsmith runs, so a line such as <code>::add-mask::</code> or <code>::error::</code> in its output, which can
 hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
 secret with <code>::add-mask::</code> no longer masks it, and the secret reaches the job log. Mask a secret in
-a step before this action, or keep it out of hook output. scratchsmith itself also rewrites such
+a step before this action, or keep it out of hook output. This covers every workflow command, such
+as <code>::group::</code> and <code>::notice::</code>, while file commands such as <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
+<code>$GITHUB_STEP_SUMMARY</code> still work. scratchsmith itself (v2.6.0 or later) also rewrites such
 lines when it runs in GitHub Actions, from this action or from a <code>run:</code> step. A container that
 <code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for that (see <a href="../usage/#in-ci">Usage</a>).</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
@@ -908,7 +913,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>65532</code></td>
-<td>Image user <code>UID[:GID]</code>. Root warns, in any spelling such as <code>00</code>.</td>
+<td>Image user <code>UID[:GID]</code>. Empty keeps the non-root default (65532). Root warns, in any spelling such as <code>00</code>. An empty uid such as <code>:1000</code>, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
@@ -928,7 +933,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>upx</code></td>
 <td><code>false</code></td>
-<td>Compress the binary with UPX (needs <code>upx</code> on the runner). Cannot go with <code>scan-fail-on</code> for a Go program, and with <code>sbom</code> or <code>scan</code> it is otherwise deprecated.</td>
+<td>Compress the binary with UPX (needs <code>upx</code> on the runner). Cannot go with <code>scan-fail-on</code> for a Go program. With <code>sbom</code> or <code>scan</code> it is deprecated, except the refused Go gate pair, and 3.0 refuses it.</td>
 </tr>
 <tr>
 <td><code>smoke</code></td>
@@ -993,7 +998,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>locale</code></td>
 <td></td>
-<td>Compiled glibc locales to stage at <code>/usr/lib/locale</code>, one name per line, for example <code>en_US.UTF-8</code>. A name, never a path. Needs a prebuilt directory on the runner, or <code>localedef</code> plus the glibc sources at <code>/usr/share/i18n</code>. Staging a locale does not select it, so also set <code>LANG</code> through <code>env</code>. The host <code>locale-archive</code> is never copied. glibc only: set for a musl binary, it fails the pack.</td>
+<td>Compiled glibc locales to stage at <code>/usr/lib/locale</code>, one name per line, for example <code>en_US.UTF-8</code>. A name, never a path. Needs a prebuilt directory on the runner, or <code>localedef</code> plus the glibc sources at <code>/usr/share/i18n</code>. Staging a locale does not select it, so also set <code>LANG</code> through <code>env</code>. The host <code>locale-archive</code> is never copied. glibc only: set for a musl binary, it fails the pack. A module there that is not a shared object of libc's class and machine fails the pack with exit <code>1</code>; leave it out here.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
@@ -1028,7 +1033,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>deny</code></td>
 <td></td>
-<td>If a listed library ships, fail the pack (any soname or file name it has in the image, <code>add-binary</code> libraries included), one per line.</td>
+<td>If a listed library ships, fail the pack (any soname or file name it has in the image, <code>add-binary</code> libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
