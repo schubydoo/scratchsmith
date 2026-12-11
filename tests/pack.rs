@@ -2271,6 +2271,38 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
     );
 }
 
+// TASK-370 (F74): a library swapped for a link to a secret after its dependencies were
+// resolved, and before the stager copies it, refuses the pack and does not ship.
+#[test]
+fn a_library_swapped_for_a_secret_after_resolution_refuses_the_pack() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    mirror_libraries(bin, &root);
+    let resolution = resolve(bin, &Sysroot::new(&root)).unwrap();
+    let lib = &resolution.libs[0];
+    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
+    let secret = root.join("root/.docker/config.json");
+    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
+    std::fs::remove_file(&lib.path).unwrap();
+    std::os::unix::fs::symlink(&secret, &lib.path).unwrap();
+    let out = tmp.path().join("out");
+    let err = scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("changed while scratchsmith packed it"),
+        "{err}"
+    );
+    let shipped = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == b"{\"auths\":{}}"));
+    assert!(!shipped, "the secret shipped");
+}
+
 // TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside
 // `--sysroot` is found as the root sees it. A link in the root that leads to a host file
 // refuses the pack, and the host file does not ship.

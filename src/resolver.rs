@@ -446,6 +446,10 @@ pub struct Resolution {
     /// The target sysroot the libraries were found under, canonical. Empty for the host
     /// root `/`. A host path under it sits in the image without the prefix (`image_path`).
     pub sysroot: PathBuf,
+    /// The ELF type (`e_type`) read from each library a binary named and from the loader, by
+    /// real path. The stager reads each file again to copy it, and a link swapped in between
+    /// would ship any host file, so it checks every staged copy against this (TASK-370).
+    pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
 }
 
 impl Resolution {
@@ -678,6 +682,9 @@ pub fn resolve_with(
         match find_loader(sysroot, interp, &root_path, source)? {
             Some((loader, parsed)) => {
                 loader_names.push((interp.clone(), loader.clone()));
+                if let Some(info) = &parsed {
+                    resolution.elf_types.insert(loader.clone(), info.e_type);
+                }
                 if let Some(name) = parsed.and_then(|info| info.soname) {
                     loader_names.push((name, loader.clone()));
                 }
@@ -1120,6 +1127,9 @@ pub fn resolve_with(
                     )
                 }
                 Some(child) => {
+                    if i < declared {
+                        resolution.elf_types.insert(real.clone(), child.e_type);
+                    }
                     if let (true, Some(name)) = (loads_at_start, &child.soname) {
                         loaded.entry(name.clone()).or_insert_with(|| real.clone());
                     }
@@ -1515,7 +1525,11 @@ fn resolve_musl(
         links: Vec::new(),
     };
 
-    let loader = find_loader(sysroot, interp, root_path, source)?.map(|(real, _)| real);
+    let found = find_loader(sysroot, interp, root_path, source)?;
+    if let Some((real, Some(info))) = &found {
+        resolution.elf_types.insert(real.clone(), info.e_type);
+    }
+    let loader = found.map(|(real, _)| real);
     match &loader {
         Some(real) => {
             resolution.interpreter = Some(ResolvedInterp {
@@ -1697,6 +1711,9 @@ fn resolve_musl(
                     escape_for_display(name),
                     printable(&real)
                 ),
+                Some(c) if i < declared => {
+                    resolution.elf_types.insert(real.clone(), c.e_type);
+                }
                 _ => {}
             }
             if !arch_fits(source, &real, root_info) {
