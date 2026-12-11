@@ -704,10 +704,12 @@ fn read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>, place: &str) -> Result<bool
     }
     prefix_read_two_ways(header.as_bytes())
         .with_context(|| format!("entry {} in {place}", name()))?;
-    if header.mode().is_err() && go_numeric(&header.as_old().mode) != Some(0) {
+    if header.mode().is_err() && (kind.is_dir() || go_numeric(&header.as_old().mode) != Some(0)) {
         // TASK-342: Go skips leading NULs and reads base-256, so a mode tar cannot parse may be
         // setuid in the runtime while unpack records nothing. A blank mode is 0 to Go, and tar
-        // then leaves the default, as before.
+        // then leaves a file's default, as before. A directory's mode is held for the end of
+        // the layer, which needs tar to read it, so a blank one is refused here, before any
+        // entry of the layer is written.
         bail!(
             "refusing entry {} in {place}: its mode field is not a plain octal number",
             name()
@@ -760,9 +762,10 @@ fn prefix_read_two_ways(block: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// A numeric field as Go's tar reader parses it: base-256 that fits an i64, or octal padded with
-// spaces and NULs. `None` where Go fails.
-fn go_numeric(field: &[u8]) -> Option<u64> {
+// A numeric field as Go's tar reader parses it (`parseNumeric`): base-256 that fits an i64,
+// negative when its sign bit is set, or octal padded with spaces and NULs. `None` where Go
+// fails.
+fn go_numeric(field: &[u8]) -> Option<i64> {
     if field[0] & 0x80 != 0 {
         let inv = if field[0] & 0x40 != 0 { 0xff } else { 0 };
         let mut x: u64 = 0;
@@ -773,7 +776,12 @@ fn go_numeric(field: &[u8]) -> Option<u64> {
             }
             x = x << 8 | u64::from(c);
         }
-        return (x >> 63 == 0).then_some(x);
+        if x >> 63 != 0 {
+            return None;
+        }
+        // Go returns `^int64(x)` for a negative field, so eight 0xff bytes are -1, not 0.
+        let x = x as i64;
+        return Some(if inv == 0xff { !x } else { x });
     }
     let pad = |c: &u8| *c == b' ' || *c == 0;
     let start = field.iter().position(|c| !pad(c)).unwrap_or(field.len());
@@ -789,9 +797,11 @@ fn go_numeric(field: &[u8]) -> Option<u64> {
     if !digits.iter().all(|c| (b'0'..=b'7').contains(c)) {
         return None;
     }
+    // Go parses a uint64 and converts it, so a value past i64::MAX wraps, as it does there.
     std::str::from_utf8(digits)
         .ok()
         .and_then(|d| u64::from_str_radix(d, 8).ok())
+        .map(|v| v as i64)
 }
 
 // PAX records and GNU long names that tar and Go resolve differently (TASK-314): tar takes the
@@ -831,8 +841,11 @@ fn pax_read_two_ways<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<()> {
             }
         }
     }
-    let raw = e.header().as_old();
-    if e.path_bytes().is_empty() && !matches!(&raw.name[..2], b".\0" | b"/\0") {
+    // Only an empty GNU long name leaves tar with an empty name here: an empty PAX `path`
+    // failed above, and a header named `.` or `/` reads as itself. Go ignores the long name and
+    // keeps the name it read before, the PAX `path` or the header's, so every empty name is
+    // refused, `.` and `/` included: tar would skip that entry as the image root.
+    if e.path_bytes().is_empty() {
         bail!("its name is empty, where container runtimes read the tar header's name");
     }
     let kind = e.header().entry_type();
@@ -1841,6 +1854,30 @@ mod tests {
                 "{kind:?}: {err}"
             );
         }
+        // An empty long name before a file named `.`: tar took it as the image root and wrote
+        // nothing, where Go reads the PAX `path`, or the ustar prefix with the name.
+        let long = || {
+            let mut long = tar::Header::new_gnu();
+            long.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+            long.set_entry_type(tar::EntryType::GNULongName);
+            long.set_size(1);
+            (long, b"\0".to_vec())
+        };
+        let mut dot = tar::Header::new_gnu();
+        dot.as_old_mut().name[..1].copy_from_slice(b".");
+        dot.set_size(1);
+        dot.set_mode(0o644);
+        let err = refused(&raw_layer(vec![
+            long(),
+            pax(&[("path", "evil")]),
+            (dot, b"x".to_vec()),
+        ]));
+        assert!(err.contains("is empty, where container runtimes"), "{err}");
+        let (mut prefixed, body) = file(".", b"x");
+        prefixed.as_mut_bytes()[345..346].copy_from_slice(b"x");
+        prefixed.set_cksum();
+        let err = refused(&raw_layer(vec![long(), (prefixed, body)]));
+        assert!(err.contains("is empty, where container runtimes"), "{err}");
     }
 
     #[test]
@@ -1880,7 +1917,8 @@ mod tests {
         let mut base256 = [0u8; 8];
         base256[0] = 0x80;
         base256[6..].copy_from_slice(&0o4755u16.to_be_bytes());
-        for mode in [*b"\x000004755", base256] {
+        // Eight 0xff bytes are -1 to Go: every mode bit, setuid and setgid included.
+        for mode in [*b"\x000004755", base256, [0xff; 8]] {
             let (mut h, body) = file("f", b"x");
             h.as_old_mut().mode = mode;
             let err = refused(&raw_layer(vec![(h, body)]));
@@ -1892,6 +1930,32 @@ mod tests {
         h.as_old_mut().mode = *b"\x1b[31m\n\0\0";
         let err = refused(&raw_layer(vec![(h, Vec::new())]));
         assert!(!err.chars().any(char::is_control), "{err:?}");
+        // A blank directory mode is 0 to Go, but tar cannot read it for the directory's held
+        // mode, so the layer is refused before its first entry is written. A blank file mode
+        // still unpacks.
+        let tmp = tempfile::tempdir().unwrap();
+        for blank in [[0u8; 8], [b' '; 8]] {
+            let (mut d, _) = file("d\x1b", b"");
+            d.set_entry_type(tar::EntryType::Directory);
+            d.as_old_mut().mode = blank;
+            let layer = raw_layer(vec![file("first", b"x"), (d, Vec::new())]);
+            let err = format!(
+                "{:#}",
+                apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err()
+            );
+            assert!(err.contains("not a plain octal number"), "{err}");
+            assert!(!err.chars().any(char::is_control), "{err:?}");
+            assert!(!tmp.path().join("first").exists(), "wrote an entry first");
+        }
+        let (mut f, body) = file("f", b"x");
+        f.as_old_mut().mode = [0u8; 8];
+        apply_layer(
+            &raw_layer(vec![(f, body)]),
+            tmp.path(),
+            &mut Applied::default(),
+        )
+        .unwrap();
+        assert!(tmp.path().join("f").is_file());
     }
 
     #[test]
