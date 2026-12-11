@@ -64,7 +64,7 @@ build. It is purpose-built for the hard case and useful for the easy one.
 | **SBOM** generation: `--sbom` (CycloneDX or SPDX, via syft) | ✅ |
 | **Vulnerability scan**: `--scan` (grype), gate with `--scan-fail-on <severity>` | ✅ |
 | **ELF hardening lint**: `lint` (PIE/RELRO/NX/canary/FORTIFY), gate with `--fail-on` | ✅ |
-| **Library policy gate**: `pack --deny`/`--require <soname>` (a forbidden or missing library fails the pack) | ✅ |
+| **Library policy gate**: `pack --deny`/`--require <soname>` (a forbidden or missing library fails the pack, by any name it ships under) | ✅ |
 | `dlopen` gap **detection** + `--include` escape hatch | ✅ |
 | **Dependency graph**: `graph` (the resolved dependency tree, ASCII or `--format json`) | ✅ |
 | Symbol strip (`--strip`), UPX compression (`--upx`), size report, smoke-run (`--smoke`) | ✅ |

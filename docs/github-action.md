@@ -154,7 +154,7 @@ the `packages` input to `none`.
 | `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer modules trim CVE surface. glibc only: set for a musl binary, it fails the pack. |
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. `sbom` shows them to `sbom` and `scan`. `image` keeps the package records in the image. A `sbom` you set does nothing, and warns, unless the `sbom` or the `scan` input is on. The default `sbom` stays quiet. With a 1.x `version`, the default is `report`. Set `report` to keep the 1.x result. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). |
 | `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |
-| `deny` | | If a listed library ships, fail the pack (soname or staged file name), one per line. |
+| `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. |
 | `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not compatible with `output`. |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |

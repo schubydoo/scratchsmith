@@ -56,25 +56,46 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSu
 }
 
 // Enforce the library allow/deny policy (`--require` / `--deny`) against everything that
-// actually ships as a shared object: the resolved libraries, the loader, and the staged
-// NSS modules (which are copied in outside the dependency graph). Matches by soname — the
-// name `graph` shows — or by staged file name. A denied library present, or a required one
-// absent, fails the pack.
+// actually ships as a shared object: the resolved libraries, the loader, the staged NSS
+// modules (which are copied in outside the dependency graph), and the shared libraries added
+// with `--add-binary`. A library counts by every name it has in the image (TASK-336): each
+// DT_NEEDED name that reached it, and the last part of one that holds a slash, its own
+// DT_SONAME, and its real file name. The soname links that staging makes carry those names. A
+// denied library present, or a required one absent, fails the pack.
 fn check_lib_policy(
     resolution: &resolver::Resolution,
     staged_includes: &[PathBuf],
+    added: &[String],
     require: &[String],
     deny: &[String],
 ) -> Result<()> {
     if require.is_empty() && deny.is_empty() {
         return Ok(());
     }
-    let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for lib in &resolution.libs {
-        present.insert(lib.soname.clone());
-        if let Some(name) = lib.path.file_name() {
-            present.insert(name.to_string_lossy().into_owned());
+    let mut present: std::collections::HashSet<String> = added.iter().cloned().collect();
+    let mut name = |needed: &str| {
+        present.insert(needed.to_string());
+        if let Some((_, last)) = needed.rsplit_once('/') {
+            present.insert(last.to_string());
         }
+    };
+    for lib in &resolution.libs {
+        name(&lib.soname);
+        if let Some(file) = lib.path.file_name() {
+            name(&file.to_string_lossy());
+        }
+        // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
+        // that name, and a library named by another link or path is still that library.
+        if let Some(own) = resolver::read_elf_info(&lib.path)
+            .ok()
+            .and_then(|i| i.soname)
+        {
+            name(&own);
+        }
+    }
+    // `libs` keeps one name per real file. An edge keeps the name each object asked for.
+    for edge in resolution.edges.iter().filter(|e| e.to.is_some()) {
+        name(&edge.soname);
     }
     // The loader lives in `interpreter`, not `libs`, but it still ships.
     if let Some(interp) = &resolution.interpreter {
@@ -220,7 +241,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     };
     let sysroot = opts.sysroot();
     let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
-    add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
+    let added_libs = add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
@@ -255,6 +276,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     check_lib_policy(
         &resolution,
         &default_includes.staged,
+        &added_libs,
         &opts.require,
         &opts.deny,
     )?;
@@ -287,13 +309,16 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
 // need stages once, and everything that reads the resolution
 // covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
+// Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
+// the added file itself out of `libs`, so the policy would not see it (TASK-385).
 fn add_binary_libs(
     binary: &Path,
     main: &resolver::ElfInfo,
     resolution: &mut resolver::Resolution,
     added: &[AddFile],
     sysroot: &Sysroot,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut names = Vec::new();
     for add in added {
         let shown = add.src.display().to_string().escape_debug().to_string();
         // Found as the root sees it, like the packed binary (TASK-331).
@@ -332,8 +357,19 @@ fn add_binary_libs(
         .with_context(|| format!("--add-binary {shown}"))?;
         added_libs_fit(binary, main, &src, &theirs, &shown)?;
         merge_resolution(resolution, theirs);
+        // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
+        let files = [add.dst.file_name(), real.file_name()];
+        let files: Vec<String> = files
+            .into_iter()
+            .flatten()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        if info.soname.is_some() || files.iter().any(|f| f.contains(".so")) {
+            names.extend(files);
+            names.extend(info.soname.clone());
+        }
     }
-    Ok(())
+    Ok(names)
 }
 
 // A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
@@ -2571,27 +2607,33 @@ mod tests {
     fn lib_policy_passes_when_satisfied_and_when_empty() {
         let res = resolution(&["libc.so.6", "libm.so.6"]);
         // No policy: always ok.
-        assert!(check_lib_policy(&res, &[], &[], &[]).is_ok());
+        assert!(check_lib_policy(&res, &[], &[], &[], &[]).is_ok());
         // require present + deny absent: ok.
-        assert!(
-            check_lib_policy(&res, &[], &["libc.so.6".into()], &["libssl.so.3".into()]).is_ok()
-        );
+        assert!(check_lib_policy(
+            &res,
+            &[],
+            &[],
+            &["libc.so.6".into()],
+            &["libssl.so.3".into()]
+        )
+        .is_ok());
     }
 
     #[test]
     fn lib_policy_fails_on_denied_present_and_required_absent() {
         let res = resolution(&["libc.so.6", "libssl.so.3"]);
-        let denied = check_lib_policy(&res, &[], &[], &["libssl.so.3".into()]).unwrap_err();
+        let denied = check_lib_policy(&res, &[], &[], &[], &["libssl.so.3".into()]).unwrap_err();
         assert!(denied
             .to_string()
             .contains("denied library present: libssl.so.3"));
-        let missing = check_lib_policy(&res, &[], &["libseccomp.so.2".into()], &[]).unwrap_err();
+        let missing =
+            check_lib_policy(&res, &[], &[], &["libseccomp.so.2".into()], &[]).unwrap_err();
         assert!(missing
             .to_string()
             .contains("required library missing: libseccomp.so.2"));
         // Both at once are reported together.
-        let both =
-            check_lib_policy(&res, &[], &["libx.so".into()], &["libssl.so.3".into()]).unwrap_err();
+        let both = check_lib_policy(&res, &[], &[], &["libx.so".into()], &["libssl.so.3".into()])
+            .unwrap_err();
         let msg = both.to_string();
         assert!(msg.contains("denied library present") && msg.contains("required library missing"));
     }
@@ -2606,13 +2648,58 @@ mod tests {
             std::path::PathBuf::from("/usr/lib/x86_64-linux-gnu/libresolv.so.2"),
         ];
         // The loader is denyable by its file name.
-        assert!(check_lib_policy(&res, &staged, &[], &["ld-linux-x86-64.so.2".into()]).is_err());
+        assert!(
+            check_lib_policy(&res, &staged, &[], &[], &["ld-linux-x86-64.so.2".into()]).is_err()
+        );
         // A staged NSS module is denyable even though it is not a resolved dependency.
-        assert!(check_lib_policy(&res, &staged, &[], &["libresolv.so.2".into()]).is_err());
+        assert!(check_lib_policy(&res, &staged, &[], &[], &["libresolv.so.2".into()]).is_err());
         // ...and requiring it is satisfied, since it does ship.
-        assert!(check_lib_policy(&res, &staged, &["libresolv.so.2".into()], &[]).is_ok());
+        assert!(check_lib_policy(&res, &staged, &[], &["libresolv.so.2".into()], &[]).is_ok());
         // A non-`.so` staged file is not a library target.
-        assert!(check_lib_policy(&res, &staged, &["nsswitch.conf".into()], &[]).is_err());
+        assert!(check_lib_policy(&res, &staged, &[], &["nsswitch.conf".into()], &[]).is_err());
+    }
+
+    #[test]
+    fn lib_policy_counts_every_name_a_library_has_in_the_image() {
+        // TASK-336 (F23). A binary that names a library by a path, or by a link whose name is
+        // not the library's DT_SONAME, ships it under the names the gate must see.
+        // Any versioned libz: its real file name is not its DT_SONAME, `libz.so.1`.
+        let Some(host) = std::fs::canonicalize("/lib/x86_64-linux-gnu/libz.so.1")
+            .ok()
+            .filter(|p| p.file_name().is_some_and(|n| n != "libz.so.1"))
+        else {
+            crate::test_support::skip_optional("no versioned host libz to read a DT_SONAME from");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join(host.file_name().unwrap());
+        std::fs::copy(&host, &real).unwrap();
+        let lib = |soname: &str| resolver::ResolvedLib {
+            soname: soname.into(),
+            path: real.clone(),
+        };
+        let deny = |res: &resolver::Resolution, name: &str| {
+            check_lib_policy(res, &[], &[], &[], &[name.into()]).is_err()
+        };
+        // Named by a path that holds a slash: the link's own name ships.
+        let mut res = resolution(&[]);
+        res.libs = vec![lib("/opt/app/libcompat.so.1")];
+        assert!(deny(&res, "libcompat.so.1"));
+        // Named by its development link: its DT_SONAME ships as the soname link.
+        res.libs = vec![lib("libz.so")];
+        assert!(deny(&res, "libz.so.1"));
+        assert!(check_lib_policy(&res, &[], &[], &["libz.so.1".into()], &[]).is_ok());
+        // A second object asks for the same file by another name: `libs` keeps one.
+        res.libs = vec![lib("libz.so.1")];
+        res.edges = vec![resolver::DepEdge {
+            from: tmp.path().join("app"),
+            soname: "libcompress.so.9".into(),
+            to: Some(real.clone()),
+        }];
+        assert!(deny(&res, "libcompress.so.9"));
+        // An edge that did not resolve ships nothing.
+        res.edges[0].to = None;
+        assert!(!deny(&res, "libcompress.so.9"));
     }
 
     #[test]

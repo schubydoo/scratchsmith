@@ -853,9 +853,12 @@ scratchsmith pack --deny libssl.so.3 ./app        # fail if OpenSSL is staged
 scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
 ```
 
-Both flags repeat and match exactly, by soname or staged file name. The resolved libraries,
-the loader, and the NSS modules are all in scope. Read the library names from
-`scratchsmith graph`. The NSS modules are not in `graph`, so read those from the pack report.
+Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
+shared libraries added with `--add-binary` are all in scope. A library matches by every name it
+has in the image: each soname it was asked for, the last part of one that is a path, its own
+`DT_SONAME`, and its file name. So a binary that names `libssl.so.3` by a path or by another link
+is still caught by `--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The
+NSS modules are not in `graph`, so read those from the pack report.
 The same keys work in `scratchsmith.toml` as `deny` and `require`.
 
 ## Diff two builds
