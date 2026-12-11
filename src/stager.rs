@@ -3877,6 +3877,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_locale_file_copy_escapes_both_paths() {
+        // TASK-341 (S-F90). The copy of one locale file fails, and the error names the file in
+        // the root and its staged copy. Both names come from the --sysroot tree. A directory
+        // already at the staged name makes the copy fail, for root as for anyone, where
+        // `stage_locales_with_host` cannot be made to fail there: it refuses a staged locale.
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("root\nx/C.utf8");
+        make_file(&src.join("LC_\x1b[2JCTYPE"), b"ctype");
+        let target = tmp.path().join("dest\ny/C.utf8");
+        fs::create_dir_all(target.join("LC_\x1b[2JCTYPE")).unwrap();
+        let err = format!("{:#}", copy_dir_into(&src, &target).unwrap_err());
+        assert!(err.starts_with("copying "), "{err}");
+        assert!(err.contains("root\\nx/C.utf8/LC_\\u{1b}[2JCTYPE"), "{err}");
+        assert!(err.contains("dest\\ny/C.utf8/LC_\\u{1b}[2JCTYPE"), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err}");
+    }
+
+    #[test]
     fn locale_tini_image_dir_and_loader_messages_cannot_break_a_line() {
         // TASK-335, TASK-337, TASK-341, TASK-369, TASK-373 (F22, F24, F48, F73, F77).
         let clean = |s: &str| {
