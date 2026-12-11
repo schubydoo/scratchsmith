@@ -58,8 +58,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
 2. **Stage**: copy the interpreter to its verbatim path (another path to the loader becomes a
    relative symlink to that copy), mirror the libraries, recreate versioned-soname symlinks,
    regenerate `ld.so.cache`, and add the glibc NSS pieces. Each NSS module, from the directory
-   of glibc's `libc.so.6`, gets the checks a library gets: its real path, a regular file, and a
-   shared object of libc's class and machine. The host's `ldconfig` writes the cache for a
+   of glibc's `libc.so.6`, is checked before it stages: its real path, a regular file, and a
+   shared object of libc's class and machine. That is stricter than a library, which stages
+   with a note when its class or machine differs. The host's `ldconfig` writes the cache for a
    binary of the host's architecture. For another architecture, packed from a
    [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes it in that format
    itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no cache and no

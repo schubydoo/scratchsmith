@@ -107,7 +107,7 @@ An NSS module must be a shared object too, of libc's ELF class and machine, beca
 refuses any other ELF there and exits `1`. To pack a binary whose libc directory holds such a
 file, leave the module out with `--nss`.
 
-This check reads the ELF type only. A PIE executable is `ET_DYN` too, so a name that points at
+The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too, so a name that points at
 one still stages it. A core dump, an object file (`ET_REL`), and an executable built without
 PIE do not. A file that you name with `--include` stages as before. If the binary itself also
 names that file, the refusal comes first.

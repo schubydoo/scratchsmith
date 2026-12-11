@@ -2210,7 +2210,8 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
             .unwrap(),
     );
     std::fs::create_dir_all(root.join("root/.docker")).unwrap();
-    std::fs::write(root.join("root/.docker/config.json"), b"{\"auths\":{}}").unwrap();
+    let secret: &[u8] = b"{\"auths\":{\"registry\":\"secret-token-nss\"}}";
+    std::fs::write(root.join("root/.docker/config.json"), secret).unwrap();
     let _ = std::fs::remove_file(&module);
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink("/root/.docker/config.json", &module).unwrap();
@@ -2229,7 +2230,8 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
         !walkdir::WalkDir::new(&out)
             .into_iter()
             .flatten()
-            .any(|e| e.file_name() == "config.json"),
+            .filter(|e| e.file_type().is_file())
+            .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == secret)),
         "the secret shipped"
     );
 }
