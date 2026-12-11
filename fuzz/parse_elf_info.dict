@@ -5,3 +5,9 @@
 "libc.musl"
 "ld-musl-x86_64.so.1"
 "ld-musl-aarch64.so.1"
+# TASK-367: the dynamic tags whose strings parse_elf_info copies (DT_NEEDED, DT_SONAME,
+# DT_RPATH, DT_RUNPATH), as 64-bit little-endian d_tag words, so the mutator can repeat them.
+"\x01\x00\x00\x00\x00\x00\x00\x00"
+"\x0e\x00\x00\x00\x00\x00\x00\x00"
+"\x0f\x00\x00\x00\x00\x00\x00\x00"
+"\x1d\x00\x00\x00\x00\x00\x00\x00"

@@ -136,16 +136,65 @@ fn damaged_binary(path: &Path, cause: &str) -> anyhow::Error {
     )
 }
 
+// What `parse_elf_info` and `symbol_versions` may copy out of one ELF. Every entry of a crafted
+// file can name one long string, so copying each is quadratic in the file's size (TASK-367,
+// TASK-368). A name longer than PATH_MAX cannot be opened, real names are tens of bytes and a
+// search path a few KiB, so no working binary comes near these.
+const NAME_MAX: usize = 4096;
+const COPIED_BYTES_MAX: usize = 1 << 20;
+const COPIED_NAMES_MAX: usize = 1 << 16;
+
+#[derive(Default)]
+struct Copied {
+    bytes: usize,
+    names: usize,
+}
+
+impl Copied {
+    fn take(&mut self, what: &str, name: &str) -> Result<String> {
+        if name.len() > NAME_MAX {
+            bail!(
+                "a {what} entry is {} bytes long, over the limit of {NAME_MAX}",
+                name.len()
+            );
+        }
+        self.bytes += name.len();
+        self.names += 1;
+        if self.bytes > COPIED_BYTES_MAX || self.names > COPIED_NAMES_MAX {
+            bail!(
+                "its names, counted up to a {what} entry, are over the limit of \
+                 {COPIED_NAMES_MAX} names or {COPIED_BYTES_MAX} bytes"
+            );
+        }
+        Ok(name.to_owned())
+    }
+}
+
 /// Parse ELF dynamic-linking facts from in-memory bytes. Split from `read_elf_info` so it is
 /// unit-testable — and fuzzable — on arbitrary input (this is the untrusted binary a user packs).
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     let elf = goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?;
+    let mut copied = Copied::default();
+    let mut all = |what: &str, names: &[&str]| -> Result<Vec<String>> {
+        names.iter().map(|name| copied.take(what, name)).collect()
+    };
+    let needed = all("DT_NEEDED", &elf.libraries)?;
+    let rpaths = all("DT_RPATH", &elf.rpaths)?;
+    let runpaths = all("DT_RUNPATH", &elf.runpaths)?;
+    let interpreter = elf
+        .interpreter
+        .map(|i| copied.take("PT_INTERP", i))
+        .transpose()?;
+    let soname = elf
+        .soname
+        .map(|s| copied.take("DT_SONAME", s))
+        .transpose()?;
     Ok(ElfInfo {
-        interpreter: elf.interpreter.map(str::to_owned),
-        needed: elf.libraries.iter().map(|s| s.to_string()).collect(),
-        rpaths: elf.rpaths.iter().map(|s| s.to_string()).collect(),
-        runpaths: elf.runpaths.iter().map(|s| s.to_string()).collect(),
-        soname: elf.soname.map(str::to_owned),
+        interpreter,
+        needed,
+        rpaths,
+        runpaths,
+        soname,
         is_64: elf.is_64,
         machine: elf.header.e_machine,
         uses_dlopen: references_dlopen(&elf),
@@ -201,7 +250,8 @@ pub struct SymbolVersions {
 /// section is an error, never a panic, and an object without one has empty lists.
 pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
     let elf = goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?;
-    let name = |offset: usize| elf.dynstrtab.get_at(offset).map(str::to_owned);
+    let name = |offset: usize| elf.dynstrtab.get_at(offset);
+    let mut copied = Copied::default();
     let mut versions = SymbolVersions::default();
     for need in elf.verneed.iter().flat_map(|section| section.iter()) {
         let Some(file) = name(need.vn_file) else {
@@ -209,7 +259,11 @@ pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
         };
         for aux in need.iter() {
             if let Some(version) = name(aux.vna_name) {
-                versions.needed.push((file.clone(), version));
+                let pair = (
+                    copied.take("DT_VERNEED", file)?,
+                    copied.take("DT_VERNEED", version)?,
+                );
+                versions.needed.push(pair);
             }
         }
     }
@@ -217,7 +271,7 @@ pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
         // The first verdaux names the version. The rest name the versions it inherits from,
         // which are defined by entries of their own.
         if let Some(version) = def.iter().next().and_then(|aux| name(aux.vda_name)) {
-            versions.defined.push(version);
+            versions.defined.push(copied.take("DT_VERDEF", version)?);
         }
     }
     Ok(versions)
@@ -2811,6 +2865,127 @@ mod tests {
         assert_eq!(elf.rpaths, vec!["/opt/rpath".to_string()]);
         assert_eq!(elf.runpaths, vec!["/opt/runpath".to_string()]);
         assert_ne!(elf.rpaths, elf.runpaths);
+    }
+
+    // A 64-bit ET_DYN ELF whose dynamic section holds `needed` DT_NEEDED entries, every one
+    // naming the same string of `len` bytes.
+    fn elf_naming_one_string(needed: usize, len: usize) -> Vec<u8> {
+        let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
+        dynamic.extend(std::iter::repeat_n((1, 1), needed)); // DT_NEEDED at offset 1
+        dynamic.push((0, 0));
+        let dyn_off = 64 + 2 * 56;
+        let str_off = dyn_off + dynamic.len() * 16;
+        let mut strtab = vec![0u8];
+        strtab.extend(std::iter::repeat_n(b'a', len));
+        strtab.push(0);
+        dynamic[0].1 = str_off as u64;
+        dynamic[1].1 = strtab.len() as u64;
+        let total = (str_off + strtab.len()) as u64;
+        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+        b.resize(16, 0);
+        b.extend(3u16.to_le_bytes()); // ET_DYN
+        b.extend(goblin::elf::header::EM_X86_64.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes()); // e_entry
+        b.extend(64u64.to_le_bytes()); // e_phoff
+        b.extend(0u64.to_le_bytes()); // e_shoff
+        b.extend(0u32.to_le_bytes());
+        for half in [64u16, 56, 2, 64, 0, 0] {
+            b.extend(half.to_le_bytes());
+        }
+        b.extend(1u32.to_le_bytes()); // PT_LOAD
+        b.extend(5u32.to_le_bytes());
+        for word in [0, 0, 0, total, total, 0x1000] {
+            b.extend(word.to_le_bytes());
+        }
+        let dyn_len = (dynamic.len() * 16) as u64;
+        let d = dyn_off as u64;
+        b.extend(2u32.to_le_bytes()); // PT_DYNAMIC
+        b.extend(6u32.to_le_bytes());
+        for word in [d, d, d, dyn_len, dyn_len, 8] {
+            b.extend(word.to_le_bytes());
+        }
+        for (tag, val) in dynamic {
+            b.extend(tag.to_le_bytes());
+            b.extend(val.to_le_bytes());
+        }
+        b.extend(strtab);
+        b
+    }
+
+    #[test]
+    fn an_elf_whose_entries_share_one_long_string_is_refused() {
+        // TASK-367 (F71): each DT_NEEDED entry was copied, so memory grew with entries x length.
+        let fine = parse_elf_info(&elf_naming_one_string(3, 16)).unwrap();
+        assert_eq!(fine.needed, vec!["a".repeat(16); 3]);
+        // A name longer than PATH_MAX.
+        let err = parse_elf_info(&elf_naming_one_string(1, NAME_MAX + 1)).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("DT_NEEDED entry is 4097 bytes"),
+            "{err:#}"
+        );
+        // Names within the length limit that add up past the byte budget: a 1 MiB file that
+        // would copy 1 GiB.
+        let bytes = elf_naming_one_string(4096, NAME_MAX);
+        let err = parse_elf_info(&bytes).unwrap_err();
+        assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
+        // And past the count, with empty names.
+        let err = parse_elf_info(&elf_naming_one_string(COPIED_NAMES_MAX + 1, 0)).unwrap_err();
+        assert!(format!("{err:#}").contains("65536 names"), "{err:#}");
+    }
+
+    #[test]
+    fn symbol_versions_stops_at_the_copy_budget() {
+        // TASK-368 (F72): every version-need entry can point at one shared chain of aux
+        // entries, so pairs grow with needs x aux, and each pair copied the file name again.
+        let Ok(mut bytes) = fs::read("/usr/bin/id") else {
+            return crate::test_support::skip_optional("no /usr/bin/id to build the ELF from");
+        };
+        let elf = goblin::elf::Elf::parse(&bytes).unwrap();
+        let verneed = goblin::elf::section_header::SHT_GNU_VERNEED;
+        let at = elf
+            .section_headers
+            .iter()
+            .position(|h| h.sh_type == verneed);
+        let (Some(at), true) = (at, elf.is_64 && elf.little_endian) else {
+            return crate::test_support::skip_optional("/usr/bin/id has no version needs");
+        };
+        let sh = &elf.section_headers[at];
+        let header = elf.header.e_shoff as usize + at * elf.header.e_shentsize as usize;
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        // The first need's file name and its first version's name, as dynstr offsets.
+        let first = sh.sh_offset as usize;
+        let file = word(&bytes, first + 4);
+        let version = word(&bytes, first + word(&bytes, first + 8) as usize + 8);
+        drop(elf);
+        assert!(!symbol_versions(&bytes).unwrap().needed.is_empty());
+
+        // Append 300 needs that each walk one chain of 300 aux entries: 90000 pairs.
+        let (needs, auxes) = (300usize, 300usize);
+        let start = bytes.len();
+        let chain = start + needs * 16;
+        for n in 0..needs {
+            let here = start + n * 16;
+            bytes.extend(1u16.to_le_bytes()); // vn_version
+            bytes.extend((auxes as u16).to_le_bytes()); // vn_cnt
+            bytes.extend(file.to_le_bytes()); // vn_file
+            bytes.extend(((chain - here) as u32).to_le_bytes()); // vn_aux
+            bytes.extend((if n + 1 < needs { 16u32 } else { 0 }).to_le_bytes());
+            // vn_next
+        }
+        for a in 0..auxes {
+            bytes.extend([0u8; 8]); // vna_hash, vna_flags, vna_other
+            bytes.extend(version.to_le_bytes()); // vna_name
+            bytes.extend((if a + 1 < auxes { 16u32 } else { 0 }).to_le_bytes());
+            // vna_next
+        }
+        let size = (bytes.len() - start) as u64;
+        // Elf64_Shdr: sh_offset at 24, sh_size at 32, sh_info at 44.
+        bytes[header + 24..header + 32].copy_from_slice(&(start as u64).to_le_bytes());
+        bytes[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
+        bytes[header + 44..header + 48].copy_from_slice(&(needs as u32).to_le_bytes());
+        let err = symbol_versions(&bytes).unwrap_err();
+        assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
     }
 
     #[test]

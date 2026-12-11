@@ -114,8 +114,19 @@ file, leave the module out with `--nss`.
 
 The library and interpreter check reads the ELF type only. A PIE executable is `ET_DYN` too,
 so a name that points at one still stages it. A core dump, an object file (`ET_REL`), and an
-executable built without PIE do not. A file that you name with `--include` stages as before. If the binary itself also
-names that file, the refusal comes first.
+executable built without PIE do not. A file that you name with `--include` stages as before.
+If the binary itself also names that file, the refusal comes first.
+
+### An ELF whose names exceed what any loader opens
+
+`pack`, `graph` and `lint` copy the names an ELF holds: each `DT_NEEDED` library, its search
+paths, its loader and its soname. Every entry of a crafted file can name one long string, so a
+1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.
+
+Now scratchsmith refuses, and exits `1`, an ELF with a name over 4096 bytes, or with more than
+65536 names or 1 MiB of names in all. No loader opens a name over `PATH_MAX` (4096 bytes), and a
+real binary holds tens of names, so no working binary is refused. The glibc version warning reads
+the version names under the same limits, and skips a file past them.
 
 ### A library whose soname has a `..` part
 
