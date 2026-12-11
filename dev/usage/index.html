@@ -2134,6 +2134,13 @@ on a glibc host the NSS modules, as for any dynamic binary:</p>
   and any C code in the module or its dependencies. <code>scratchsmith doctor</code> shows whether <code>gcc</code>
   is there (it does not check a compiler that <code>CC</code> names). A program that links no cgo code
   comes out static even with <code>--cgo</code>.</li>
+<li><strong>Code you trust.</strong> The C code that cgo compiles can copy any file you can read into the
+  program, for example with the assembler's <code>.incbin</code>, and so into the image. That includes
+  registry credentials, SSH keys and cloud keys, and nothing in the report, the lint or the
+  SBOM shows it. scratchsmith does not confine the build. So use <code>--cgo</code> only for a module
+  whose code and dependencies you would run as you, or run the pack in an account or
+  container that holds no secrets. There, write the image with <code>--oci-archive</code> and push it
+  from where your registry login lives. A build with cgo off compiles no C code.</li>
 <li><strong>The host's libc.</strong> The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason <code>--cgo</code> cannot go with <code>--sysroot</code>, which
   stages another root's libraries: the pair exits <code>2</code>.</li>
