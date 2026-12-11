@@ -981,6 +981,62 @@ fn pack_deny_gate_covers_nss_modules() {
     );
 }
 
+#[test]
+fn pack_deny_and_require_see_a_library_added_with_add_binary() {
+    // TASK-385 (F302): the added library ships outside the resolved dependency graph, so the
+    // gate must name it by its DT_SONAME and its file name, as it names an NSS module.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("bar.c"), "void bar(void){}").unwrap();
+    let lib = dir.join("libbar.so.1.0");
+    let cc = Command::new("cc")
+        .args(["-shared", "-fPIC", "-Wl,-soname,libbar.so.1", "-o"])
+        .arg(&lib)
+        .arg(dir.join("bar.c"))
+        .output();
+    let Ok(cc) = cc else {
+        skip_required("no cc");
+        return;
+    };
+    assert!(
+        cc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let pack = |gate: &str, name: &str, out: &str| {
+        run(&[
+            "pack",
+            gate,
+            name,
+            "--add-binary",
+            lib.to_str().unwrap(),
+            "--no-build",
+            "-o",
+            dir.join(out).to_str().unwrap(),
+            bin,
+        ])
+    };
+    for (i, name) in ["libbar.so.1", "libbar.so.1.0"].into_iter().enumerate() {
+        let denied = pack("--deny", name, &format!("denied{i}"));
+        let stderr = String::from_utf8_lossy(&denied.stderr);
+        assert_eq!(denied.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains(&format!("denied library present: {name}")),
+            "{stderr}"
+        );
+        let required = pack("--require", name, &format!("required{i}"));
+        assert!(
+            required.status.success(),
+            "{}",
+            String::from_utf8_lossy(&required.stderr)
+        );
+    }
+}
+
 // Whether any file under `root` is named `name`.
 fn tree_has(root: &std::path::Path, name: &str) -> bool {
     walkdir::WalkDir::new(root)

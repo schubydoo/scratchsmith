@@ -354,8 +354,9 @@ pub enum Command {
             value_name = "OUTPUTS"
         )]
         packages: Vec<crate::packages::PackagesOutput>,
-        /// Fail the pack if this library ships — resolved libs, the loader, and NSS
-        /// modules are all in scope. Matches a soname or staged file name; repeatable.
+        /// Fail the pack if this library ships — resolved libs, the loader, NSS modules and
+        /// --add-binary libraries are all in scope. Matches any soname or file name the
+        /// library has in the image; repeatable.
         #[arg(long = "deny", value_name = "SONAME")]
         deny: Vec<String>,
         /// Fail the pack if this library does NOT ship (same scope as --deny); repeatable.

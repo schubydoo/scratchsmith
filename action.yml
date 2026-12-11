@@ -186,7 +186,7 @@ inputs:
     required: false
     default: ""
   deny:
-    description: Fail the pack if a listed library ships (soname or staged file name), one per line.
+    description: Fail the pack if a listed library ships (any soname or file name it has in the image, add-binary libraries included), one per line.
     required: false
     default: ""
   require:
