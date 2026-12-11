@@ -720,8 +720,8 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
         })?;
     if !out.status.success() {
         bail!(
-            "--locale {name}: localedef -i {input} -f {charmap} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "--locale {name}: localedef -i {input} -f {charmap} failed:{}",
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     Ok(())
@@ -1215,9 +1215,9 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
         .with_context(|| format!("running {program} ({hint})"))?;
     if !out.status.success() {
         bail!(
-            "{program} failed on {}: {}",
+            "{program} failed on {}:{}",
             printable(path),
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     Ok(())
@@ -1873,8 +1873,8 @@ fn run_ldconfig(root: &Path) -> Result<()> {
         match Command::new(prog).arg("-r").arg(root).output() {
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => bail!(
-                "ldconfig failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "ldconfig failed:{}",
+                crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e).context("running ldconfig"),
@@ -3831,6 +3831,21 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn a_failed_tool_s_messages_cannot_forge_a_line() {
+        // TASK-378 (F82). `sh -c` runs the "path" as a script that fails the way a tool would.
+        let script = Path::new("printf 'bad\\n::error::forged\\033[2J\\n' >&2; exit 1");
+        let err = format!(
+            "{:#}",
+            run_in_place("sh", "-c", script, "hint").unwrap_err()
+        );
+        assert!(
+            err.ends_with(":\n  | bad\n  | ::error::forged\\u{1b}[2J"),
+            "{err:?}"
+        );
+        assert!(!err.contains('\x1b'), "{err:?}");
     }
 
     #[test]

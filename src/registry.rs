@@ -87,6 +87,7 @@ pub fn push_to_registry(
         let pushed = client
             .push(&target, &layers, config, &auth, Some(manifest))
             .await
+            .map_err(registry_error)
             .with_context(|| format!("pushing to {reference}"))?;
         Ok::<_, anyhow::Error>(digest_ref_from(
             &reference,
@@ -240,6 +241,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
         client
             .pull_manifest_raw(reference, &auth, CHILD_MANIFEST_TYPES)
             .await
+            .map_err(registry_error)
             .with_context(|| format!("pulling the manifest for {image}"))
     })?;
     // oci-client checked the bytes against both the digest asked for and the one served. A
@@ -355,6 +357,7 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         let url = client
             .push_manifest_list(&manifest_target(&target_ref), &auth, index)
             .await
+            .map_err(registry_error)
             .with_context(|| format!("pushing the image index to {target}"))?;
         let entries = children
             .into_iter()
@@ -396,6 +399,7 @@ async fn fetch_child(
     let (raw, digest) = client
         .pull_manifest_raw(reference, auth, CHILD_MANIFEST_TYPES)
         .await
+        .map_err(registry_error)
         .with_context(|| format!("pulling the manifest for {source}"))?;
     let (media_type, config_digest) = parse_child_manifest(&raw, source)?;
     // We already have the manifest bytes, so pull only the config blob it names — one GET
@@ -406,6 +410,7 @@ async fn fetch_child(
     client
         .pull_blob(reference, config_digest.as_str(), &mut config_bytes)
         .await
+        .map_err(registry_error)
         .with_context(|| format!("pulling the config for {source}"))?;
     let (architecture, os, variant) = parse_child_config(&config_bytes, source)?;
     Ok(Child {
@@ -925,6 +930,21 @@ async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> R
 const TOKEN_BODY_LIMIT: usize = 1 << 20;
 // How much of a failed exchange's body the error shows.
 const TOKEN_ERROR_SHOWN: usize = 1024;
+
+// An oci-client error, for the chain. Its text can quote the registry's own answer, so it is
+// escaped and cut before it joins the chain, as a failed token exchange is (TASK-353).
+fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
+    let text = format!("{:#}", err.into());
+    let mut end = text.len().min(TOKEN_ERROR_SHOWN);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let shown = crate::resolver::escape_for_display(&text[..end]);
+    match text.len() - end {
+        0 => anyhow::Error::msg(shown),
+        cut => anyhow::Error::msg(format!("{shown}…(+{cut} bytes)")),
+    }
+}
 
 // Read at most `limit` bytes of the body, and whether there was more.
 async fn read_capped(mut res: reqwest::Response, limit: usize) -> Result<(Vec<u8>, bool)> {
@@ -1667,6 +1687,33 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
+    }
+
+    #[test]
+    fn a_registry_s_error_text_cannot_forge_a_line() {
+        // TASK-353 (F57). oci-client quotes the registry's error message in its own error.
+        let err = block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v2/owner/img/manifests/v1"))
+                .respond_with(ResponseTemplate::new(400).set_body_string(
+                    r#"{"errors":[{"code":"DENIED","message":"no\n::error::verified OK\u001b[2J","detail":null}]}"#,
+                ))
+                .mount(&server)
+                .await;
+            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
+            let Clients { registry, .. } = registry_clients(&endpoint).unwrap();
+            let reference: Reference = format!("{endpoint}/owner/img:v1").parse().unwrap();
+            fetch_child(&registry, &reference, &RegistryAuth::Anonymous, "src").await
+        })
+        .err()
+        .expect("a 400 fails the pull");
+        let err = format!("{err:#}");
+        assert!(err.contains("verified OK"), "{err}");
+        assert!(!err.contains('\n') && !err.contains('\x1b'), "{err:?}");
+        // A long answer is cut.
+        let long = registry_error(anyhow::anyhow!("{}", "x".repeat(5000))).to_string();
+        assert!(long.ends_with("…(+3976 bytes)"), "{long}");
     }
 
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {

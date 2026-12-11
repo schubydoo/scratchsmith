@@ -89,6 +89,82 @@ fn limit_text(limit: Duration) -> String {
     }
 }
 
+/// How much of a child's stderr scratchsmith returns: the last 64 KiB. While it reads, it holds
+/// about twice that per pipe. A tool, or a packed binary in a smoke run, can print without end,
+/// and only the tail is quoted.
+pub(crate) const STDERR_KEPT: usize = 64 * 1024;
+
+/// Read `pipe` to its end, keeping only its last `max` bytes.
+pub(crate) fn read_tail(mut pipe: impl std::io::Read, max: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                kept.extend_from_slice(&chunk[..n]);
+                // Trim in steps, so a long stream is not shifted on every read.
+                if kept.len() > max.saturating_mul(2) {
+                    kept.drain(..kept.len() - max);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    if kept.len() > max {
+        kept.drain(..kept.len() - max);
+    }
+    kept
+}
+
+/// The most lines of a child's output that an error quotes, and the most bytes of each.
+pub(crate) const QUOTED_LINES: usize = 20;
+const QUOTED_LINE_MAX: usize = 512;
+
+/// What a child tool wrote, for an error line, after a `:`. Its words come from the tool, or
+/// through it from a registry, an image or a packed binary, so each line is escaped when it
+/// holds a character that breaks or reorders a line, and cut at a fixed length. One line
+/// stays on the error's own line. More go on lines of their own, each behind `  | `, so none
+/// can pass for a line of scratchsmith's own or start with `::`, and only the last `lines`
+/// of them are kept.
+pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let all: Vec<&str> = text.trim().lines().collect();
+    let kept = &all[all.len().saturating_sub(lines)..];
+    let shown: Vec<String> = kept.iter().map(|line| quote_line(line)).collect();
+    match shown.as_slice() {
+        [] => " (no messages)".to_string(),
+        [one] if all.len() == 1 => format!(" {one}"),
+        _ => {
+            let mut out = String::new();
+            if all.len() > kept.len() {
+                out.push_str(&format!(
+                    "\n  | …({} earlier lines)",
+                    all.len() - kept.len()
+                ));
+            }
+            for line in shown {
+                out.push_str("\n  | ");
+                out.push_str(&line);
+            }
+            out
+        }
+    }
+}
+
+fn quote_line(line: &str) -> String {
+    let mut end = line.len().min(QUOTED_LINE_MAX);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let shown = crate::resolver::escape_if_line_breaking(&line[..end]).into_owned();
+    match line.len() - end {
+        0 => shown,
+        cut => format!("{shown}…(+{cut} bytes)"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +253,42 @@ mod tests {
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
         assert_eq!(limit_text(Duration::from_secs(1)), "1 second");
         assert_eq!(limit_text(Duration::from_secs(90)), "90 seconds");
+    }
+    #[test]
+    fn quoted_output_cannot_forge_a_line_and_is_bounded() {
+        // TASK-333, TASK-354, TASK-378 (F20, F58, F82): a child's stderr in an error line.
+        assert_eq!(quote_output(b"  one line\n", 10), " one line");
+        assert_eq!(quote_output(b"", 10), " (no messages)");
+        // Each line stays on its own line behind a prefix, and one that hides a CR, an
+        // escape or a bidi override is escaped whole.
+        let got = quote_output(
+            b"error: a\n::error::forged\nx\ry\x1b[2J\n\xe2\x80\xaedone",
+            10,
+        );
+        assert_eq!(
+            got,
+            "\n  | error: a\n  | ::error::forged\n  | x\\ry\\u{1b}[2J\n  | \\u{202e}done"
+        );
+        for line in got.lines().skip(1) {
+            assert!(line.starts_with("  | "), "{line}");
+        }
+        // Only the last lines, and a long line is cut.
+        let many: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let got = quote_output(many.as_bytes(), 3);
+        assert_eq!(
+            got,
+            "\n  | …(27 earlier lines)\n  | line 28\n  | line 29\n  | line 30"
+        );
+        let long = "é".repeat(600);
+        let got = quote_output(long.as_bytes(), 3);
+        assert!(got.len() < 600, "{}", got.len());
+        assert!(got.ends_with("…(+688 bytes)"), "{got}");
+    }
+
+    #[test]
+    fn read_tail_keeps_the_last_bytes() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(read_tail(&data[..], 1000), data[data.len() - 1000..]);
+        assert_eq!(read_tail(&data[..10], 1000), data[..10]);
     }
 }

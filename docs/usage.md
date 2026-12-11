@@ -146,6 +146,16 @@ syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.
 
+When syft, grype, `cosign verify`, `strip`, `upx`, `ldconfig`, `localedef`, `dpkg-query`, `rpm`
+or the engine's `load` fails, the error quotes the last 20 lines of its messages, 10 for a tool
+stopped at its limit. So does a failed `--smoke` run, with the container's messages. One line
+stays on the error's own line, and two or more go on lines of their own behind `|`. Each is cut
+at 512 bytes and escaped when it holds a character that breaks or reorders a line, so a tool's
+output, or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's
+own. `cosign sign` and `cosign attest` are the exception: they print to the terminal as they
+are, because keyless signing shows a login link there, and their error says that their messages
+are above.
+
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
@@ -163,7 +173,9 @@ access token at the realm the registry names. So is a username and password, at 
 asks for a token, as Docker Hub and GHCR do. scratchsmith sends either one only to an `https`
 realm, or to a loopback `http` realm for a local registry, and follows no redirect from that
 realm. A registry that asks for Basic auth, or for none, gets the username and password
-directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped.
+directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
+error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
+way.
 
 The report names the loader the image carries, because the binary's `PT_INTERP` chooses that
 path and not scratchsmith. `--format json` carries it as `interpreter`, so a job can assert it

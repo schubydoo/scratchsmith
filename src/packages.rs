@@ -592,10 +592,10 @@ fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<
         .context("running dpkg-query")?;
     if !out.status.code().is_some_and(|code| ok.contains(&code)) {
         bail!(
-            "dpkg-query {} failed ({}): {}",
+            "dpkg-query {} failed ({}):{}",
             flags[0],
             out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())

@@ -127,10 +127,11 @@ pub fn owners(
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
             // every `rpm -qf` and then fails here with an "unknown option" message.
             bail!(
-                "rpmdb --exportdb failed ({}): {}. The package records need an rpm that has \
-                 --exportdb, which rpm 4.11 does not; --packages report works without them",
+                "rpmdb --exportdb failed ({}). The package records need an rpm that has \
+                 --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
+                 messages:{}",
                 export.status,
-                String::from_utf8_lossy(&export.stderr).trim()
+                crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
             );
         }
         let wanted: Vec<&Nevra> = found.keys().collect();
@@ -183,11 +184,13 @@ fn rpm_query(
         Some(0) => Ok(Some(stdout)),
         Some(1) if said_no(&stdout, &stderr, no_answer, &subject.to_string_lossy()) => Ok(None),
         _ => bail!(
-            "rpm {} failed ({}): {} {}",
+            "rpm {} failed ({}):{}",
             args[0],
             out.status,
-            stdout.trim(),
-            stderr.trim()
+            crate::proc::quote_output(
+                format!("{}\n{}", stdout.trim(), stderr.trim()).as_bytes(),
+                crate::proc::QUOTED_LINES
+            )
         ),
     }
 }
@@ -271,11 +274,11 @@ fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
     }
     if let Some(lost) = wanted.iter().find(|w| !matched.contains(w)) {
         bail!(
-            "the rpm database has no header for {}-{}-{}.{}, which rpm named as an owner",
-            lost.name,
-            lost.version,
-            lost.release,
-            lost.arch
+            "the rpm database has no header for {}, which rpm named as an owner",
+            crate::resolver::escape_for_display(&format!(
+                "{}-{}-{}.{}",
+                lost.name, lost.version, lost.release, lost.arch
+            ))
         );
     }
     Ok(kept)
@@ -401,9 +404,9 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     let out = child.wait_with_output().context("waiting for rpmdb")?;
     if !out.status.success() {
         bail!(
-            "rpmdb --importdb failed ({}): {}",
+            "rpmdb --importdb failed ({}):{}",
             out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
     fed.context("writing the package headers to rpmdb")?;
