@@ -705,6 +705,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry password sent to an http realm, or across a redirect
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1188,6 +1199,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry password sent to an http realm, or across a redirect
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1576,6 +1598,17 @@ the refresh token.</p>
 address, for a registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>, which scratchsmith already
 reaches over <code>http</code>. Hosted registries such as Docker Hub and GHCR name an <code>https</code> realm, and
 a local test registry keeps working, so no working push depends on the refused realm.</p>
+<h3 id="a-registry-password-sent-to-an-http-realm-or-across-a-redirect">A registry password sent to an <code>http</code> realm, or across a redirect<a class="headerlink" href="#a-registry-password-sent-to-an-http-realm-or-across-a-redirect" title="Permanent link">&para;</a></h3>
+<p>A Docker config can hold a login as a username and password. At a registry that asks for a
+token, as Docker Hub and GHCR do, <code>--push</code>, <code>index</code> and <code>verify</code> trade that login for a token at
+the realm the registry names. Through 2.5.0, that trade sent the password to the realm over
+plain <code>http</code> too, and followed a redirect from it. A registry, or anyone on the network path,
+could then read the password.</p>
+<p>Now the trade follows the identity-token rules above: the realm must be <code>https</code>, or <code>http</code> on
+a loopback address for a local registry, and a redirect from it is refused, not followed.
+Either one fails the command with exit <code>1</code>. A registry that asks for Basic auth, or for none,
+still gets the login directly. Hosted registries name an <code>https</code> realm, and a local test
+registry keeps working, so no working push depends on the refused realm.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
