@@ -14,7 +14,11 @@ fuzz_target!(|data: &[u8]| {
         assert!(lists.flat_map(|l| l.split(':')).all(|e| e.len() <= 4096));
         let names = info.needed.iter().chain(&info.rpaths).chain(&info.runpaths);
         let names: Vec<&String> = names.chain(&info.interpreter).chain(&info.soname).collect();
-        let mut single = info.needed.iter().chain(&info.interpreter).chain(&info.soname);
+        let mut single = info
+            .needed
+            .iter()
+            .chain(&info.interpreter)
+            .chain(&info.soname);
         assert!(single.all(|n| n.len() <= 4096), "a name over 4096 bytes");
         assert!(names.iter().map(|n| n.len()).sum::<usize>() <= 1 << 20);
         assert!(names.len() <= 1 << 16, "{} names copied", names.len());
