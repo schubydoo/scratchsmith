@@ -597,8 +597,8 @@ impl SmokeOutcome {
             || self.stderr.lines().any(exec_not_found)
     }
 
-    /// True when the container runtime itself failed to run the image (exit code 125 from
-    /// docker, podman and nerdctl), so the binary never ran at all.
+    /// Exit code 125, which docker, podman and nerdctl use when they cannot run the image at
+    /// all. A program can exit 125 itself too, so the code alone does not tell them apart.
     pub fn runtime_failed(&self) -> bool {
         self.code == Some(125)
     }

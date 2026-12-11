@@ -148,15 +148,19 @@ cannot be checked, prints the report and exits `1`. The other gates work for mus
 
 `--smoke` runs the image once and fails the pack only when the binary could not start: a
 missing library or loader, a library version the loader could not find (glibc's `version
-'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. It also fails when the
-runtime itself could not run the image, exit code 125, and when the pack has already warned that
-a staged library lacks a version that the binary, an `--add-binary` file or another staged
-library needs, since that object cannot run. An app that
-starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
-container is removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive`
-or `--push` (or a `push` key in the configuration file) it is a usage error, exit code 2.
-An image for another architecture runs under an emulator, as
+'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. An app that starts and
+exits with an error passes, unless the code is 126 or 127, which shells use for a command that
+could not run. A binary still running after 15 seconds counts as started, and its container is
+removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive` or `--push`
+(or a `push` key in the configuration file) it is a usage error, exit code 2. An image for
+another architecture runs under an emulator, as
 [Pack against a sysroot](#pack-against-a-sysroot) explains.
+
+Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
+them. One exits with code 125, which the container engine uses when it cannot run the image,
+though a program may also exit 125 itself. The other follows a pack that already warned that the
+binary, an `--add-binary` file or a staged library needs a library version the image lacks: the
+program started, but that object will not. The warning quotes the engine's messages for a 125.
 
 syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool

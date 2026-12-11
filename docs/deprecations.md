@@ -36,6 +36,8 @@ names each one.
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| A `--smoke` run that exits with code 125 | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with no arguments can pack without `--smoke` |
+| A `--smoke` run after the pack warned of a library version the image lacks, such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
 | `--upx` (or `upx = true`) with `--sbom` or `--scan` (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
@@ -59,6 +61,13 @@ An empty uid is not the non-root default. The image's config keeps the empty val
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 `--user 0`. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
 image's passwd, finds none, and does not start the container, so the pack does not call it root.
+
+docker, podman and nerdctl exit with code 125 when they cannot run the image at all, so a
+smoke run that exits 125 may not have started the program. A program can also exit 125 itself,
+and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the pack. A pack
+whose binary or a library it loads lacks a library version already fails `--smoke`, because the
+loader refuses to start it. An `--add-binary` file, or a library that only such a file loads, is
+one the program may never run, so a version gap there warns until 3.0.
 
 syft and grype read the program that the image ships. After `--upx`, that is the compressed
 program, and they may not find what it was built from inside it: a Go program's module list, or
@@ -153,6 +162,17 @@ loader opens a library name or a path over `PATH_MAX` (4096 bytes), and a real b
 of names, so no working binary is refused. The glibc version warning reads the version names
 under the same limits, and skips a file past them. `lint` stops reading the names at these
 limits and reports the binary's hardening as it would a glibc binary.
+
+### A `--smoke` run whose loader refused a library version
+
+`--smoke` fails the pack when the image could not start the binary. Through 2.5.0, it read a
+missing library or loader as that, but not glibc's refusal of a library version, such as
+`version 'GLIBC_2.38' not found`, or a version lookup error. The binary never started, and the
+smoke run passed.
+
+Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. The
+loader refuses before the program runs, so no working image depends on the old reading. Pack on
+a host whose glibc is at least the version that the message names.
 
 ### A binary whose later `PT_GNU_STACK` entry makes the stack executable
 
