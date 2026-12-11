@@ -341,7 +341,9 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
     };
     let refuse = |path: &Path| {
         anyhow::anyhow!(
-            "refusing the package database under {}: {} is a link that this host's {tool} would              follow out of the root, so it would read a host file in its place. Replace the link              with the file it names in the root, or pack without --packages",
+            "refusing the package database under {}: {} is a link that this host's {tool} would \
+             follow out of the root, so it would read a host file in its place. Replace the link \
+             with the file it names in the root, or pack without --packages",
             crate::resolver::printable(shown_root),
             crate::resolver::printable(path)
         )
