@@ -12,5 +12,7 @@ address must be `https`, or `http` on a loopback address for a local registry, a
 from it is refused. Either one fails the command with exit `1`, and the error names the realm.
 A registry that asks for Basic auth, or for none, still gets the login directly. `verify` now
 asks the registry for pull access only. Hosted registries name an `https` address and a local
-test registry keeps working, so no working push depends on the old behavior. See
+test registry keeps working, so no working push, `index` or `verify` depends on the old behavior.
+If the realm is your own registry's, configure its token service to advertise an `https` realm.
+See
 [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).

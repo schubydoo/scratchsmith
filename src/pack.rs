@@ -143,8 +143,8 @@ struct StagedRootfs {
     tree: StagedTree,
     size: SizeReport,
     warnings: Vec<String>,
-    /// The warnings that say the loader will refuse to start the image, which `--smoke` fails
-    /// on. They are in `warnings` too.
+    /// The warnings that say the loader will refuse to start an object in the image, which
+    /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
@@ -786,7 +786,7 @@ fn glibc_gaps(
         };
         warnings.push(format!(
             "{} needs {version} from {file}, which the staged {file} does not define{staged_note}, \
-             so the image will not start. {fix}",
+             so it will not start. {fix}",
             path.display().to_string().escape_debug(),
             version = version.escape_debug(),
             file = file.escape_debug(),
@@ -1821,26 +1821,33 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
-        smoke_verdict(
+        let deprecated = smoke_verdict(
             &outcome,
             platform.as_deref(),
             &s.will_not_start,
             opts.runtime,
         )?;
+        for line in deprecated {
+            eprintln!("warning: {line}");
+        }
         smoked = true;
     }
     let tag = s.tag.clone();
     Ok((Delivered::DockerLoad { tag, smoked }, s.into_common()))
 }
 
-// Whether a smoke-run passed: the runtime ran the image, the loader started the binary, and the
-// pack found nothing that keeps the loader from starting it.
+// Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
+// pass may come with deprecation lines for standard error: an exit code 125, or a version gap
+// the pack already warned of, fails the pack only in 3.0 (decision with TASK-346 F27). The
+// code alone cannot tell the engine's 125 from the program's own, and a gap in an
+// --add-binary file the program never runs leaves a working image, so failing either in a
+// minor would break a pack that works.
 fn smoke_verdict(
     outcome: &image::SmokeOutcome,
     platform: Option<&str>,
     will_not_start: &[String],
     runtime: image::Runtime,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
     if let (Some(platform), true) = (platform, outcome.exec_format_failed()) {
         bail!(
@@ -1852,29 +1859,34 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    if outcome.runtime_failed() {
-        bail!(
-            "smoke-run failed: {} could not run the image (exit code 125). Its messages:{}",
-            runtime.binary(),
-            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-        );
-    }
     if outcome.loader_failed() {
         bail!(
             "smoke-run failed: the image could not start the binary. Its messages:{}",
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    // The pack already found a symbol version the staged libraries lack, for the binary,
-    // an added binary or a staged library. That object cannot run, so a run that printed
-    // nothing the checks above know still must not pass.
-    if !will_not_start.is_empty() {
-        bail!(
-            "smoke-run failed: a staged object needs a library version the image lacks: {}",
-            will_not_start.join("; ")
-        );
+    let mut deprecated = Vec::new();
+    if outcome.runtime_failed() {
+        deprecated.push(format!(
+            "the smoke-run exited 125, which {} uses when it cannot run the image, unless the \
+             program itself exited 125. --smoke passing such a run is deprecated, and 3.0 will \
+             fail the pack. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
     }
-    Ok(())
+    // The pack already warned that the binary, an added binary or a staged library needs a
+    // version the staged libraries lack. The loader refuses that in the binary and the
+    // libraries it loads, which the check above caught, so what is left is an object the
+    // program did not load.
+    if !will_not_start.is_empty() {
+        deprecated.push(format!(
+            "--smoke passing a pack that warned of a library version the image lacks is \
+             deprecated, and 3.0 will fail the pack. The program started, but this will not: {}",
+            will_not_start.join("; ")
+        ));
+    }
+    Ok(deprecated)
 }
 
 /// Pack `binary` into a daemonless OCI-archive tarball at `out`. No Docker daemon is
@@ -2023,8 +2035,8 @@ mod tests {
     }
 
     #[test]
-    fn a_smoke_run_fails_on_a_runtime_error_a_version_error_or_a_known_gap() {
-        // TASK-346 (F27).
+    fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
+        // TASK-346 (F27): 125 and a known gap warn until 3.0.
         let ran = |code, stderr: &str| image::SmokeOutcome {
             code,
             stdout: String::new(),
@@ -2034,20 +2046,29 @@ mod tests {
         let verdict = |outcome, gaps: &[String]| {
             smoke_verdict(&outcome, None, gaps, runtime).map_err(|e| format!("{e:#}"))
         };
-        // The binary ran and chose to exit non-zero: a pass.
-        assert!(verdict(ran(Some(2), "usage: app"), &[]).is_ok());
-        // The runtime could not run the image at all.
-        let err = verdict(ran(Some(125), "Error response from daemon"), &[]).unwrap_err();
-        assert!(err.contains("exit code 125"), "{err}");
+        // The binary ran and chose to exit non-zero: a pass, with no deprecation.
+        assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
+        // The runtime may not have run the image at all: a pass, with a deprecation line that
+        // quotes its messages.
+        let lines = verdict(ran(Some(125), "Error response from daemon"), &[]).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("exited 125"), "{lines:?}");
+        assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
+        assert!(lines[0].contains("Error response from daemon"), "{lines:?}");
         // ld.so refused a version the staged libc lacks, with exit 1.
         let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
         let err = verdict(ran(Some(1), line), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
-        // The pack already warned of a version gap: the run cannot pass.
-        let gap =
-            "/app needs GLIBC_2.38 from libc.so.6, ... so the image will not start".to_string();
-        let err = verdict(ran(Some(0), ""), std::slice::from_ref(&gap)).unwrap_err();
-        assert!(err.contains(&gap), "{err}");
+        // The pack already warned of a version gap in an object the program did not load: a
+        // pass, with a deprecation line.
+        let gap = "/opt/tool needs GLIBC_2.38 from libc.so.6, ... so it will not start".to_string();
+        let lines = verdict(ran(Some(0), ""), std::slice::from_ref(&gap)).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
+        assert!(lines[0].contains("/opt/tool needs GLIBC_2.38"), "{lines:?}");
+        // Both at once give both lines.
+        let both = verdict(ran(Some(125), ""), std::slice::from_ref(&gap)).unwrap();
+        assert_eq!(both.len(), 2, "{both:?}");
     }
 
     #[test]
@@ -2110,11 +2131,11 @@ mod tests {
             warnings,
             [
                 "/app/new needs GLIBC_2.38 from libc.so.6, which the staged libc.so.6 does not \
-                 define (the newest version the staged libc.so.6 defines is GLIBC_2.35), so the \
-                 image will not start. Pack on a host whose glibc is 2.38 or newer",
+                 define (the newest version the staged libc.so.6 defines is GLIBC_2.35), so it \
+                 will not start. Pack on a host whose glibc is 2.38 or newer",
                 "/app/relr needs GLIBC_ABI_DT_RELR from libc.so.6, which the staged libc.so.6 \
                  does not define (the newest version the staged libc.so.6 defines is \
-                 GLIBC_2.35), so the image will not start. Pack on a host with a newer glibc",
+                 GLIBC_2.35), so it will not start. Pack on a host with a newer glibc",
             ]
         );
         // A path is escaped: the text report prints warnings as they are.

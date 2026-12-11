@@ -36,6 +36,8 @@ names each one.
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| A `--smoke` run that exits with code 125 | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with no arguments can pack without `--smoke` |
+| A `--smoke` run after the pack warned of a library version the image lacks, such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
 | `--upx` (or `upx = true`) with `--sbom` or `--scan` (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
@@ -59,6 +61,13 @@ An empty uid is not the non-root default. The image's config keeps the empty val
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 `--user 0`. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
 image's passwd, finds none, and does not start the container, so the pack does not call it root.
+
+docker, podman and nerdctl exit with code 125 when they cannot run the image at all, so a
+smoke run that exits 125 may not have started the program. A program can also exit 125 itself,
+and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the pack. A pack
+whose binary or a library it loads lacks a library version already fails `--smoke`, because the
+loader refuses to start it. An `--add-binary` file, or a library that only such a file loads, is
+one the program may never run, so a version gap there warns until 3.0.
 
 syft and grype read the program that the image ships. After `--upx`, that is the compressed
 program, and they may not find what it was built from inside it: a Go program's module list, or
@@ -106,7 +115,9 @@ that is not an ELF and exits `1`. glibc cannot load such a module, so name looku
 never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
-`pack` read each such file twice: once to resolve the binary's dependencies, and again to copy
+### A library, loader or included file swapped while `pack` runs
+
+`pack` read each library, the loader and each `--include`d file twice: once to resolve the binary's dependencies, and again to copy
 it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
 the file it named. Now `pack` holds each library, each `--include`d file and the loader open from
 the first read and copies that open file, so a swap at the path changes nothing. An NSS module
@@ -114,7 +125,8 @@ that is also one of those libraries, such as `libresolv.so.2`, is copied from th
 Past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads instead, and
 refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed when `pack`
 checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
-write the directory while `pack` runs, so no working pack depends on it.
+write the directory while `pack` runs, so no working pack depends on it. The refused copy is
+removed, so an `--output` tree keeps no part of it.
 
 ### An ELF that the loader cannot load, named by the binary, a library or an NSS module
 
@@ -139,16 +151,40 @@ If the binary itself also names that file, the refusal comes first.
 
 ### An ELF whose names exceed what any loader opens
 
-`pack`, `graph` and `lint` copy the names an ELF holds: each `DT_NEEDED` library, its search
-paths, its loader and its soname. Every entry of a crafted file can name one long string, so a
+`pack` and `graph` copy the names an ELF holds: each `DT_NEEDED` library, its search paths,
+its loader and its soname. `lint` copies them too, to tell glibc from musl. Every entry of a crafted file can name one long string, so a
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.
 
-Now scratchsmith refuses, and exits `1`, an ELF with a name over 4096 bytes, or with more than
+Now `pack` and `graph` refuse, and exit `1`, an ELF with a name over 4096 bytes, or with more than
 65536 names or 1 MiB of names in all. A `DT_RPATH` or `DT_RUNPATH` value is a list of paths
 separated by `:`, so the 4096-byte limit applies to each path in it, not to the whole list. No
 loader opens a library name or a path over `PATH_MAX` (4096 bytes), and a real binary holds tens
 of names, so no working binary is refused. The glibc version warning reads the version names
-under the same limits, and skips a file past them.
+under the same limits, and skips a file past them. `lint` stops reading the names at these
+limits and reports the binary's hardening as it would a glibc binary.
+
+### A `--smoke` run whose loader refused a library version
+
+`--smoke` fails the pack when the image could not start the binary. Through 2.5.0, it read a
+missing library or loader as that, but not glibc's refusal of a library version, such as
+`version 'GLIBC_2.38' not found`, or a version lookup error. The binary never started, and the
+smoke run passed.
+
+Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. The
+loader refuses before the program runs, so no working image depends on the old reading. Pack on
+a host whose glibc is at least the version that the message names.
+
+### A binary whose later `PT_GNU_STACK` entry makes the stack executable
+
+`lint --fail-on no-nx` fails a binary whose stack is executable. The `PT_GNU_STACK` entry says
+whether it is, and the kernel and the loader honour the last entry when a binary has several.
+Through 2.5.0, `lint` read only the first, so a binary whose first entry was clean and a later
+one executable passed the gate, though its stack is executable when it runs.
+
+Now `lint` reports NX only when the binary has a `PT_GNU_STACK` entry and none of them marks the
+stack executable. Such a binary reports `nx: false` in `--format json` and fails
+`--fail-on no-nx` with exit `1`. Linkers write a single `PT_GNU_STACK` entry, so no working gate
+depends on the old reading.
 
 ### A library whose soname has a `..` part
 
@@ -398,7 +434,9 @@ Now the realm must be `https`, and a redirect from it is refused, not followed. 
 `--push`, `index` or `verify` fail with exit `1`. The one exception is an `http` realm on a loopback
 address, for a registry at `localhost`, `127.0.0.1` or `::1`, which scratchsmith already
 reaches over `http`. Hosted registries such as Docker Hub and GHCR name an `https` realm, and
-a local test registry keeps working, so no working push depends on the refused realm.
+a local test registry keeps working, so no working push depends on the refused realm. The error
+names the realm that the registry sent. If it is your own registry, configure its token service
+to advertise an `https` realm.
 
 ### A registry password sent to an `http` realm, or across a redirect
 
@@ -425,8 +463,10 @@ or a `..` link in the root shipped a host file in the image. A `PT_INTERP` that 
 absolute path was read from the working directory. A `$ORIGIN` entry in a file at the top of the
 root, such as `$ORIGIN-x`, named a directory beside the root.
 
-Now each one stays in the root, as `--include` already did. A binary or added file whose link
-leads out of the root fails the pack with exit `1`, and so does such a binary in `graph`. A
+Now each one stays in the root, as `--include` already did. A link is followed as a chroot into
+the root follows it: an absolute link starts again at the root, and `..` stops there, so the
+root's own file ships. A binary or added file whose link names a file that the root does not
+have fails the pack with exit `1`, and so does such a binary in `graph`. A
 relative `PT_INTERP` is an unresolved dependency (exit `1`), and `$ORIGIN` reads the root's own
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.
@@ -443,7 +483,7 @@ Now scratchsmith refuses such a database before the tool runs. An explicit `sbom
 report names no packages. A relative link that stays in the root, such as Fedora's
 `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading named the host's
 packages and not the root's, so no working image depends on it. Replace the link with the file it
-names in the root, or pack without `--packages`.
+names in the root, or pack with `--packages none`.
 
 ### `--upx` with `--scan-fail-on` on a Go program
 
@@ -457,11 +497,14 @@ the pair is a usage error for a Go program and exits `2`, from the flags or the 
 into it, which syft reads too, and finds it in a stripped program. `pack go` is refused before
 the build.
 
-A gate on such a program never counted its modules, so no working gate depends on the pair. A
-program that is not Go is not refused: its gate still counts the libraries, so the pair only
-warns, as in the table above, and 3.0 refuses it. A Rust program built with `cargo auditable`
-keeps its crate list inside the program too, and the compression may hide that list from syft
-in the same way, so its gate may also miss crates until 3.0 refuses the pair.
+A gate on such a program never counted its modules, so no working gate depends on the pair.
+scratchsmith refuses the pair only for a Go program: every Go program carries its module list,
+and scratchsmith tells one by its build info. Most other programs carry no such list, so their
+gate counts everything it can see, the uncompressed libraries included, and refusing the pair
+in 2.x would break gates that work. They warn, as in the table above, and 3.0 refuses the pair.
+A Rust program built with `cargo auditable` does carry its crate list, and the compression may
+hide it from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program
+now.
 
 ## Tolerances ending in 2.0
 

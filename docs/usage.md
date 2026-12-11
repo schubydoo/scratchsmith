@@ -53,6 +53,10 @@ A destination that already exists and is not a regular file is different. Exampl
 `/dev/stdout`, a FIFO and a symbolic link. Scratchsmith writes straight into it, with no
 temporary file and no rename.
 
+`pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
+under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
+whatever your umask.
+
 Or **push straight to a registry**, with no Docker daemon. Credentials come from your Docker
 configuration, so `docker login` once (for GitHub's `ghcr.io`, a token with `write:packages`):
 
@@ -144,15 +148,19 @@ cannot be checked, prints the report and exits `1`. The other gates work for mus
 
 `--smoke` runs the image once and fails the pack only when the binary could not start: a
 missing library or loader, a library version the loader could not find (glibc's `version
-'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. It also fails when the
-runtime itself could not run the image, exit code 125, and when the pack has already warned that
-a staged library lacks a version that the binary, an `--add-binary` file or another staged
-library needs, since that object cannot run. An app that
-starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
-container is removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive`
-or `--push` (or a `push` key in the configuration file) it is a usage error, exit code 2.
-An image for another architecture runs under an emulator, as
+'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. An app that starts and
+exits with an error passes, unless the code is 126 or 127, which shells use for a command that
+could not run. A binary still running after 15 seconds counts as started, and its container is
+removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive` or `--push`
+(or a `push` key in the configuration file) it is a usage error, exit code 2. An image for
+another architecture runs under an emulator, as
 [Pack against a sysroot](#pack-against-a-sysroot) explains.
+
+Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
+them. One exits with code 125, which the container engine uses when it cannot run the image,
+though a program may also exit 125 itself. The other follows a pack that already warned that the
+binary, an `--add-binary` file or a staged library needs a library version the image lacks: the
+program started, but that object will not. The warning quotes the engine's messages for a 125.
 
 syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
@@ -174,7 +182,9 @@ quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in `
 tool that printed nothing shows `(no messages)`. A `--packages` lookup that fails with only a
 warning puts the tool's lines on one line, separated by ` | `.
 
-scratchsmith escapes every path that it quotes in its own errors and warnings: a newline shows as
+scratchsmith escapes every path that it quotes in a warning, and every path from the binary, its
+libraries, a `--sysroot` root, an `--add-file` source or an image that it quotes in an error: a
+newline shows as
 `\n`, a tab as `\t`, an escape character as `\u{1b}`, and a quote, apostrophe or backslash as
 `\"`, `\'` or `\\`, also in an honest name such as `/opt/John's app`. Bytes that are not UTF-8
 show as `�`. The `warnings` list in `--format json` holds the same escaped text, so a script that
@@ -651,8 +661,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   dependency. A file read under `DIR` sits in the image at its path without the prefix. The
   binary, `--include`, `--add-binary` and `--add-file` paths are host paths: under `DIR` they
   lose the prefix too, and outside it they keep their own path. A link at such a path under
-  `DIR` is followed as `DIR` sees it, so a link that leads out of `DIR` fails the pack with
-  exit `1`, and no host file ships in its place. The notes, hints and warnings about other
+  `DIR` is followed as a chroot into `DIR` follows it: an absolute link starts again at `DIR`,
+  and `..` stops there, so no host file ships. One whose target `DIR` does not have fails
+  `pack` or `graph` with exit `1`. The notes, hints and warnings about other
   copies of a library (a `$PLATFORM` or `glibc-hwcaps` copy, a copy of another arch, or one in
   a directory whose name holds `:`) follow links the same way, so a link under `DIR` that leads
   out of it names and reads no host file.
@@ -666,7 +677,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `DIR`, or an absolute one, would read a host file. Scratchsmith refuses such a database
   before the tool runs, and the error names the link: an explicit `sbom` or `image` fails the
   pack with exit `1`, and otherwise the report warns and names no packages. Replace the link in
-  `DIR` with the file it names, or pack without `--packages`. A relative link that stays in
+  `DIR` with the file it names, or pack with `--packages none`. A relative link that stays in
   `DIR` is fine.
 - **Another architecture.** An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
@@ -761,9 +772,7 @@ exits `1` and says how to build a Go program instead.
   `$TMPDIR` (or `/tmp`), stays behind after such an end, during the build or the pack after
   it. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith: scratchsmith
   and the build go on until they finish, unless the runner's end-of-job cleanup stops them
-  first. `pack` stages the image, the archive it hands the engine, and a `pack go` build in
-  directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for
-  the archive), whatever your umask.
+  first.
 - **A static program.** With cgo off, the program is static. The image gets no loader, no
   libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works on
   Alpine too. An `--add-binary` library that brings libraries of its own still gets the
@@ -1005,6 +1014,12 @@ It also refuses a second `manifest.json`, a name that climbs above the archive's
 directory or sparse entry at `index.json`, `manifest.json` or a blob's name, a link or file at
 `blobs/` or `blobs/sha256/`, and a `manifest.json` that names a path that is not one of the
 archive's blobs.
+
+Each of these refusals exits `1` and names what it refused. Docker, BuildKit, skopeo and
+`pack --oci-archive` write none of them, so treat a refused image as crafted and do not run it
+until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
+bug.
+
 A layer may hold at most 2 GiB once decompressed, and all layers together at most 16 GiB. A
 layer that the manifest lists twice counts twice.
 Each listing counts at least the layer's stored size, so a gzip layer that inflates to less
@@ -1016,12 +1031,9 @@ directory paths and the hard link names that `unpack` records may hold at most 6
 In the archive itself, a GNU long name or long link, a PAX header, or a sparse entry's extension
 blocks may hold at most 1 MiB, and every byte read, headers and skipped entries too, counts
 toward the archive's limit: the archive file's own size, or 16 GiB in all for an archive read
-from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB.
-
-Each refusal names the entry or file and exits `1`. Docker, BuildKit, skopeo and
-`pack --oci-archive` write none of these, so treat a refused image as crafted and do not run it
-until you know who built it. If a tool you trust wrote it, report the error as a scratchsmith
-bug.
+from a pipe. One archive entry may hold at most 2 GiB plus 2 MiB. A limit also exits `1`, and
+its error names the limit. The limits are a hard ceiling, not a sign of a crafted image: an
+honest image with a layer over 2 GiB, or over 16 GiB in all, cannot be unpacked.
 
 `unpack` writes each entry relative to the directory that holds it, so an entry deeper than
 the host's path limit (4096 bytes) unpacks. It reaches that directory through `/proc`, which a
@@ -1070,7 +1082,7 @@ Each source's platform is read from its own image configuration. Nothing is rebu
 cross-arch resolution happens. The sources must already be pushed, and must live in the
 **target's repository**. An index references its children by digest within one repository, so
 this is typically the same repo with a different tag, as above. Add `--sign` to cosign-sign the
-index, and then name each source by digest, as below.
+index.
 
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
 source, and for a tag that is whatever image the tag names at that moment, so the signature
@@ -1234,7 +1246,7 @@ When `GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith
 runner's [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
 in its output, and in the output of every program it runs, hooks included. Its output can hold
 names from the packed binary and its libraries, and a line such as `::add-mask::` or
-`::error::` there would otherwise act on the job. A `::` at the start of a line, after any leading spaces, becomes
+`::error::` there would otherwise act on the job. A `::` at the start of a line, after any leading whitespace, becomes
 `:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
 string, where it reads back as the same text, so a JSON parser sees the same values. A hook
 that masks a secret with `::add-mask::` no longer masks it, so mask a secret in a step before
@@ -1306,5 +1318,5 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w 
   ghcr.io/schubydoo/scratchsmith:toolbox pack ./app
 ```
 
-Tags: `:toolbox` (latest), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its signature as the
-[verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.
+Tags: `:toolbox` (the latest `vX.Y.Z` release), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its
+signature as the [verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.

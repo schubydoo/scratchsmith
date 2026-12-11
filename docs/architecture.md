@@ -65,13 +65,14 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
    shared object of libc's class and machine. That is stricter than a library, which stages
    with a note when its class or machine differs. The resolver keeps each library, each
    `--include`d file and the loader open from its first read, and the stager copies that open
-   file, so a file swapped in at the path afterwards does not ship. It holds at most 256 files
-   open at once, well under the usual limit of 1024 open files. Past that, it keeps the
-   SHA-256 of the bytes it read, and the staged copy must have the same bytes. An NSS module
-   that is also one of those libraries copies from the same open file. Any other NSS module is
-   hashed when it is checked, and its copy must match that hash. An ELF's copy must also still be the
-   kind of ELF that was read first. The host's `ldconfig` writes the cache for a binary of the host's architecture. It names a link after each library's soname, so before it
-   runs, Scratchsmith refuses any ELF in the tree whose soname has a `..` part. For another
+   file, so a file swapped in at the path afterwards does not ship. The resolver holds at most
+   256 files open at once, across the whole pack, well under the usual limit of 1024 open
+   files. Past that, it keeps the SHA-256 of the bytes it read, and the staged copy must have
+   the same bytes. An NSS module that is also one of those libraries copies from the same open
+   file. Any other NSS module is hashed when it is checked, and its copy must match that hash.
+   An ELF's copy must also still be the kind of ELF that was read first. The host's `ldconfig`
+   writes the cache for a binary of the host's architecture. It names a link after each
+   library's soname, so before it runs, Scratchsmith refuses any ELF in the tree whose soname has a `..` part. For another
    architecture, packed from a
    [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes it in that format
    itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no cache and no
