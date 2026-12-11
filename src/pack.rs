@@ -895,20 +895,34 @@ fn lookup_owners(
             Some(owners)
         }
         Err(err) if selection.requires_records() => {
-            // Escaped whole, as below: a cause can quote the database's own strings.
             bail!(
                 "--packages {asked}: the package lookup failed: {}",
-                format!("{err:#}").escape_debug()
+                lookup_cause(&err, "\n  | ")
             );
         }
         Err(err) => {
-            // The package manager's own words can quote a path back, so they are escaped.
-            let cause = format!("{err:#}");
-            warnings.push(format!("package lookup failed: {}", cause.escape_debug()));
+            // One line: the text report escapes a whole warning that holds a line break.
+            warnings.push(format!(
+                "package lookup failed: {}",
+                lookup_cause(&err, " | ")
+            ));
             None
         }
     };
     Ok((selection, owners))
+}
+
+/// A failed package lookup's cause, with `sep` in place of the `\n  | ` that starts each
+/// line of a tool quote. The package manager's words can quote a path or a database string
+/// back. A tool quote is escaped already, so each piece is escaped only when it still breaks a
+/// line: a `\u{1b}` does not become `\\u{1b}`, and a raw line break anywhere else is escaped.
+fn lookup_cause(err: &anyhow::Error, sep: &str) -> String {
+    let text = format!("{err:#}");
+    let pieces: Vec<_> = text
+        .split("\n  | ")
+        .map(resolver::escape_if_line_breaking)
+        .collect();
+    pieces.join(sep)
 }
 
 // `--packages sbom` has two readers, syft (`--sbom`) and grype (`--scan`). With neither on,
@@ -1847,6 +1861,24 @@ fn path_component(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lookup_cause_escapes_a_raw_line_once_and_keeps_a_quoted_one() {
+        // A tool quote is escaped already; a raw cause above it is not.
+        let quoted = crate::proc::quote_output(b"locked \x1b[2J\nagain", 20);
+        let err = anyhow::anyhow!("dpkg-query -S failed:{quoted}").context("owner of /x\ny");
+        let one = lookup_cause(&err, " | ");
+        assert!(!one.chars().any(resolver::breaks_a_line), "{one}");
+        assert!(one.contains("owner of /x\\ny"), "{one}");
+        assert!(one.contains("failed: | locked \\u{1b}[2J | again"), "{one}");
+        assert!(!one.contains("\\\\u{1b}"), "{one}");
+        let many = lookup_cause(&err, "\n  | ");
+        assert!(
+            many.contains("failed:\n  | locked \\u{1b}[2J\n  | again"),
+            "{many}"
+        );
+        assert_eq!(many.lines().count(), 3, "{many}");
+    }
 
     #[test]
     fn a_glibc_version_the_staged_object_lacks_warns_once_per_object() {

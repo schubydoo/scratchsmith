@@ -146,12 +146,15 @@ syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.
 
-When a tool that scratchsmith runs fails, such as syft, grype, `cosign verify`, `strip`, `upx`,
-`ldconfig`, `localedef`, `dpkg-query`, `rpm` or the engine's `load`, the error quotes the last
-20 lines of its messages, 10 for a tool stopped at its limit. So does a failed `--smoke` run,
-with the container's messages. Each quoted line goes on its own line behind `|`, is cut at 512 bytes, and is
-escaped when it holds a character that breaks or reorders a line, so a tool's output, or text a
-registry or a packed binary gave it, cannot pass for a line of scratchsmith's own.
+When syft, grype, `cosign verify`, `strip`, `upx`, `ldconfig`, `localedef`, `dpkg-query`, `rpm`
+or the engine's `load` fails, the error quotes the last 20 lines of its messages, 10 for a tool
+stopped at its limit. So does a failed `--smoke` run, with the container's messages. One line
+stays on the error's own line, and two or more go on lines of their own behind `|`. Each is cut
+at 512 bytes and escaped when it holds a character that breaks or reorders a line, so a tool's
+output, or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's
+own. `cosign sign` and `cosign attest` are the exception: they print to the terminal as they
+are, because keyless signing shows a login link there, and their error says that their messages
+are above.
 
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
