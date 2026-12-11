@@ -3,9 +3,11 @@ name: RustSec lockfile autofix
 # Every 6 hours: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open a PR that
 # bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
 # It auto-merges when it fixes an advisory. A PR that fixes only yanks waits for a person,
-# because a crate's publisher chooses when to yank (TASK-320). deny.toml denies yanked
-# crates, so a yank turns every PR red (sha2 0.11.2, pin-project-lite 0.2.18). The short
-# interval bounds that red time.
+# because a crate's publisher chooses when to yank (TASK-320). It is not even opened while a
+# version it moves to is younger than the script's MIN_AGE_DAYS on crates.io (TASK-398), so
+# a release published to go with a yank can be looked at first. deny.toml denies yanked
+# crates, so a yank turns every PR red (sha2 0.11.2, pin-project-lite 0.2.18), for that
+# wait too. The short interval bounds the red time after it.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
 # a lockfile (rustls via reqwest, RUSTSEC-2026-0346..0349) waits for the Monday
@@ -100,6 +102,11 @@ jobs:
             fi
           fi
           if git diff --quiet -- Cargo.lock fuzz/Cargo.lock; then
+            held="$(jq -r '.held | length' "$RUNNER_TEMP/rustsec/summary.json")"
+            if [ "$held" != 0 ]; then
+              echo "A yank fix is held for the minimum release age; leaving any open PR alone."
+              exit 0
+            fi
             echo "Lockfiles already clean of fixable advisories and yanks."
             # A stale PR means main got the fix another way (Dependabot, a manual bump).
             if [ -n "$existing" ] && [ "$owned" = true ]; then
@@ -187,6 +194,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
+          # A held yank fix needs no person: a later run makes the PR once it clears.
+          held="$(jq -r '.held | join(", ")' "$RUNNER_TEMP/rustsec/summary.json")"
+          if [ -n "$held" ]; then
+            echo "::warning::yanked crates kept until the new versions are old enough on crates.io: $held"
+          fi
           remaining="$(jq -r '.remaining | join(", ")' "$RUNNER_TEMP/rustsec/summary.json")"
           if [ -n "$remaining" ]; then
             echo "::error::still in the lockfiles after cargo update (needs a Cargo.toml change, no newer release is in range, or the update brought it in): $remaining"

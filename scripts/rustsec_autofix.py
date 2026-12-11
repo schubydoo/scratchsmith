@@ -20,27 +20,39 @@ forced: one whose fix needs a manifest change, and one that the update itself br
 A lockfile in which the update fixed nothing is restored, so it never makes a PR.
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json`
-({"fixed": [...], "remaining": [...], "auto_merge": bool}; a yank shows as
+({"fixed": [...], "remaining": [...], "held": [...], "auto_merge": bool}; a yank shows as
 `yanked:<crate>@<version>`). `auto_merge` is false when the update fixes only yanks, or moves a
 yanked crate in a lockfile where it fixes no advisory: a crate's
 publisher can yank a version at will and so pick when this job moves the lockfile, onto a
-release no person has looked at (TASK-320, decision-076). That PR waits for a person. An
-advisory fix still auto-merges, so a vulnerability fix is not held back. If an
+release no person has looked at (TASK-320, decision-076). That PR waits for a person. A
+lockfile that the update moves only for yanks is also held back, unchanged, while any version
+the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published
+to go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is
+listed in `held` with the day it clears. An advisory fix skips the age check and still
+auto-merges, so a vulnerability fix is not held back. If an
 advisory in the main lockfile was fixed, also writes `.changeset/<first advisory id>.md`
 in the repo. The name is per advisory, so a later run never overwrites an unreleased
 fragment from an earlier one. A yank alone writes no fragment: it is no security fix.
 """
 
+import datetime
+import http.client
 import json
 import pathlib
 import subprocess
 import sys
 import time
 import tomllib
+import urllib.parse
+import urllib.request
 from typing import NoReturn
 
 WORKSPACES = (pathlib.Path("."), pathlib.Path("fuzz"))
 CHANGESETS = pathlib.Path(".changeset")
+MIN_AGE_DAYS = 3
+CRATES_IO = "https://crates.io/api/v1/crates"
+# crates.io refuses API calls without a User-Agent that names the client.
+USER_AGENT = "scratchsmith-rustsec-autofix (https://github.com/schubydoo/scratchsmith)"
 
 
 def die(msg: str) -> NoReturn:
@@ -90,6 +102,45 @@ def new_versions(
     return ", ".join(added) or "removed"
 
 
+def published(name: str, version: str) -> datetime.datetime | None:
+    """When crates.io says `name` `version` was published, or None if the lookup failed."""
+    url = f"{CRATES_IO}/{urllib.parse.quote(name)}/{urllib.parse.quote(version)}"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            created = json.load(resp)["version"]["created_at"]
+        return datetime.datetime.fromisoformat(created.replace("Z", "+00:00"))
+    # URLError and TimeoutError are OSErrors; a body read can also raise HTTPException.
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError) as e:
+        print(f"::warning::could not read the publish time of {name} {version}: {e}")
+        return None
+    finally:
+        # crates.io's crawler policy asks for at most one request a second.
+        time.sleep(1)
+
+
+def too_new(
+    added: set[tuple[str, str]], now: datetime.datetime
+) -> tuple[list[str], datetime.datetime]:
+    """The added versions younger than MIN_AGE_DAYS, and the time the newest one clears.
+
+    A version whose publish time cannot be read counts as too new: the check fails closed,
+    and the next run tries again.
+    """
+    age = datetime.timedelta(days=MIN_AGE_DAYS)
+    young: list[str] = []
+    clears = now
+    for name, version in sorted(added):
+        when = published(name, version)
+        if when is None:
+            young.append(f"{name} {version} (publish time unknown)")
+            clears = max(clears, now + age)
+        elif now - when < age:
+            young.append(f"{name} {version}")
+            clears = max(clears, when + age)
+    return young, clears
+
+
 def ident(v: dict) -> str:
     """The advisory ID, or for a yank (no advisory) the crate and version it covers."""
     if v.get("advisory"):
@@ -118,6 +169,8 @@ def main() -> None:
 
     fixed: list[dict] = []
     remaining: list[dict] = []
+    held: list[dict] = []
+    now = datetime.datetime.now(datetime.timezone.utc)
     for ws in WORKSPACES:
         original = (ws / "Cargo.lock").read_text()
         before = audit(ws)
@@ -155,16 +208,33 @@ def main() -> None:
         remaining += [row(ws, v) for v in after]
         after_ids = {ident(v) for v in after}
         locked_after = locked(ws)
-        ws_fixed = 0
+        ws_rows = []
         for v in before:
             if ident(v) not in after_ids:
                 r = row(ws, v)
                 r["to"] = new_versions(locked_before, locked_after, r["crate"])
-                fixed.append(r)
-                ws_fixed += 1
+                ws_rows.append(r)
+        # A lockfile moved only for yanks waits until every version the update added,
+        # the yanked crate's and any dependency --recursive moved, is old enough. An
+        # advisory fix in the same lockfile skips the age check, and so do its yanks.
+        if ws_rows and all(is_yank(r) for r in ws_rows):
+            young, clears = too_new(locked_after - locked_before, now)
+            if young:
+                until = clears.strftime("%Y-%m-%d %H:%M UTC")
+                print(
+                    f"::notice::holding the yank fix in {ws / 'Cargo.lock'} until {until}: "
+                    f"younger than {MIN_AGE_DAYS} days: {', '.join(young)}"
+                )
+                for r in ws_rows:
+                    r["until"] = until
+                    r["young"] = young
+                held += ws_rows
+                ws_rows = []
+        fixed += ws_rows
         # An update can move a crate and still fix nothing (the newer version is affected
-        # too). Keep such a lockfile unchanged, so the workflow opens no PR that fixes nothing.
-        if not ws_fixed:
+        # too), or be held for age. Keep such a lockfile unchanged, so the workflow opens no
+        # PR for it.
+        if not ws_rows:
             (ws / "Cargo.lock").write_text(original)
 
     lines = [
@@ -205,6 +275,20 @@ def main() -> None:
                 "before you merge it."
             ),
         ]
+    if held:
+        lines += [
+            "",
+            (
+                f"Held back, unchanged, until every new version is {MIN_AGE_DAYS} days old "
+                "on crates.io (a yank fix waits so that a release made to go with a yank "
+                "can be looked at first):"
+            ),
+            "",
+        ]
+        lines += [
+            f"- {r['id']} in `{r['workspace']}`: until {r['until']} ({'; '.join(r['young'])})"
+            for r in sorted(held, key=lambda r: (r["workspace"], r["id"]))
+        ]
     if remaining:
         lines += [
             "",
@@ -235,6 +319,7 @@ def main() -> None:
     summary = {
         "fixed": sorted({r["id"] for r in fixed}),
         "remaining": sorted({r["id"] for r in remaining}),
+        "held": sorted({f"{r['id']} until {r['until']}" for r in held}),
         "auto_merge": auto_merge,
     }
     (out / "summary.json").write_text(json.dumps(summary))
