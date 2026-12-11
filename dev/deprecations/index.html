@@ -1388,6 +1388,28 @@ stops at <code>/</code>, so <code>/../etc/.wh.keep</code> deletes <code>etc/keep
 above the root, such as <code>../.wh.x</code>, makes <code>unpack</code> refuse the layer and exit <code>1</code>. It refuses
 the layer before it writes or deletes any file for it. Docker refuses that marker too, so no
 working image has one.</p>
+<p>Through 2.5.0, <code>unpack</code> also placed some whiteouts and entries where a runtime does not:</p>
+<ul>
+<li>A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
+  <code>unpack</code> honors it, as Docker does.</li>
+<li>An opaque marker at the image root (<code>.wh..wh..opq</code>) cleared every lower layer, which an overlay
+  runtime keeps.</li>
+<li>A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
+  whether the lower files stay.</li>
+<li>A marker beneath a file or symlink that the same layer adds was applied before the layer's own
+  entries existed.</li>
+<li>An entry or marker beneath a symlink from a lower layer, such as Debian's <code>var/run -&gt; /run</code>,
+  followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
+  overlay storage do, makes a directory over the link instead.</li>
+</ul>
+<p>Now <code>unpack</code> refuses a layer with any of the last four, and exits <code>1</code> before it writes or
+deletes any file for it. Runtimes disagree on each, so no tree is the image that runs. Docker
+and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+never both deleted and present, so no image they build holds one. A layer may still write
+beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
+layer's link or a symlink of its own, which every runtime places the same way. A directory that
+the layer adds over a lower directory does not count, because it merges with the lower one and
+keeps a link that lies beneath it.</p>
 <h3 id="an-oci-archive-with-two-indexjson-files">An OCI archive with two <code>index.json</code> files<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files" title="Permanent link">&para;</a></h3>
 <p>An OCI archive holds one <code>index.json</code>, which names the image. A tar file can still hold two
 entries with that name, or <code>index.json</code> and <code>./index.json</code>. Through 2.0.2, <code>unpack</code> kept the
