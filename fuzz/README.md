@@ -12,8 +12,8 @@ cargo +nightly fuzz run <target>
 
 | Target | Entry point | What it reaches |
 |---|---|---|
-| `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames` | ELF header and dynamic-section parse (goblin), and the byte-level DT_SONAME reads that run before the host's `ldconfig`. Asserts that the musl loader and arch refusals hold no character that breaks a line. |
-| `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the glibc version warning, and the `GLIBC_x.y` parse. |
+| `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames` | ELF header and dynamic-section parse (goblin), and the byte-level DT_SONAME reads that run before the host's `ldconfig`. Asserts that the musl loader and arch refusals hold no character that breaks a line, and that the names it copies stay within their limits. |
+| `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the glibc version warning, and the `GLIBC_x.y` parse. Asserts that the names it copies stay within their limit. |
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
 | `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint or `$PLATFORM` error holds a character that breaks a line. Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks and the compression sniff. |
