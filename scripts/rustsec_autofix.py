@@ -301,7 +301,7 @@ def main() -> None:
                 "crates.io:"
             ),
             "",
-            "| Lockfile | Crate | Version | Published | Age (days) |",
+            "| Lockfile | Crate | Version | Published | Age when checked (days) |",
             "|---|---|---|---|---|",
         ]
         for a in sorted(aged, key=lambda a: (a["workspace"], a["crate"], a["version"])):
