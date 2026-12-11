@@ -153,15 +153,17 @@ file later with `grype sbom:`, it counts every known vulnerability in the Go ver
 mostly in code the program never links, and grype warns that it may report false positives.
 
 `--push` and `index` give up on a registry or token host that does not accept the connection
-within 30 seconds, and the error names the endpoint. The identity-token exchange also fails
+within 30 seconds, and the error names the endpoint. The token exchange for a login also fails
 after 60 seconds of silence from the token host. Talking to the registry itself has no read
 limit, so a slow upload of a large layer is not cut off, and a registry that accepts the
 connection and then sends nothing still keeps the command waiting.
 
 A login stored as an identity token (`identitytoken` in the Docker config) is exchanged for an
-access token at the realm the registry names. scratchsmith sends it only to an `https` realm,
-or to a loopback `http` realm for a local registry, and follows no redirect from that realm. A
-failed exchange shows at most the first 1 KiB of the token host's answer, escaped.
+access token at the realm the registry names. So is a username and password, at a registry that
+asks for a token, as Docker Hub and GHCR do. scratchsmith sends either one only to an `https`
+realm, or to a loopback `http` realm for a local registry, and follows no redirect from that
+realm. A registry that asks for Basic auth, or for none, gets the username and password
+directly. A failed exchange shows at most the first 1 KiB of the token host's answer, escaped.
 
 The report names the loader the image carries, because the binary's `PT_INTERP` chooses that
 path and not scratchsmith. `--format json` carries it as `interpreter`, so a job can assert it
