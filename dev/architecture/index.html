@@ -835,7 +835,9 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
    of glibc's <code>libc.so.6</code>, is checked before it stages: its real path, a regular file, and a
    shared object of libc's class and machine. That is stricter than a library, which stages
    with a note when its class or machine differs. The host's <code>ldconfig</code> writes the cache for a
-   binary of the host's architecture. For another architecture, packed from a
+   binary of the host's architecture. It names a link after each library's soname, so before it
+   runs, Scratchsmith refuses any ELF in the tree whose soname has a <code>..</code> part. For another
+   architecture, packed from a
    <a href="../usage/#pack-against-a-sysroot"><code>--sysroot</code></a>, Scratchsmith writes it in that format
    itself, since <code>ldconfig</code> skips libraries it cannot load. A musl binary gets no cache and no
    NSS (see <a href="#the-musl-backend">The musl backend</a>). A static binary gets no cache either, and

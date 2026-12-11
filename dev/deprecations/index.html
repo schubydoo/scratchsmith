@@ -552,6 +552,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-whose-soname-has-a-part" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library whose soname has a .. part
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1024,6 +1035,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-library-whose-soname-has-a-part" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A library whose soname has a .. part
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1373,10 +1395,20 @@ kernel loads both.</p>
 <code>dlopen</code> loads nothing else. Through 2.5.0, <code>pack</code> staged any file at a module's name. Now it
 refuses any other ELF there and exits <code>1</code>. To pack a binary whose libc directory holds such a
 file, leave the module out with <code>--nss</code>.</p>
-<p>The library and interpreter check reads the ELF type only. A PIE executable is <code>ET_DYN</code> too, so a name that points at
-one still stages it. A core dump, an object file (<code>ET_REL</code>), and an executable built without
-PIE do not. A file that you name with <code>--include</code> stages as before. If the binary itself also
+<p>The library and interpreter check reads the ELF type only. A PIE executable is <code>ET_DYN</code> too,
+so a name that points at one still stages it. A core dump, an object file (<code>ET_REL</code>), and an
+executable built without PIE do not. A file that you name with <code>--include</code> stages as before. If the binary itself also
 names that file, the refusal comes first.</p>
+<h3 id="a-library-whose-soname-has-a-part">A library whose soname has a <code>..</code> part<a class="headerlink" href="#a-library-whose-soname-has-a-part" title="Permanent link">&para;</a></h3>
+<p><code>ldconfig</code>, which builds the image's loader cache for a binary of the host's architecture, makes
+a link named for each library's soname (<code>DT_SONAME</code>) next to the library. The soname comes from
+the file. Through 2.5.0, a soname with a <code>..</code> part, such as <code>../../../bin/sh</code>, had <code>ldconfig</code>
+make that link elsewhere in the image, or replace a link staged there. An older <code>ldconfig</code> may
+make it outside the staging directory, on the host.</p>
+<p>Now <code>pack</code> reads the soname of every ELF in the image before <code>ldconfig</code> runs, refuses one with a
+<code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
+and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
+<code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p><code>unpack</code> holds every blob of an image archive in memory. Through 1.7.2, a large or sparse
 archive file let one entry fill memory, and an archive read from a pipe had no total limit.</p>
