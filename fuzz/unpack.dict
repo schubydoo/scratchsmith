@@ -25,3 +25,6 @@
 "././index.json"
 # An entry path with a `..` part, which unpack refuses before the layer's whiteouts run.
 "a/../../b"
+# The two tar magics unpack accepts. A header with any other magic is refused.
+"ustar\x0000"
+"ustar  \x00"
