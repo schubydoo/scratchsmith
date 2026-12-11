@@ -34,6 +34,7 @@ names each one.
 | A digest in the `--push` reference (or the `push` key), such as `ghcr.io/owner/app@sha256:…` | 2.1.0 | Refused | A tag, such as `ghcr.io/owner/app:1.0`, or the repository alone with `--push-untagged` |
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed` |
+| An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
 fails at the registry, and nobody knows the right digest before the image is built. With
@@ -51,6 +52,10 @@ tag source, that is whatever image the tag named at that moment, so `index --sig
 image that someone with push access to the tag may have swapped in after you pushed it. A source by
 digest names the image itself. The warning names the digest each tag resolved to, so you can
 compare it with the one your `pack --push` reported.
+
+An empty uid is not the non-root default. The image's config keeps the empty value, and the
+container runtime runs it as uid 0. The pack warns that the image runs as root, as for
+`--user 0`.
 
 ## Refused without a deprecation cycle
 

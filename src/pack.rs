@@ -143,6 +143,9 @@ struct StagedRootfs {
     tree: StagedTree,
     size: SizeReport,
     warnings: Vec<String>,
+    /// The warnings that say the loader will refuse to start the image, which `--smoke` fails
+    /// on. They are in `warnings` too.
+    will_not_start: Vec<String>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -251,13 +254,11 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         );
     }
     // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
-    if resolution.musl.is_none() {
-        warnings.extend(glibc_version_warnings(
-            binary,
-            &opts.add_binaries,
-            &resolution,
-        ));
-    }
+    let will_not_start = match resolution.musl {
+        None => glibc_version_warnings(binary, &opts.add_binaries, &resolution),
+        Some(_) => Vec::new(),
+    };
+    warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
     let (mut tree, default_includes) = stager::stage_with_includes(
@@ -297,6 +298,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         tree,
         size: sizes,
         warnings,
+        will_not_start,
         interpreter,
         libc,
         bundled,
@@ -1592,6 +1594,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         libc,
         bundled,
         mut clock,
+        ..
     } = build_rootfs(binary, out_dir, opts)?;
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
@@ -1631,6 +1634,8 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
+    /// `StagedRootfs::will_not_start`, for the smoke-run.
+    will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
     /// The loader's image path, carried through to every image sink's report.
@@ -1658,6 +1663,12 @@ impl StagedImage {
     }
 }
 
+// TASK-386 (F303): the runtime runs an empty uid as root. Refusing it is a tightened
+// validation, which only a major version may make.
+const EMPTY_UID_DEPRECATION: &str = "an empty uid in --user (or the user key) is deprecated, \
+     and 3.0 will refuse it. Write a uid such as 65532, or leave user out for the non-root \
+     default";
+
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let work = crate::stager::private_tempdir(".tmp")
         .context("creating a directory to stage the image in")?;
@@ -1666,6 +1677,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         tree,
         size,
         mut warnings,
+        will_not_start,
         interpreter,
         libc,
         bundled,
@@ -1700,9 +1712,17 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     }
 
     if let Some(user) = &cfg.user {
+        if user.split(':').next() == Some("") {
+            eprintln!("warning: {EMPTY_UID_DEPRECATION}");
+        }
         if image::is_root_user(user) {
+            // An empty value would print as nothing at all, so it is quoted.
+            let shown = match user.as_str() {
+                "" => "\"\"".to_string(),
+                user => user.to_string(),
+            };
             warnings.push(format!(
-                "--user {user} runs the image as root; the default non-root user is recommended"
+                "--user {shown} runs the image as root; the default non-root user is recommended"
             ));
         }
     }
@@ -1715,6 +1735,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         tag,
         size,
         warnings,
+        will_not_start,
         sbom,
         scan,
         interpreter,
@@ -1749,27 +1770,60 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
-        // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
-        if let (Some(platform), true) = (&platform, outcome.exec_format_failed()) {
-            bail!(
-                "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
-                 emulator registered for that architecture. Register a static qemu-user \
-                 emulator for it with binfmt_misc, such as the qemu-user-static package \
-                 installs, or drop --smoke. Its messages:{}",
-                opts.runtime.binary(),
-                crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-            );
-        }
-        if outcome.loader_failed() {
-            bail!(
-                "smoke-run failed: the image could not start the binary. Its messages:{}",
-                crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
-            );
-        }
+        smoke_verdict(
+            &outcome,
+            platform.as_deref(),
+            &s.will_not_start,
+            opts.runtime,
+        )?;
         smoked = true;
     }
     let tag = s.tag.clone();
     Ok((Delivered::DockerLoad { tag, smoked }, s.into_common()))
+}
+
+// Whether a smoke-run passed: the runtime ran the image, the loader started the binary, and the
+// pack found nothing that keeps the loader from starting it.
+fn smoke_verdict(
+    outcome: &image::SmokeOutcome,
+    platform: Option<&str>,
+    will_not_start: &[String],
+    runtime: image::Runtime,
+) -> Result<()> {
+    // A host fact, not a usage error, so exit 1 (R6): the image may be fine.
+    if let (Some(platform), true) = (platform, outcome.exec_format_failed()) {
+        bail!(
+            "smoke-run failed: {} cannot run a {platform} image on this host: it has no \
+             emulator registered for that architecture. Register a static qemu-user \
+             emulator for it with binfmt_misc, such as the qemu-user-static package \
+             installs, or drop --smoke. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        );
+    }
+    if outcome.runtime_failed() {
+        bail!(
+            "smoke-run failed: {} could not run the image (exit code 125). Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        );
+    }
+    if outcome.loader_failed() {
+        bail!(
+            "smoke-run failed: the image could not start the binary. Its messages:{}",
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        );
+    }
+    // The pack already found a symbol version the staged libraries lack, for the binary,
+    // an added binary or a staged library. That object cannot run, so a run that printed
+    // nothing the checks above know still must not pass.
+    if !will_not_start.is_empty() {
+        bail!(
+            "smoke-run failed: a staged object needs a library version the image lacks: {}",
+            will_not_start.join("; ")
+        );
+    }
+    Ok(())
 }
 
 /// Pack `binary` into a daemonless OCI-archive tarball at `out`. No Docker daemon is
@@ -1915,6 +1969,34 @@ mod tests {
             "{many}"
         );
         assert_eq!(many.lines().count(), 3, "{many}");
+    }
+
+    #[test]
+    fn a_smoke_run_fails_on_a_runtime_error_a_version_error_or_a_known_gap() {
+        // TASK-346 (F27).
+        let ran = |code, stderr: &str| image::SmokeOutcome {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        let runtime = image::Runtime::Docker;
+        let verdict = |outcome, gaps: &[String]| {
+            smoke_verdict(&outcome, None, gaps, runtime).map_err(|e| format!("{e:#}"))
+        };
+        // The binary ran and chose to exit non-zero: a pass.
+        assert!(verdict(ran(Some(2), "usage: app"), &[]).is_ok());
+        // The runtime could not run the image at all.
+        let err = verdict(ran(Some(125), "Error response from daemon"), &[]).unwrap_err();
+        assert!(err.contains("exit code 125"), "{err}");
+        // ld.so refused a version the staged libc lacks, with exit 1.
+        let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
+        let err = verdict(ran(Some(1), line), &[]).unwrap_err();
+        assert!(err.contains("could not start the binary"), "{err}");
+        // The pack already warned of a version gap: the run cannot pass.
+        let gap =
+            "/app needs GLIBC_2.38 from libc.so.6, ... so the image will not start".to_string();
+        let err = verdict(ran(Some(0), ""), std::slice::from_ref(&gap)).unwrap_err();
+        assert!(err.contains(&gap), "{err}");
     }
 
     #[test]

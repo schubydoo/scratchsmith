@@ -538,10 +538,13 @@ pub fn require_pairs(cfg: &ImageConfig, label_from: &str, env_from: &str) -> any
 }
 
 /// True when an image user string denotes root (uid 0 or `root`), so the caller can
-/// warn. Accepts the `uid`, `uid:gid`, and name forms.
+/// warn. Accepts the `uid`, `uid:gid`, and name forms. An empty uid is root too: the runtime
+/// runs it as uid 0. So is any spelling that Go's `strconv.Atoi` reads as 0, such as `00` or
+/// `+0`, which is how runc parses a numeric uid.
 pub fn is_root_user(user: &str) -> bool {
     let uid = user.split_once(':').map_or(user, |(uid, _)| uid);
-    uid == "0" || uid == "root"
+    let digits = uid.strip_prefix(['+', '-']).unwrap_or(uid);
+    uid == "root" || uid.is_empty() || (!digits.is_empty() && digits.bytes().all(|b| b == b'0'))
 }
 
 // Start from the default PATH, then apply user env entries, overriding by key so a
@@ -587,7 +590,17 @@ impl SmokeOutcome {
             // musl's loader: a missing library, and a symbol no loaded library defines.
             || self.stderr.contains("Error loading shared library")
             || self.stderr.contains("Error relocating")
+            // glibc's ld.so refusing a binary that needs a newer library version, such as
+            // "version `GLIBC_2.38' not found (required by /app)", which exits 1.
+            || self.stderr.contains("not found (required by")
+            || self.stderr.contains("version lookup error")
             || self.stderr.lines().any(exec_not_found)
+    }
+
+    /// True when the container runtime itself failed to run the image (exit code 125 from
+    /// docker, podman and nerdctl), so the binary never ran at all.
+    pub fn runtime_failed(&self) -> bool {
+        self.code == Some(125)
     }
 }
 
@@ -1119,6 +1132,13 @@ mod tests {
         assert!(is_root_user("root"));
         assert!(!is_root_user("65532"));
         assert!(!is_root_user("nonroot"));
+        // TASK-386 (F303): an empty uid and other spellings of 0 run as root too.
+        for user in ["", ":0", ":65532", "00", "000:0", "+0", "-0"] {
+            assert!(is_root_user(user), "{user:?}");
+        }
+        for user in ["10", "+", "-", "0x0", "65532:0"] {
+            assert!(!is_root_user(user), "{user:?}");
+        }
     }
 
     #[test]
@@ -1215,6 +1235,23 @@ mod tests {
         ] {
             assert!(outcome(Some(1), line).loader_failed(), "{line}");
         }
+    }
+
+    #[test]
+    fn glibc_version_errors_and_a_runtime_failure_fail_the_smoke_run() {
+        // TASK-346 (F27): ld.so refuses a binary built against a newer glibc with exit 1.
+        for line in [
+            "/app: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required \
+             by /app)",
+            "/app: relocation error: /app: symbol foo version FOO_1 not defined in file \
+             libfoo.so.1 with link time reference: version lookup error",
+        ] {
+            assert!(outcome(Some(1), line).loader_failed(), "{line}");
+        }
+        // Exit code 125 is the runtime's own failure: the binary never ran.
+        assert!(outcome(Some(125), "docker: Error response from daemon").runtime_failed());
+        assert!(!outcome(Some(1), "").runtime_failed());
+        assert!(!outcome(None, "").runtime_failed());
     }
 
     #[test]

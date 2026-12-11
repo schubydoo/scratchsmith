@@ -118,7 +118,7 @@ flag. The report prints in full before a failing gate exits `1`. The six gates a
 | `no-pie` | the binary is not PIE |
 | `no-relro` | it has no RELRO |
 | `partial-relro` | its RELRO is not full (so it also fails with no RELRO) |
-| `no-nx` | its stack is executable |
+| `no-nx` | its stack is executable: it has no `PT_GNU_STACK` entry, or any of them marks the stack executable |
 | `no-canary` | it imports no stack-protector guard |
 | `no-fortify` | it imports no `*_chk` wrapper |
 
@@ -133,9 +133,12 @@ be checked there, so it fails every musl binary: `lint` warns on standard error 
 cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
 
 `--smoke` runs the image once and fails the pack only when the binary could not start: a
-missing library or loader, or an entrypoint the runtime could not exec. An app that starts and
-exits with an error passes, unless the code is 126 or 127, which shells use for a command
-that could not run. A binary still running after 15 seconds counts as started, and its
+missing library or loader, a library version the loader could not find (glibc's `version
+'GLIBC_2.38' not found`), or an entrypoint the runtime could not exec. It also fails when the
+runtime itself could not run the image, exit code 125, and when the pack has already warned that
+a staged library lacks a version that the binary, an `--add-binary` file or another staged
+library needs, since that object cannot run. An app that
+starts and exits with an error passes, unless the code is 125, 126 or 127. A binary still running after 15 seconds counts as started, and its
 container is removed. `--smoke` needs the default load sink: with `--no-build`, `--oci-archive`
 or `--push` (or a `push` key in the configuration file) it is a usage error, exit code 2.
 An image for another architecture runs under an emulator, as

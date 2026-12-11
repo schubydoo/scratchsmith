@@ -256,7 +256,7 @@ pub enum Command {
         /// Working directory inside the image.
         #[arg(long, value_name = "DIR")]
         workdir: Option<String>,
-        /// Image user `UID[:GID]` (defaults to a non-root user; root warns).
+        /// Image user `UID[:GID]` (defaults to a non-root user; root, or an empty uid, warns).
         #[arg(long, value_name = "USER")]
         user: Option<String>,
         /// Container engine for the default load + `--smoke` run (docker/podman/nerdctl;
