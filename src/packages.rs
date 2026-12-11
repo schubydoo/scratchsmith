@@ -231,7 +231,13 @@ pub fn dpkg_available() -> bool {
 fn dpkg_available_at(root: &Path) -> bool {
     // A status file that holds nothing is a database that knows no package: an rpm host can
     // carry the `dpkg` tool, and its files are rpm's.
-    std::fs::metadata(admin_dir(root).join("status")).is_ok_and(|m| m.len() > 0)
+    let admin = admin_dir(root);
+    let known = crate::resolver::canonical_in(root, &admin.join("status"))
+        .and_then(|status| std::fs::metadata(status).ok())
+        .is_some_and(|m| m.len() > 0);
+    // A database that dpkg-query would read elsewhere still counts, so the lookup refuses it
+    // with the reason (`database_in_root`) and never runs dpkg-query on it.
+    (known || database_in_root(root, &admin, "dpkg-query").is_err())
         && Command::new("dpkg-query")
             .arg("--version")
             .output()
@@ -275,8 +281,14 @@ pub fn owners_at(
         .collect();
     let files = files.as_slice();
     match manager {
-        Manager::Dpkg => dpkg_owners(root, files, conventions),
+        Manager::Dpkg => {
+            database_in_root(root, &admin_dir(root), "dpkg-query")?;
+            dpkg_owners(root, files, conventions, want_records)
+        }
         Manager::Rpm => {
+            if let Some(db) = crate::rpm::db_path() {
+                database_in_root(root, &root.join(db.strip_prefix("/").unwrap_or(&db)), "rpm")?;
+            }
             // rpm takes a literal path, so no path is left unasked.
             let (packages, headers) = crate::rpm::owners(root, files, conventions, want_records)?;
             Ok(Owners {
@@ -301,10 +313,78 @@ fn admin_dir(root: &Path) -> PathBuf {
     root.join("var/lib/dpkg")
 }
 
+// Refuse a database under a `--sysroot` root that `tool` would read from somewhere else than the
+// root names (TASK-357, TASK-358). The host's tool walks each link the host's way, so a link in
+// the database that leads out of the root, or an absolute one, which the host reads from its own
+// `/`, would hand it a host file. The check covers the directory, each entry in it, and each
+// entry one level down (dpkg's `info/` and `updates/`), which is all that dpkg-query and rpm
+// read. A relative link that stays in the root reads the same both ways, as Fedora's
+// `var/lib/rpm -> ../../usr/lib/sysimage/rpm` does. With no database there is nothing to check.
+pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()> {
+    if root == Path::new("/") {
+        return Ok(());
+    }
+    // The host's walk ends at real paths, so the root is taken at its real path too.
+    let shown_root = root;
+    let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let dir = &root.join(dir.strip_prefix(shown_root).unwrap_or(dir));
+    // The file both walks reach, or `None` where they part.
+    let same = |path: &Path| -> Option<Option<PathBuf>> {
+        match (
+            crate::resolver::canonical_in(root, path),
+            std::fs::canonicalize(path),
+        ) {
+            (Some(inside), Ok(host)) if inside == host => Some(Some(inside)),
+            (None, Err(_)) => Some(None),
+            _ => None,
+        }
+    };
+    let refuse = |path: &Path| {
+        anyhow::anyhow!(
+            "refusing the package database under {}: {} is a link that this host's {tool} would \
+             follow out of the root, so it would read a host file in its place. Replace the link \
+             with the file it names in the root, or pack without --packages",
+            crate::resolver::printable(shown_root),
+            crate::resolver::printable(path)
+        )
+    };
+    let Some(found) = same(dir).ok_or_else(|| refuse(dir))? else {
+        return Ok(());
+    };
+    let entries = |at: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(at)
+            .map(|it| it.filter_map(std::result::Result::ok).collect())
+            .unwrap_or_default()
+    };
+    // `found` is the real directory both walks reach, so only a link below it can part them.
+    let shown = |entry: &std::fs::DirEntry, rel: &Path| dir.join(rel).join(entry.file_name());
+    for entry in entries(&found) {
+        let name = PathBuf::from(entry.file_name());
+        let path = found.join(&name);
+        let real = if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            same(&path).ok_or_else(|| refuse(&shown(&entry, Path::new(""))))?
+        } else {
+            Some(path)
+        };
+        let Some(sub) = real.filter(|r| r.is_dir()) else {
+            continue;
+        };
+        for inner in entries(&sub) {
+            if inner.file_type().is_ok_and(|t| t.is_symlink())
+                && same(&sub.join(inner.file_name())).is_none()
+            {
+                return Err(refuse(&shown(&inner, &name)));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn dpkg_owners(
     root: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
+    want_records: bool,
 ) -> Result<Owners> {
     let host_paths: Vec<PathBuf> = files.iter().map(|(host, _)| host.clone()).collect();
     let mut unasked: Vec<String> = host_paths
@@ -366,8 +446,13 @@ fn dpkg_owners(
     packages.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
 
     // Keep a record only for a package the report names, so the SBOM and the report cannot
-    // disagree about what is in the image.
-    let mut records = parse_records(&dpkg_query(root, &["-s"], &qualified, &[0])?)?;
+    // disagree about what is in the image. A report-only pack reads none, as rpm's half does
+    // (TASK-383).
+    let mut records = if want_records {
+        parse_records(&dpkg_query(root, &["-s"], &qualified, &[0])?)?
+    } else {
+        Vec::new()
+    };
     records.retain(|(file, _)| {
         let name = file.split(':').next().unwrap_or(file);
         packages.iter().any(|p| p.name == name)
@@ -972,6 +1057,111 @@ mod tests {
             .join("var/lib/dpkg/status.d/libfake1")
             .is_file());
         drop(staged);
+    }
+
+    #[test]
+    fn a_database_link_that_the_host_reads_elsewhere_refuses_the_lookup() {
+        // TASK-357 (F61), TASK-358 (F62). The host's dpkg-query and rpm walk links the host's
+        // way, so a link in the root's database that leaves the root, or an absolute one, hands
+        // them a host file. Each such shape is refused before either tool runs.
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let host = base.join("host");
+        std::fs::create_dir_all(host.join("info")).unwrap();
+        std::fs::write(host.join("status"), "Package: secret\n").unwrap();
+        std::fs::write(host.join("info/secret.list"), "/etc/secret\n").unwrap();
+        let refused = |root: &Path, dir: &str| {
+            let err = database_in_root(root, &root.join(dir), "dpkg-query").unwrap_err();
+            format!("{err:#}")
+        };
+        let fresh = |name: &str| {
+            let root = base.join(name);
+            dpkg_root(&root);
+            root
+        };
+        let admin = "var/lib/dpkg";
+
+        // The status file, a `.list` file, and the whole directory, out of the root.
+        let root = fresh("status");
+        std::fs::remove_file(root.join(admin).join("status")).unwrap();
+        symlink(host.join("status"), root.join(admin).join("status")).unwrap();
+        let err = refused(&root, admin);
+        assert!(err.contains("var/lib/dpkg/status is a link"), "{err}");
+        assert!(err.contains("pack without --packages"), "{err}");
+        let root = fresh("list");
+        symlink(
+            host.join("info/secret.list"),
+            root.join(admin).join("info/x.list"),
+        )
+        .unwrap();
+        assert!(refused(&root, admin).contains("info/x.list"));
+        let root = fresh("dir");
+        std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
+        symlink(&host, root.join(admin)).unwrap();
+        assert!(refused(&root, admin).contains("var/lib/dpkg is a link"));
+        // A relative link that climbs out, and an absolute one that stays in the root, which
+        // the host reads from its own `/`.
+        let root = fresh("climb");
+        std::fs::remove_file(root.join(admin).join("status")).unwrap();
+        symlink("../../../../host/status", root.join(admin).join("status")).unwrap();
+        assert!(refused(&root, admin).contains("status is a link"));
+        let root = fresh("absolute");
+        std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
+        symlink("/var/lib/real", root.join(admin)).unwrap();
+        assert!(refused(&root, admin).contains("var/lib/dpkg is a link"));
+
+        // A relative link inside the root reads the same both ways, as Fedora's rpm one does;
+        // so does a database with no links, no database at all, and the host's own `/`.
+        let root = fresh("relative");
+        std::fs::create_dir_all(root.join("usr/lib/sysimage/rpm")).unwrap();
+        symlink("../../usr/lib/sysimage/rpm", root.join("var/lib/rpm")).unwrap();
+        database_in_root(&root, &root.join("var/lib/rpm"), "rpm").unwrap();
+        std::fs::rename(root.join(admin), root.join("var/lib/dpkg.real")).unwrap();
+        symlink("dpkg.real", root.join(admin)).unwrap();
+        database_in_root(&root, &root.join(admin), "dpkg-query").unwrap();
+        database_in_root(&base.join("none"), &base.join("none/var/lib/dpkg"), "dpkg").unwrap();
+        database_in_root(Path::new("/"), Path::new("/var/lib/dpkg"), "dpkg-query").unwrap();
+
+        // The lookup refuses it before dpkg-query runs, so no host package is named.
+        let root = fresh("owners");
+        std::fs::remove_file(root.join(admin).join("status")).unwrap();
+        symlink(host.join("status"), root.join(admin).join("status")).unwrap();
+        let err = owners_at(Manager::Dpkg, &root, &[], &[], true).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("refusing the package database"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_report_only_dpkg_lookup_reads_no_records() {
+        // TASK-383 (F101). `dpkg-query -s` runs only for the SBOM or the image, as rpm's half
+        // already does.
+        if Command::new("dpkg-query")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            crate::test_support::skip_optional("dpkg-query is not installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let files = vec![(
+            root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
+            PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
+        )];
+        let records = |want| match owners_at(Manager::Dpkg, &root, &files, &[], want)
+            .unwrap()
+            .records
+        {
+            Records::Dpkg(r) => r.len(),
+            Records::Rpm(_) => unreachable!(),
+        };
+        assert_eq!(records(true), 1);
+        assert_eq!(records(false), 0);
     }
 
     #[test]

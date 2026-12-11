@@ -28,8 +28,16 @@ pub fn available() -> bool {
 
 /// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
 pub fn available_at(root: &Path) -> bool {
-    db_path().is_some_and(|db| root.join(db.strip_prefix("/").unwrap_or(&db)).is_dir())
-        && rpm_at(root, "rpm")
+    // The database is found as the root sees it. One that rpm would read elsewhere still counts,
+    // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
+    let Some(db) = db_path().map(|db| root.join(db.strip_prefix("/").unwrap_or(&db))) else {
+        return false;
+    };
+    if !crate::resolver::canonical_in(root, &db).is_some_and(|d| d.is_dir()) {
+        return false;
+    }
+    crate::packages::database_in_root(root, &db, "rpm").is_err()
+        || rpm_at(root, "rpm")
             .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
             .env("LC_ALL", "C")
             .output()
