@@ -605,7 +605,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   binary, `--include`, `--add-binary` and `--add-file` paths are host paths: under `DIR` they
   lose the prefix too, and outside it they keep their own path. A link at such a path under
   `DIR` is followed as `DIR` sees it, so a link that leads out of `DIR` fails the pack with
-  exit `1`, and no host file ships in its place.
+  exit `1`, and no host file ships in its place. The notes, hints and warnings about other
+  copies of a library (a `$PLATFORM` or `glibc-hwcaps` copy, a copy of another arch, or one in
+  a directory whose name holds `:`) follow links the same way, so a link under `DIR` that leads
+  out of it names and reads no host file.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release

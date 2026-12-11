@@ -45,7 +45,10 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
    and later also try a `glibc-hwcaps/<level>` subdirectory of each directory first, such as
    `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith stages the
    baseline copy, so the image runs on every CPU of its arch. A library that has such a copy
-   gets a note on stderr, and a library found only as such a copy gets a hint. `$LIB` takes
+   gets a note on stderr, and a library found only as such a copy gets a hint. Under
+   `--sysroot`, these notes and hints, and the check that a library is of the binary's arch,
+   follow each link the way a chroot of the root sees it, so a link that leads out of the root
+   names and reads no host file. `$LIB` takes
    the value the glibc in the host root (or the `--sysroot` root) uses, read from the directory where the first
    `libc.so.6` of the binary's arch sits, without a leading `usr/`: `lib/x86_64-linux-gnu` on
    Debian and Ubuntu, `lib64` on Fedora, `lib` on Arch. When that value is not `lib64` (`lib`
