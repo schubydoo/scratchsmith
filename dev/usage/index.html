@@ -2218,9 +2218,12 @@ one:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--deny<span class="w"> </span>libssl.so.3<span class="w"> </span>./app<span class="w">        </span><span class="c1"># fail if OpenSSL is staged</span>
 <a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--require<span class="w"> </span>libseccomp.so.2<span class="w"> </span>./app<span class="w">  </span><span class="c1"># fail if seccomp is missing</span>
 </code></pre></div>
-<p>Both flags repeat and match exactly, by soname or staged file name. The resolved libraries,
-the loader, and the NSS modules are all in scope. Read the library names from
-<code>scratchsmith graph</code>. The NSS modules are not in <code>graph</code>, so read those from the pack report.
+<p>Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
+shared libraries added with <code>--add-binary</code> are all in scope. A library matches by every name it
+has in the image: each soname it was asked for, the last part of one that is a path, its own
+<code>DT_SONAME</code>, and its file name. So a binary that names <code>libssl.so.3</code> by a path or by another link
+is still caught by <code>--deny libssl.so.3</code>. Read the library names from <code>scratchsmith graph</code>. The
+NSS modules are not in <code>graph</code>, so read those from the pack report.
 The same keys work in <code>scratchsmith.toml</code> as <code>deny</code> and <code>require</code>.</p>
 <h2 id="diff-two-builds">Diff two builds<a class="headerlink" href="#diff-two-builds" title="Permanent link">&para;</a></h2>
 <p>To catch image drift, stage two builds and compare their rootfs directories:</p>
