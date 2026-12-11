@@ -651,6 +651,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image that makes more files, or longer paths, than any image holds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-whiteout-that-climbs-above-the-image-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1178,6 +1189,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image that makes more files, or longer paths, than any image holds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-whiteout-that-climbs-above-the-image-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1525,6 +1547,11 @@ an uncompressed layer over 2 GiB is now refused too. An archive file on disk kee
 as the total limit.</p>
 <p>There is no way around this limit. <code>unpack</code> cannot read a layer over 2 GiB of either type, and
 gzipping the layer does not help, because a gzip layer stops at the same limit.</p>
+<p>Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
+extension blocks in the archive was read whole into memory before either limit counted it, and
+headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
+those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
+few hundred bytes, so no image archive holds one near the limit.</p>
 <h3 id="a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member<a class="headerlink" href="#a-gzip-layer-of-more-than-one-member" title="Permanent link">&para;</a></h3>
 <p>A gzip layer can hold several gzip members, one after another, as <code>cat a.gz b.gz</code> writes.
 Docker reads every member. Through 2.0.0, <code>unpack</code> read only the first, so a second member
@@ -1596,6 +1623,21 @@ wrote up to N times 2 GiB to the target.</p>
 <p>Now <code>unpack</code> refuses an image whose layers hold more than 16 GiB in all once decompressed, and
 exits <code>1</code>. A layer listed twice counts twice, and an uncompressed layer counts at its own size.
 The error names the limit. The layers before the one that crosses it are already applied.</p>
+<p>Through 2.5.0, a gzip layer that decompressed to almost nothing counted almost nothing, though
+<code>unpack</code> read all of it again for each listing. Now each listing counts at least the layer's
+stored size, and <code>unpack</code> refuses a manifest of more than 500 layers before it writes anything.
+Overlay mounts stop near 500 layers, so no runtime runs such an image.</p>
+<h3 id="an-image-that-makes-more-files-or-longer-paths-than-any-image-holds">An image that makes more files, or longer paths, than any image holds<a class="headerlink" href="#an-image-that-makes-more-files-or-longer-paths-than-any-image-holds" title="Permanent link">&para;</a></h3>
+<p>Through 2.5.0, the byte limits above did not bound how many files and directories <code>unpack</code>
+made, so a small archive could fill the target filesystem's inodes. A symlink also added its
+target to the path that <code>unpack</code> keeps for each setuid file and restricted directory, so a small
+layer could make those records many times its size.</p>
+<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an image whose layers make more than 4,000,000 files,
+directories and links in all, counting the parent directories that each entry's path makes. It
+refuses an entry path over 64 KiB, before or after its symlinks resolve, an entry whose path
+makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths over
+64 MiB in all. A layer whose entries alone pass the first limit is refused before it changes
+anything.</p>
 <h3 id="a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root<a class="headerlink" href="#a-whiteout-that-climbs-above-the-image-root" title="Permanent link">&para;</a></h3>
 <p>A whiteout marker is a layer entry named <code>.wh.&lt;name&gt;</code>, which deletes <code>&lt;name&gt;</code> from the layers
 below. Through 2.0.2, <code>unpack</code> skipped a marker whose path had a <code>..</code> part, and applied the rest
