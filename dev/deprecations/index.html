@@ -1471,7 +1471,7 @@ names each one.</p>
 <td>The source by digest, such as <code>ghcr.io/owner/app@sha256:…</code>, which <code>pack --push --sign</code> reports as <code>signed</code></td>
 </tr>
 <tr>
-<td>An empty uid in <code>--user</code> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code></td>
+<td>An empty uid in <code>--user</code> or the <code>user</code> key, such as <code>--user ""</code> or <code>--user :1000</code>, or one of only whitespace, such as <code>--user " "</code></td>
 <td>2.6.0</td>
 <td>Refused</td>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
@@ -1500,7 +1500,8 @@ digest names the image itself. The warning names the digest each tag resolved to
 compare it with the one your <code>pack --push</code> reported.</p>
 <p>An empty uid is not the non-root default. The image's config keeps the empty value, and the
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
-<code>--user 0</code>.</p>
+<code>--user 0</code>. A uid of only whitespace is no uid either. Docker looks it up as a user name in the
+image's passwd, finds none, and does not start the container, so the pack does not call it root.</p>
 <p>syft and grype read the program that the image ships. After <code>--upx</code>, that is the compressed
 program, and they may not find a Go program's module list inside it. The SBOM can then leave
 those modules out, and the scan never counts their vulnerabilities.</p>
