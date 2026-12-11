@@ -35,6 +35,7 @@ names each one.
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed` |
 | An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
+| `--upx` (or `upx = true`) with `--sbom` or `--scan` | 2.6.0 | Refused | The SBOM and the scan of a pack without `--upx` |
 
 A registry stores a manifest only under that manifest's own digest. A push to any other digest
 fails at the registry, and nobody knows the right digest before the image is built. With
@@ -56,6 +57,10 @@ compare it with the one your `pack --push` reported.
 An empty uid is not the non-root default. The image's config keeps the empty value, and the
 container runtime runs it as uid 0. The pack warns that the image runs as root, as for
 `--user 0`.
+
+syft and grype read the program that the image ships. After `--upx`, that is the compressed
+program, and they may not find a Go program's module list inside it. The SBOM can then leave
+those modules out, and the scan never counts their vulnerabilities.
 
 ## Refused without a deprecation cycle
 
@@ -424,6 +429,14 @@ fails the pack with exit `1`, as any failed lookup does, and otherwise the pack 
 report names no packages. A relative link that stays in the root, such as Fedora's
 `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading named the host's
 packages and not the root's, so no working image depends on it.
+
+### `--upx` with `--scan-fail-on`
+
+`--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. With `--upx`,
+grype reads the UPX-compressed program and may not see the Go modules inside it, so the gate
+could pass a program whose modules it never counted. Through 2.5.0, the pack ran both. Now the
+pair is a usage error and exits `2`, from the flags or the `upx` and `scan-fail-on` keys. A
+gate that cannot see the code gives no assurance, so no working pipeline relies on the pair.
 
 ## Tolerances ending in 2.0
 

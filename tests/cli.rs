@@ -3384,3 +3384,33 @@ fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// TASK-387 (F301, decision-079): a grype gate on a UPX-compressed program could pass the Go
+// modules UPX hides, so the pair is a usage error, from the flags or the config file.
+#[test]
+fn upx_with_a_scan_gate_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("s.toml");
+    std::fs::write(&cfg, "upx = true\nscan-fail-on = \"high\"\n").unwrap();
+    let cases: [&[&str]; 3] = [
+        &["--upx", "--scan-fail-on", "high"],
+        &["--upx", "--config", cfg.to_str().unwrap()],
+        &["--config", cfg.to_str().unwrap()],
+    ];
+    for (i, flags) in cases.into_iter().enumerate() {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--packages", "none"])
+            .args(flags)
+            .arg("-o")
+            .arg(tmp.path().join(format!("rootfs-{i}")))
+            .arg("/nonexistent-binary")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flags:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot go with --scan-fail-on"),
+            "{flags:?}: {stderr}"
+        );
+    }
+}

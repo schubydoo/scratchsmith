@@ -880,6 +880,17 @@ fn dispatch(cli: Cli) -> Result<()> {
             // Refuse here, not in a sink path: the effective config is complete and every sink
             // is still ahead. clap checked the flags, so this catches the config-file keys.
             crate::image::require_pairs(&opts.image, &label_from, &env_from).map_err(usage)?;
+            // TASK-387 (F301, decision-079): UPX hides a Go program's module list from grype, so
+            // a vulnerability gate on a compressed program can pass code it never counted.
+            if opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some()) {
+                bail!(UsageError(
+                    "--upx (or `upx = true`) cannot go with --scan-fail-on (or `scan-fail-on`): \
+                     UPX compresses the program, and grype may not read the Go modules inside \
+                     it, so the gate could pass vulnerabilities it never counted. Drop --upx, or \
+                     the gate"
+                        .into()
+                ));
+            }
             // A name check needs no file, so it comes before the build and the hooks too. A
             // name from the config file is named by its key and file, not by the flag.
             let locale_config = opts
