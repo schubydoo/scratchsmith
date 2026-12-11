@@ -1709,6 +1709,14 @@ const EMPTY_UID_DEPRECATION: &str = "an empty uid in --user (or the user key) is
      and 3.0 will refuse it. Write a uid such as 65532, or leave user out for the non-root \
      default";
 
+// TASK-403 (F303): a uid of only whitespace is no uid either. Docker looks it up as a name in
+// the image's passwd, finds none and does not start the container, so it is not counted as
+// root. 3.0 refuses it with the empty uid.
+const BLANK_UID_DEPRECATION: &str = "a uid of only whitespace in --user (or the user key) is \
+     deprecated, and 3.0 will refuse it. A container runtime that looks it up in the image's \
+     passwd finds no such user. Write a uid such as 65532, or leave user out for the non-root \
+     default";
+
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let work = crate::stager::private_tempdir(".tmp")
         .context("creating a directory to stage the image in")?;
@@ -1752,8 +1760,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     }
 
     if let Some(user) = &cfg.user {
-        if user.split(':').next() == Some("") {
-            eprintln!("warning: {EMPTY_UID_DEPRECATION}");
+        match user.split(':').next() {
+            Some("") => eprintln!("warning: {EMPTY_UID_DEPRECATION}"),
+            Some(uid) if uid.trim().is_empty() => eprintln!("warning: {BLANK_UID_DEPRECATION}"),
+            _ => {}
         }
         if image::is_root_user(user) {
             // An empty value would print as nothing at all, so it is quoted.
