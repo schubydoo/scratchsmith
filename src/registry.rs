@@ -598,13 +598,15 @@ fn manifest_digest(manifest: &OciManifest) -> Result<String> {
     Ok(format!("sha256:{}", image::hex(Sha256::digest(&body))))
 }
 
-/// What to do with a Docker-config credential. UsernamePassword and "no credential" resolve
-/// to a `RegistryAuth` directly; an identity token needs a network exchange first, so it's
-/// kept distinct. Split from the exchange as a pure function so every arm is unit-testable
+/// What to do with a Docker-config credential. "No credential" resolves to a `RegistryAuth`
+/// directly; an identity token, and a username and password at a token-auth registry, need a
+/// network exchange first, so they're kept distinct. Split from the exchange as a pure function so every arm is unit-testable
 /// without real creds or a network.
 enum CredentialPlan {
     Ready(RegistryAuth),
     IdentityToken(String),
+    // A username and password: which auth they become depends on the registry's challenge.
+    Login(String, String),
 }
 
 // Split "no credential is configured" from "the credential lookup FAILED".
@@ -714,11 +716,9 @@ fn lookup_credential_with(
 fn plan_credential(cred: Option<docker_credential::DockerCredential>) -> CredentialPlan {
     use docker_credential::DockerCredential::{IdentityToken, UsernamePassword};
     match cred {
-        // Token-auth registries (GHCR, Docker Hub) do the OAuth exchange from these Basic
-        // creds inside oci-client, so pass them straight through.
-        Some(UsernamePassword(user, pass)) => {
-            CredentialPlan::Ready(RegistryAuth::Basic(user, pass))
-        }
+        // Token-auth registries (GHCR, Docker Hub) exchange these for a token at the realm
+        // they name, which `resolve_auth` checks first (TASK-322).
+        Some(UsernamePassword(user, pass)) => CredentialPlan::Login(user, pass),
         Some(IdentityToken(token)) => CredentialPlan::IdentityToken(token),
         // No credential is genuinely anonymous (public pull-through / local registry).
         None => CredentialPlan::Ready(RegistryAuth::Anonymous),
@@ -737,7 +737,73 @@ async fn resolve_auth(
             let access = exchange_identity_token(http, endpoint, repository, &token).await?;
             Ok(RegistryAuth::Bearer(access))
         }
+        CredentialPlan::Login(user, pass) => {
+            login_with_password(http, endpoint, repository, user, pass).await
+        }
     }
+}
+
+/// Use a username and password the way the registry's challenge asks, with the realm checked
+/// first (TASK-322). Given `RegistryAuth::Basic`, oci-client runs the token exchange itself, at
+/// whatever realm the registry names, plain http included, and it reads the challenge again
+/// later, so a realm checked here could differ from the one it uses. So for a Bearer
+/// challenge the exchange runs here, at a realm `token_realm` allows, with the token client,
+/// which follows no redirect, and oci-client gets the token. The password goes to oci-client
+/// only for a registry that asks for Basic auth, or names no challenge, where oci-client sends
+/// it to the registry itself.
+async fn login_with_password(
+    http: &reqwest::Client,
+    endpoint: &str,
+    repository: &str,
+    user: String,
+    pass: String,
+) -> Result<RegistryAuth> {
+    let Some(challenge) = bearer_challenge(http, endpoint).await? else {
+        return Ok(RegistryAuth::Basic(user, pass));
+    };
+    let shown = crate::resolver::escape_for_display;
+    let realm = extract_challenge_param(&challenge, "realm").with_context(|| {
+        format!(
+            "no realm in the auth challenge from {endpoint}: \"{}\"",
+            shown(&challenge)
+        )
+    })?;
+    let mut url = token_realm(&realm, endpoint)?;
+    let service =
+        extract_challenge_param(&challenge, "service").unwrap_or_else(|| endpoint.to_string());
+    url.query_pairs_mut()
+        .append_pair("service", &service)
+        .append_pair("scope", &format!("repository:{repository}:pull,push"));
+    let res = http
+        .get(url.clone())
+        .basic_auth(&user, Some(&pass))
+        .send()
+        .await
+        .with_context(|| format!("logging in at {}", shown(url.as_str())))?;
+    let token = read_token(res, &url, "login").await?;
+    Ok(RegistryAuth::Bearer(token))
+}
+
+// The registry's Bearer challenge from `/v2/`, read with the token client, which follows no
+// redirect. `None` when it asks for Basic auth only, or names no challenge.
+async fn bearer_challenge(http: &reqwest::Client, endpoint: &str) -> Result<Option<String>> {
+    let v2 = format!("{}://{endpoint}/v2/", registry_scheme(endpoint));
+    let probe = http
+        .get(&v2)
+        .send()
+        .await
+        .with_context(|| format!("probing {v2} for an auth challenge"))?;
+    Ok(probe
+        .headers()
+        .get_all(reqwest::header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .find(|c| {
+            c.split_whitespace()
+                .next()
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
+        })
+        .map(str::to_owned))
 }
 
 /// Exchange a Docker identity token (an OAuth2 refresh token) for a short-lived bearer
@@ -794,37 +860,46 @@ async fn exchange_identity_token(
         .send()
         .await
         .with_context(|| format!("exchanging the identity token at {realm}"))?;
+    read_token(res, &realm, "identity-token exchange").await
+}
+
+// The token from a token endpoint's answer to a request sent to `url`. `what` names the
+// exchange in an error.
+async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> Result<String> {
+    let shown = crate::resolver::escape_for_display;
     let status = res.status();
-    // The token client follows no redirect, so the refresh token is never sent on to a host
-    // the challenge did not name. A redirect is refused, not followed by hand. A client that
-    // did follow one has already resent the body, and its answer is not used either.
-    if status.is_redirection() || res.url() != &realm {
+    // The token client follows no redirect, so the credential is never sent on to a host the
+    // challenge did not name. A redirect is refused, not followed by hand. A client that did
+    // follow one has already resent the credential, and its answer is not used either.
+    if status.is_redirection() || res.url() != url {
         anyhow::bail!(
-            "the token endpoint {realm} answered with a redirect ({status}); scratchsmith does \
-             not send the identity token on to another address"
+            "the token endpoint {} answered with a redirect ({status}); scratchsmith does not \
+             send a registry credential on to another address",
+            shown(url.as_str())
         );
     }
+    let at = shown(url.as_str());
     // A body that cannot be READ is not an empty body. `unwrap_or_default()` turned a
     // connection reset mid-response into "", which then surfaced as a token-decoding error
     // that named the wrong cause. The status rides along in the context, so a non-success
     // exchange still reports it even when the body is unreadable.
     if !status.is_success() {
-        let (head, cut) = read_capped(res, TOKEN_ERROR_SHOWN).await.with_context(|| {
-            format!("reading the identity-token response from {realm} ({status})")
-        })?;
+        let (head, cut) = read_capped(res, TOKEN_ERROR_SHOWN)
+            .await
+            .with_context(|| format!("reading the {what} response from {at} ({status})"))?;
         let more = if cut { "..." } else { "" };
         anyhow::bail!(
-            "identity-token exchange at {realm} failed ({status}): {}{more}",
+            "{what} at {at} failed ({status}): {}{more}",
             shown(&String::from_utf8_lossy(&head))
         );
     }
     let (body, cut) = read_capped(res, TOKEN_BODY_LIMIT)
         .await
-        .with_context(|| format!("reading the identity-token response from {realm} ({status})"))?;
+        .with_context(|| format!("reading the {what} response from {at} ({status})"))?;
     if cut {
-        anyhow::bail!("the token response from {realm} is larger than {TOKEN_BODY_LIMIT} bytes");
+        anyhow::bail!("the token response from {at} is larger than {TOKEN_BODY_LIMIT} bytes");
     }
-    select_token(&body, realm.as_str())
+    select_token(&body, &at)
 }
 
 // The most of a token response that is read. A token is a few KiB; this only stops a host
@@ -871,7 +946,7 @@ fn token_realm(realm: &str, endpoint: &str) -> Result<reqwest::Url> {
         "http" if loopback && registry_scheme(endpoint) == "http" => Ok(url),
         _ => anyhow::bail!(
             "the auth challenge from {endpoint} names the realm \"{}\", which is not https; \
-             scratchsmith sends the identity token only over https",
+             scratchsmith sends a registry login or identity token only over https",
             shown(realm)
         ),
     }
@@ -1103,7 +1178,7 @@ fn is_local_registry(registry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -1297,7 +1372,7 @@ mod tests {
         use docker_credential::DockerCredential::{IdentityToken, UsernamePassword};
         assert!(matches!(
             plan_credential(Some(UsernamePassword("u".into(), "p".into()))),
-            CredentialPlan::Ready(RegistryAuth::Basic(_, _))
+            CredentialPlan::Login(u, p) if u == "u" && p == "p"
         ));
         assert!(matches!(
             plan_credential(Some(IdentityToken("t".into()))),
@@ -1740,6 +1815,174 @@ mod tests {
                 .count();
             (got, hits)
         })
+    }
+
+    // TASK-322 (F13). Log in with a username and password against a mock registry whose `/v2/`
+    // answers with `challenge` (`{realm}` is the mock's `/token`, `None` sends no header, and
+    // `Some("")` answers 200 with none) and whose realm answers a GET with `token`. Returns the
+    // auth and the requests the server saw.
+    fn login_via_mock(
+        challenge: Option<&str>,
+        token: ResponseTemplate,
+    ) -> (Result<RegistryAuth>, Vec<wiremock::Request>) {
+        block_on(async {
+            let server = MockServer::start().await;
+            let realm = format!("{}/token", server.uri());
+            let v2 = match challenge {
+                Some("") => ResponseTemplate::new(200),
+                Some(c) => ResponseTemplate::new(401)
+                    .insert_header("WWW-Authenticate", c.replace("{realm}", &realm).as_str()),
+                None => ResponseTemplate::new(401),
+            };
+            Mock::given(method("GET"))
+                .and(path("/v2/"))
+                .respond_with(v2)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(token)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/elsewhere"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "token": "stolen" })),
+                )
+                .mount(&server)
+                .await;
+            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
+            let got = resolve_auth(
+                CredentialPlan::Login("u".into(), "s3cret".into()),
+                &endpoint,
+                "owner/img",
+                &test_token_client(),
+            )
+            .await;
+            (got, server.received_requests().await.unwrap())
+        })
+    }
+
+    #[test]
+    fn a_login_at_a_bearer_registry_is_exchanged_here_for_a_token() {
+        let (got, seen) = login_via_mock(
+            Some(r#"Bearer realm="{realm}",service="mock""#),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "hub-token" })),
+        );
+        assert_eq!(bearer(got.expect("the login should succeed")), "hub-token");
+        let login = seen
+            .iter()
+            .find(|r| r.url.path() == "/token")
+            .expect("the realm was asked for a token");
+        let pairs: Vec<(String, String)> = login.url.query_pairs().into_owned().collect();
+        assert!(
+            pairs.contains(&("service".into(), "mock".into())),
+            "{pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("scope".into(), "repository:owner/img:pull,push".into())),
+            "{pairs:?}"
+        );
+        // base64("u:s3cret")
+        assert_eq!(
+            login.headers.get("authorization").unwrap(),
+            "Basic dTpzM2NyZXQ="
+        );
+    }
+
+    #[test]
+    fn a_login_matches_the_basic_auth_the_realm_expects() {
+        // The realm answers only a request with the right Basic header and scope.
+        let got = block_on(async {
+            let server = MockServer::start().await;
+            let realm = format!("{}/token", server.uri());
+            Mock::given(method("GET"))
+                .and(path("/v2/"))
+                .respond_with(ResponseTemplate::new(401).insert_header(
+                    "WWW-Authenticate",
+                    format!(r#"Bearer realm="{realm}""#).as_str(),
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(header("authorization", "Basic dTpzM2NyZXQ="))
+                .and(query_param("scope", "repository:owner/img:pull,push"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "access_token": "a" })),
+                )
+                .mount(&server)
+                .await;
+            let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
+            let got = resolve_auth(
+                CredentialPlan::Login("u".into(), "s3cret".into()),
+                &endpoint,
+                "owner/img",
+                &test_token_client(),
+            )
+            .await;
+            got
+        });
+        // No service in the challenge: the endpoint stands in, and the login still works.
+        assert_eq!(bearer(got.expect("matched login")), "a");
+    }
+
+    #[test]
+    fn a_login_keeps_basic_auth_where_the_registry_asks_for_no_token() {
+        for challenge in [Some(r#"Basic realm="registry""#), None, Some("")] {
+            let (got, seen) = login_via_mock(challenge, ResponseTemplate::new(500));
+            assert!(
+                matches!(got, Ok(RegistryAuth::Basic(ref u, ref p)) if u == "u" && p == "s3cret"),
+                "{challenge:?}"
+            );
+            assert!(
+                seen.iter().all(|r| r.url.path() == "/v2/"),
+                "{challenge:?}: only the probe is sent"
+            );
+        }
+    }
+
+    #[test]
+    fn an_http_realm_never_receives_the_password() {
+        let (got, seen) = login_via_mock(
+            Some(r#"Bearer realm="http://auth.example.com/token",service="mock""#),
+            ResponseTemplate::new(200),
+        );
+        let err = format!("{:#}", got.expect_err("an http realm must be refused"));
+        assert!(
+            err.contains("not https") && err.contains("registry login"),
+            "{err}"
+        );
+        assert!(seen
+            .iter()
+            .all(|r| r.headers.get("authorization").is_none()));
+    }
+
+    #[test]
+    fn a_redirected_login_is_refused_and_not_followed() {
+        let (got, seen) = login_via_mock(
+            Some(r#"Bearer realm="{realm}",service="mock""#),
+            ResponseTemplate::new(307).insert_header("Location", "/elsewhere"),
+        );
+        let err = format!("{:#}", got.expect_err("a redirect must be refused"));
+        assert!(err.contains("redirect"), "{err}");
+        assert!(!seen.iter().any(|r| r.url.path() == "/elsewhere"));
+    }
+
+    #[test]
+    fn a_refused_login_reports_the_status_and_hides_the_password() {
+        let (got, _) = login_via_mock(
+            Some(r#"Bearer realm="{realm}",service="mock""#),
+            ResponseTemplate::new(401).set_body_string("denied\x1b[2J"),
+        );
+        let err = format!("{:#}", got.expect_err("a 401 must fail"));
+        assert!(
+            err.contains("login") && err.contains("401") && err.contains("denied"),
+            "{err}"
+        );
+        assert!(!err.contains('\x1b') && !err.contains("s3cret"), "{err:?}");
     }
 
     #[test]

@@ -334,6 +334,20 @@ address, for a registry at `localhost`, `127.0.0.1` or `::1`, which scratchsmith
 reaches over `http`. Hosted registries such as Docker Hub and GHCR name an `https` realm, and
 a local test registry keeps working, so no working push depends on the refused realm.
 
+### A registry password sent to an `http` realm, or across a redirect
+
+A Docker config can hold a login as a username and password. At a registry that asks for a
+token, as Docker Hub and GHCR do, `--push`, `index` and `verify` trade that login for a token at
+the realm the registry names. Through 2.5.0, that trade sent the password to the realm over
+plain `http` too, and followed a redirect from it. A registry, or anyone on the network path,
+could then read the password.
+
+Now the trade follows the identity-token rules above: the realm must be `https`, or `http` on
+a loopback address for a local registry, and a redirect from it is refused, not followed.
+Either one fails the command with exit `1`. A registry that asks for Basic auth, or for none,
+still gets the login directly. Hosted registries name an `https` realm, and a local test
+registry keeps working, so no working push depends on the refused realm.
+
 ## Tolerances ending in 2.0
 
 No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
