@@ -143,8 +143,8 @@ struct StagedRootfs {
     tree: StagedTree,
     size: SizeReport,
     warnings: Vec<String>,
-    /// The warnings that say the loader will refuse to start the image, which `--smoke` fails
-    /// on. They are in `warnings` too.
+    /// The warnings that say the loader will refuse to start an object in the image, which
+    /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
@@ -1880,12 +1880,11 @@ fn smoke_verdict(
     // libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
-        deprecated.push(
+        deprecated.push(format!(
             "--smoke passing a pack that warned of a library version the image lacks is \
-             deprecated, and 3.0 will fail the pack. The program started, but the object that \
-             the warning names will not"
-                .to_string(),
-        );
+             deprecated, and 3.0 will fail the pack. The program started, but this will not: {}",
+            will_not_start.join("; ")
+        ));
     }
     Ok(deprecated)
 }
@@ -2066,6 +2065,7 @@ mod tests {
         let lines = verdict(ran(Some(0), ""), std::slice::from_ref(&gap)).unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
+        assert!(lines[0].contains("/opt/tool needs GLIBC_2.38"), "{lines:?}");
         // Both at once give both lines.
         let both = verdict(ran(Some(125), ""), std::slice::from_ref(&gap)).unwrap();
         assert_eq!(both.len(), 2, "{both:?}");
