@@ -3835,9 +3835,9 @@ mod tests {
 
     #[test]
     fn untrusted_paths_in_stager_messages_cannot_break_a_line() {
-        // TASK-334, TASK-337, TASK-338, TASK-340 (F21, F24, F45, F47). A link value and a
-        // source path are names from the user's tree or a --sysroot root. Each warning and
-        // error quotes them escaped, so a newline or a terminal escape cannot forge a line.
+        // TASK-334, TASK-338, TASK-340 (F21, F45, F47). A link value and a source path are
+        // names from the user's tree or a --sysroot root. Each warning and error quotes them
+        // escaped, so a newline or a terminal escape cannot forge a line.
         let (tmp, dest) = symlink_fixture();
         let src = tmp.path().join("src/forged-link");
         std::os::unix::fs::symlink("/gone\nerror: forged\x1b[2J", &src).unwrap();
@@ -3859,6 +3859,50 @@ mod tests {
             assert!(err.contains("odd\\ndir"), "{err}");
             assert!(!err.chars().any(char::is_control), "{err}");
         }
+    }
+
+    #[test]
+    fn locale_tini_image_dir_and_loader_messages_cannot_break_a_line() {
+        // TASK-335, TASK-337, TASK-341, TASK-369, TASK-373 (F22, F24, F48, F73, F77).
+        let clean = |s: &str| {
+            assert!(s.contains("\\n"), "{s}");
+            assert!(!s.chars().any(char::is_control), "{s}");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        // F24: a dynamic tini found under a --sysroot root, named by that root.
+        let tini = make_file(
+            &tmp.path().join("bin\ntini"),
+            &tiny_elf(Some("/lib64/ld.so")),
+        );
+        clean(&pick_tini([tini]).unwrap().1.expect("a dynamic tini warns"));
+        // F22 and F48: a locale directory in the root holds an entry that is not a file.
+        let root = tmp.path().join("root\nx");
+        let locale = root.join("usr/lib/locale/C.utf8");
+        fs::create_dir_all(&locale).unwrap();
+        std::os::unix::fs::symlink("gone", locale.join("odd\nentry")).unwrap();
+        let dest = tmp.path().join("dest");
+        let err =
+            stage_locales_with_host(&dest, &["C.utf8".into()], &root, Path::new("/")).unwrap_err();
+        clean(&format!("{err:#}"));
+        assert!(format!("{err:#}").contains("odd\\nentry"), "{err:#}");
+        // F73: the image root cannot be made, because a file sits on its path.
+        let file = make_file(&tmp.path().join("file\nx"), b"");
+        clean(&format!(
+            "{:#}",
+            image_dir(&file.join("dest"), Path::new("/lib"), true).unwrap_err()
+        ));
+        // F77: a directory sits where the loader's alias goes.
+        let dest = tmp.path().join("loader-dest");
+        fs::create_dir_all(dest.join("lib/ld\nalias.so")).unwrap();
+        clean(&format!(
+            "{:#}",
+            link_to_loader(
+                &dest,
+                Path::new("/lib/ld\nalias.so"),
+                Path::new("/lib/ld.so")
+            )
+            .unwrap_err()
+        ));
     }
 
     #[test]

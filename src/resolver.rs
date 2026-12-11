@@ -6108,18 +6108,18 @@ mod tests {
         assert_eq!(e.platform(), "");
     }
 
-    // TASK-051: a sysroot is walked as a chroot sees it. An absolute link restarts at the
-    // root, `..` stops at it, and a loop or a missing part gives the path back unchanged.
     #[test]
     fn a_read_error_quotes_the_path_escaped() {
         // TASK-345 (F26). A library path comes out of the packed ELF or a --sysroot root.
         let tmp = tempfile::tempdir().unwrap();
         let gone = tmp.path().join("lib\nerror: forged\x1b[2J.so");
-        let err = format!("{:#}", read_elf_info(&gone).unwrap_err());
+        let err = format!("{:#}", read_bounded(&gone, 0).unwrap_err());
         assert!(err.contains("lib\\nerror: forged\\u{1b}[2J.so"), "{err}");
         assert!(!err.chars().any(char::is_control), "{err}");
     }
 
+    // TASK-051: a sysroot is walked as a chroot sees it. An absolute link restarts at the
+    // root, `..` stops at it, and a loop or a missing part gives the path back unchanged.
     #[test]
     fn canonical_in_walks_links_inside_the_root() {
         use std::os::unix::fs::symlink;
