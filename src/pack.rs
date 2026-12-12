@@ -2016,6 +2016,50 @@ fn path_component(name: &str) -> String {
 mod tests {
     use super::*;
 
+    // TASK-425 (TASK-405): a library only an `--add-binary` program needs is held open like
+    // the packed binary's own, so one swapped in after the resolution does not ship.
+    #[test]
+    fn an_added_programs_library_swapped_after_resolution_ships_what_was_read() {
+        use resolver::LinkInfoSource;
+        let bin = Path::new("/usr/bin/id");
+        if !bin.exists() {
+            return crate::test_support::skip_required("no /usr/bin/id to pack");
+        }
+        let mut into = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
+        let libc = into.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
+        let loader = into.interpreter.as_ref().unwrap().source.clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        // The added program's own library, which the packed binary does not need.
+        let lib = base.join("added/lib/libadded.so.1");
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::copy(&libc.path, &lib).unwrap();
+        let (info, pin) = resolver::GoblinSource.read_pinned(&lib).unwrap();
+        let mut theirs = resolver::Resolution::default();
+        theirs.libs.push(resolver::ResolvedLib {
+            soname: "libadded.so.1".into(),
+            path: lib.clone(),
+        });
+        theirs.elf_types.insert(lib.clone(), info.unwrap().e_type);
+        theirs.pins.insert(lib.clone(), pin);
+        merge_resolution(&mut into, theirs);
+        assert!(
+            into.pins.get(&lib).is_some(),
+            "the added library is not held"
+        );
+        // Another shared object of the same type at its path, so only the bytes tell.
+        let original = std::fs::read(&lib).unwrap();
+        std::fs::remove_file(&lib).unwrap();
+        std::fs::copy(&loader, &lib).unwrap();
+        let out = base.join("out");
+        crate::stager::stage(bin, &into, &out, Default::default()).unwrap();
+        let staged = out.join(into.image_path(&lib).strip_prefix("/").unwrap());
+        assert!(
+            std::fs::read(&staged).unwrap() == original,
+            "the added library was not staged from what the resolver read"
+        );
+    }
+
     #[test]
     fn a_lookup_cause_escapes_a_raw_line_once_and_keeps_a_quoted_one() {
         // A tool quote is escaped already; a raw cause above it is not.
