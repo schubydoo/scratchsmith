@@ -3043,6 +3043,33 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 pub(crate) mod tests {
     use super::*;
 
+    // TASK-427 (criterion 1): each copy limit takes exactly its limit and refuses one more.
+    #[test]
+    fn the_copy_limits_take_exactly_their_limit() {
+        let copied = Copied::default();
+        copied
+            .check_len("DT_NEEDED", &"a".repeat(NAME_MAX))
+            .unwrap();
+        let err = copied
+            .check_len("DT_NEEDED", &"a".repeat(NAME_MAX + 1))
+            .unwrap_err();
+        assert!(err.to_string().contains("over the limit of 4096"), "{err}");
+
+        let mut copied = Copied::default();
+        copied
+            .count("DT_NEEDED", &"a".repeat(COPIED_BYTES_MAX))
+            .unwrap();
+        let err = copied.count("DT_NEEDED", "a").unwrap_err();
+        assert!(err.is::<CopyLimit>(), "{err}");
+
+        let mut copied = Copied::default();
+        for _ in 0..COPIED_NAMES_MAX {
+            copied.count("DT_NEEDED", "").unwrap();
+        }
+        let err = copied.count("DT_NEEDED", "").unwrap_err();
+        assert!(err.is::<CopyLimit>(), "{err}");
+    }
+
     // TASK-424: a 64-bit ELF with one PT_LOAD of `flags` over `payload` and, when `section`
     // is set, a `.go.buildinfo` section of that type over it too. `payload` sits at file
     // offset 0x200 and at address `addr`, so an `addr` off a 16-byte boundary moves where

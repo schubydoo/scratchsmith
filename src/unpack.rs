@@ -2508,6 +2508,155 @@ fn gib(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
+    #[test]
+    fn the_unpack_byte_limits_are_their_sizes() {
+        assert_eq!(MAX_RECORD_BYTES, 1 << 26);
+        assert_eq!(META_MAX, 1 << 20);
+    }
+
+    // TASK-427 (criterion 1): a layer entry path of exactly MAX_IMAGE_PATH bytes passes the
+    // scan, and one byte more is refused.
+    #[test]
+    fn a_layer_entry_path_of_exactly_the_limit_passes_the_scan() {
+        let at = "a".repeat(MAX_IMAGE_PATH);
+        scan_layer(&tar_of(&[(at.as_str(), b"x")])).unwrap();
+        let past = "a".repeat(MAX_IMAGE_PATH + 1);
+        let Err(err) = scan_layer(&tar_of(&[(past.as_str(), b"x")])) else {
+            panic!("a path past the limit passed the scan");
+        };
+        assert!(
+            format!("{err:#}").contains(&format!("its path runs past {MAX_IMAGE_PATH} bytes")),
+            "{err:#}"
+        );
+    }
+
+    // TASK-427: a directory entry is a directory to the scan by its type, with or without a
+    // `/` at the end of its name.
+    #[test]
+    fn the_scan_reads_a_directory_by_its_type() {
+        let mut layer = raw_entry(tar::EntryType::Directory, "d", 0, &[]);
+        layer.extend_from_slice(&raw_entry(tar::EntryType::Directory, "e/", 0, &[]));
+        layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "f", 0, &[]));
+        let scan = scan_layer(&ended(layer)).unwrap();
+        let dir = |p: &str| scan.entries[Path::new(p)].dir;
+        assert!(dir("d") && dir("e") && !dir("f"));
+    }
+
+    // TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing,
+    // so the same layer may hold entries in its directory. Each check is driven on its own,
+    // since the scan and the whiteout read the same names.
+    #[test]
+    fn a_marker_naming_no_file_is_no_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = |dir, first| LayerEntry {
+            dir,
+            first,
+            first_dir: dir,
+        };
+        let entries: HashMap<PathBuf, LayerEntry> = [
+            (PathBuf::from("d"), entry(true, 0)),
+            (PathBuf::from("d/f"), entry(false, 1)),
+        ]
+        .into();
+        for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
+            read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
+                .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
+        }
+
+        let dest = tmp.path().join("out");
+        std::fs::create_dir_all(dest.join("d")).unwrap();
+        std::fs::write(dest.join("d/keep"), b"x").unwrap();
+        let canon = std::fs::canonicalize(&dest).unwrap();
+        for stripped in ["", ".", "..", "a/b"] {
+            apply_whiteout(
+                &canon,
+                &dest,
+                Path::new("d"),
+                OsStr::new(stripped),
+                &mut Default::default(),
+            )
+            .unwrap_or_else(|e| panic!("{stripped:?}: {e:#}"));
+            assert!(dest.join("d/keep").exists(), "{stripped:?}");
+        }
+    }
+
+    // TASK-427 (criterion 3): a link that walks down two directories and back up one with `..`
+    // counts the image path as it lands, so a path of exactly MAX_IMAGE_PATH bytes resolves and
+    // one byte more is refused.
+    #[test]
+    fn a_walk_through_dot_dot_counts_the_path_where_it_lands() {
+        let long = "x".repeat(255);
+        let link = format!("{long}/{long}/../{long}");
+        // The link lands on two parts of 256 bytes each, with their `/`. Then 254 more make
+        // exactly 64 KiB, and 253 with one part of 127 and one of 128 bytes make one byte more.
+        let at = vec![long.as_str(); 254].join("/");
+        let past = format!(
+            "{}/{}/{}",
+            vec![long.as_str(); 253].join("/"),
+            "y".repeat(127),
+            "z".repeat(128)
+        );
+        for (rel, fits) in [(at, true), (past, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            std::os::unix::fs::symlink(&link, dest.join("s")).unwrap();
+            let dest = std::fs::canonicalize(&dest).unwrap();
+            let rel = format!("s/{rel}");
+            let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut 0);
+            if fits {
+                let (_, image) = walked.unwrap().unwrap();
+                assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
+            } else {
+                let err = walked.unwrap_err();
+                assert!(
+                    format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
+                    "{err:#}"
+                );
+            }
+        }
+    }
+
+    // TASK-427: a key letter outside ASCII matches no ASCII letter, even where its low byte is
+    // one (U+0161 is 0x61, `a`). Only the two Unicode folds Go reads match.
+    #[test]
+    fn go_fold_eq_matches_no_other_letter_outside_ascii() {
+        assert!(!go_fold_eq("l\u{161}yers", "layers"));
+        assert!(!go_fold_eq("\u{14B}", "K"));
+        assert!(go_fold_eq("\u{212A}", "K"));
+    }
+
+    // TASK-427: a manifest.json name under blobs/sha256/ with no digest, or with a `/` in it,
+    // is not a blob.
+    #[test]
+    fn a_manifest_json_name_with_no_digest_or_a_slash_is_not_a_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = test_image("amd64", "shown");
+        for (i, config) in ["blobs/sha256/", "blobs/sha256/a/b"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut loaded = loads(&image);
+            loaded["Config"] = serde_json::json!(config);
+            let archive = docker_save(tmp.path(), &[&image], &serde_json::json!([loaded]), &[]);
+            let err = run(&archive, &tmp.path().join(format!("out{i}"))).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("which is not a blob in the archive"),
+                "{config}: {err:#}"
+            );
+        }
+    }
+
+    // TASK-427: a value of a type JSON has no form for says that JSON was expected.
+    #[test]
+    fn raw_json_expects_json() {
+        use serde::Deserialize;
+        let bytes = serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"x");
+        let err = RawJson::deserialize(bytes).err().unwrap();
+        assert!(err.to_string().ends_with("expected JSON"), "{err}");
+    }
+
     #[test]
     fn first_few_lists_sixteen_then_counts_the_rest() {
         let few = |n: usize| first_few((0..n).map(|i| i.to_string()));

@@ -1007,7 +1007,29 @@ fn pack_deny_and_require_see_a_library_added_with_add_binary() {
         "{}",
         String::from_utf8_lossy(&cc.stderr)
     );
-    let pack = |gate: &str, name: &str, out: &str| {
+    // TASK-427: a library with a DT_SONAME and no `.so` in its file name, and one with a `.so`
+    // name and no DT_SONAME, each count as a shared library too.
+    let plugin = dir.join("barplugin");
+    let unnamed = dir.join("libnosoname.so");
+    for (out, soname) in [(&plugin, Some("libplug.so.1")), (&unnamed, None)] {
+        let mut cc = Command::new("cc");
+        cc.args(["-shared", "-fPIC"]);
+        if let Some(soname) = soname {
+            cc.arg(format!("-Wl,-soname,{soname}"));
+        }
+        let built = cc
+            .arg("-o")
+            .arg(out)
+            .arg(dir.join("bar.c"))
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+    }
+    let pack = |lib: &std::path::Path, gate: &str, name: &str, out: &str| {
         run(&[
             "pack",
             gate,
@@ -1020,15 +1042,24 @@ fn pack_deny_and_require_see_a_library_added_with_add_binary() {
             bin,
         ])
     };
-    for (i, name) in ["libbar.so.1", "libbar.so.1.0"].into_iter().enumerate() {
-        let denied = pack("--deny", name, &format!("denied{i}"));
+    for (i, (lib, name)) in [
+        (&lib, "libbar.so.1"),
+        (&lib, "libbar.so.1.0"),
+        (&plugin, "libplug.so.1"),
+        (&plugin, "barplugin"),
+        (&unnamed, "libnosoname.so"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let denied = pack(lib, "--deny", name, &format!("denied{i}"));
         let stderr = String::from_utf8_lossy(&denied.stderr);
         assert_eq!(denied.status.code(), Some(1), "{stderr}");
         assert!(
             stderr.contains(&format!("denied library present: {name}")),
             "{stderr}"
         );
-        let required = pack("--require", name, &format!("required{i}"));
+        let required = pack(lib, "--require", name, &format!("required{i}"));
         assert!(
             required.status.success(),
             "{}",

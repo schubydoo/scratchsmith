@@ -2039,6 +2039,14 @@ mod tests {
     use crate::resolver::{ResolvedInterp, ResolvedLib};
     use std::fs;
 
+    // TASK-427: a failed create of /tmp, other than one that finds it there, names the create.
+    #[test]
+    fn stage_tmp_names_a_failed_create() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = stage_tmp(&tmp.path().join("absent")).unwrap_err();
+        assert!(format!("{err:#}").starts_with("creating "), "{err:#}");
+    }
+
     // Runs between an NSS module's check and its copy, to swap the file there (TASK-410).
     thread_local! {
         pub(super) static AFTER_NSS_CHECK: std::cell::Cell<Option<fn(&Path)>> =
