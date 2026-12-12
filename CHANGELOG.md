@@ -5,6 +5,267 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.0 (2026-12-12)
+
+### Features
+
+#### `--user` warns on an empty uid, a uid of only whitespace, and every spelling of uid 0 ([#754](https://github.com/schubydoo/scratchsmith/pull/754))
+
+`pack` with an empty uid, such as `--user ""` or `--user :1000`, or a uid of only whitespace,
+such as `--user " "`, in `--user` or the `user` key, now prints a deprecation warning on standard
+error. An empty uid, and uid `0` spelled another way, such as `00`, `+0` or `-0`, now also gets
+the warning that the image runs as root, as `--user 0` already did, because the container runtime
+runs it as uid 0. The pack and its exit
+code are unchanged. Name a uid, such as `65532`, or leave `user` out for the non-root default.
+
+#### `index --sign` warns when a source is a tag ([#719](https://github.com/schubydoo/scratchsmith/pull/719))
+
+`index` lists the digest the registry serves for each source. For a tag, that is whatever image the tag names at that moment, so `index --sign` could sign an index naming an image that someone with push access swapped in after your push. With `--sign`, each source named by a tag now prints one warning line to standard error, naming the digest it resolved to. Give the sources by digest, such as the `signed` reference that `pack --push --sign --format json` reports. The command and its exit code are unchanged.
+
+#### `--smoke` warns on a run that exits 125 or follows a library-version warning ([#760](https://github.com/schubydoo/scratchsmith/pull/760))
+
+A `--smoke` run that exits with code 125, or that follows a pack warning of a library version
+the image lacks, now passes with a deprecation warning on standard error. The 125 warning quotes
+the engine's messages, and the version warning names the object that will not start. The pack and
+its exit code are unchanged.
+
+#### `--upx` with `--sbom`, `--scan` or `--scan-fail-on` warns ([#754](https://github.com/schubydoo/scratchsmith/pull/754))
+
+`pack --upx` (or `upx = true`) with `--sbom` or `--scan`, for any program, or with
+`--scan-fail-on` for a program that is not Go, now prints one warning line to standard error. A
+Go program with `--scan-fail-on` is refused instead, with exit `2`; see Security.
+syft and grype read the UPX-compressed program and may not list what it was built from. The pack
+and its exit code are unchanged. Write the SBOM and scan without `--upx`.
+
+### Security
+
+#### The docs say what a cgo build can read ([#728](https://github.com/schubydoo/scratchsmith/pull/728))
+
+`SECURITY.md` and "Build with cgo" in the usage guide now say that the C code a `pack go --cgo`
+build compiles can copy any file you can read into the program, and so into the image, and that
+scratchsmith does not confine that build. Use `--cgo` only for a module whose code and
+dependencies you would run as you, or pack in an account or container that holds no secrets and
+push the image with `--oci-archive` from where your registry login lives.
+
+#### Workflow commands in scratchsmith's output no longer act on a GitHub Actions job ([#753](https://github.com/schubydoo/scratchsmith/pull/753))
+
+scratchsmith's report, warnings and hook output carry names from the packed binary and its
+libraries, so a binary could print `::add-mask::`, `::error::` or a `##[` command that the runner
+then acted on. The action now turns off the runner's workflow commands while scratchsmith runs.
+And whenever `GITHUB_ACTIONS` is `true`, as on every runner, scratchsmith rewrites them in its
+own output and in the output of every program it runs, hooks included: a `::` that starts a
+line, after any leading whitespace, prints as `:\u003a`, and `##[` anywhere prints as `#\u0023[`.
+`--format json` still parses to the same values. A hook that masks a secret with `::add-mask::`
+no longer masks it, so mask secrets in an earlier step. Other workflow commands in hook output,
+such as `::group::` and `::notice::`, stop working too, while `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY` still work. A container that a `run:` step starts with `docker run`, such
+as the `:toolbox` image, does not see `GITHUB_ACTIONS`, so pass `-e GITHUB_ACTIONS` to it.
+
+#### `--deny` and `--require` see every name a library ships under ([#741](https://github.com/schubydoo/scratchsmith/pull/741))
+
+`--deny` and `--require` now match a library by every name it has in the image: each soname it was asked for, the last part of one that is a path, its own `DT_SONAME`, and its file name. A shared library added with `--add-binary` is in scope too. Before, a binary that named a denied library by a path or by another link, or a denied library added with `--add-binary`, shipped it without failing the pack. Such a pack now fails with exit `1`, and a `--require` of an added library is now met. Your own `--deny` list names that library, so only a pack that shipped a library you had denied is refused.
+
+#### An ELF whose names repeat one long string no longer exhausts memory ([#743](https://github.com/schubydoo/scratchsmith/pull/743))
+
+`pack` and `graph` copied every name an ELF holds once per entry, and so did `lint` to tell glibc from musl, so a small crafted file whose entries all name one long string could make them copy gigabytes. `pack` and `graph` now refuse, and exit `1`, an ELF with a name over 4096 bytes, or with more than 65536 names or 1 MiB of names in all. `lint` stops reading the names at these limits and reports the binary's hardening as it would a glibc binary. For a `DT_RPATH` or `DT_RUNPATH` list, the 4096-byte limit applies to each path in it, not to the whole list. No loader opens a name over 4096 bytes (`PATH_MAX`), and a real binary holds tens of names, so no working binary is refused. The glibc version warning skips a file past these limits instead of failing. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### Paths in errors and warnings are escaped ([#735](https://github.com/schubydoo/scratchsmith/pull/735))
+
+A file, link or library name that `pack` quotes in an error or a warning is now escaped, and so is each warning line of the text report. A path you typed is escaped the same way in an error, such as an `--output` directory, an `--oci-archive` file, a config file, a binary that is not there, or the archive and directory of `unpack`. A name taken from the packed tree, a `--sysroot` root or an `--add-file` source can no longer hold a newline that forges a line of output, or a terminal control sequence that rewrites what the terminal shows. A quote, apostrophe or backslash in an honest name now shows escaped too, as `\'`, `\"` or `\\`, also in the `warnings` list of `--format json`, so a script that matches a path in a warning must match the escaped form.
+
+#### Tool and registry messages in errors are escaped and capped ([#736](https://github.com/schubydoo/scratchsmith/pull/736))
+
+When syft, grype, `cosign verify`, strip, upx, ldconfig, localedef, dpkg-query, rpm, the engine's `load` or a `--smoke` run fails, the error now quotes only the last 20 lines of its messages, cut at 512 bytes each, and escaped when they hold a newline, a terminal control sequence or a character that reorders text. One line stays on the error's own line, and two or more go on lines of their own behind `|`. A registry's answer quoted in a `--push`, `index` or `verify` error is escaped and cut at 1 KiB. Through these messages, a registry, an image or a packed binary can no longer forge a line of output or send a terminal control sequence, and scratchsmith keeps only a bounded tail of a tool's or a smoke run's messages while it reads them. `cosign sign` and `cosign attest` still print to the terminal as they are, because keyless signing shows a login link there.
+
+#### Check the GHCR image's signature at its own release tag ([#747](https://github.com/schubydoo/scratchsmith/pull/747))
+
+The `cosign verify` command in the verifying docs used to accept the release workflow's
+signature at any tag of the repository. It now names the exact tag of the version you check,
+`v<ver>`, which works for a pre-release such as `v2.6.0-rc.1` too. For a floating tag such as
+`:latest` or `:X.Y`, the docs give a pattern that accepts only `vX.Y.Z` release tags, and show
+how to also tie the signature to the tag's commit with `--certificate-github-workflow-sha`.
+Update any saved copy of the old command. The floating `:toolbox` tag now moves only for a
+`vX.Y.Z` release, never for a pre-release, as `:latest` already did. Images are signed only from
+a `vX.Y.Z` tag or a pre-release tag such as `v2.6.0-rc.1`.
+
+#### `pack` refuses a library whose soname has a `..` part ([#725](https://github.com/schubydoo/scratchsmith/pull/725))
+
+The host's `ldconfig`, which builds the loader cache, makes a link named for each library's soname next to the library. A soname with a `..` part, such as `../../../bin/sh`, had it make that link elsewhere in the image, and an older `ldconfig` may make it on the host, outside the staging directory. Now `pack` reads the soname of every ELF it stages before `ldconfig` runs, and refuses one with a `..` part with exit `1`. Error messages about a soname link that cannot be made now escape the link's path, as they already escaped the soname. No build tool writes `..` into a soname, and the loader never matches one, so no working image depends on it. Rebuild such a library with a plain soname. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `lint --fail-on no-nx` reads every `PT_GNU_STACK` entry ([#759](https://github.com/schubydoo/scratchsmith/pull/759))
+
+`lint` read NX from the first `PT_GNU_STACK` entry only, but the kernel honours the last, so a
+binary whose first entry was clean and a later one executable passed `--fail-on no-nx`, though
+its stack is executable when it runs. `lint` now reports NX only when the binary has a
+`PT_GNU_STACK` entry and none of them marks the stack executable. Such a binary now reports
+`nx: false` in `--format json` and fails `--fail-on no-nx` with exit `1`. Linkers write a single
+`PT_GNU_STACK` entry, so no working gate depends on the old reading. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `pack` checks each NSS module like a library ([#724](https://github.com/schubydoo/scratchsmith/pull/724))
+
+`pack` stages the NSS modules (`libnss_files.so.2`, `libnss_dns.so.2`, `libresolv.so.2`) from libc's directory by name. It followed a link at that name to any host file, such as `~/.docker/config.json`, and shipped the file in the image. Now the directory comes only from glibc's own `libc.so.6`, and each module must be a regular file and a shared object of libc's ELF class and machine. Anything else refuses the pack with exit `1`. glibc cannot load such a file, so no working lookup depended on it. To pack anyway, leave the module out with `--nss`, such as `--nss files` to drop the DNS module and `libresolv.so.2`. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### Temporary directories are owner-only, and `--tmp` sets its mode without following a link ([#717](https://github.com/schubydoo/scratchsmith/pull/717))
+
+`pack` staged the image, wrote the archive for the container engine, and built a `pack go` program and an rpm database in temporary directories that took their mode from the umask. Under the usual 022 umask they were 0755, so any local user could read the staged program, libraries and `--add-file` content while the pack ran, and under a 000 umask could replace them before they were packed. These directories are now 0700 whatever the umask, and the engine archive is 0600.
+
+`--tmp` checked the staged `/tmp` and then set mode 1777 by its path, so a link swapped in between could give 1777 to a directory outside the rootfs. It now sets the mode on the directory it opened, without following a link. A link or file at `/tmp` is still refused, as before.
+
+#### A registry password goes only to an `https` token address ([#726](https://github.com/schubydoo/scratchsmith/pull/726))
+
+At a registry that asks for a token, as Docker Hub and GHCR do, `--push`, `index` and `verify`
+trade the username and password from your Docker config for a token at the address (the realm)
+that the registry names. They used to send the password there over plain `http` too, and to
+follow a redirect from it, so the registry or anyone on the network path could read it. Now that
+address must be `https`, or `http` on a loopback address for a local registry, and a redirect
+from it is refused. Either one fails the command with exit `1`, and the error names the realm.
+A registry that asks for Basic auth, or for none, still gets the login directly. `verify` now
+asks the registry for pull access only. Hosted registries name an `https` address and a local
+test registry keeps working, so no working push, `index` or `verify` depends on the old behavior.
+If the realm is your own registry's, configure its token service to advertise an `https` realm.
+See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `pack --smoke` fails when the loader refuses a library version ([#759](https://github.com/schubydoo/scratchsmith/pull/759))
+
+`--smoke` used to pass a run in which glibc's loader refused a library version
+(`version 'GLIBC_2.38' not found`, or a version lookup error), so the program never started. That
+run now fails the pack with exit `1`, and the error quotes the loader's messages. The loader
+refuses before the program runs, so no working image depends on the old reading. Pack on a host
+whose glibc is at least the version that the message names. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `pack` copies the libraries and the loader it read, and checks NSS modules after copying them ([#749](https://github.com/schubydoo/scratchsmith/pull/749))
+
+`pack` read a library twice: once to resolve the binary's dependencies, and again by its path to
+copy it. A link swapped in at that path between the two reads used to ship whatever file it
+named. Now `pack` keeps each library, each `--include`d file and the loader open from the moment
+it reads them, and copies that open file, so nothing swapped in at the path reaches the image.
+Past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads instead, and its
+copy must have the same bytes, so a swapped-in file of any kind is refused, an ELF of the same
+type included. An NSS module that is also one of the binary's libraries, such as
+`libresolv.so.2`, is copied from that same open file. Any other NSS module is hashed when `pack`
+checks it, and its copy must match that hash. A copy that fails a check is refused with exit `1`
+and removed, so an `--output` tree keeps no part of it. Such a swap needs someone else who can
+write the directory while `pack` runs, so no working pack depends on it. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### Library hints under `--sysroot` no longer read or name host files ([#733](https://github.com/schubydoo/scratchsmith/pull/733))
+
+Under `--sysroot`, the hints and notes about a library's `glibc-hwcaps` copies, its `$PLATFORM` copies and a copy in a directory whose name holds `:`, and the warning about a library of another architecture, followed links the way the host sees them. A link in the root that led out of it could list the names in a host directory, tell whether a host file exists, or read a host file's architecture or SONAME into a message. They now follow each link inside the root, as the rest of a `--sysroot` pack does. Nothing from the host was ever staged.
+
+#### `--packages` refuses a `--sysroot` database that links out of the root ([#734](https://github.com/schubydoo/scratchsmith/pull/734))
+
+Under `--sysroot`, `--packages` asks this host's `dpkg-query` or `rpm` about the database under
+the root, and that tool follows links the host's way. A link in the database that led out of the
+root, or an absolute one, made it read the host's database or another host file, so the host's
+packages could land in the report, the SBOM and the image. Scratchsmith now refuses such a
+database before the tool runs. When you name `sbom` or `image` in `--packages`, the pack fails with
+exit `1`. Otherwise it warns, and the report names no packages. A relative link that stays in the
+root, such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old
+reading listed the host's packages, not the root's, so no working image depends on it. Replace
+the link with the file it names in the root, or pack with `--packages none`. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `--sysroot` finds the binary and added files inside the root ([#731](https://github.com/schubydoo/scratchsmith/pull/731))
+
+Under `--sysroot`, the binary and the `--add-binary` and `--add-file` sources used to follow a
+link in the root the host's way, so an absolute or `..` link there could ship a host file in the
+image. They are now followed as a chroot into the root follows them, as the libraries already
+were: an absolute link starts again at the root, and `..` stops there. One whose target the root
+does not have fails the pack, and `graph`, with exit `1`. A relative `PT_INTERP` is no longer read
+from the working directory. It is now an unresolved dependency, with exit `1`. A `$ORIGIN` entry
+in a file at the top of the root now names the root itself, not a directory beside it. On the
+target system such a link names a file that is not there, so no working image depends on the old
+reading. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `unpack` refuses archives that image tools read as another image ([#723](https://github.com/schubydoo/scratchsmith/pull/723))
+
+`unpack` read an archive's `index.json` and JSON keys and picked a layer's decompression differently from the tools that load the same archive, so a crafted archive could show `unpack` one image and run another. `unpack` now refuses, and exits `1`: a `docker save` `manifest.json` that names another image than `index.json`, a second `index.json` under another name such as `/index.json`, a name that climbs above the archive's root, a link at a name image tools read, image JSON that gives a key `unpack` reads in another case or any key twice, and a layer whose first bytes are a compression format its media type does not name. Archives that Docker, BuildKit, skopeo and `pack --oci-archive` write are not refused. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `unpack` applies a hard link's mode as Docker does, and reports setuid by every name ([#745](https://github.com/schubydoo/scratchsmith/pull/745))
+
+A hard link entry now sets the mode of the file that it shares with its target, as Docker does,
+with the setuid and setgid bits cleared as for any entry. `stripped_setid` and the warnings now
+list every name of a file that the image makes setuid or setgid: a setuid link to a plain file
+is listed under both names, and a plain link to a setuid file under neither. Before, the link
+kept its target's mode, and the report followed only the entry that carried the bit. The
+"Diff two builds" docs now say that `diff` does not see setuid drift between unpacked trees,
+and show how to compare their `stripped_setid` lists.
+
+#### `unpack` reads PAX records, name prefixes and modes the way container runtimes do ([#721](https://github.com/schubydoo/scratchsmith/pull/721))
+
+`unpack` now refuses, and exits `1` before writing any file from that layer, a layer entry whose PAX header repeats `path`, `linkpath` or `size`, gives one of them empty, or gives a `size` that is not a number or differs from the tar header, and an entry with an empty GNU long name or link. It also refuses a name prefix or mode that Go's tar reader reads another way: a name prefix that Go reads at another length (the short prefix of a star header), the prefix of an old GNU header whose times do not parse, and a mode with a leading NUL or in base-256 form, which could make a file setuid in the container while `unpack` reported nothing. Docker and containerd read each of these differently, so the unpacked tree could hide files that run. No image built by Docker or BuildKit holds one, so no working image depends on the old reading. A malformed directory mode no longer prints raw archive bytes in the error. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `unpack` caps the memory, files and paths that a crafted archive can make it use ([#744](https://github.com/schubydoo/scratchsmith/pull/744))
+
+`unpack` now refuses, and exits `1`: a GNU long name, long link, PAX header or sparse extension
+chain over 1 MiB, before reading it; a manifest of more than 500 layers; an image that makes more
+than 4,000,000 files, directories and links; an entry path over 64 KiB, before or after its
+symlinks resolve; an entry that makes more than 1,024 parent directories; and more than 64 MiB of
+setuid, setgid, restricted-directory and hard-linked file paths. Every byte it reads now counts
+toward a piped archive's 16 GiB limit, and a layer listed several times counts at least its
+stored size each time toward the image's 16 GiB total. Overlay mounts stop near 500 layers, and an
+OCI layout's names are a few hundred bytes, so no image that a runtime runs comes near these
+limits. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `unpack` refuses layer entries that container runtimes read another way ([#720](https://github.com/schubydoo/scratchsmith/pull/720))
+
+Docker and containerd read layers with Go's tar library, and `unpack` read some entries differently, so a crafted layer could hide files from the unpacked tree that a runtime extracts. `unpack` now refuses a layer with a directory, link, device or FIFO entry that has a size, a file entry whose name ends in `/`, or a header that is neither ustar nor GNU, and exits `1` before writing anything for that layer. It skips a PAX global header, as Docker does, instead of deleting the path it names. No image built by Docker or BuildKit holds such an entry. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `unpack` places whiteouts and entries as container runtimes do, or refuses the layer ([#722](https://github.com/schubydoo/scratchsmith/pull/722))
+
+`unpack` now honors a whiteout whose name is not UTF-8, where it used to extract the marker as a file and keep the file it deletes. It refuses, and exits `1` before writing anything, a layer whose contents runtimes would place differently: an opaque whiteout at the image root, a whiteout and an entry for the same path, a whiteout beneath a file or symlink that the same layer adds, and an entry or whiteout beneath a symlink from a lower layer, such as Debian's `var/run -> /run`. `unpack` used to follow that link, while Docker's and containerd's overlay storage make a directory over it, so the unpacked tree could differ from the container. Docker and BuildKit record a layer from the paths that changed, which are never beneath a symlink and never both deleted and present, so no image they build is refused. A layer that writes beneath a path it replaces itself earlier in the tar, such as a directory over that link or a symlink of its own, still unpacks. A directory entry for a parent of that link, such as `var/`, merges with the lower directory and replaces nothing, so it does not count. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### `--upx` with `--scan-fail-on` is refused for a Go program ([#750](https://github.com/schubydoo/scratchsmith/pull/750))
+
+A Go program keeps the list of modules it was built from inside the program, and syft and grype
+cannot read that list once UPX has compressed it. A `--scan-fail-on` gate on such a pack never
+counted the program's modules, so it passed whatever vulnerabilities they held. `pack` now
+refuses `--upx` (or `upx = true`) together with `--scan-fail-on` (or `scan-fail-on`) for a Go
+program, and exits `2`. It tells a Go program by the build info that the Go linker writes into
+it, also when the program is stripped, and refuses `pack go` before the build. Such a gate could
+never fail on the program's own modules, so no working gate depends on the pair, and COMPATIBILITY.md's security exception now names such a flag pair. For any other
+program the pair still packs, with a deprecation warning, and 3.0 refuses it. Drop `--upx`, or
+run the gate on a pack without it. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+### Performance
+
+#### A pack with only the `--packages` report skips the package records ([#759](https://github.com/schubydoo/scratchsmith/pull/759))
+
+When the pack writes no package records, such as with `--packages report`, scratchsmith asks
+dpkg which package owns each file and its version, and no longer reads each package's full record
+with `dpkg-query -s`, as the rpm lookup already did.
+
+### Deprecated
+
+#### An empty or whitespace-only uid in `--user` or the `user` key ([#742](https://github.com/schubydoo/scratchsmith/pull/742))
+
+An empty uid, such as `--user ""` or `--user :1000`, is deprecated, with a warning on standard error, and 3.0 will refuse it. The runtime runs such an image as uid 0. A uid of only whitespace, such as `--user " "`, is deprecated the same way: Docker does not start such an image. Name a uid, such as `65532`, or leave `user` out for the non-root default. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/).
+
+#### A tag source with `index --sign` ([#719](https://github.com/schubydoo/scratchsmith/pull/719))
+
+A source named by a tag, such as `ghcr.io/owner/app:1.0-amd64`, is deprecated with `index --sign`, and 3.0 will refuse it. Name the source by digest instead, such as `ghcr.io/owner/app@sha256:…`. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/).
+
+#### A `--smoke` run that exits 125, or follows a library-version warning ([#760](https://github.com/schubydoo/scratchsmith/pull/760))
+
+Two smoke runs that 2.5.0 passed now pass with a deprecation warning on standard error, and
+3.0 will fail the pack for them. One exits with code 125, which docker, podman and nerdctl use
+when they cannot run the image, though a program may also exit 125 itself. The warning quotes the
+engine's messages. The other follows a pack that warned that the binary, an `--add-binary` file
+or a staged library needs a library version the image lacks: the program started, but that
+object will not. The exit code is unchanged. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#deprecated-input-shapes).
+
+#### `--upx` with `--sbom`, `--scan` or `--scan-fail-on` ([#750](https://github.com/schubydoo/scratchsmith/pull/750))
+
+`--upx` (or `upx = true`) together with `--sbom` or `--scan`, or with `--scan-fail-on` for a
+program that is not Go, is deprecated, with a warning on standard error, and 3.0 will refuse it.
+syft and grype read the compressed program and may not list what it was built from. For a Go
+program, `--upx` with `--scan-fail-on` is already refused; see Security. Write the SBOM and run
+the scan on a pack without `--upx`. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/).
+
 ## 2.5.0 (2026-12-09)
 
 ### Features
