@@ -980,8 +980,12 @@ beneath a symlink from a lower layer, because runtimes place it differently: an 
 makes a directory over the link, where others follow it. An entry is fine there when the same
 layer replaces that path itself earlier in the tar, such as a directory over the link. A
 directory over a lower directory, such as `var/` above `var/run`, merges with it and replaces
-nothing. When the archive's index lists more than one manifest, `unpack` applies only the first,
-and prints a warning on standard error that names its digest, and its platform when the index
+nothing. A symlink that the same layer adds is followed only while it leads through no symlink
+from a lower layer: `unpack` refuses an entry that the layer's own link, or a hard link to a
+lower layer's link, would write through one. It finds that case only as it writes the layer, so
+the layer's whiteouts and earlier entries are already applied when it exits `1`. When the
+archive's index lists more than one manifest, `unpack` applies only the first, and prints a
+warning on standard error that names its digest, and its platform when the index
 gives one. When that first entry is itself an image index, `unpack` exits `1` and points to
 `--platform`. To unpack one image of a multi-arch archive, name its platform:
 

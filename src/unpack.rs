@@ -1237,6 +1237,10 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
     // The mask is applied after preserve, so the sticky bit and 0o777 stay as authored.
     ar.set_mask(0o6000);
     ar.set_overwrite(true);
+    // The symlinks this layer writes, by identity. The walk to an entry's parent follows only
+    // these (TASK-430): a path through one of them to a lower layer's link would otherwise get
+    // past pass 1, which reads the path's text only.
+    let mut own_links: std::collections::HashSet<DirId> = std::collections::HashSet::new();
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
         // scan_layer refused every other entry that a runtime reads another way.
@@ -1255,11 +1259,13 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
         };
         // The parent is walked inside the image, so a symlink this layer made earlier is
         // followed as the runtime follows it. tar resolved it on the host. A symlink from an
-        // earlier layer was refused in pass 1 (TASK-315).
+        // earlier layer was refused in pass 1 when the path names it (TASK-315), and here when
+        // the walk reaches it through one of this layer's links (TASK-430).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let mut made = 0;
-        let (parent, parent_image) = make_dir_in_root(&dest_canon, parent_rel, &mut made)
-            .with_context(|| format!("extracting {}", shown(path.display(), SHOWN_MAX)))?;
+        let (parent, parent_image) =
+            make_dir_in_root(&dest_canon, parent_rel, &own_links, &mut made)
+                .with_context(|| format!("extracting {}", shown(path.display(), SHOWN_MAX)))?;
         applied.make(made as u64 + 1)?;
         let image = parent_image.join(&name);
         let kind = e.header().entry_type();
@@ -1296,6 +1302,12 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
                 {
                     applied.linked.remove(&DirId::of(&stat));
                 }
+            }
+            if kind.is_symlink() {
+                let stat =
+                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+                own_links.insert(DirId::of(&stat));
             }
         }
         if kind.is_dir() {
@@ -1459,7 +1471,9 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
 // - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
 //   marker before the layer's own entries existed.
 // - A marker or entry beneath a symlink that an earlier layer made (TASK-315): unpack followed
-//   it, where a runtime that extracts each layer on its own does not.
+//   it, where a runtime that extracts each layer on its own does not. This reads the path's text
+//   only, so an entry that reaches that link through the layer's own link is refused later, by
+//   the walk that makes its parent (TASK-430).
 fn read_paths_two_ways(
     dest: &Path,
     entries: &HashMap<PathBuf, LayerEntry>,
@@ -1907,7 +1921,8 @@ fn hard_link_in_root<R: Read>(
     use rustix::fs::AtFlags;
     let (src, src_parent, src_name) = hard_link_rel(e, path)?;
     let shown_src = || shown(src.display(), SHOWN_MAX);
-    let Some((src_dir, src_image)) = walk_in_root(dest_canon, &src_parent, Walk::Strict, &mut 0)?
+    let Some((src_dir, src_image)) =
+        walk_in_root(dest_canon, &src_parent, Walk::Strict, None, &mut 0)?
     else {
         bail!("hard link target {} does not exist", shown_src());
     };
@@ -2094,15 +2109,21 @@ fn safe_join(dest: &Path, rel: &Path) -> Option<PathBuf> {
 // search permission, as `canonicalize` did. Returns the directory and its path in the image;
 // `None` means absent, not a directory, or a symlink loop.
 fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<(OwnedFd, PathBuf)>> {
-    walk_in_root(root, rel, Walk::Lookup, &mut 0)
+    walk_in_root(root, rel, Walk::Lookup, None, &mut 0)
 }
 
 // The same walk for extraction: a missing directory is made, as tar made it, and what the
 // whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above the
 // image root fails too, so a link that leaves the image is refused as tar refused it.
-// As `walk_in_root` with `Walk::Make`, adding the directories it made to `made`.
-fn make_dir_in_root(root: &Path, rel: &Path, made: &mut usize) -> Result<(OwnedFd, PathBuf)> {
-    walk_in_root(root, rel, Walk::Make, made)?.with_context(|| {
+// As `walk_in_root` with `Walk::Make`, adding the directories it made to `made`. It follows
+// only the symlinks in `own`, the ones this layer wrote (TASK-430).
+fn make_dir_in_root(
+    root: &Path,
+    rel: &Path,
+    own: &std::collections::HashSet<DirId>,
+    made: &mut usize,
+) -> Result<(OwnedFd, PathBuf)> {
+    walk_in_root(root, rel, Walk::Make, Some(own), made)?.with_context(|| {
         format!(
             "{} is not a directory in the image",
             shown(rel.display(), SHOWN_MAX)
@@ -2123,10 +2144,12 @@ enum Walk {
 
 // `made` counts the directories that `Walk::Make` makes, and the walk refuses more than
 // MAX_DIRS_PER_ENTRY of them, or a resolved image path past MAX_IMAGE_PATH (TASK-351, 352).
+// With `own`, the walk refuses to follow a symlink not in it (TASK-430).
 fn walk_in_root(
     root: &Path,
     rel: &Path,
     mode: Walk,
+    own: Option<&std::collections::HashSet<DirId>>,
     made: &mut usize,
 ) -> Result<Option<(OwnedFd, PathBuf)>> {
     let make = mode == Walk::Make;
@@ -2219,6 +2242,16 @@ fn walk_in_root(
                 cur = Some(fd);
             }
             FileType::Symlink => {
+                if own.is_some_and(|own| !own.contains(&DirId::of(&stat))) {
+                    let mut link = image_of(&chain);
+                    link.push(&name);
+                    bail!(
+                        "refusing {}: the path to it follows {}, a symlink from a lower layer, \
+                         which runtimes do not all follow",
+                        shown(rel.display(), SHOWN_MAX),
+                        shown(link.display(), SHOWN_MAX)
+                    );
+                }
                 links += 1;
                 if links > MAX_LINKS && strict {
                     bail!(
@@ -2606,7 +2639,7 @@ mod tests {
             std::os::unix::fs::symlink(&link, dest.join("s")).unwrap();
             let dest = std::fs::canonicalize(&dest).unwrap();
             let rel = format!("s/{rel}");
-            let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut 0);
+            let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut 0);
             if fits {
                 let (_, image) = walked.unwrap().unwrap();
                 assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
@@ -3220,6 +3253,119 @@ mod tests {
             assert!(tmp.path().join("d/x").is_dir());
             assert!(!tmp.path().join("a").exists());
         }
+    }
+
+    // A layer of directories (a name ending in `/`), symlinks, hard links and files, in order.
+    fn tar_shapes(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+        let mut ar = tar::Builder::new(Vec::new());
+        for (name, kind, text) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(*kind);
+            h.set_size(0);
+            h.set_mode(0o755);
+            match kind {
+                tar::EntryType::Symlink | tar::EntryType::Link => {
+                    ar.append_link(&mut h, name, text).unwrap();
+                }
+                tar::EntryType::Regular => {
+                    h.set_size(text.len() as u64);
+                    ar.append_data(&mut h, name, text.as_bytes()).unwrap();
+                }
+                _ => ar.append_data(&mut h, name, &b""[..]).unwrap(),
+            }
+        }
+        ar.into_inner().unwrap()
+    }
+
+    // TASK-430 (S-F6): an entry that the walk reaches through a symlink from a lower layer is
+    // refused, also by way of a link that the same layer adds. Pass 1 reads only the path's
+    // text, so each of these got past it and wrote into the lower link's target.
+    #[test]
+    fn an_entry_reached_through_a_lower_link_by_way_of_the_layers_own_link_is_refused() {
+        use tar::EntryType::{Directory, Link, Regular, Symlink};
+        let lower = tar_shapes(&[
+            ("elsewhere/", Directory, ""),
+            ("a/", Directory, ""),
+            ("d/", Directory, ""),
+            ("x", Symlink, "elsewhere"),
+            ("d/x", Symlink, "../elsewhere"),
+        ]);
+        type Layer<'a> = &'a [(&'a str, tar::EntryType, &'a str)];
+        let shapes: [(&str, Layer); 9] = [
+            (
+                "own link to a lower link",
+                &[("y", Symlink, "x"), ("y/app", Regular, "1")],
+            ),
+            (
+                "link, entry, then a directory there",
+                &[
+                    ("y", Symlink, "x"),
+                    ("y/app", Regular, "1"),
+                    ("y/", Directory, ""),
+                ],
+            ),
+            (
+                "a directory, then a link there",
+                &[
+                    ("y/", Directory, ""),
+                    ("y", Symlink, "x"),
+                    ("y/app", Regular, "1"),
+                ],
+            ),
+            (
+                "a chain of own links",
+                &[
+                    ("z", Symlink, "x"),
+                    ("y", Symlink, "z"),
+                    ("y/app", Regular, "1"),
+                ],
+            ),
+            (
+                "an absolute own link",
+                &[("y", Symlink, "/x"), ("y/app", Regular, "1")],
+            ),
+            (
+                "`..` after a lower link",
+                &[("y", Symlink, "x/.."), ("y/app", Regular, "1")],
+            ),
+            (
+                "a lower link mid-target",
+                &[("y", Symlink, "d/x/sub"), ("y/app", Regular, "1")],
+            ),
+            (
+                "an own link under a lower directory",
+                &[("a/y", Symlink, "../x"), ("a/y/app", Regular, "1")],
+            ),
+            (
+                "a hard link to a lower link",
+                &[("h", Link, "x"), ("h/app", Regular, "1")],
+            ),
+        ];
+        for (what, layer) in shapes {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path();
+            apply_layer(&lower, dest, &mut Applied::default()).unwrap();
+            let err =
+                apply_layer(&tar_shapes(layer), dest, &mut Applied::default()).expect_err(what);
+            assert!(
+                format!("{err:#}").contains("a symlink from a lower layer"),
+                "{what}: {err:#}"
+            );
+            for written in ["elsewhere/app", "elsewhere/sub/app", "app", "a/app"] {
+                assert!(!dest.join(written).exists(), "{what}: {written}");
+            }
+        }
+        // An own link to a lower directory, or to another own link, is still followed.
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        apply_layer(&lower, dest, &mut Applied::default()).unwrap();
+        let layer = tar_shapes(&[
+            ("y", Symlink, "elsewhere"),
+            ("z", Symlink, "y"),
+            ("z/app", Regular, "1"),
+        ]);
+        apply_layer(&layer, dest, &mut Applied::default()).unwrap();
+        assert_eq!(std::fs::read(dest.join("elsewhere/app")).unwrap(), b"1");
     }
 
     #[test]
@@ -6481,7 +6627,7 @@ mod tests {
         let rel = format!("s/{}", vec![part.as_str(); 241].join("/"));
         assert!(rel.len() < MAX_IMAGE_PATH);
         let mut made = 0;
-        let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut made).unwrap_err();
+        let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
             "{err:#}"
@@ -6490,7 +6636,7 @@ mod tests {
         let other = "z".repeat(255);
         let rel = vec![other.as_str(); 241].join("/");
         let mut made = 0;
-        walk_in_root(&dest, Path::new(&rel), Walk::Make, &mut made).unwrap();
+        walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap();
         assert_eq!(made, 241);
     }
 
