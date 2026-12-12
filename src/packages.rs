@@ -1059,6 +1059,52 @@ mod tests {
         drop(staged);
     }
 
+    // TASK-426 (TASK-357): a status file that holds nothing is a database that knows no
+    // package, and one byte is one dpkg can read.
+    #[test]
+    fn an_empty_status_file_is_no_dpkg_database() {
+        if !dpkg_available() {
+            return crate::test_support::skip_optional("no dpkg-query on this host");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let status = admin_dir(&root).join("status");
+        std::fs::create_dir_all(status.parent().unwrap()).unwrap();
+        std::fs::write(&status, "").unwrap();
+        assert!(!dpkg_available_at(&root), "an empty status file counts");
+        std::fs::write(&status, "\n").unwrap();
+        assert!(
+            dpkg_available_at(&root),
+            "a status file of one byte does not count"
+        );
+    }
+
+    // TASK-426 (TASK-358): the database directory, a link that both walks reach as a real
+    // directory, but not the same one, is refused. A link one level down that stays in the
+    // root reads the same both ways and passes.
+    #[test]
+    fn a_database_both_walks_reach_in_different_places_is_refused() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let admin = "var/lib/dpkg";
+
+        // `/var/lib` is the root's own in the root, and the host's on the host.
+        let root = base.join("moved");
+        dpkg_root(&root);
+        std::fs::rename(root.join(admin), root.join("var/lib/real")).unwrap();
+        assert!(Path::new("/var/lib").is_dir());
+        symlink("/var/lib", root.join(admin)).unwrap();
+        let err = database_in_root(&root, &root.join(admin), "dpkg-query").unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("var/lib/dpkg is a link"), "{err}");
+
+        let root = base.join("inner");
+        dpkg_root(&root);
+        symlink("../status", root.join(admin).join("info/x.list")).unwrap();
+        database_in_root(&root, &root.join(admin), "dpkg-query").unwrap();
+    }
+
     #[test]
     fn a_database_link_that_the_host_reads_elsewhere_refuses_the_lookup() {
         // TASK-357 (F61), TASK-358 (F62). The host's dpkg-query and rpm walk links the host's
