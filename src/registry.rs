@@ -1216,6 +1216,18 @@ fn is_local_registry(registry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TASK-427 (criterion 2): a registry error cut at TOKEN_ERROR_SHOWN inside a multi-byte
+    // character ends before that character.
+    #[test]
+    fn a_registry_error_cuts_before_a_character_across_the_limit() {
+        let text = format!("{}日 and more", "a".repeat(TOKEN_ERROR_SHOWN - 1));
+        let cut = text.len() - (TOKEN_ERROR_SHOWN - 1);
+        assert_eq!(
+            registry_error(anyhow::anyhow!("{text}")).to_string(),
+            format!("{}…(+{cut} bytes)", "a".repeat(TOKEN_ERROR_SHOWN - 1))
+        );
+    }
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

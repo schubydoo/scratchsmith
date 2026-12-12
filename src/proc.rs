@@ -169,6 +169,78 @@ fn quote_line(line: &str) -> String {
 mod tests {
     use super::*;
 
+    // TASK-427: the kept stderr is 64 KiB.
+    #[test]
+    fn stderr_kept_is_64_kib() {
+        assert_eq!(STDERR_KEPT, 1 << 16);
+    }
+
+    // A reader that gives each of its reads in turn: bytes, or an error of that kind.
+    struct Reads(std::collections::VecDeque<std::result::Result<Vec<u8>, std::io::ErrorKind>>);
+
+    impl std::io::Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(Err(kind)) => Err(kind.into()),
+                Some(Ok(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+            }
+        }
+    }
+
+    // TASK-427 (criterion 1): read_tail keeps exactly the last `max` bytes at twice `max` and
+    // one byte past it, and with a `max` of 0 keeps nothing.
+    #[test]
+    fn read_tail_keeps_exactly_the_last_max_bytes() {
+        let max = 100;
+        for len in [max, 2 * max, 2 * max + 1, 3 * max + 7] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let reads = data.chunks(30).map(|c| Ok(c.to_vec())).collect();
+            assert_eq!(
+                read_tail(Reads(reads), max),
+                data[len - max..],
+                "{len} bytes"
+            );
+        }
+        assert!(read_tail(&b"some output"[..], 0).is_empty());
+    }
+
+    // TASK-427: a read cut short by a signal is tried again, and any other error ends the
+    // stream with what was read before it.
+    #[test]
+    fn read_tail_retries_an_interrupted_read_only() {
+        use std::io::ErrorKind;
+        let reads = |kind| Reads([Ok(b"a".to_vec()), Err(kind), Ok(b"b".to_vec())].into());
+        assert_eq!(read_tail(reads(ErrorKind::Interrupted), 10), b"ab");
+        assert_eq!(read_tail(reads(ErrorKind::Other), 10), b"a");
+    }
+
+    // TASK-427: one line in all stays on the error's line, and one kept line out of more goes
+    // on a line of its own after the count of the earlier ones.
+    #[test]
+    fn quote_output_keeps_one_line_inline_only_when_it_is_all() {
+        assert_eq!(quote_output(b"only", 1), " only");
+        assert_eq!(
+            quote_output(b"first\nlast", 1),
+            "\n  | …(1 earlier lines)\n  | last"
+        );
+    }
+
+    // TASK-427 (criterion 2): a line cut at QUOTED_LINE_MAX inside a multi-byte character ends
+    // before that character.
+    #[test]
+    fn quote_line_cuts_before_a_character_across_the_limit() {
+        let line = format!("{}é and more", "a".repeat(QUOTED_LINE_MAX - 1));
+        let cut = line.len() - (QUOTED_LINE_MAX - 1);
+        assert_eq!(
+            quote_line(&line),
+            format!("{}…(+{cut} bytes)", "a".repeat(QUOTED_LINE_MAX - 1))
+        );
+    }
+
     #[test]
     fn a_limit_too_large_for_a_deadline_runs_with_none() {
         let ok = run_streaming(&mut Command::new("true"), "true", "", Duration::MAX);
