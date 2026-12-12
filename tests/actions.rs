@@ -39,7 +39,7 @@ fn workflow_commands_in_names_and_hook_output_are_rewritten() {
     // A child's output (a hook here) and scratchsmith's own error pass the same filter.
     std::fs::write(
         tmp.path().join("s.toml"),
-        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"printf '::add-mask::secret\\\\n##[warning]w\\\\n'\"]]\n",
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"printf '::add-mask::secret\\\\n##[warning]w\\\\n'; printf '::add-mask::other\\\\n::error::e\\\\n' >&2\"]]\n",
     )
     .unwrap();
     let missing = "/nonexistent/##[error]x";
@@ -50,10 +50,44 @@ fn workflow_commands_in_names_and_hook_output_are_rewritten() {
     assert!(!stderr.contains("##["), "{stderr}");
     assert!(stderr.contains("#\\u0023[error]x"), "{stderr}");
     assert!(stderr.contains("#\\u0023[warning]w"), "{stderr}");
-    // Only the hook's own output has `::add-mask::` at a line start; the echoed argv does not.
-    assert!(stderr.contains(":\\u003aadd-mask::secret"), "{stderr}");
-    let lines = stderr.lines().map(str::trim_start);
-    assert!(!lines.clone().any(|l| l.starts_with("::")), "{stderr}");
+    // TASK-432 (F1): the hook's `::add-mask::`, on its standard output and its standard error,
+    // reaches the runner unchanged, so its secret stays masked. Nothing else starts a line with
+    // `::`: not the hook's other command, and not the echoed argv, which is scratchsmith's own.
+    let commands: Vec<&str> = stderr
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| l.starts_with("::"))
+        .collect();
+    assert_eq!(
+        commands,
+        ["::add-mask::secret", "::add-mask::other"],
+        "{stderr}"
+    );
+    assert!(stderr.contains(":\\u003aerror::e"), "{stderr}");
     let out = run(tmp.path(), &args, false);
     assert!(String::from_utf8_lossy(&out.stderr).contains("##[error]x"));
+}
+
+#[test]
+fn scratchsmith_own_output_keeps_no_add_mask() {
+    // TASK-432 (F1): a mask matches any part of a value, so a binary named
+    // `::add-mask::sha256:` must not make the runner blank every job output that holds a digest.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = tmp.path().join("::add-mask::sha256:");
+    std::fs::copy(fixture, &binary).unwrap();
+    let binary = binary.to_str().unwrap();
+    for actions in [false, true] {
+        let out = run(tmp.path(), &["graph", binary], actions);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        // The graph's first line starts with a fixed word, so the name cannot start it.
+        assert!(stdout.starts_with("binary: "), "{stdout}");
+        assert!(
+            !stdout.lines().any(|l| l.trim_start().starts_with("::")),
+            "{stdout}"
+        );
+    }
 }
