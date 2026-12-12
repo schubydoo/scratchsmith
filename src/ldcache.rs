@@ -969,8 +969,12 @@ pub(crate) mod tests {
             let class = if wide { 2 } else { 1 };
             let be = elf(class, 2, &[plain(wide, 0x100, b"libbe.so")]);
             assert_eq!(raw_sonames(&be), vec![b"libbe.so".to_vec()], "wide {wide}");
-            let le = elf(class, 1, &[plain(wide, 0x100, b"lible.so")]);
-            assert_eq!(raw_sonames(&le), vec![b"lible.so".to_vec()], "wide {wide}");
+            let le = elf(class, 1, &[plain(wide, 0x100, b"libsmall.so")]);
+            assert_eq!(
+                raw_sonames(&le),
+                vec![b"libsmall.so".to_vec()],
+                "wide {wide}"
+            );
         }
     }
 
