@@ -852,7 +852,8 @@ scratchsmith graph --format json ./app              # machine-readable adjacency
 scratchsmith graph --include libplugin.so.1 ./app   # add a dlopen'd library, like pack
 ```
 
-The tree shows each library in full the first time. A later repeat is marked `(*)`, so
+The tree's first line is `binary: ` and the binary's file name, with its real path. The tree
+shows each library in full the first time. A later repeat is marked `(*)`, so
 a shared dependency or a cycle does not print twice. A dependency that does not resolve is
 shown as `(missing)`, and `graph` then exits with code 1 after it prints the tree. If the binary
 has a loader (`PT_INTERP`), the last line names it.
@@ -1220,7 +1221,7 @@ post-pack = [["./scripts/notify.sh"]]
 - **Output.** A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
   command on standard error before it runs. In GitHub Actions, a workflow command in hook
-  output does nothing (see [In CI](#in-ci)).
+  output does nothing, except `::add-mask::` (see [In CI](#in-ci)).
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
@@ -1250,14 +1251,19 @@ see **[GitHub Action](github-action.md)**.
 When `GITHUB_ACTIONS` is `true`, as on every GitHub Actions runner, scratchsmith rewrites the
 runner's [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
 in its output, and in the output of every program it runs, hooks included. Its output can hold
-names from the packed binary and its libraries, and a line such as `::add-mask::` or
-`::error::` there would otherwise act on the job. A `::` at the start of a line, after any leading whitespace, becomes
+names from the packed binary and its libraries, and a line such as `::error::` there would
+otherwise act on the job. A `::` at the start of a line, after any leading whitespace, becomes
 `:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
-string, where it reads back as the same text, so a JSON parser sees the same values. A hook
-that masks a secret with `::add-mask::` no longer masks it, so mask a secret in a step before
-the one that runs scratchsmith, or keep it out of hook output. This covers every workflow
-command, such as `::group::` and `::notice::`, so a hook that folds its log or annotates the job
-no longer does. File commands still work: a hook can still write to `$GITHUB_OUTPUT`,
+string, where it reads back as the same text, so a JSON parser sees the same values. In a hook's
+output, on standard output or standard error, a line that starts with `::add-mask::` passes
+through unchanged, so a hook that masks a secret still keeps it out of the job log. Every other
+workflow command, such as `::group::` and `::notice::`, is rewritten, so a hook that folds its log
+or annotates the job no longer does. scratchsmith's own output keeps no command, `::add-mask::`
+included: a mask hides its value inside any text, so a name that printed `::add-mask::sha256:`
+would otherwise blank every job output that holds a digest. Each line goes out whole, so a hook's
+line and scratchsmith's never join into one line, and a line longer than 64 KiB is ended there.
+File commands still
+work: a hook can still write to `$GITHUB_OUTPUT`,
 `$GITHUB_ENV` and `$GITHUB_STEP_SUMMARY`. A container that a `run:` step
 starts with `docker run`, such as the [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image),
 does not see the runner's variables, so pass `-e GITHUB_ACTIONS` to it. A job-level `container:`

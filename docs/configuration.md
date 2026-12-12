@@ -170,8 +170,8 @@ timeout-secs = 900
 
 A relative program path, such as `./scripts/notify.sh`, is read from the directory where you
 run scratchsmith, not from the directory of the file. In GitHub Actions, a workflow command such
-as `::add-mask::` or `::group::` in a hook's output does nothing, while `$GITHUB_OUTPUT` and the
-other file commands still work (see [Usage](usage.md#in-ci)). A bare name, such as `go`, is
+as `::group::` in a hook's output (standard output or standard error) does nothing, while
+`::add-mask::`, `$GITHUB_OUTPUT` and the other file commands still work (see [Usage](usage.md#in-ci)). A bare name, such as `go`, is
 looked up in `PATH`. A config file with hooks makes this host run its commands, so pass `--config` only
 for a file you trust. In this release, a `[hooks]` table that lists a command fails the pack
 with exit code 2 together with `[fetch]`, `pack go` or `--watch`; pass `--no-hooks` or set

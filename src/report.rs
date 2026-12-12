@@ -362,7 +362,13 @@ impl DepGraphReport {
 
         let mut out = String::new();
         if let Some(root) = by_id.get(self.root.as_str()) {
-            out.push_str(&format!("{} ({})\n", shown(&root.name), shown(&root.id)));
+            // A fixed word starts the line, so the binary's file name cannot start one, where
+            // the runner would read a workflow command in it (TASK-432).
+            out.push_str(&format!(
+                "binary: {} ({})\n",
+                shown(&root.name),
+                shown(&root.id)
+            ));
             let mut seen = std::collections::HashSet::new();
             seen.insert(root.id.as_str());
             render_children(root, &by_id, &mut seen, "", &mut out);
@@ -603,6 +609,7 @@ mod tests {
             missing: vec!["libghost.so".into()],
         };
         let text = report.to_text();
+        assert!(text.starts_with("binary: app (/app)\n"), "{text}");
         // libC is expanded under its first parent, then marked a repeat under the second.
         assert!(text.contains("libC.so (/libC)"), "{text}");
         assert!(text.contains("libC.so (*)"), "diamond not marked: {text}");

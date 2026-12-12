@@ -1,5 +1,6 @@
-# libFuzzer dictionary for workflow_commands: the two forms the runner acts on, the line ends
-# it splits on, and whitespace that .NET's TrimStart removes before a command.
+# libFuzzer dictionary for workflow_commands: the two forms the runner acts on, the mask that
+# only a hook's filter lets through, the line ends it splits on, and whitespace that .NET's
+# TrimStart removes before a command.
 "::"
 "##["
 "::add-mask::"

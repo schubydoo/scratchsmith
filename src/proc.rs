@@ -11,22 +11,34 @@ use std::time::{Duration, Instant};
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
 /// how to get the program when it is not installed. A run past the limit is an error, after
 /// its whole process group is killed. A non-zero exit is returned, not an error: the caller
-/// knows what the step was for.
+/// knows what the step was for. A `hook` is the user's own command: in GitHub Actions its output
+/// passes the hook filter, which keeps `::add-mask::` (TASK-432). Any other step's output passes
+/// scratchsmith's own filter.
 pub fn run_streaming(
     command: &mut Command,
     what: &str,
     hint: &str,
     limit: Duration,
+    hook: bool,
 ) -> Result<ExitStatus> {
-    let stderr = std::io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .context("duplicating stderr")?;
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stderr))
-        .stderr(Stdio::inherit())
-        .process_group(0);
+    let hook_output = match hook {
+        true => crate::actions::hook_output().context("making a pipe for the hook's output")?,
+        false => None,
+    };
+    match &hook_output {
+        Some(pipe) => {
+            let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
+            command.stdout(out).stderr(err);
+        }
+        None => {
+            let stderr = std::io::stderr()
+                .as_fd()
+                .try_clone_to_owned()
+                .context("duplicating stderr")?;
+            command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
+        }
+    }
+    command.stdin(Stdio::null()).process_group(0);
     // Its own group keeps a terminal's Ctrl-C from reaching the step, so the kernel stops it
     // when scratchsmith ends instead, however it ends. The signal is sent when the thread that
     // spawned the child exits, so this must run on a thread that waits for the child, as the
@@ -54,6 +66,17 @@ pub fn run_streaming(
         }
         Err(e) => return Err(e).with_context(|| format!("running {what}")),
     };
+    // The command keeps its copies of the pipe, and the filter would wait for them to close.
+    if let Some(pipe) = hook_output {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        let status = wait(&mut child, what, limit);
+        pipe.finish();
+        return status;
+    }
+    wait(&mut child, what, limit)
+}
+
+fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<ExitStatus> {
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
     let deadline = Instant::now().checked_add(limit);
     loop {
@@ -243,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_limit_too_large_for_a_deadline_runs_with_none() {
-        let ok = run_streaming(&mut Command::new("true"), "true", "", Duration::MAX);
+        let ok = run_streaming(&mut Command::new("true"), "true", "", Duration::MAX, false);
         assert!(ok.unwrap().success());
     }
 
@@ -254,6 +277,7 @@ mod tests {
             "true",
             "",
             Duration::from_secs(30),
+            false,
         );
         assert!(ok.unwrap().success());
         let fail = run_streaming(
@@ -261,6 +285,7 @@ mod tests {
             "false",
             "",
             Duration::from_secs(30),
+            false,
         );
         assert_eq!(fail.unwrap().code(), Some(1));
     }
@@ -272,6 +297,7 @@ mod tests {
             "the tool",
             "install it",
             Duration::from_secs(5),
+            false,
         )
         .unwrap_err();
         assert_eq!(
@@ -293,6 +319,7 @@ mod tests {
             "the step",
             "",
             Duration::from_secs(1),
+            false,
         )
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(20));
