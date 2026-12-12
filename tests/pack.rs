@@ -2678,3 +2678,106 @@ fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
         }
     }
 }
+
+// TASK-426 (TASK-331): an `--add-binary` named by a link inside `--sysroot` is read where the
+// root's link leads, never where the host would follow it: to a path the host lacks, or to a
+// host file at the same path with other content.
+#[test]
+fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(bin, &root);
+    let program = std::fs::read(bin).unwrap();
+    // `/etc/passwd` is a text file on the host, and an ELF in the root.
+    for target in ["/srv/scratchsmith-task-426/app", "/etc/passwd"] {
+        assert!(
+            !Path::new(target).exists() || std::fs::read(target).unwrap() != program,
+            "{target} on the host is the program"
+        );
+        let inside = root.join(target.trim_start_matches('/'));
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        std::fs::copy(bin, &inside).unwrap();
+        let link = root.join("opt/tool");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let opts = PackOptions {
+            sysroot: Some(root.clone()),
+            add_binaries: vec![AddFile {
+                src: link,
+                dst: "/usr/local/bin/tool".into(),
+            }],
+            ..Default::default()
+        };
+        scratchsmith::pack::stage_only(bin, &out, &opts)
+            .unwrap_or_else(|e| panic!("{target}: {e:#}"));
+        assert_eq!(
+            std::fs::read(out.join("usr/local/bin/tool")).unwrap(),
+            program,
+            "{target}"
+        );
+    }
+}
+
+// TASK-426 (TASK-278): a library added to a glibc program resolves by glibc's rules. musl's
+// walk is only for a library beside a musl program, and it does not search the host's
+// multiarch directory, so the added library's own dependency would go missing.
+#[test]
+fn a_library_added_to_a_glibc_program_resolves_by_glibc_rules() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let ours = resolve(bin, &Sysroot::new("/")).unwrap();
+    let dir = libc_dir(&ours);
+    let theirs_only = |lib: &Path| {
+        let res = resolve(lib, &Sysroot::new("/")).ok()?;
+        let dep = res
+            .libs
+            .into_iter()
+            .find(|l| !l.soname.starts_with("libc.so") && !ours.libs.contains(l))?;
+        Some(dep.path)
+    };
+    // A host library that needs one the program does not, such as libssl's libcrypto.
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(".so."))
+                && !p.is_symlink()
+                && p.is_file()
+        })
+        .collect();
+    names.sort();
+    let Some((lib, dep)) = names
+        .iter()
+        .take(200)
+        .find_map(|p| theirs_only(p).map(|dep| (p.clone(), dep)))
+    else {
+        return skip_optional("no host library with a dependency the program lacks");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let opts = PackOptions {
+        add_binaries: vec![AddFile {
+            src: lib.clone(),
+            dst: "/usr/lib/extra/libextra.so".into(),
+        }],
+        ..Default::default()
+    };
+    scratchsmith::pack::stage_only(bin, &out, &opts)
+        .unwrap_or_else(|e| panic!("{}: {e:#}", lib.display()));
+    assert!(
+        out.join(dep.strip_prefix("/").unwrap()).is_file(),
+        "{} needs {}, which was not staged",
+        lib.display(),
+        dep.display()
+    );
+}
