@@ -1833,16 +1833,20 @@ working image has one.</p>
   entries existed.</li>
 <li>An entry or marker beneath a symlink from a lower layer, such as Debian's <code>var/run -&gt; /run</code>,
   followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
-  overlay storage do, makes a directory over the link instead.</li>
+  overlay storage do, makes a directory over the link instead. That includes an entry that
+  reaches the lower link by way of a symlink the same layer adds, such as <code>y -&gt; var/run</code> and
+  then <code>y/app.pid</code>, or a hard link to the lower link.</li>
 </ul>
 <p>Now <code>unpack</code> refuses a layer with any of the last four, and exits <code>1</code> before it writes or
-deletes any file for it. Runtimes disagree on each, so no tree is the image that runs. Docker
-and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+deletes any file for it. The one exception is an entry that reaches a lower link through the
+layer's own link: <code>unpack</code> finds that only as it writes the layer, so the layer's whiteouts
+and its earlier entries are already applied to the target when it exits <code>1</code>. Runtimes disagree
+on each, so no tree is the image that runs. Docker and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
 never both deleted and present, so no image they build holds one. A layer may still write
 beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
-layer's link or a symlink of its own, which every runtime places the same way. A directory that
-the layer adds over a lower directory does not count, because it merges with the lower one and
-keeps a link that lies beneath it.</p>
+layer's link or a symlink of its own that leads through no lower layer's link, which every
+runtime places the same way. A directory that the layer adds over a lower directory does not
+count, because it merges with the lower one and keeps a link that lies beneath it.</p>
 <h3 id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" title="Permanent link">&para;</a></h3>
 <p>An OCI archive holds one <code>index.json</code>, which names the image. A tar file can still hold two
 entries with that name, or <code>index.json</code> and <code>./index.json</code>. Through 2.0.2, <code>unpack</code> kept the

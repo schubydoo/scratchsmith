@@ -2324,8 +2324,12 @@ beneath a symlink from a lower layer, because runtimes place it differently: an 
 makes a directory over the link, where others follow it. An entry is fine there when the same
 layer replaces that path itself earlier in the tar, such as a directory over the link. A
 directory over a lower directory, such as <code>var/</code> above <code>var/run</code>, merges with it and replaces
-nothing. When the archive's index lists more than one manifest, <code>unpack</code> applies only the first,
-and prints a warning on standard error that names its digest, and its platform when the index
+nothing. A symlink that the same layer adds is followed only while it leads through no symlink
+from a lower layer: <code>unpack</code> refuses an entry that the layer's own link, or a hard link to a
+lower layer's link, would write through one. It finds that case only as it writes the layer, so
+the layer's whiteouts and earlier entries are already applied when it exits <code>1</code>. When the
+archive's index lists more than one manifest, <code>unpack</code> applies only the first, and prints a
+warning on standard error that names its digest, and its platform when the index
 gives one. When that first entry is itself an image index, <code>unpack</code> exits <code>1</code> and points to
 <code>--platform</code>. To unpack one image of a multi-arch archive, name its platform:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs
