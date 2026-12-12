@@ -101,8 +101,12 @@ have sha256sum || die "need 'sha256sum' to verify the download"
 # One attempt with either tool (GNU wget defaults to 20). BusyBox wget takes `-T` and `-t` too,
 # but a build without its timeout feature drops `-T`, so the old hang stays possible there.
 if have curl; then
-  fetch() { curl -fsSL --connect-timeout 30 --speed-time 30 --speed-limit 1 "$1"; }
   download() { curl -fsSL --connect-timeout 30 --speed-time 30 --speed-limit 1 "$1" -o "$2"; }
+  # The address a page redirects to, from a HEAD request that follows every redirect.
+  final_url() {
+    curl -fsSLI --connect-timeout 30 --speed-time 30 --speed-limit 1 -o /dev/null \
+      -w '%{url_effective}' "$1"
+  }
 elif have wget; then
   # `wget -q` hides why a fetch failed (a 404, a proxy, no network), and BusyBox wget has no
   # mode that keeps errors only. Hold the log and print its last lines when wget fails.
@@ -112,8 +116,17 @@ elif have wget; then
     printf '%s\n' "$log" | tail -n 3 >&2
     return 1
   }
-  fetch() { wget_or_say -O- "$1"; }
   download() { wget_or_say -O "$2" "$1"; }
+  # wget has no option that prints the final address, so read the last Location header that
+  # `-S` prints while `--spider` follows the redirects.
+  final_url() {
+    local log
+    if ! log="$(wget -T 30 -t 1 -S --spider "$1" 2>&1)"; then
+      printf '%s\n' "$log" | tail -n 3 >&2
+      return 1
+    fi
+    awk 'tolower($1) == "location:" { url = $2 } END { print url }' <<<"$log"
+  }
 else
   die "need 'curl' or 'wget' to download the release"
 fi
@@ -122,12 +135,13 @@ fi
 tag="${VERSION:-}"
 if [ -z "$tag" ]; then
   info "resolving the latest release…"
-  # Read the whole answer before parsing it. `fetch | grep -m1` let grep exit early,
-  # curl then died on SIGPIPE, and pipefail + set -e ended the script with no message.
-  latest="$(fetch "https://api.github.com/repos/${REPO}/releases/latest")" \
+  # The release page redirects to /releases/tag/<tag>. Unlike the REST API, it has no limit of
+  # 60 calls an hour per address, which a shared runner or office network can use up.
+  latest="$(final_url "https://github.com/${REPO}/releases/latest")" \
     || die "could not ask GitHub for the latest release; set VERSION=vX.Y.Z"
-  tag="$(sed -nE '/"tag_name"/{s/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p;q;}' <<<"$latest")"
-  [ -n "$tag" ] || die "could not resolve the latest release tag; set VERSION=vX.Y.Z"
+  tag="${latest##*/releases/tag/}"
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "could not resolve the latest release tag; set VERSION=vX.Y.Z"
 fi
 tag="v${tag#v}" # accept VERSION=X.Y.Z too; release tags and tarball names carry the v
 base="https://github.com/${REPO}/releases/download/${tag}"
