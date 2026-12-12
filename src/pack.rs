@@ -2602,6 +2602,40 @@ mod tests {
         }
     }
 
+    // TASK-424: only --upx with a scan gate is refused for a Go program. Either alone packs.
+    #[test]
+    fn only_upx_with_a_scan_gate_is_refused_for_a_go_program() {
+        use goblin::elf::section_header::SHT_PROGBITS;
+        let tmp = tempfile::tempdir().unwrap();
+        let go = tmp.path().join("go-program");
+        let payload = crate::resolver::tests::go_payload(64, 16);
+        std::fs::write(
+            &go,
+            crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS)),
+        )
+        .unwrap();
+        let gate = Some(crate::supplychain::ScanRequest {
+            fail_on: Some(crate::supplychain::Severity::High),
+        });
+        let upx_only = PackOptions {
+            upx: true,
+            ..PackOptions::default()
+        };
+        let gate_only = PackOptions {
+            scan: gate,
+            ..PackOptions::default()
+        };
+        let both = PackOptions {
+            upx: true,
+            scan: gate,
+            ..PackOptions::default()
+        };
+        refuse_upx_scan_gate_on_go(&go, &upx_only).unwrap();
+        refuse_upx_scan_gate_on_go(&go, &gate_only).unwrap();
+        let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
+        assert!(err.to_string().contains("for a Go program"), "{err}");
+    }
+
     #[test]
     fn a_symlinked_output_dir_is_refused_only_when_its_target_is_not_empty() {
         let tmp = tempfile::tempdir().unwrap();
