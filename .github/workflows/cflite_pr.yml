@@ -64,9 +64,15 @@ jobs:
         env:
           TOKEN: ${{ steps.corpus-token.outputs.token }}
         run: |
-          if [ -n "$TOKEN" ] && git ls-remote --exit-code \
-            "https://x-access-token:${TOKEN}@github.com/schubydoo/scratchsmith-fuzz-corpus.git" \
-            main gh-pages >/dev/null; then
+          # Both branches by full name: the build reads coverage from gh-pages, the run reads
+          # the corpus from main. A failed ls-remote counts as 0.
+          refs=0
+          if [ -n "$TOKEN" ]; then
+            refs="$(git ls-remote \
+              "https://x-access-token:${TOKEN}@github.com/schubydoo/scratchsmith-fuzz-corpus.git" \
+              refs/heads/main refs/heads/gh-pages | wc -l)" || refs=0
+          fi
+          if [ "$refs" -eq 2 ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::No read access to the fuzz corpus repo: fuzzing every target from its seeds, with no storage"
