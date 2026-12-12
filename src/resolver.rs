@@ -3040,8 +3040,124 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // TASK-424: a 64-bit ELF with one PT_LOAD of `flags` over `payload` and, when `section`
+    // is set, a `.go.buildinfo` section of that type over it too. `payload` sits at file
+    // offset 0x200 and at address `addr`, so an `addr` off a 16-byte boundary moves where
+    // Go's aligned search starts.
+    pub(crate) fn go_elf(payload: &[u8], addr: u64, flags: u32, section: Option<u32>) -> Vec<u8> {
+        let word = |b: &mut Vec<u8>, v: u64, n: usize| b.extend(&v.to_le_bytes()[..n]);
+        let data_at = 0x200u64;
+        let shstrtab = b"\0.go.buildinfo\0.shstrtab\0";
+        let shstr_at = data_at + payload.len() as u64;
+        let sh_at = (shstr_at + shstrtab.len() as u64).next_multiple_of(8);
+        let shnum = if section.is_some() { 3 } else { 0 };
+        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+        b.resize(16, 0);
+        word(&mut b, 2, 2); // ET_EXEC
+        word(&mut b, 62, 2); // EM_X86_64
+        word(&mut b, 1, 4);
+        word(&mut b, 0, 8); // e_entry
+        word(&mut b, 64, 8); // e_phoff
+        word(&mut b, if shnum > 0 { sh_at } else { 0 }, 8);
+        word(&mut b, 0, 4);
+        for half in [64, 56, 1, 64, shnum, if shnum > 0 { 2 } else { 0 }] {
+            word(&mut b, half, 2);
+        }
+        word(&mut b, 1, 4); // PT_LOAD
+        word(&mut b, u64::from(flags), 4);
+        for v in [
+            data_at,
+            addr,
+            addr,
+            payload.len() as u64,
+            payload.len() as u64,
+            16,
+        ] {
+            word(&mut b, v, 8);
+        }
+        b.resize(data_at as usize, 0);
+        b.extend(payload);
+        b.extend(shstrtab);
+        b.resize(sh_at as usize, 0);
+        if let Some(kind) = section {
+            b.extend([0u8; 64]);
+            // name, type, flags, addr, offset, size, link, info, addralign, entsize
+            word(&mut b, 1, 4);
+            word(&mut b, u64::from(kind), 4);
+            for v in [3, addr, data_at, payload.len() as u64] {
+                word(&mut b, v, 8);
+            }
+            word(&mut b, 0, 8);
+            for v in [16, 0] {
+                word(&mut b, v, 8);
+            }
+            word(&mut b, 15, 4);
+            word(&mut b, 3, 4); // SHT_STRTAB
+            for v in [0, 0, shstr_at, shstrtab.len() as u64] {
+                word(&mut b, v, 8);
+            }
+            word(&mut b, 0, 8);
+            for v in [1, 0] {
+                word(&mut b, v, 8);
+            }
+        }
+        b
+    }
+
+    // `len` bytes with Go's magic at `at`.
+    pub(crate) fn go_payload(len: usize, at: usize) -> Vec<u8> {
+        let mut p = vec![0u8; len];
+        let magic = b"\xff Go buildinf:";
+        p[at..at + magic.len()].copy_from_slice(magic);
+        p
+    }
+
+    #[test]
+    fn go_build_info_is_read_from_a_section_unless_it_holds_no_bytes() {
+        use goblin::elf::section_header::{SHT_NOBITS, SHT_PROGBITS};
+        let payload = go_payload(64, 16);
+        // The section is searched, whatever the PT_LOAD's flags say.
+        assert!(has_go_build_info(&go_elf(
+            &payload,
+            0x1000,
+            4,
+            Some(SHT_PROGBITS)
+        )));
+        // A NOBITS section holds no file bytes, so the magic under it does not count, and
+        // Go does not fall back to the PT_LOAD when the section is there.
+        assert!(!has_go_build_info(&go_elf(
+            &payload,
+            0x1000,
+            6,
+            Some(SHT_NOBITS)
+        )));
+    }
+
+    #[test]
+    fn go_build_info_without_a_section_is_in_a_writable_data_pt_load_only() {
+        use goblin::elf::program_header::{PF_R, PF_W, PF_X};
+        let payload = go_payload(64, 16);
+        let found = |flags| has_go_build_info(&go_elf(&payload, 0x1000, flags, None));
+        assert!(found(PF_R | PF_W));
+        assert!(!found(PF_R | PF_W | PF_X), "executable");
+        assert!(!found(PF_R), "read-only");
+    }
+
+    #[test]
+    fn go_build_info_needs_its_whole_header_past_an_aligned_magic() {
+        use goblin::elf::section_header::SHT_PROGBITS;
+        // The address sits 8 bytes before a 16-byte boundary, so the search starts 8 bytes in
+        // and the fourth chunk (i = 3) begins 56 bytes into the section.
+        let at = 8 + 3 * 16;
+        let found =
+            |len| has_go_build_info(&go_elf(&go_payload(len, at), 0x1008, 4, Some(SHT_PROGBITS)));
+        assert!(found(at + 32), "a whole 32-byte header after the magic");
+        assert!(!found(at + 31), "one byte short of the header");
+        assert!(!found(at + 16), "half the header");
+    }
 
     #[test]
     fn a_host_path_you_typed_is_escaped_when_it_cannot_be_located() {
