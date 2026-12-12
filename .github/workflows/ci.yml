@@ -511,6 +511,20 @@ jobs:
           rustflags: ""
       - name: Build scratchsmith
         run: cargo build --bin scratchsmith
+      # scratchsmith-ci App token for gh attestation verify, so its API reads count against the
+      # App's own rate limit, not the 1,000/hr GITHUB_TOKEN pool that every run shares. A fork
+      # PR cannot read the App secrets, so the mint is skipped and the step uses github.token.
+      - name: Mint scratchsmith-ci App token
+        id: app-token
+        if: >-
+          ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+          permission-contents: read
       - name: Download the pinned tools
         env:
           # Pinned by version and by the sha256 GitHub publishes for each release asset.
@@ -526,8 +540,11 @@ jobs:
           # renovate: datasource=github-releases depName=duckdb/duckdb
           DUCKDB_VERSION: "2.0.1"
           DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"
-          # gh attestation verify reads each project's public attestations through the API.
-          GH_TOKEN: ${{ github.token }}
+          # gh attestation verify reads each project's public attestations through the API. It
+          # tries the App token first and github.token second, so a token that cannot read
+          # another owner's attestations falls back instead of failing the job.
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/tools"
@@ -539,7 +556,14 @@ jobs:
             curl -fsSL --retry 3 -o "$file" "$url"
             echo "$sha  $file" | sha256sum -c -
             if [ -n "$attested" ]; then
-              gh attestation verify "$file" --repo "$attested"
+              local tok ok=""
+              for tok in "$APP_TOKEN" "$JOB_TOKEN"; do
+                [ -n "$tok" ] || continue
+                if GH_TOKEN=$tok gh attestation verify "$file" --repo "$attested"; then
+                  ok=1 && break
+                fi
+              done
+              [ -n "$ok" ] || { echo "::error::$file: attestation not verified"; exit 1; }
               echo "$file: attestation verified"
             fi
             mkdir -p "x-$tool" && tar -xzf "$file" -C "x-$tool"
