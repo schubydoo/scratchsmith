@@ -517,18 +517,31 @@ static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 
 /// A regular file the resolver read, held open. Dropping the last handle closes it.
 #[derive(Debug)]
-pub struct PinnedFile(std::fs::File);
+pub struct PinnedFile {
+    file: std::fs::File,
+    // The count this file takes a slot in: `LIVE_PINS`, or a test's own, so a test of the
+    // cap does not race the other tests' pins.
+    live: &'static std::sync::atomic::AtomicUsize,
+}
 
 impl PinnedFile {
     // A slot under `cap` (`MAX_PINS`) for this file, or `None` and the file closes.
     fn hold(file: std::fs::File, cap: usize) -> Option<std::sync::Arc<Self>> {
+        Self::hold_in(&LIVE_PINS, file, cap)
+    }
+
+    fn hold_in(
+        live: &'static std::sync::atomic::AtomicUsize,
+        file: std::fs::File,
+        cap: usize,
+    ) -> Option<std::sync::Arc<Self>> {
         use std::sync::atomic::Ordering;
         // A plain CAS loop: `fetch_update` is deprecated on newer toolchains, and its
         // replacement `try_update` is newer than the MSRV.
-        let mut n = LIVE_PINS.load(Ordering::Acquire);
+        let mut n = live.load(Ordering::Acquire);
         while n < cap {
-            match LIVE_PINS.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Some(std::sync::Arc::new(Self(file))),
+            match live.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(std::sync::Arc::new(Self { file, live })),
                 Err(seen) => n = seen,
             }
         }
@@ -537,13 +550,13 @@ impl PinnedFile {
 
     /// The open file.
     pub fn file(&self) -> &std::fs::File {
-        &self.0
+        &self.file
     }
 }
 
 impl Drop for PinnedFile {
     fn drop(&mut self) {
-        LIVE_PINS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        self.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -3140,6 +3153,100 @@ pub(crate) mod tests {
         let magic = b"\xff Go buildinf:";
         p[at..at + magic.len()].copy_from_slice(magic);
         p
+    }
+
+    // TASK-425: a file takes a slot only while fewer than the cap are held, and gives it back
+    // when it closes. A count of the test's own, so other tests' pins do not race it.
+    #[test]
+    fn a_pin_takes_a_slot_under_the_cap_and_gives_it_back_on_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lib.so");
+        fs::write(&path, b"\x7fELF").unwrap();
+        let open = || fs::File::open(&path).unwrap();
+        let first = PinnedFile::hold_in(&LIVE, open(), 2).expect("a slot is free");
+        let second = PinnedFile::hold_in(&LIVE, open(), 2).expect("a slot is free");
+        assert_eq!(LIVE.load(Ordering::Acquire), 2);
+        assert!(
+            PinnedFile::hold_in(&LIVE, open(), 2).is_none(),
+            "a third file is held past a cap of 2"
+        );
+        assert_eq!(LIVE.load(Ordering::Acquire), 2);
+        drop(first);
+        assert_eq!(LIVE.load(Ordering::Acquire), 1);
+        let third = PinnedFile::hold_in(&LIVE, open(), 2).expect("the closed file's slot is free");
+        drop((second, third));
+        assert_eq!(LIVE.load(Ordering::Acquire), 0);
+    }
+
+    // TASK-425: `merge` takes every file the other set holds and, on the same path, keeps the
+    // first one kept, as `insert` does.
+    #[test]
+    fn merging_pins_takes_the_union_and_keeps_the_first() {
+        let [a, b, c] = ["/lib/a.so", "/lib/b.so", "/lib/c.so"].map(PathBuf::from);
+        let mut ours = Pins::default();
+        assert!(ours.is_empty());
+        assert_eq!(ours.len(), 0);
+        ours.insert(a.clone(), Some(Pin::Digest([1; 32])));
+        ours.insert(b.clone(), Some(Pin::Digest([2; 32])));
+        assert!(!ours.is_empty());
+        assert_eq!(ours.len(), 2);
+        let mut theirs = Pins::default();
+        theirs.insert(b.clone(), Some(Pin::Digest([3; 32])));
+        theirs.insert(c.clone(), Some(Pin::Digest([4; 32])));
+        ours.merge(theirs);
+        assert_eq!(ours.len(), 3);
+        assert_eq!(ours.digest(&a), Some(&[1; 32]));
+        assert_eq!(ours.digest(&b), Some(&[2; 32]));
+        assert_eq!(ours.digest(&c), Some(&[4; 32]));
+    }
+
+    // TASK-425: what a resolution holds open is no fact about the binary, so two resolutions
+    // of it compare equal whatever their pins hold.
+    #[test]
+    fn two_resolutions_compare_equal_whatever_their_pins_hold() {
+        let plain = Resolution::default();
+        let mut pinned = plain.clone();
+        pinned
+            .pins
+            .insert(PathBuf::from("/lib/libc.so.6"), Some(Pin::Digest([0; 32])));
+        assert_eq!(plain, pinned);
+    }
+
+    // TASK-425: the glibc walk keeps the ELF type of a library the binary named and of an
+    // `--include`d ELF alike, so the stager checks each copy (TASK-370, TASK-405).
+    #[test]
+    fn a_declared_library_and_an_include_keep_their_elf_type() {
+        use goblin::elf::header::{ET_DYN, ET_EXEC};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let exe = root.join("app/exe");
+        let dep = root.join("app/lib/libdep.so.1");
+        let plug = root.join("plug/plugin.so");
+        for p in [&exe, &dep, &plug] {
+            touch(p);
+        }
+        let mut plugin = elf(&[], &[], &[], None);
+        plugin.e_type = ET_EXEC;
+        let infos = HashMap::from([
+            (
+                canonical(&exe),
+                elf(&["libdep.so.1"], &[], &["$ORIGIN/lib"], None),
+            ),
+            (canonical(&dep), elf(&[], &[], &[], None)),
+            (canonical(&plug), plugin),
+        ]);
+        let include = plug.display().to_string();
+        let res = resolve_with(
+            &exe,
+            &Sysroot::new(root),
+            std::slice::from_ref(&include),
+            &MapSource { infos },
+        )
+        .unwrap();
+        assert_eq!(res.elf_types.get(&canonical(&dep)), Some(&ET_DYN));
+        assert_eq!(res.elf_types.get(&canonical(&plug)), Some(&ET_EXEC));
     }
 
     #[test]
@@ -6930,6 +7037,37 @@ pub(crate) mod tests {
     // the system dirs are musl's defaults unless a test writes one.
     mod musl {
         use super::*;
+
+        // TASK-425: the musl walk keeps the ELF type of a library the binary named and of an
+        // `--include`d ELF alike, so the stager checks each copy (TASK-370, TASK-405).
+        #[test]
+        fn a_declared_library_and_an_include_keep_their_elf_type() {
+            use goblin::elf::header::{ET_DYN, ET_EXEC};
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let dep = root.join("lib/libdep.so.1");
+            let plug = root.join("plug/plugin.so");
+            touch(&dep);
+            touch(&plug);
+            let mut plugin = elf(&[], &[], &[], None);
+            plugin.e_type = ET_EXEC;
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&["libdep.so.1"], &[], &[])),
+                (canonical(&plug), plugin),
+            ]);
+            let include = plug.display().to_string();
+            let res = resolve_with(
+                &exe,
+                &Sysroot::new(root),
+                std::slice::from_ref(&include),
+                &with_leaves(root, infos),
+            )
+            .unwrap();
+            assert!(res.musl.is_some(), "{res:?}");
+            assert_eq!(res.elf_types.get(&canonical(&dep)), Some(&ET_DYN));
+            assert_eq!(res.elf_types.get(&canonical(&plug)), Some(&ET_EXEC));
+        }
 
         const LOADER: &str = "/lib/ld-musl-x86_64.so.1";
 
