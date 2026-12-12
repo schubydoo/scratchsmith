@@ -2,6 +2,9 @@
 # Prune minimizes the persisted corpus (drops inputs that add no coverage). Coverage replays the
 # whole corpus and pushes an HTML line-coverage report to the corpus repo's gh-pages branch,
 # showing which parser code the fuzzers reach. Both reuse the storage-repo + FUZZ_STORAGE_TOKEN.
+# The token (write access to the corpus repo) is a secret of the fuzz-corpus environment, whose
+# branch policy allows main only (TASK-437). A dispatch from another branch fails before the job
+# starts, so that branch's build.sh, fuzz targets and workflow never get the token.
 # NOT required checks. Docs: https://google.github.io/clusterfuzzlite/
 name: ClusterFuzzLite cron (prune + coverage)
 
@@ -16,6 +19,7 @@ jobs:
   prune:
     name: prune corpus
     runs-on: ubuntu-latest
+    environment: fuzz-corpus
     timeout-minutes: 55
     permissions:
       contents: read
@@ -44,6 +48,7 @@ jobs:
   coverage:
     name: coverage report
     runs-on: ubuntu-latest
+    environment: fuzz-corpus
     timeout-minutes: 60
     permissions:
       contents: read
