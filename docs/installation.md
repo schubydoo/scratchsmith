@@ -13,7 +13,9 @@ curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install
 ```
 
 Piping to `bash` runs [`install.sh`](https://github.com/schubydoo/scratchsmith/blob/main/install.sh).
-You can read it first. The `VERSION` and `BIN_DIR` env vars override the tag and install
+You can read it first. Without `VERSION`, it finds the latest release from the github.com release
+page, not the GitHub API, so the API's limit on anonymous calls does not stop it on a shared
+network. The `VERSION` and `BIN_DIR` env vars override the tag and install
 directory. `VERSION` takes the tag with or without its leading `v`, for example
 `curl -fsSL …/install.sh | VERSION=v2.2.0 bash`. In CI, take the script from the same release's
 tag rather than `main`, so a later change to it cannot change what the job runs:

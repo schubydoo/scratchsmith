@@ -253,6 +253,75 @@ jobs:
       - name: Deny
         run: cargo deny check
 
+  install-script:
+    # TASK-434: install.sh finds the latest release from the web redirect of
+    # /releases/latest, not the REST API (60 anonymous calls an hour per address). Run that
+    # path with curl and, with curl hidden, with wget; a wrapper logs every call either tool
+    # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`.
+    name: install.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # three small downloads; 10-minute floor, as for the other jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the latest release with curl and with wget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          # Every program on the runner but curl, for the wget run.
+          mkdir "$work/nocurl" "$work/spy"
+          for f in /usr/local/bin/* /usr/bin/* /bin/*; do
+            b="$(basename "$f")"
+            [ "$b" = curl ] || [ -e "$work/nocurl/$b" ] || ln -s "$f" "$work/nocurl/$b"
+          done
+          for t in curl wget; do
+            real="$(command -v "$t")"
+            printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/calls.log"\nexec %s "$@"\n' "$work" "$real" > "$work/spy/$t"
+            chmod +x "$work/spy/$t"
+          done
+          : > "$work/calls.log"
+          # The tag the release API names, asked here only, to check what install.sh found.
+          want="$(gh api "repos/${REPO}/releases/latest" --jq .tag_name)"
+          BIN_DIR="$work/curl" PATH="$work/spy:$PATH" bash install.sh
+          rm "$work/spy/curl"
+          BIN_DIR="$work/wget" PATH="$work/spy:$work/nocurl" bash install.sh
+          cat "$work/calls.log"
+          grep -q '^-fsSLI .*/releases/latest$' "$work/calls.log" \
+            || { echo "::error::install.sh did not ask with curl"; exit 1; }
+          grep -q '^-T 30 -t 1 -S --spider .*/releases/latest$' "$work/calls.log" \
+            || { echo "::error::install.sh did not ask with wget"; exit 1; }
+          if grep -q 'api\.github\.com' "$work/calls.log"; then
+            echo "::error::install.sh called the GitHub REST API"
+            exit 1
+          fi
+          for t in curl wget; do
+            got="$("$work/$t/scratchsmith" --version)"
+            [ "$got" = "scratchsmith ${want#v}" ] \
+              || { echo "::error::$t installed '$got', the latest release is $want"; exit 1; }
+          done
+      - name: Stop when the redirect names no vX.Y.Z tag
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          # A repository with no release redirects to /releases, which names no tag.
+          printf '#!/bin/sh\nprintf %%s https://github.com/o/r/releases\n' > "$work/curl"
+          chmod +x "$work/curl"
+          if out="$(BIN_DIR="$work/bin" PATH="$work:$PATH" bash install.sh 2>&1)"; then
+            echo "::error::install.sh went on without a release tag"
+            exit 1
+          fi
+          grep -q 'set VERSION=vX.Y.Z' <<<"$out" || { echo "$out"; exit 1; }
+      - name: Install a pinned VERSION given without its v
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          VERSION=2.5.0 BIN_DIR="$dir" bash install.sh
+          [ "$("$dir/scratchsmith" --version)" = "scratchsmith 2.5.0" ]
+
   completions:
     # Generate the shell completion scripts and prove each one sources cleanly
     # under its own shell. bash ships on the runner; install zsh/fish.
@@ -673,7 +742,7 @@ jobs:
     # `semver` is intentionally excluded — it is informational (see its comment above).
     name: ci required checks passed
     if: always()
-    needs: [lint, msrv, test, coverage, supply-chain, completions, musl, alpine, fuzz-check, real-tools]
+    needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:
