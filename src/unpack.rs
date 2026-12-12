@@ -6075,7 +6075,13 @@ mod tests {
                     12,
                     b"12 path=abc\n",
                 ),
-                entry_of_fakes("data"),
+                // Not 1024 bytes, so an entry that took the PAX size would stop on a fake.
+                raw_entry(
+                    tar::EntryType::Regular,
+                    "data",
+                    1536,
+                    &[fake_long_name(), fake_long_name(), fake_long_name()].concat(),
+                ),
                 raw_entry(tar::EntryType::Regular, "after", 1, b"x"),
             ]
             .concat(),
