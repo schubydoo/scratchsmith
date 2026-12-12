@@ -1080,8 +1080,8 @@ after it. Each command is a list that starts with the program, and it runs with 
 </code></pre></div>
 <p>A relative program path, such as <code>./scripts/notify.sh</code>, is read from the directory where you
 run scratchsmith, not from the directory of the file. In GitHub Actions, a workflow command such
-as <code>::add-mask::</code> or <code>::group::</code> in a hook's output does nothing, while <code>$GITHUB_OUTPUT</code> and the
-other file commands still work (see <a href="../usage/#in-ci">Usage</a>). A bare name, such as <code>go</code>, is
+as <code>::group::</code> in a hook's output (standard output or standard error) does nothing, while
+<code>::add-mask::</code>, <code>$GITHUB_OUTPUT</code> and the other file commands still work (see <a href="../usage/#in-ci">Usage</a>). A bare name, such as <code>go</code>, is
 looked up in <code>PATH</code>. A config file with hooks makes this host run its commands, so pass <code>--config</code> only
 for a file you trust. In this release, a <code>[hooks]</code> table that lists a command fails the pack
 with exit code 2 together with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>; pass <code>--no-hooks</code> or set

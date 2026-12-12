@@ -2224,7 +2224,8 @@ on a glibc host the NSS modules, as for any dynamic binary:</p>
 <a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">              </span><span class="c1"># machine-readable adjacency list</span>
 <a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
 </code></pre></div>
-<p>The tree shows each library in full the first time. A later repeat is marked <code>(*)</code>, so
+<p>The tree's first line is <code>binary:</code> and the binary's file name, with its real path. The tree
+shows each library in full the first time. A later repeat is marked <code>(*)</code>, so
 a shared dependency or a cycle does not print twice. A dependency that does not resolve is
 shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the tree. If the binary
 has a loader (<code>PT_INTERP</code>), the last line names it.</p>
@@ -2525,7 +2526,7 @@ shell, in the order the list gives:</p>
 <li><strong>Output.</strong> A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and <code>--format json</code> stays one JSON value. Scratchsmith prints each
   command on standard error before it runs. In GitHub Actions, a workflow command in hook
-  output does nothing (see <a href="#in-ci">In CI</a>).</li>
+  output does nothing, except <code>::add-mask::</code> (see <a href="#in-ci">In CI</a>).</li>
 <li><strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
@@ -2552,14 +2553,19 @@ see <strong><a href="../github-action/">GitHub Action</a></strong>.</p>
 <p>When <code>GITHUB_ACTIONS</code> is <code>true</code>, as on every GitHub Actions runner, scratchsmith rewrites the
 runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
 in its output, and in the output of every program it runs, hooks included. Its output can hold
-names from the packed binary and its libraries, and a line such as <code>::add-mask::</code> or
-<code>::error::</code> there would otherwise act on the job. A <code>::</code> at the start of a line, after any leading whitespace, becomes
+names from the packed binary and its libraries, and a line such as <code>::error::</code> there would
+otherwise act on the job. A <code>::</code> at the start of a line, after any leading whitespace, becomes
 <code>:\u003a</code>, and <code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a
-string, where it reads back as the same text, so a JSON parser sees the same values. A hook
-that masks a secret with <code>::add-mask::</code> no longer masks it, so mask a secret in a step before
-the one that runs scratchsmith, or keep it out of hook output. This covers every workflow
-command, such as <code>::group::</code> and <code>::notice::</code>, so a hook that folds its log or annotates the job
-no longer does. File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>,
+string, where it reads back as the same text, so a JSON parser sees the same values. In a hook's
+output, on standard output or standard error, a line that starts with <code>::add-mask::</code> passes
+through unchanged, so a hook that masks a secret still keeps it out of the job log. Every other
+workflow command, such as <code>::group::</code> and <code>::notice::</code>, is rewritten, so a hook that folds its log
+or annotates the job no longer does. scratchsmith's own output keeps no command, <code>::add-mask::</code>
+included: a mask hides its value inside any text, so a name that printed <code>::add-mask::sha256:</code>
+would otherwise blank every job output that holds a digest. Each line goes out whole, so a hook's
+line and scratchsmith's never join into one line, and a line longer than 64 KiB is ended there.
+File commands still
+work: a hook can still write to <code>$GITHUB_OUTPUT</code>,
 <code>$GITHUB_ENV</code> and <code>$GITHUB_STEP_SUMMARY</code>. A container that a <code>run:</code> step
 starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a>,
 does not see the runner's variables, so pass <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code>

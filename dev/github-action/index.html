@@ -853,16 +853,16 @@ output is empty, because only the default docker-load sink sets it. Note that <c
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
 forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code> skips them. Hooks and <code>--no-hooks</code>
 need scratchsmith v2.5.0 or later.</p>
-<p>The action turns off the runner's
+<p>scratchsmith (v2.6.0 or later) rewrites the runner's
 <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
-while scratchsmith runs, so a line such as <code>::add-mask::</code> or <code>::error::</code> in its output, which can
-hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
-secret with <code>::add-mask::</code> no longer masks it, and the secret reaches the job log. Mask a secret in
-a step before this action, or keep it out of hook output. This covers every workflow command, such
-as <code>::group::</code> and <code>::notice::</code>, while file commands such as <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
-<code>$GITHUB_STEP_SUMMARY</code> still work. scratchsmith itself (v2.6.0 or later) also rewrites such
-lines when it runs in GitHub Actions, from this action or from a <code>run:</code> step. A container that
-<code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for that (see <a href="../usage/#in-ci">Usage</a>).</p>
+in its own output and in hook output, so a line such as <code>::error::</code> or <code>::group::</code>, which can
+hold names from the packed binary, does nothing. In hook output it keeps <code>::add-mask::</code>, so a
+hook that masks a secret still keeps it out of the job log. scratchsmith's own output keeps no
+mask, so a name in it cannot blank the action's outputs. File commands such as <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code>
+and <code>$GITHUB_STEP_SUMMARY</code> still work. The action does this through scratchsmith alone, so a
+<code>version</code> input older than v2.6.0 rewrites nothing. A <code>run:</code> step gets the same rewrite, and a
+container that <code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for it (see
+<a href="../usage/#in-ci">Usage</a>).</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set
 the <code>packages</code> input to <code>none</code>.</p>
