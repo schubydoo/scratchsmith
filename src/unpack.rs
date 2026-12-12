@@ -3181,6 +3181,7 @@ mod tests {
                 std::fs::read(tmp.path().join("elsewhere/x")).unwrap(),
                 b"keep"
             );
+            assert_eq!(std::fs::read(tmp.path().join("q/x")).unwrap(), b"x");
         }
     }
 
