@@ -1528,9 +1528,9 @@ are above.</p>
 quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut line ends in <code>…(+N bytes)</code>, and a
 tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that fails with only a
 warning puts the tool's lines on one line, separated by <code>|</code>.</p>
-<p>scratchsmith escapes every path that it quotes in a warning, and every path from the binary, its
-libraries, a <code>--sysroot</code> root, an <code>--add-file</code> source or an image that it quotes in an error: a
-newline shows as
+<p>scratchsmith escapes every path that it quotes in its own errors and warnings, a path you typed
+too, such as an <code>--output</code> directory, an <code>--oci-archive</code> file, a config file or the archive that
+<code>unpack</code> reads: a newline shows as
 <code>\n</code>, a tab as <code>\t</code>, an escape character as <code>\u{1b}</code>, and a quote, apostrophe or backslash as
 <code>\"</code>, <code>\'</code> or <code>\\</code>, also in an honest name such as <code>/opt/John's app</code>. Bytes that are not UTF-8
 show as <code>�</code>. The <code>warnings</code> list in <code>--format json</code> holds the same escaped text, so a script that
