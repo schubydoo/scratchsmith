@@ -25,7 +25,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      security-events: write
       actions: read
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sanitizer }}-${{ github.ref }}
@@ -50,13 +49,15 @@ jobs:
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true
-      # As in cflite_batch.yml. A fork PR's token cannot write security events, so skip it.
+      # As in cflite_batch.yml. A fork PR cannot read the App secrets, so skip it.
       - name: Upload SARIF
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success'
           && github.event.pull_request.head.repo.full_name == github.repository }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: $/.github/actions/upload-sarif
         with:
-          sarif_file: cifuzz-sarif/results.sarif
-          checkout_path: cifuzz-sarif
+          sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite-pr
+          checkout-path: cifuzz-sarif
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
