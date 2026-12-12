@@ -1,20 +1,21 @@
 #![no_main]
 //! Fuzz the GitHub Actions workflow-command filter (TASK-404): scratchsmith's output and its
 //! children's carry names from the packed binary, so any bytes can reach it. The output may
-//! hold no command the runner reads, must not depend on how the input was split, and must
-//! leave JSON that parses to the same value.
+//! hold no command the runner reads but `::add-mask::`, must not depend on how the input was
+//! split, and must leave JSON that parses to the same value.
 
 use libfuzzer_sys::fuzz_target;
 use scratchsmith::actions::{neutralise, Neutraliser};
 
 fuzz_target!(|data: &[u8]| {
     let out = neutralise(data);
-    assert!(
-        !out.windows(3).any(|w| w == b"##["),
-        "a legacy command is left"
-    );
     let text = String::from_utf8_lossy(&out);
     for line in text.split(['\r', '\n']) {
+        // An `::add-mask::` line passes whole (TASK-432): a mask only hides log text.
+        if line.trim_start().starts_with("::add-mask::") {
+            continue;
+        }
+        assert!(!line.contains("##["), "a legacy command is left: {line:?}");
         assert!(
             !line.trim_start().starts_with("::"),
             "a command is left: {line:?}"

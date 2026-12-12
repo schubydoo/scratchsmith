@@ -121,16 +121,15 @@ to the job log. Point it only at a file you trust: a workflow that runs on pull 
 forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
 need scratchsmith v2.5.0 or later.
 
-The action turns off the runner's
+scratchsmith (v2.6.0 or later) rewrites the runner's
 [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
-while scratchsmith runs, so a line such as `::add-mask::` or `::error::` in its output, which can
-hold names from the packed binary, does nothing. That includes hook output: a hook that masks a
-secret with `::add-mask::` no longer masks it, and the secret reaches the job log. Mask a secret in
-a step before this action, or keep it out of hook output. This covers every workflow command, such
-as `::group::` and `::notice::`, while file commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
-`$GITHUB_STEP_SUMMARY` still work. scratchsmith itself (v2.6.0 or later) also rewrites such
-lines when it runs in GitHub Actions, from this action or from a `run:` step. A container that
-`docker run` starts needs `-e GITHUB_ACTIONS` for that (see [Usage](usage.md#in-ci)).
+in its own output and in hook output, so a line such as `::error::` or `::group::`, which can
+hold names from the packed binary, does nothing. It keeps `::add-mask::`, so a hook that masks a
+secret still keeps it out of the job log. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV`
+and `$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith alone, so a
+`version` input older than v2.6.0 rewrites nothing. A `run:` step gets the same rewrite, and a
+container that `docker run` starts needs `-e GITHUB_ACTIONS` for it (see
+[Usage](usage.md#in-ci)).
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set

@@ -50,10 +50,16 @@ fn workflow_commands_in_names_and_hook_output_are_rewritten() {
     assert!(!stderr.contains("##["), "{stderr}");
     assert!(stderr.contains("#\\u0023[error]x"), "{stderr}");
     assert!(stderr.contains("#\\u0023[warning]w"), "{stderr}");
-    // Only the hook's own output has `::add-mask::` at a line start; the echoed argv does not.
-    assert!(stderr.contains(":\\u003aadd-mask::secret"), "{stderr}");
+    // TASK-432 (F1): the hook's `::add-mask::` reaches the runner unchanged, so its secret stays
+    // masked. Only the hook's own output has it at a line start; the echoed argv does not.
     let lines = stderr.lines().map(str::trim_start);
-    assert!(!lines.clone().any(|l| l.starts_with("::")), "{stderr}");
+    assert!(lines.clone().any(|l| l == "::add-mask::secret"), "{stderr}");
+    assert!(
+        !lines
+            .clone()
+            .any(|l| l.starts_with("::") && !l.starts_with("::add-mask::")),
+        "{stderr}"
+    );
     let out = run(tmp.path(), &args, false);
     assert!(String::from_utf8_lossy(&out.stderr).contains("##[error]x"));
 }

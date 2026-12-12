@@ -7,6 +7,10 @@
 //! When `GITHUB_ACTIONS` is `true`, `main` routes standard output and standard error through
 //! [`Neutraliser`], which rewrites both forms so the runner ignores them.
 //!
+//! `::add-mask::` at a line start passes through, whole line unchanged (TASK-432). A hook that
+//! masks a secret needs it, and a mask can only hide log text: it sets no output, state or
+//! annotation.
+//!
 //! The rewrite keeps `--format json` valid and equal: `##[` only occurs inside a JSON string,
 //! where `#\u0023[` decodes to the same text, and no JSON line starts with `::`.
 
@@ -23,6 +27,8 @@ pub struct Neutraliser {
     start: bool,
     // Bytes that may still turn into a command, held until the next byte settles it.
     held: Vec<u8>,
+    // In an `::add-mask::` line, which passes through unchanged up to its end.
+    mask: bool,
 }
 
 impl Default for Neutraliser {
@@ -30,11 +36,13 @@ impl Default for Neutraliser {
         Neutraliser {
             start: true,
             held: Vec::new(),
+            mask: false,
         }
     }
 }
 
 const LEGACY: &[u8] = b"##[";
+const MASK: &[u8] = b"::add-mask::";
 
 impl Neutraliser {
     /// Rewrite `input`, appending what is settled to `out`.
@@ -58,6 +66,12 @@ impl Neutraliser {
                 out.push(first);
                 self.held.remove(0);
                 self.start = true;
+                self.mask = false;
+                continue;
+            }
+            if self.mask {
+                out.push(first);
+                self.held.remove(0);
                 continue;
             }
             if self.start {
@@ -68,6 +82,15 @@ impl Neutraliser {
                     }
                     Space::Incomplete if !end => return,
                     _ => {}
+                }
+                if self.held.starts_with(MASK) {
+                    out.append(&mut self.held);
+                    self.mask = true;
+                    self.start = false;
+                    continue;
+                }
+                if MASK.starts_with(&self.held) && self.held.len() > 1 && !end {
+                    return;
                 }
                 if self.held.starts_with(b"::") {
                     out.extend_from_slice(b":\\u003a");
@@ -222,11 +245,32 @@ mod tests {
     #[test]
     fn a_command_at_a_line_start_or_a_legacy_one_anywhere_is_rewritten() {
         assert_eq!(n("::error::x"), ":\\u003aerror::x");
-        assert_eq!(n("ok\n  \t::add-mask::s"), "ok\n  \t:\\u003aadd-mask::s");
         assert_eq!(n("a\r::warning::w"), "a\r:\\u003awarning::w");
         assert_eq!(n("\u{a0}\u{3000}::x::"), "\u{a0}\u{3000}:\\u003ax::");
         assert_eq!(n("lib ##[error]x"), "lib #\\u0023[error]x");
         assert_eq!(n("###["), "##\\u0023[");
+    }
+
+    #[test]
+    fn an_add_mask_line_passes_through_whole() {
+        // TASK-432 (F1): a hook's mask keeps its secret out of the job log.
+        for s in [
+            "::add-mask::s",
+            "ok\n  \t::add-mask::s ##[error]x\n",
+            "a\r::add-mask::",
+        ] {
+            assert_eq!(n(s), s);
+        }
+        // Only the mask: the next line, another name or a cut-off one is rewritten.
+        assert_eq!(
+            n("::add-mask::s\n::error::x"),
+            "::add-mask::s\n:\\u003aerror::x"
+        );
+        assert_eq!(n("::add-masks::s"), ":\\u003aadd-masks::s");
+        assert_eq!(n("::ADD-MASK::s"), ":\\u003aADD-MASK::s");
+        assert_eq!(n("::add-mask:s"), ":\\u003aadd-mask:s");
+        assert_eq!(n("::add-mask"), ":\\u003aadd-mask");
+        assert_eq!(n("x ::add-mask::s ##[e]"), "x ::add-mask::s #\\u0023[e]");
     }
 
     #[test]
@@ -258,7 +302,7 @@ mod tests {
 
     #[test]
     fn chunks_of_any_size_give_the_same_output() {
-        let input = "a\r\n \u{2003}::e::x ##[y] #\n::".as_bytes();
+        let input = "a\r\n \u{2003}::e::x ##[y] #\n::add-mask::m ##[z]\r::add-m\n::".as_bytes();
         let whole = neutralise(input);
         for size in 1..input.len() {
             let mut n = super::Neutraliser::default();
