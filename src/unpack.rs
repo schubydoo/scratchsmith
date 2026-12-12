@@ -1379,6 +1379,8 @@ enum Lower {
 }
 
 struct LayerEntry {
+    // A directory at every point the layer adds the path, so a later directory entry does not
+    // hide an earlier file or symlink that a whiteout beneath it would act through (TASK-429).
     dir: bool,
     first: usize,
     first_dir: bool,
@@ -1439,7 +1441,7 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
             let first = entries.len();
             entries
                 .entry(rel)
-                .and_modify(|seen| seen.dir = dir)
+                .and_modify(|seen| seen.dir &= dir)
                 .or_insert(LayerEntry {
                     dir,
                     first,
@@ -3172,6 +3174,48 @@ mod tests {
         assert_eq!(files, 0);
         assert!(!tmp.path().join(name).exists());
         assert!(!tmp.path().join(OsStr::from_bytes(b".wh.f\xff")).exists());
+    }
+
+    // TASK-429 (F51): a later directory entry for the same path does not hide the symlink or
+    // file that the layer added there first, so the marker beneath it is still refused.
+    #[test]
+    fn a_whiteout_beneath_a_path_the_layer_once_adds_as_a_non_directory_is_refused() {
+        use tar::EntryType::{Directory, Regular, Symlink};
+        for first in [Symlink, Regular] {
+            let mut ar = tar::Builder::new(Vec::new());
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(first);
+            h.set_size(0);
+            h.set_mode(0o777);
+            if first == Symlink {
+                ar.append_link(&mut h, "q", "elsewhere").unwrap();
+            } else {
+                ar.append_data(&mut h, "q", &b""[..]).unwrap();
+            }
+            for (name, kind) in [("q/.wh.x", Regular), ("q/", Directory)] {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(kind);
+                h.set_size(0);
+                h.set_mode(0o755);
+                ar.append_data(&mut h, name, &b""[..]).unwrap();
+            }
+            let layer = ar.into_inner().unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join("q")).unwrap();
+            std::fs::write(tmp.path().join("q/x"), b"x").unwrap();
+            std::fs::create_dir_all(tmp.path().join("elsewhere")).unwrap();
+            std::fs::write(tmp.path().join("elsewhere/x"), b"keep").unwrap();
+            let err = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("which the same layer adds"),
+                "{first:?}: {err:#}"
+            );
+            assert_eq!(
+                std::fs::read(tmp.path().join("elsewhere/x")).unwrap(),
+                b"keep"
+            );
+            assert_eq!(std::fs::read(tmp.path().join("q/x")).unwrap(), b"x");
+        }
     }
 
     #[test]
