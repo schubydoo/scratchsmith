@@ -753,7 +753,7 @@ jobs:
           [ "$(ls -A ./staged-busy)" = "keep.txt" ] || { echo "::error::the refused pack wrote into the output directory: $(ls -A ./staged-busy)"; exit 1; }
           echo "output guard verified"
       # TASK-380 (F84), TASK-432 (F1): scratchsmith rewrites workflow commands in hook output,
-      # but keeps `::add-mask::`. A hook that prints commands must leave the pack and its outputs
+      # but keeps a hook's `::add-mask::`. A hook that prints commands must leave the pack and its outputs
       # working. What the runner did shows only in the job log: the canary below prints masked
       # (as ***) on the hook's last line, and, once the default release is v2.6.0 or later, no
       # "injected" annotation appears. The canary still shows in clear text once, in the hook

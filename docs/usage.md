@@ -852,7 +852,8 @@ scratchsmith graph --format json ./app              # machine-readable adjacency
 scratchsmith graph --include libplugin.so.1 ./app   # add a dlopen'd library, like pack
 ```
 
-The tree shows each library in full the first time. A later repeat is marked `(*)`, so
+The tree's first line is `binary: ` and the binary's file name, with its real path. The tree
+shows each library in full the first time. A later repeat is marked `(*)`, so
 a shared dependency or a cycle does not print twice. A dependency that does not resolve is
 shown as `(missing)`, and `graph` then exits with code 1 after it prints the tree. If the binary
 has a loader (`PT_INTERP`), the last line names it.
@@ -1253,10 +1254,15 @@ in its output, and in the output of every program it runs, hooks included. Its o
 names from the packed binary and its libraries, and a line such as `::error::` there would
 otherwise act on the job. A `::` at the start of a line, after any leading whitespace, becomes
 `:\u003a`, and `##[` anywhere becomes `#\u0023[`. In `--format json` the change is inside a
-string, where it reads back as the same text, so a JSON parser sees the same values. A line that
-starts with `::add-mask::` passes through unchanged, so a hook that masks a secret still keeps it
-out of the job log. Every other workflow command, such as `::group::` and `::notice::`, is
-rewritten, so a hook that folds its log or annotates the job no longer does. File commands still
+string, where it reads back as the same text, so a JSON parser sees the same values. In a hook's
+output, on standard output or standard error, a line that starts with `::add-mask::` passes
+through unchanged, so a hook that masks a secret still keeps it out of the job log. Every other
+workflow command, such as `::group::` and `::notice::`, is rewritten, so a hook that folds its log
+or annotates the job no longer does. scratchsmith's own output keeps no command, `::add-mask::`
+included: a mask hides its value inside any text, so a name that printed `::add-mask::sha256:`
+would otherwise blank every job output that holds a digest. Each line goes out whole, so a hook's
+line and scratchsmith's never join into one line, and a line longer than 64 KiB is ended there.
+File commands still
 work: a hook can still write to `$GITHUB_OUTPUT`,
 `$GITHUB_ENV` and `$GITHUB_STEP_SUMMARY`. A container that a `run:` step
 starts with `docker run`, such as the [`:toolbox` image](#run-pack-in-a-container-the-toolbox-image),

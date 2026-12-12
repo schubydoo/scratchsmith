@@ -14,8 +14,9 @@ branding:
 # daemonless push) — which also means the load engine must be docker, so `--runtime podman|nerdctl`
 # (loads into that engine's store, invisible to `docker push`) has no first-class input here.
 # scratchsmith (v2.6.0 or later) rewrites the runner's workflow commands in its own output and its
-# hooks', because that output carries names that the packed binary's supplier chose. It keeps
-# `::add-mask::`, so a hook can still mask a secret (TASK-432).
+# hooks', because that output carries names that the packed binary's supplier chose. Hook output
+# keeps `::add-mask::`, so a hook can still mask a secret; scratchsmith's own keeps none, so a name
+# cannot mask the digest in this action's outputs (TASK-432).
 
 inputs:
   binary:
@@ -426,7 +427,7 @@ runs:
         report_file="${RUNNER_TEMP}/scratchsmith-report.json"
         # The report, the warnings and hook output carry names from the packed binary and its
         # libraries, which their supplier chose. scratchsmith rewrites workflow commands in all of
-        # it but `::add-mask::` (TASK-404, TASK-432). No `::stop-commands::` window here: it would
+        # it but a hook's `::add-mask::` (TASK-404, TASK-432). No `::stop-commands::` window here: it would
         # turn off a hook's add-mask too, and print the hook's secret in the job log.
         "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file"
         report="$(cat "$report_file")"

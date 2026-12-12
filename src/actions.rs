@@ -7,16 +7,19 @@
 //! When `GITHUB_ACTIONS` is `true`, `main` routes standard output and standard error through
 //! [`Neutraliser`], which rewrites both forms so the runner ignores them.
 //!
-//! `::add-mask::` at a line start passes through, whole line unchanged (TASK-432). A hook that
-//! masks a secret needs it. A mask hides its value in the log, and the runner also drops a job
-//! output that holds the value. It sets no output, state or annotation.
+//! A hook's output has its own filter, which lets a line-leading `::add-mask::` through, whole line
+//! unchanged (TASK-432): a hook that masks a secret needs it. scratchsmith's own output keeps no
+//! command at all, the mask included, because a mask matches any part of a value: a name that
+//! printed `::add-mask::sha256:` would make the runner drop every job output that holds a digest.
+//! Both filters write whole lines to the real streams under one lock, so a hook's line and
+//! scratchsmith's never run into one line that the runner reads.
 //!
 //! The rewrite keeps `--format json` valid and equal: `##[` only occurs inside a JSON string,
 //! where `#\u0023[` decodes to the same text, and no JSON line starts with `::`.
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -29,6 +32,8 @@ pub struct Neutraliser {
     held: Vec<u8>,
     // In an `::add-mask::` line, which passes through unchanged up to its end.
     mask: bool,
+    // Let a line-leading `::add-mask::` through: a hook's output only.
+    allow_mask: bool,
 }
 
 impl Default for Neutraliser {
@@ -37,6 +42,7 @@ impl Default for Neutraliser {
             start: true,
             held: Vec::new(),
             mask: false,
+            allow_mask: false,
         }
     }
 }
@@ -45,6 +51,20 @@ const LEGACY: &[u8] = b"##[";
 const MASK: &[u8] = b"::add-mask::";
 
 impl Neutraliser {
+    /// The filter for a hook's output, which lets a line-leading `::add-mask::` through.
+    pub fn for_hooks() -> Self {
+        Neutraliser {
+            allow_mask: true,
+            ..Neutraliser::default()
+        }
+    }
+
+    // The writer ended the line itself, so what follows starts a new one for the runner.
+    fn break_line(&mut self) {
+        self.start = true;
+        self.mask = false;
+    }
+
     /// Rewrite `input`, appending what is settled to `out`.
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) {
         for &b in input {
@@ -83,13 +103,13 @@ impl Neutraliser {
                     Space::Incomplete if !end => return,
                     _ => {}
                 }
-                if self.held.starts_with(MASK) {
+                if self.allow_mask && self.held.starts_with(MASK) {
                     out.append(&mut self.held);
                     self.mask = true;
                     self.start = false;
                     continue;
                 }
-                if MASK.starts_with(&self.held) && self.held.len() > 1 && !end {
+                if self.allow_mask && MASK.starts_with(&self.held) && self.held.len() > 1 && !end {
                     return;
                 }
                 if self.held.starts_with(b"::") {
@@ -137,13 +157,129 @@ fn leading_space(bytes: &[u8]) -> Space {
     }
 }
 
-/// Rewrite one whole buffer.
+/// Rewrite one whole buffer of scratchsmith's own output.
 pub fn neutralise(input: &[u8]) -> Vec<u8> {
+    run_whole(Neutraliser::default(), input)
+}
+
+/// Rewrite one whole buffer of a hook's output, which keeps a line-leading `::add-mask::`.
+pub fn neutralise_hook(input: &[u8]) -> Vec<u8> {
+    run_whole(Neutraliser::for_hooks(), input)
+}
+
+fn run_whole(mut n: Neutraliser, input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
-    let mut n = Neutraliser::default();
     n.feed(input, &mut out);
     n.finish(&mut out);
     out
+}
+
+// Every write to the real streams takes this lock and holds whole lines, so a line from one
+// filter never continues a line from the other. The flag is set while the last write left its
+// line open, which only a filter's last write can do: the next write, from another filter,
+// then starts on a new line.
+static WRITE: Mutex<bool> = Mutex::new(false);
+
+// The real standard error, which a hook's filter writes to, past scratchsmith's own filter.
+// Set while scratchsmith's output is routed.
+static HOOK_SINK: OnceLock<OwnedFd> = OnceLock::new();
+
+// A line held this long without its end is ended by the writer, so a stream with no line break
+// cannot grow without limit. The filter then reads what follows as a new line.
+const LONGEST_LINE: usize = 64 * 1024;
+
+// Writes only whole lines, under [`WRITE`], and holds a partial line until its end comes.
+struct Lines<W: Write> {
+    to: W,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> Lines<W> {
+    fn new(to: W) -> Self {
+        Lines {
+            to,
+            pending: Vec::new(),
+        }
+    }
+
+    fn write(&mut self, out: &[u8], n: &mut Neutraliser) -> std::io::Result<()> {
+        self.pending.extend_from_slice(out);
+        if let Some(i) = self.pending.iter().rposition(|&b| b == b'\r' || b == b'\n') {
+            let rest = self.pending.split_off(i + 1);
+            write_locked(&mut self.to, &self.pending)?;
+            self.pending = rest;
+        }
+        if self.pending.len() > LONGEST_LINE {
+            self.pending.push(b'\n');
+            write_locked(&mut self.to, &self.pending)?;
+            self.pending.clear();
+            n.break_line();
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let last = std::mem::take(&mut self.pending);
+        write_locked(&mut self.to, &last)
+    }
+}
+
+fn write_locked(to: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let mut open = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if *open {
+        to.write_all(b"\n")?;
+    }
+    *open = false;
+    to.write_all(bytes)?;
+    *open = !matches!(bytes.last(), Some(b'\r' | b'\n'));
+    to.flush()
+}
+
+/// Where a hook's standard output and standard error go while scratchsmith's output is routed:
+/// one pipe, read by the hook filter, which writes to the real standard error.
+pub struct HookOutput {
+    writer: std::io::PipeWriter,
+    done: mpsc::Receiver<()>,
+}
+
+impl HookOutput {
+    /// The pipe for the hook's standard output and standard error.
+    pub fn stdio(&self) -> std::io::Result<(std::process::Stdio, std::process::Stdio)> {
+        Ok((
+            self.writer.try_clone()?.into(),
+            self.writer.try_clone()?.into(),
+        ))
+    }
+
+    /// Close this end of the pipe and wait for the filter to write the rest. A process the hook
+    /// left running may still hold the pipe, so the wait has a limit.
+    pub fn finish(self) {
+        let HookOutput { writer, done } = self;
+        drop(writer);
+        let _ = done.recv_timeout(Duration::from_secs(5));
+    }
+}
+
+/// The pipe for a hook's output, in GitHub Actions. `None` when scratchsmith's output is not
+/// routed, and the hook then writes to scratchsmith's standard error as any child does.
+pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
+    let Some(sink) = HOOK_SINK.get() else {
+        return Ok(None);
+    };
+    let (reader, writer) = std::io::pipe()?;
+    let to = std::fs::File::from(sink.try_clone()?);
+    let (tx, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        pump(reader, to, Neutraliser::for_hooks());
+        let _ = tx.send(());
+    });
+    Ok(Some(HookOutput { writer, done }))
 }
 
 /// Standard output and standard error, routed through [`Neutraliser`] until this drops.
@@ -172,7 +308,7 @@ fn route() -> std::io::Result<Routed> {
         let to = std::fs::File::from(original.try_clone()?);
         let tx = tx.clone();
         std::thread::spawn(move || {
-            pump(reader, to);
+            pump(reader, to, Neutraliser::default());
             let _ = tx.send(());
         });
         match i {
@@ -184,6 +320,7 @@ fn route() -> std::io::Result<Routed> {
     // message goes straight to the real standard error, rewritten the same way.
     // It says what the default hook says: the thread, the message and, as RUST_BACKTRACE
     // asks, a backtrace.
+    let _ = HOOK_SINK.set(originals[1].try_clone()?);
     let stderr = std::fs::File::from(originals[1].try_clone()?);
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -195,13 +332,13 @@ fn route() -> std::io::Result<Routed> {
             }
             _ => format!("thread '{name}' {info}\n"),
         };
-        let _ = (&stderr).write_all(&neutralise(text.as_bytes()));
+        let _ = write_locked(&mut &stderr, &neutralise(text.as_bytes()));
     }));
     Ok(Routed { originals, done })
 }
 
-fn pump(mut from: std::io::PipeReader, mut to: std::fs::File) {
-    let mut n = Neutraliser::default();
+fn pump(mut from: std::io::PipeReader, to: std::fs::File, mut n: Neutraliser) {
+    let mut to = Lines::new(to);
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
     loop {
@@ -209,13 +346,14 @@ fn pump(mut from: std::io::PipeReader, mut to: std::fs::File) {
             Ok(0) | Err(_) => break,
             Ok(len) => n.feed(&buf[..len], &mut out),
         }
-        if to.write_all(&out).is_err() {
+        if to.write(&out, &mut n).is_err() {
             return;
         }
         out.clear();
     }
     n.finish(&mut out);
-    let _ = to.write_all(&out);
+    let _ = to.write(&out, &mut n);
+    let _ = to.finish();
 }
 
 impl Drop for Routed {
@@ -236,10 +374,14 @@ impl Drop for Routed {
 
 #[cfg(test)]
 mod tests {
-    use super::neutralise;
+    use super::{neutralise, neutralise_hook, Lines, Neutraliser, LONGEST_LINE};
 
     fn n(s: &str) -> String {
         String::from_utf8(neutralise(s.as_bytes())).unwrap()
+    }
+
+    fn h(s: &str) -> String {
+        String::from_utf8(neutralise_hook(s.as_bytes())).unwrap()
     }
 
     #[test]
@@ -252,25 +394,76 @@ mod tests {
     }
 
     #[test]
-    fn an_add_mask_line_passes_through_whole() {
+    fn a_hook_add_mask_line_passes_through_whole() {
         // TASK-432 (F1): a hook's mask keeps its secret out of the job log.
         for s in [
             "::add-mask::s",
             "ok\n  \t::add-mask::s ##[error]x\n",
             "a\r::add-mask::",
         ] {
-            assert_eq!(n(s), s);
+            assert_eq!(h(s), s);
         }
         // Only the mask: the next line, another name or a cut-off one is rewritten.
         assert_eq!(
-            n("::add-mask::s\n::error::x"),
+            h("::add-mask::s\n::error::x"),
             "::add-mask::s\n:\\u003aerror::x"
         );
-        assert_eq!(n("::add-masks::s"), ":\\u003aadd-masks::s");
-        assert_eq!(n("::ADD-MASK::s"), ":\\u003aADD-MASK::s");
-        assert_eq!(n("::add-mask:s"), ":\\u003aadd-mask:s");
-        assert_eq!(n("::add-mask"), ":\\u003aadd-mask");
-        assert_eq!(n("x ::add-mask::s ##[e]"), "x ::add-mask::s #\\u0023[e]");
+        assert_eq!(h("::add-masks::s"), ":\\u003aadd-masks::s");
+        assert_eq!(h("::ADD-MASK::s"), ":\\u003aADD-MASK::s");
+        assert_eq!(h("::add-mask:s"), ":\\u003aadd-mask:s");
+        assert_eq!(h("::add-mask"), ":\\u003aadd-mask");
+        assert_eq!(h("x ::add-mask::s ##[e]"), "x ::add-mask::s #\\u0023[e]");
+        assert_eq!(h("::stop-commands::t"), ":\\u003astop-commands::t");
+    }
+
+    #[test]
+    fn scratchsmith_own_output_keeps_no_add_mask() {
+        // TASK-432 (F1): a mask matches any part of a value, so a supplier's name that printed
+        // `::add-mask::sha256:` would blank every job output holding a digest.
+        assert_eq!(n("::add-mask::s"), ":\\u003aadd-mask::s");
+        assert_eq!(
+            n("ok\n  \t::add-mask::sha256:\n"),
+            "ok\n  \t:\\u003aadd-mask::sha256:\n"
+        );
+        assert_eq!(n("a\r::add-mask::"), "a\r:\\u003aadd-mask::");
+        // Rewritten the same way in a hook's mode, the rest of what both filters share.
+        for s in ["::error::x", " ::set-output name=a::b", "x ##[error]y"] {
+            assert_eq!(n(s), h(s));
+        }
+    }
+
+    #[test]
+    fn lines_go_out_whole_and_a_long_line_is_ended() {
+        // The only test that writes through the shared lock, so its open-line flag is not
+        // changed by another test running at the same time.
+        let mut f = Neutraliser::default();
+        let mut a = Lines::new(Vec::new());
+        a.write(b"ab", &mut f).unwrap();
+        assert!(a.to.is_empty(), "a partial line is held");
+        a.write(b"c\rd\ne", &mut f).unwrap();
+        assert_eq!(a.to, b"abc\rd\n");
+
+        // A line longer than the limit is ended by the writer, and the filter reads what follows
+        // as a new line, where `::` is rewritten.
+        let mut long = Lines::new(Vec::new());
+        let mut f = Neutraliser::for_hooks();
+        let mut out = Vec::new();
+        f.feed(&vec![b'a'; LONGEST_LINE + 1], &mut out);
+        long.write(&out, &mut f).unwrap();
+        assert_eq!(long.to.len(), LONGEST_LINE + 2);
+        assert_eq!(long.to.last(), Some(&b'\n'));
+        out.clear();
+        f.feed(b"::error::x\n", &mut out);
+        assert_eq!(out, b":\\u003aerror::x\n");
+
+        // A filter's last partial line goes out, and the next write, from another filter,
+        // starts on a new line, so the two never make one line for the runner.
+        a.finish().unwrap();
+        assert_eq!(a.to, b"abc\rd\ne");
+        let mut b = Lines::new(Vec::new());
+        b.write(b":error::x\n", &mut Neutraliser::default())
+            .unwrap();
+        assert_eq!(b.to, b"\n:error::x\n");
     }
 
     #[test]
@@ -303,15 +496,22 @@ mod tests {
     #[test]
     fn chunks_of_any_size_give_the_same_output() {
         let input = "a\r\n \u{2003}::e::x ##[y] #\n::add-mask::m ##[z]\r::add-m\n::".as_bytes();
-        let whole = neutralise(input);
-        for size in 1..input.len() {
-            let mut n = super::Neutraliser::default();
-            let mut out = Vec::new();
-            for chunk in input.chunks(size) {
-                n.feed(chunk, &mut out);
+        for (whole, mode) in [
+            (
+                neutralise(input),
+                Neutraliser::default as fn() -> Neutraliser,
+            ),
+            (neutralise_hook(input), Neutraliser::for_hooks),
+        ] {
+            for size in 1..input.len() {
+                let mut n = mode();
+                let mut out = Vec::new();
+                for chunk in input.chunks(size) {
+                    n.feed(chunk, &mut out);
+                }
+                n.finish(&mut out);
+                assert_eq!(out, whole, "chunks of {size}");
             }
-            n.finish(&mut out);
-            assert_eq!(out, whole, "chunks of {size}");
         }
     }
 }

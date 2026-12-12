@@ -49,8 +49,8 @@ or an ELF that makes `pack`, `graph` or `lint` copy more than
 [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
 Also report a `--sysroot` pack that reads or ships a host file, a registry login or token sent to
 anything but an `https` realm (or a loopback `http` one), and, on GitHub Actions, output from
-scratchsmith, a hook or a tool it runs that the runner reads as a workflow command other than
-`::add-mask::`. Also report a file name, tool output or registry answer that forges a line of
+scratchsmith or a tool it runs that the runner reads as any workflow command, and hook output
+that it reads as one other than `::add-mask::`. Also report a file name, tool output or registry answer that forges a line of
 scratchsmith's own output or reaches the terminal as a control sequence, and a pack whose staged
 files another local user can read.
 
