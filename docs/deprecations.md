@@ -360,9 +360,9 @@ Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime d
 
 Now `unpack` refuses a layer with any of the last four, and exits `1` before it writes or
 deletes any file for it. The one exception is an entry that reaches a lower link through the
-layer's own link: `unpack` finds that only as it writes the layer, so the layer's earlier
-entries are already in the target when it exits `1`. Runtimes disagree on each, so no tree is the image that runs. Docker
-and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+layer's own link: `unpack` finds that only as it writes the layer, so the layer's whiteouts
+and its earlier entries are already applied to the target when it exits `1`. Runtimes disagree
+on each, so no tree is the image that runs. Docker and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
 never both deleted and present, so no image they build holds one. A layer may still write
 beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
 layer's link or a symlink of its own that leads through no lower layer's link, which every
