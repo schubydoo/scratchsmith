@@ -233,10 +233,6 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
         ACTION_REF: ${{ github.action_ref }}
         REPO: schubydoo/scratchsmith
-        # Authenticates the releases API call to dodge the 60/hr anonymous limit on
-        # shared runner IPs. Not sent to the asset-download URLs (the CDN redirect
-        # rejects a GitHub auth header).
-        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         # Give up on a connection that stalls for 30s, so a dead network fails this step
@@ -261,13 +257,14 @@ runs:
           esac
         fi
         if [ -z "$ver" ] || [ "$ver" = "latest" ]; then
-          # Authenticate the API call to avoid the 60/hr anonymous rate limit on
-          # shared runner IPs (a token raises it to 1000+/hr).
-          auth=()
-          [ -n "${GH_TOKEN:-}" ] && auth=(-H "Authorization: Bearer ${GH_TOKEN}")
-          ver="$("${fetch[@]}" "${auth[@]}" "https://api.github.com/repos/${REPO}/releases/latest" | jq -r .tag_name)"
+          # Follow the web redirect from /releases/latest to /releases/tag/<tag>, not the REST
+          # API. The API counts against GITHUB_TOKEN's 1,000/hr, which every run in the caller's
+          # repository shares, and a busy hour failed this step with HTTP 403.
+          url="$("${fetch[@]}" -I -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+          ver="${url##*/releases/tag/}"
+          [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::could not resolve the latest scratchsmith release from ${url}"; exit 1; }
         fi
-        [ -n "$ver" ] && [ "$ver" != "null" ] || { echo "::error::could not resolve a scratchsmith release version"; exit 1; }
+        [ -n "$ver" ] || { echo "::error::could not resolve a scratchsmith release version"; exit 1; }
         ver="${ver#v}" # normalise to the bare X.Y.Z used inside the tarball name
         tarball="scratchsmith-v${ver}-${arch}.tar.gz"
         base="https://github.com/${REPO}/releases/download/v${ver}"

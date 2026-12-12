@@ -34,7 +34,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      security-events: write # upload the SARIF to code scanning
       id-token: write # publish results to the public Scorecard API
       contents: read
       actions: read
@@ -66,7 +65,9 @@ jobs:
           publish_results: true
           repo_token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: $/.github/actions/upload-sarif
         with:
-          sarif_file: results.sarif
+          sarif-file: results.sarif
           category: scorecard
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}

@@ -7,9 +7,14 @@ name: CodeQL
 # it onto open PRs and honours it across base moves that recompute the merge
 # ref), while `pull_request` adds the merge-ref, PR-diff-aware analysis. The
 # analysis of every branch head (not just main) is what keeps a PR off
-# mergeStateStatus=BLOCKED after an unrelated merge moves main. CodeQL
-# uploads via the built-in GITHUB_TOKEN (App tokens are rejected by
-# upload-sarif, github/codeql-action#2719).
+# mergeStateStatus=BLOCKED after an unrelated merge moves main.
+#
+# CodeQL's API calls and its upload use a scratchsmith-ci App token, not the
+# 1,000/hr GITHUB_TOKEN pool that every run shares (run 49030111403 failed on it).
+# upload-sarif rejects App tokens (github/codeql-action#2719), so analyze writes the
+# SARIF with upload: never and .github/actions/upload-sarif posts it to the public
+# endpoint. A fork PR cannot mint the token, so it falls back to GITHUB_TOKEN as before,
+# which is why the job keeps security-events: write.
 #
 # NOTE: action refs are pinned to full commit SHAs (the repo's Actions policy
 # requires it; also satisfies Scorecard Pinned-Dependencies); Renovate keeps them current.
@@ -42,10 +47,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # analyze looks up an analysis key through the Actions API even with upload: never,
+      # hence actions: read, and contents: read for the bundle and repository reads.
+      - name: Mint scratchsmith-ci App token
+        id: app-token
+        if: >-
+          ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
+          permission-security-events: write
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: rust
+          token: ${{ steps.app-token.outputs.token || github.token }}
           # Rust ONLY supports `build-mode: none` (CodeQL 2.25.x).
           # `manual`/`autobuild` fail at `database init` with "Rust does not
           # support the manual build mode", so there is no
@@ -60,3 +81,23 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:rust"
+          # Write the SARIF, with its fingerprints added, and let the step below upload it.
+          upload: never
+          output: codeql-sarif
+          post-processed-sarif-path: codeql-sarif-processed
+          token: ${{ steps.app-token.outputs.token || github.token }}
+      - name: Find the SARIF
+        id: sarif
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(codeql-sarif-processed/*.sarif)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one SARIF, found ${#files[@]}"; exit 1; }
+          echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
+      - name: Upload SARIF
+        uses: $/.github/actions/upload-sarif
+        with:
+          sarif-file: ${{ steps.sarif.outputs.file }}
+          category: "/language:rust"
+          token: ${{ steps.app-token.outputs.token }}
+          fallback-upload: "true"
