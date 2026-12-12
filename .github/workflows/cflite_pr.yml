@@ -2,7 +2,17 @@
 # per-PR run on the address sanitizer. NOT a required check, so a flaky finding never blocks a
 # merge, but a reproducible crash fails this run and, on a same-repo PR, is uploaded as a code-
 # scanning alert (category clusterfuzzlite-pr, apart from the batch set). Deeper runs
-# live in cflite_batch.yml. No corpus secret here (fork-PR-safe).
+# live in cflite_batch.yml.
+#
+# Storage (TASK-436): ClusterFuzzLite's GitHub artifact lookup reads the artifact count once and
+# pages until it has seen that many, with no stop on an empty page. Each lookup read every page
+# (about 13), once for the coverage report and once per target's corpus, and when artifacts
+# expired mid-lookup it paged on until the API limit, which every other job then hit. So this job
+# never uses the artifact list. A same-repo PR reads the corpus and coverage from the private
+# storage repo with a scratchsmith-ci App token that can only read that one repo; the write token
+# (FUZZ_STORAGE_TOKEN) never reaches this job, and code-change mode writes nothing there. With no
+# token (a fork PR) or no access, the job runs with no storage at all: every target, from its
+# seeds, with crash files kept by the upload step at the end.
 # Docs: https://google.github.io/clusterfuzzlite/
 name: ClusterFuzzLite PR fuzzing
 
@@ -16,6 +26,7 @@ on:
       - ".clusterfuzzlite/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - ".github/workflows/cflite_pr.yml"
 
 permissions: {}
 
@@ -34,6 +45,33 @@ jobs:
       matrix:
         sanitizer: [address]
     steps:
+      # A fork PR cannot read the App secrets, so it skips this and runs with no storage.
+      - name: Mint a corpus read token
+        id: corpus-token
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+          owner: schubydoo
+          repositories: scratchsmith-fuzz-corpus
+          permission-contents: read
+      # Use the storage repo only when the token can read it. Otherwise ClusterFuzzLite would fall
+      # back to the artifact list, the lookup that loops.
+      - name: Check the corpus repo answers
+        id: storage
+        env:
+          TOKEN: ${{ steps.corpus-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ] && git ls-remote --exit-code \
+            "https://x-access-token:${TOKEN}@github.com/schubydoo/scratchsmith-fuzz-corpus.git" \
+            main gh-pages >/dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No read access to the fuzz corpus repo: fuzzing every target from its seeds, with no storage"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build fuzzers (${{ matrix.sanitizer }})
         id: build
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
@@ -41,14 +79,40 @@ jobs:
           language: rust
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: ${{ matrix.sanitizer }}
+          # Without storage, keep every target: deciding which ones the PR touches reads the
+          # coverage report, from the artifact list.
+          keep-unaffected-fuzz-targets: ${{ steps.storage.outputs.ok != 'true' }}
+          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', steps.corpus-token.outputs.token) || '' }}
+          storage-repo-branch: main
+          storage-repo-branch-coverage: gh-pages
       - name: Run fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        env:
+          # Without storage, no ClusterFuzzLite deployment: no corpus, coverage or build lookup.
+          # cifuzz reads this as a Python literal and accepts only true or false, never empty.
+          NO_CLUSTERFUZZ_DEPLOYMENT: ${{ steps.storage.outputs.ok == 'true' && 'false' || 'true' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 180
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true
+          storage-repo: ${{ steps.storage.outputs.ok == 'true' && format('https://x-access-token:{0}@github.com/schubydoo/scratchsmith-fuzz-corpus.git', steps.corpus-token.outputs.token) || '' }}
+          storage-repo-branch: main
+          storage-repo-branch-coverage: gh-pages
+      # With no deployment, ClusterFuzzLite uploads no crash files, so keep them here. They are
+      # written as root, and upload-artifact runs as the runner user.
+      - name: Make the crash files readable
+        if: ${{ failure() && steps.storage.outputs.ok != 'true' }}
+        run: if [ -d out/artifacts ]; then sudo chmod -R a+rX out/artifacts; fi
+      - name: Keep crash files
+        if: ${{ failure() && steps.storage.outputs.ok != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-fuzzing-crashes-${{ matrix.sanitizer }}
+          path: out/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
       # As in cflite_batch.yml. A fork PR cannot read the App secrets, so skip it.
       - name: Upload SARIF
         if: >-
