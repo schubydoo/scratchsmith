@@ -11,7 +11,8 @@ fuzz_target!(|data: &[u8]| {
     let out = neutralise(data);
     let text = String::from_utf8_lossy(&out);
     for line in text.split(['\r', '\n']) {
-        // An `::add-mask::` line passes whole (TASK-432): a mask only hides log text.
+        // An `::add-mask::` line passes whole (TASK-432): a mask hides its value, in the log and
+        // in a job output, and sets nothing.
         if line.trim_start().starts_with("::add-mask::") {
             continue;
         }

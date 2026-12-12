@@ -8,8 +8,8 @@
 //! [`Neutraliser`], which rewrites both forms so the runner ignores them.
 //!
 //! `::add-mask::` at a line start passes through, whole line unchanged (TASK-432). A hook that
-//! masks a secret needs it, and a mask can only hide log text: it sets no output, state or
-//! annotation.
+//! masks a secret needs it. A mask hides its value in the log, and the runner also drops a job
+//! output that holds the value. It sets no output, state or annotation.
 //!
 //! The rewrite keeps `--format json` valid and equal: `##[` only occurs inside a JSON string,
 //! where `#\u0023[` decodes to the same text, and no JSON line starts with `::`.
