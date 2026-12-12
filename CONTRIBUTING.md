@@ -129,7 +129,8 @@ A change that breaks one of these is wrong, even with every test green:
    cargo deny check      # licenses/advisories
    ```
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
-   also builds the static musl binary, runs ShellCheck on `install.sh`, checks that the fuzz
+   also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
+   release with it through curl and through wget, checks that the fuzz
    targets compile, tests the shell completions, and packs and runs three real third-party tools
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
