@@ -840,6 +840,233 @@ pub(crate) mod tests {
         assert_eq!(raw_sonames(&classless), vec![b"../c.so".to_vec()]);
     }
 
+    // TASK-423: one file that holds an ELF32 and an ELF64 reading side by side. The two read
+    // their header fields at offsets that do not overlap (e_phoff 28 against 32, e_phnum 44
+    // against 56), so each layout can point at its own program headers, dynamic entries and
+    // string table, and each yields its own name. `loads` lists each PT_LOAD's
+    // (p_offset, p_vaddr); the string table's address is its offset plus the first one's
+    // `p_vaddr - p_offset`. `name_at` is DT_SONAME's offset into the table.
+    struct Layout<'a> {
+        wide: bool,
+        at: usize,
+        loads: &'a [(u64, u64)],
+        name: &'a [u8],
+        name_at: Option<u64>,
+        tags: &'a [(u64, &'a [u8])],
+    }
+
+    fn put_word(b: &mut Vec<u8>, at: usize, size: usize, le: bool, v: u64) {
+        if b.len() < at + size {
+            b.resize(at + size, 0);
+        }
+        let bytes = v.to_le_bytes();
+        for i in 0..size {
+            b[at + if le { i } else { size - 1 - i }] = bytes[i];
+        }
+    }
+
+    fn lay_out(b: &mut Vec<u8>, le: bool, l: &Layout) {
+        let (addr, phsize, phoff_at, phnum_at) = if l.wide {
+            (8, 56, 32, 56)
+        } else {
+            (4, 32, 28, 44)
+        };
+        let (off_at, vaddr_at, filesz_at) = if l.wide { (8, 16, 32) } else { (4, 8, 16) };
+        let phnum = l.loads.len() + 1;
+        let dyn_at = l.at + phnum * phsize;
+        // DT_STRTAB, then each other tag, then DT_SONAME, then DT_NULL.
+        let entries = 1 + l.tags.len() + 1 + 1;
+        let str_at = dyn_at + entries * 2 * addr;
+        let mut strtab = vec![0u8];
+        let mut tag_vals = Vec::new();
+        for (tag, text) in l.tags {
+            tag_vals.push((*tag, strtab.len() as u64));
+            strtab.extend_from_slice(text);
+            strtab.push(0);
+        }
+        let name_val = l.name_at.unwrap_or(strtab.len() as u64);
+        strtab.extend_from_slice(l.name);
+        strtab.push(0);
+        put_word(b, phoff_at, addr, le, l.at as u64);
+        put_word(b, phnum_at, 2, le, phnum as u64);
+        let bias = l.loads.first().map_or(0, |&(off, vaddr)| vaddr - off);
+        for (i, &(off, vaddr)) in l.loads.iter().enumerate() {
+            let ph = l.at + i * phsize;
+            put_word(b, ph, 4, le, 1); // PT_LOAD
+            put_word(b, ph + off_at, addr, le, off);
+            put_word(b, ph + vaddr_at, addr, le, vaddr);
+        }
+        let ph = l.at + l.loads.len() * phsize;
+        put_word(b, ph, 4, le, 2); // PT_DYNAMIC
+        put_word(b, ph + off_at, addr, le, dyn_at as u64);
+        put_word(b, ph + filesz_at, addr, le, (entries * 2 * addr) as u64);
+        let mut d = dyn_at;
+        let mut entry = |b: &mut Vec<u8>, tag: u64, val: u64| {
+            put_word(b, d, addr, le, tag);
+            put_word(b, d + addr, addr, le, val);
+            d += 2 * addr;
+        };
+        entry(b, 5, str_at as u64 + bias);
+        for (tag, val) in tag_vals {
+            entry(b, tag, val);
+        }
+        entry(b, 14, name_val);
+        entry(b, 0, 0);
+        if b.len() < str_at + strtab.len() {
+            b.resize(str_at + strtab.len(), 0);
+        }
+        b[str_at..str_at + strtab.len()].copy_from_slice(&strtab);
+    }
+
+    fn elf(class: u8, data: u8, layouts: &[Layout]) -> Vec<u8> {
+        let mut b = b"\x7fELF".to_vec();
+        b.extend([class, data, 1]);
+        b.resize(64, 0);
+        for l in layouts {
+            lay_out(&mut b, data != 2, l);
+        }
+        b
+    }
+
+    fn plain<'a>(wide: bool, at: usize, name: &'a [u8]) -> Layout<'a> {
+        Layout {
+            wide,
+            at,
+            loads: &[(0, 0)],
+            name,
+            name_at: None,
+            tags: &[],
+        }
+    }
+
+    #[test]
+    fn raw_sonames_reads_each_class_by_its_own_layout() {
+        // ELF32 reads only the narrow layout, ELF64 only the wide one, and a class that is
+        // neither reads both, as x86's ldconfig would read it either way.
+        let both = |class| {
+            elf(
+                class,
+                1,
+                &[
+                    plain(false, 0x100, b"lib32.so"),
+                    plain(true, 0x400, b"lib64.so"),
+                ],
+            )
+        };
+        assert_eq!(raw_sonames(&both(1)), vec![b"lib32.so".to_vec()]);
+        assert_eq!(raw_sonames(&both(2)), vec![b"lib64.so".to_vec()]);
+        assert_eq!(
+            raw_sonames(&both(3)),
+            vec![b"lib32.so".to_vec(), b"lib64.so".to_vec()]
+        );
+    }
+
+    #[test]
+    fn raw_sonames_reads_a_big_endian_file_in_its_own_order() {
+        // ldconfig reads in the host's order, and the file's order is the one a real
+        // big-endian library uses. Both widths, so every field size is read reversed.
+        for wide in [false, true] {
+            let class = if wide { 2 } else { 1 };
+            let be = elf(class, 2, &[plain(wide, 0x100, b"libbe.so")]);
+            assert_eq!(raw_sonames(&be), vec![b"libbe.so".to_vec()], "wide {wide}");
+            let le = elf(class, 1, &[plain(wide, 0x100, b"lible.so")]);
+            assert_eq!(raw_sonames(&le), vec![b"lible.so".to_vec()], "wide {wide}");
+        }
+    }
+
+    #[test]
+    fn raw_sonames_takes_the_load_address_from_the_first_pt_load_only() {
+        // The first PT_LOAD has an offset and an address that differ from each other, and
+        // the second a different difference, which would move the string table elsewhere.
+        for wide in [false, true] {
+            let class = if wide { 2 } else { 1 };
+            let l = Layout {
+                loads: &[(0x40, 0x1_0040 + 0x40), (0x80, 0x9_0000)],
+                ..plain(wide, 0x100, b"libfirst.so")
+            };
+            assert_eq!(
+                raw_sonames(&elf(class, 1, &[l])),
+                vec![b"libfirst.so".to_vec()],
+                "wide {wide}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_sonames_lists_only_soname_strings() {
+        // DT_NEEDED and DT_RPATH strings are read past, and only DT_SONAME's is listed.
+        let l = Layout {
+            tags: &[(1, b"libneeded.so"), (15, b"/rpath")],
+            ..plain(true, 0x100, b"libonly.so")
+        };
+        assert_eq!(raw_sonames(&elf(2, 1, &[l])), vec![b"libonly.so".to_vec()]);
+    }
+
+    #[test]
+    fn raw_sonames_reads_a_name_at_the_end_of_the_file_as_empty() {
+        // `check_ptr` accepts a pointer at the end of the file, where the name reads as
+        // empty. One byte past it is outside the file and skipped.
+        let mut at_end = elf(2, 1, &[plain(true, 0x100, b"x")]);
+        let len = at_end.len() as u64;
+        let str_at = len - 3; // the table is "\0x\0"
+        let point = |b: &mut Vec<u8>, to: u64| {
+            let soname = b
+                .windows(8)
+                .rposition(|w| w == 14u64.to_le_bytes())
+                .unwrap();
+            put_word(b, soname + 8, 8, true, to - str_at);
+        };
+        point(&mut at_end, len);
+        assert_eq!(raw_sonames(&at_end), vec![Vec::<u8>::new()]);
+        point(&mut at_end, len + 1);
+        assert!(raw_sonames(&at_end).is_empty());
+    }
+
+    // `link_soname` keeps a link that already names the library, and replaces one that names
+    // something else. The kept link is told from a remade one by its own timestamp, which a
+    // new link would not have.
+    #[test]
+    fn link_soname_keeps_a_right_link_and_replaces_a_wrong_one() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec {
+                tv_sec: 1000,
+                tv_nsec: 0,
+            },
+            last_modification: rustix::fs::Timespec {
+                tv_sec: 1000,
+                tv_nsec: 0,
+            },
+        };
+        let age = |name: &str| {
+            rustix::fs::utimensat(
+                rustix::fs::CWD,
+                dir.join(name),
+                &old,
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .unwrap();
+        };
+        symlink("libr.so.1.0", dir.join("libr.so.1")).unwrap();
+        age("libr.so.1");
+        link_soname(dir, b"libr.so.1.0", b"libr.so.1").unwrap();
+        let kept = fs::symlink_metadata(dir.join("libr.so.1")).unwrap();
+        assert_eq!(kept.mtime(), 1000, "a right link is kept as it is");
+
+        symlink("libother.so", dir.join("libw.so.1")).unwrap();
+        link_soname(dir, b"libw.so.1.0", b"libw.so.1").unwrap();
+        assert_eq!(
+            fs::read_link(dir.join("libw.so.1")).unwrap(),
+            Path::new("libw.so.1.0")
+        );
+
+        fs::write(dir.join("libf.so.1"), b"file").unwrap();
+        link_soname(dir, b"libf.so.1.0", b"libf.so.1").unwrap();
+        assert_eq!(fs::read(dir.join("libf.so.1")).unwrap(), b"file");
+    }
+
     // F75: a link that cannot be made names its path, which comes from the soname, so the
     // path's control characters are escaped.
     #[test]
