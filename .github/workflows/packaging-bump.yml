@@ -75,7 +75,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
-          GH_TOKEN: ${{ github.token }}
+          # The App token minted above, off the shared GITHUB_TOKEN rate pool.
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "release" ]; then
