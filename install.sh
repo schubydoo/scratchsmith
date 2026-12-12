@@ -125,7 +125,7 @@ elif have wget; then
       printf '%s\n' "$log" | tail -n 3 >&2
       return 1
     fi
-    sed -nE 's/^[[:space:]]*[Ll]ocation:[[:space:]]*([^[:space:]]+).*/\1/p' <<<"$log" | tail -n 1
+    awk 'tolower($1) == "location:" { url = $2 } END { print url }' <<<"$log"
   }
 else
   die "need 'curl' or 'wget' to download the release"

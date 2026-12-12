@@ -276,7 +276,7 @@ jobs:
           mkdir "$work/nocurl" "$work/spy"
           for f in /usr/local/bin/* /usr/bin/* /bin/*; do
             b="$(basename "$f")"
-            [ "$b" = curl ] || [ -e "$work/nocurl/$b" ] || ln -s "$f" "$work/nocurl/$b"
+            [ "$b" = curl ] || [ -L "$work/nocurl/$b" ] || ln -s "$f" "$work/nocurl/$b"
           done
           for t in curl wget; do
             real="$(command -v "$t")"
