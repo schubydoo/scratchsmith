@@ -49,20 +49,12 @@ jobs:
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true
-      # cflite has no checkout of its own in the workspace, so fetch only the upload action. A
-      # separate path, since checkout cleans the folder it writes to and cifuzz-sarif is there.
-      - name: Check out the upload action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci-actions
-          sparse-checkout: .github/actions/upload-sarif
-          persist-credentials: false
       # As in cflite_batch.yml. A fork PR cannot read the App secrets, so skip it.
       - name: Upload SARIF
         if: >-
           ${{ !cancelled() && steps.build.outcome == 'success'
           && github.event.pull_request.head.repo.full_name == github.repository }}
-        uses: ./.ci-actions/.github/actions/upload-sarif
+        uses: $/.github/actions/upload-sarif
         with:
           sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite-pr

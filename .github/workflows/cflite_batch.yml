@@ -53,19 +53,11 @@ jobs:
           output-sarif: true
           storage-repo: https://${{ secrets.FUZZ_STORAGE_TOKEN }}@github.com/schubydoo/scratchsmith-fuzz-corpus.git
           storage-repo-branch: main
-      # cflite has no checkout of its own in the workspace, so fetch only the upload action. A
-      # separate path, since checkout cleans the folder it writes to and cifuzz-sarif is there.
-      - name: Check out the upload action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci-actions
-          sparse-checkout: .github/actions/upload-sarif
-          persist-credentials: false
       # Not always(): a crash fails the step above, and that run's SARIF matters most, but a
       # cancelled run (the timeout, or a newer run) could upload an empty set and close alerts.
       - name: Upload SARIF
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: ./.ci-actions/.github/actions/upload-sarif
+        uses: $/.github/actions/upload-sarif
         with:
           sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite
