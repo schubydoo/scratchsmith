@@ -56,3 +56,6 @@
 # entry's length, which unpack follows to bound tar meta entries before tar reads them.
 "././@LongLink"
 " size="
+# A whole PAX `size` record, its length prefix included, which tar needs to parse it: with it the
+# engine reaches the guard's PAX size branch (TASK-422) without finding the prefix byte by byte.
+"13 size=1024\x0a"

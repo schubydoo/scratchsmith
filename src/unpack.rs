@@ -5907,6 +5907,335 @@ mod tests {
         );
     }
 
+    // TASK-422: a reader that hands out its bytes in reads of the sizes in `chunks`, in turn.
+    struct Chunked<'a> {
+        bytes: &'a [u8],
+        chunks: &'a [usize],
+        turn: usize,
+    }
+
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let want = self.chunks[self.turn % self.chunks.len()];
+            self.turn += 1;
+            let n = want.min(buf.len()).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+
+    // Read sizes for the guard tests: whole buffers, single bytes, sizes that cut a header, and
+    // one that ends a read inside the data after a header.
+    const READS: &[&[usize]] = &[&[usize::MAX], &[1], &[7], &[100], &[513, 1], &[1536]];
+
+    // Every byte of `bytes` through a `TarGuard`, in reads of the sizes in `chunks`, so the guard
+    // sees what tar would skip too.
+    fn guard_reads(bytes: &[u8], chunks: &[usize]) -> std::io::Result<()> {
+        let reader = Chunked {
+            bytes,
+            chunks,
+            turn: 0,
+        };
+        std::io::copy(
+            &mut TarGuard::new(reader, u64::MAX, false),
+            &mut std::io::sink(),
+        )
+        .map(drop)
+    }
+
+    // The guard reads `bytes` in every read size in `READS` without an error.
+    fn guard_passes(bytes: &[u8], what: &str) {
+        for chunks in READS {
+            if let Err(err) = guard_reads(bytes, chunks) {
+                panic!("{what}, reads of {chunks:?}: {err}");
+            }
+        }
+    }
+
+    // A GNU long name header that claims 1 TiB, with no body: the guard refuses it wherever it
+    // reads it as a header, so a test that places one as data sees the guard lose its place.
+    fn fake_long_name() -> Vec<u8> {
+        raw_entry(tar::EntryType::GNULongName, "././@LongLink", 1 << 40, &[])
+    }
+
+    // A PAX header that claims 1 TiB, with no body, refused as the fake long name is.
+    fn fake_pax_header() -> Vec<u8> {
+        raw_entry(tar::EntryType::XHeader, "pax", 1 << 40, &[])
+    }
+
+    // A file entry whose 1024 bytes of data are two fake long-name headers.
+    fn entry_of_fakes(name: &str) -> Vec<u8> {
+        let data = [fake_long_name(), fake_long_name()].concat();
+        raw_entry(tar::EntryType::Regular, name, 1024, &data)
+    }
+
+    // TASK-422 (criterion 1): the guard keeps its place across an entry whose size is not a
+    // multiple of 512, in every read size, and refuses the long name that follows.
+    #[test]
+    fn the_tar_guard_keeps_its_place_in_every_read_size() {
+        let big = META_MAX + 1;
+        let bytes = [
+            raw_entry(tar::EntryType::Regular, "a", 1, b"x"),
+            raw_entry(tar::EntryType::Regular, "b", 700, &[1; 700]),
+            raw_entry(tar::EntryType::GNULongName, "././@LongLink", big, &[]),
+        ]
+        .concat();
+        for chunks in READS {
+            let err = guard_reads(&bytes, chunks).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("refusing a GNU long name of {big} bytes")),
+                "reads of {chunks:?}: {err}"
+            );
+        }
+    }
+
+    // TASK-422 (criterion 1): a long name of exactly META_MAX bytes still reads.
+    #[test]
+    fn the_tar_guard_takes_a_long_name_of_exactly_the_limit() {
+        let name = vec![b'a'; usize::try_from(META_MAX).unwrap()];
+        let mut bytes = raw_entry(
+            tar::EntryType::GNULongName,
+            "././@LongLink",
+            META_MAX,
+            &name,
+        );
+        bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "f", 1, b"x"));
+        let bytes = ended(bytes);
+        let names = guarded_names(&mut &bytes[..], u64::MAX, false).unwrap();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].len(), name.len());
+    }
+
+    // TASK-422 (criterion 1): tar hands a PAX global header to the caller as an entry and reads
+    // its body as data, so the guard does not refuse one over META_MAX.
+    #[test]
+    fn the_tar_guard_lets_a_large_pax_global_header_through() {
+        let big = META_MAX * 2;
+        let body = pax_record("comment", usize::try_from(big).unwrap());
+        let mut bytes = raw_entry(tar::EntryType::XGlobalHeader, "global", big, &body);
+        bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "after", 1, b"x"));
+        let bytes = ended(bytes);
+        assert_eq!(
+            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            ["global", "after"]
+        );
+    }
+
+    // TASK-422 (criterion 1): a PAX `size` sets the length of the next file entry, past a GNU
+    // long name or long link between them, which keeps its own size. The PAX size ends with that
+    // file entry. The fake headers are of another kind than the entry before them, so each is
+    // refused even where the guard would give that entry's kind the PAX size.
+    #[test]
+    fn the_tar_guard_carries_a_pax_size_past_a_long_name_or_link() {
+        for (kind, fake, names) in [
+            (
+                tar::EntryType::GNULongName,
+                fake_pax_header(),
+                ["data", "after"],
+            ),
+            (
+                tar::EntryType::GNULongLink,
+                fake_long_name(),
+                ["f", "after"],
+            ),
+        ] {
+            let bytes = ended(
+                [
+                    raw_entry(tar::EntryType::XHeader, "pax", 13, b"13 size=1024\n"),
+                    raw_entry(kind, "././@LongLink", 5, b"data\0"),
+                    raw_entry(tar::EntryType::Regular, "f", 0, &[]),
+                    fake.clone(),
+                    fake.clone(),
+                    raw_entry(tar::EntryType::Regular, "after", 1, b"x"),
+                ]
+                .concat(),
+            );
+            guard_passes(&bytes, &format!("{kind:?}"));
+            assert_eq!(
+                guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+                names,
+                "{kind:?}"
+            );
+        }
+    }
+
+    // TASK-422 (criterion 1): a PAX global header keeps its own size, and the entry after it
+    // does not take the size from the PAX header before it, since tar hands that PAX header to
+    // the global header.
+    #[test]
+    fn a_global_header_keeps_its_own_size_and_takes_the_pax_size_before_it() {
+        let bytes = ended(
+            [
+                raw_entry(tar::EntryType::XHeader, "pax", 13, b"13 size=1024\n"),
+                raw_entry(
+                    tar::EntryType::XGlobalHeader,
+                    "global",
+                    12,
+                    b"12 path=abc\n",
+                ),
+                // Not 1024 bytes, so an entry that took the PAX size would stop on a fake.
+                raw_entry(
+                    tar::EntryType::Regular,
+                    "data",
+                    1536,
+                    &[fake_long_name(), fake_long_name(), fake_long_name()].concat(),
+                ),
+                raw_entry(tar::EntryType::Regular, "after", 1, b"x"),
+            ]
+            .concat(),
+        );
+        guard_passes(&bytes, "global header");
+        assert_eq!(
+            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            ["global", "data", "after"]
+        );
+    }
+
+    // TASK-422 (criterion 1): the guard reads a PAX header's records from its body only, as tar
+    // does, not from the padding to the next block, nor from a plain file's data.
+    #[test]
+    fn the_tar_guard_reads_a_pax_size_only_from_a_pax_body() {
+        let body = [&b"12 path=abc\n"[..], b"13 size=1024\n"].concat();
+        let in_padding = ended(
+            [
+                raw_entry(tar::EntryType::XHeader, "pax", 12, &body),
+                raw_entry(tar::EntryType::Regular, "data", 0, &[]),
+                entry_of_fakes("after"),
+            ]
+            .concat(),
+        );
+        guard_passes(&in_padding, "a size record in the padding");
+        assert_eq!(
+            guarded_names(&mut &in_padding[..], u64::MAX, false).unwrap(),
+            ["abc", "after"]
+        );
+
+        let in_a_file = ended(
+            [
+                raw_entry(tar::EntryType::Regular, "a", 13, b"13 size=1024\n"),
+                raw_entry(tar::EntryType::Regular, "b", 0, &[]),
+                entry_of_fakes("c"),
+            ]
+            .concat(),
+        );
+        guard_passes(&in_a_file, "a size record in a file");
+        assert_eq!(
+            guarded_names(&mut &in_a_file[..], u64::MAX, false).unwrap(),
+            ["a", "b", "c"]
+        );
+    }
+
+    // An old-style (v7) regular file header of one byte with no NUL byte in it: each number ends
+    // in a space, and the name, link name and the rest are `a`.
+    fn old_header_without_a_nul() -> Vec<u8> {
+        let mut block = vec![b'a'; 512];
+        for (at, field) in [
+            (100, &b"0000644 "[..]),
+            (108, b"0000000 "),
+            (116, b"0000000 "),
+            (124, b"00000000001 "),
+            (136, b"00000000000 "),
+            (148, b"        "),
+        ] {
+            block[at..at + field.len()].copy_from_slice(field);
+        }
+        block[156] = b'0';
+        let sum: u32 = block.iter().map(|&b| u32::from(b)).sum();
+        block[148..156].copy_from_slice(format!("{sum:07o} ").as_bytes());
+        assert!(!block.contains(&0));
+        block
+    }
+
+    // TASK-422 (criterion 1): the guard follows a ustar and an old-style header as tar does, a
+    // header with no zero byte included, and stops where tar stops: at a zero block or a bad
+    // checksum.
+    #[test]
+    fn the_tar_guard_follows_ustar_and_old_headers_and_stops_where_tar_stops() {
+        let big = META_MAX + 1;
+        let long = raw_entry(tar::EntryType::GNULongName, "././@LongLink", big, &[]);
+        let mut ustar = tar::Header::new_ustar();
+        ustar.set_path("u").unwrap();
+        ustar.set_size(1);
+        ustar.set_mode(0o644);
+        ustar.set_cksum();
+        let ustar = [ustar.as_bytes(), &b"x"[..], &[0; 511]].concat();
+        let old = [old_header_without_a_nul(), vec![b'x'; 512]].concat();
+        for (what, first) in [("ustar", &ustar), ("old-style", &old)] {
+            let bytes = [&first[..], &long].concat();
+            for chunks in READS {
+                let err = guard_reads(&bytes, chunks).unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains(&format!("refusing a GNU long name of {big} bytes")),
+                    "{what}, reads of {chunks:?}: {err}"
+                );
+            }
+        }
+        let names = tar::Archive::new(&ended(old.clone())[..])
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a".repeat(100)]);
+
+        // Past a zero block, or a header whose checksum is wrong, tar reads no more headers.
+        let mut bad = raw_entry(tar::EntryType::Regular, "f", 1, b"x");
+        bad[148] ^= 1;
+        for (what, stop) in [("a zero block", vec![0; 512]), ("a bad checksum", bad)] {
+            guard_passes(&[stop, long.clone()].concat(), what);
+        }
+    }
+
+    // TASK-422 (criterion 1): a GNU sparse entry without extension blocks has its data right
+    // after its header, so the guard reads no extension block there.
+    #[test]
+    fn the_tar_guard_reads_no_extension_block_after_an_unextended_sparse_header() {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::GNUSparse);
+        header.set_path("sparse").unwrap();
+        header.set_size(512);
+        header.set_mode(0o644);
+        let gnu = header.as_gnu_mut().unwrap();
+        gnu.set_real_size(512);
+        gnu.set_is_extended(false);
+        header.set_cksum();
+        let bytes = ended([header.as_bytes(), &[3; 512][..], &entry_of_fakes("after")].concat());
+        guard_passes(&bytes, "an unextended sparse header");
+    }
+
+    // TASK-422 (criterion 2): the budget holds at exactly its last byte, and the error past it
+    // names the limit a pipe hit or says that the file grew.
+    #[test]
+    fn the_tar_guard_budget_ends_at_its_last_byte() {
+        let bytes = tar_of(&[("a", b"x")]);
+        let len = bytes.len() as u64;
+        for pipe in [true, false] {
+            let mut guard = TarGuard::new(&bytes[..], len, pipe);
+            std::io::copy(&mut guard, &mut std::io::sink()).unwrap();
+        }
+        for (pipe, said) in [
+            (true, "the piped OCI archive runs past"),
+            (false, "the OCI archive grew while unpack read it"),
+        ] {
+            let mut guard = TarGuard::new(&bytes[..], len - 1, pipe);
+            let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
+            assert!(err.to_string().contains(said), "{err}");
+        }
+    }
+
+    // TASK-422 (criterion 2): a regular file that reads past its length, as a /proc file does,
+    // is a file that grew, not a pipe.
+    #[test]
+    fn read_archive_reads_a_file_past_its_length_as_one_that_grew() {
+        let err = read_archive(Path::new("/proc/self/status")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("the OCI archive grew while unpack read it"),
+            "{err:#}"
+        );
+    }
+
     // TASK-363 (F67): through a FIFO, whose budget is 16 GiB, a long name past META_MAX is
     // refused before tar holds it.
     #[test]
