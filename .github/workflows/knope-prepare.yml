@@ -130,6 +130,9 @@ jobs:
         with:
           # renovate: datasource=github-releases depName=knope-dev/knope extractVersion=^knope/v(?<version>.+)$
           version: 0.24.0
+          # The App token, not the default github.token: the shared GITHUB_TOKEN rate
+          # limit ran out after a merge and the download failed as "release not found".
+          github-token: ${{ steps.app-token.outputs.token }}
       - name: Open or refresh the release PR
         if: ${{ steps.changesets.outputs.has == 'true' }}
         env:
