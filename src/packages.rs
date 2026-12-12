@@ -1063,8 +1063,15 @@ mod tests {
     // package, and one byte is one dpkg can read.
     #[test]
     fn an_empty_status_file_is_no_dpkg_database() {
-        if !dpkg_available() {
-            return crate::test_support::skip_optional("no dpkg-query on this host");
+        // Only the tool is needed: the database is built under the tempdir, so a host
+        // with dpkg-query and no database of its own (an rpm host) still runs this.
+        if Command::new("dpkg-query")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            crate::test_support::skip_optional("dpkg-query is not installed");
+            return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
