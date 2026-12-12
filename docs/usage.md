@@ -182,9 +182,9 @@ quotes, the first quoted line reads `…(N earlier lines)`. A cut line ends in `
 tool that printed nothing shows `(no messages)`. A `--packages` lookup that fails with only a
 warning puts the tool's lines on one line, separated by ` | `.
 
-scratchsmith escapes every path that it quotes in a warning, and every path from the binary, its
-libraries, a `--sysroot` root, an `--add-file` source or an image that it quotes in an error: a
-newline shows as
+scratchsmith escapes every path that it quotes in its own errors and warnings, a path you typed
+too, such as an `--output` directory, an `--oci-archive` file, a config file or the archive that
+`unpack` reads: a newline shows as
 `\n`, a tab as `\t`, an escape character as `\u{1b}`, and a quote, apostrophe or backslash as
 `\"`, `\'` or `\\`, also in an honest name such as `/opt/John's app`. Bytes that are not UTF-8
 show as `�`. The `warnings` list in `--format json` holds the same escaped text, so a script that

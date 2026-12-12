@@ -1,5 +1,6 @@
 //! Command-line surface and dispatch.
 
+use crate::resolver::printable;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
@@ -40,7 +41,7 @@ fn pack_target(
 ) -> Result<Target> {
     // Where a config value came from: the file, and the profile layered over it.
     let at = || {
-        let at = config.map(|c| c.display().to_string()).unwrap_or_default();
+        let at = config.map(printable).unwrap_or_default();
         match profile {
             Some(name) => format!("{at} with [profile.{name}]"),
             None => at,
@@ -51,7 +52,7 @@ fn pack_target(
         bail!(UsageError(format!(
             "{at} sets both `binary` ({}) and `[fetch]`, so it names two things to pack. Keep \
              one of them",
-            path.display()
+            printable(path)
         )));
     }
     match (binary, source) {
@@ -124,12 +125,7 @@ fn sysroot_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>> {
     let real = std::fs::canonicalize(&dir)
         .ok()
         .filter(|real| real.is_dir())
-        .ok_or_else(|| {
-            UsageError(format!(
-                "--sysroot {} is not a directory",
-                crate::resolver::printable(&dir)
-            ))
-        })?;
+        .ok_or_else(|| UsageError(format!("--sysroot {} is not a directory", printable(&dir))))?;
     Ok((real != Path::new("/")).then_some(real))
 }
 
@@ -595,9 +591,9 @@ fn dispatch(cli: Cli) -> Result<()> {
                 match (&config, &profile) {
                     _ if !cli.is_empty() => "the command line".to_string(),
                     (Some(path), Some(name)) if in_profile.is_some_and(|p| !pick(p).is_empty()) => {
-                        format!("{} [profile.{name}]", path.display())
+                        format!("{} [profile.{name}]", printable(path))
                     }
-                    (Some(path), _) => path.display().to_string(),
+                    (Some(path), _) => printable(path),
                     (None, _) => "the command line".to_string(),
                 }
             };
@@ -610,9 +606,9 @@ fn dispatch(cli: Cli) -> Result<()> {
                 let path = config.as_ref()?;
                 match &profile {
                     Some(name) if file.profile.get(name).is_some_and(pick) => {
-                        Some(format!("{} [profile.{name}]", path.display()))
+                        Some(format!("{} [profile.{name}]", printable(path)))
                     }
-                    _ if pick(&file) => Some(path.display().to_string()),
+                    _ if pick(&file) => Some(printable(path)),
                     _ => None,
                 }
             };
@@ -634,9 +630,9 @@ fn dispatch(cli: Cli) -> Result<()> {
                 let path = config.as_ref()?;
                 match &profile {
                     Some(name) if file.profile.get(name).is_some_and(pick) => {
-                        Some(format!("{} [profile.{name}]", path.display()))
+                        Some(format!("{} [profile.{name}]", printable(path)))
                     }
-                    _ if pick(&file) => Some(path.display().to_string()),
+                    _ if pick(&file) => Some(printable(path)),
                     _ => None,
                 }
             };
@@ -709,9 +705,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                         .into()
                 ));
             }
-            let hooks_from = config
-                .as_deref()
-                .map_or("the config".into(), |p| p.display().to_string());
+            let hooks_from = config.as_deref().map_or("the config".into(), printable);
             let hooks_from = match &profile {
                 Some(name) => format!("{hooks_from} with [profile.{name}]"),
                 None => hooks_from,
@@ -927,10 +921,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             {
                 bail!(UsageError(format!(
                     "--add-file: {} is given more than once; give each image path only once",
-                    dup.dst
-                        .components()
-                        .collect::<std::path::PathBuf>()
-                        .display()
+                    printable(&dup.dst.components().collect::<std::path::PathBuf>())
                 )));
             }
             // `seen` holds the --add-file paths, so this also catches one given to both flags.
@@ -942,10 +933,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 bail!(UsageError(format!(
                     "--add-binary: {} is given more than once, or also to --add-file; give each \
                      image path only once",
-                    dup.dst
-                        .components()
-                        .collect::<std::path::PathBuf>()
-                        .display()
+                    printable(&dup.dst.components().collect::<std::path::PathBuf>())
                 )));
             }
 
@@ -1196,7 +1184,7 @@ fn bool_set_in(
     profile: Option<&str>,
     set: (bool, bool),
 ) -> String {
-    let Some(path) = config.map(|p| p.display().to_string()) else {
+    let Some(path) = config.map(printable) else {
         return format!("drop `{key}`");
     };
     match (set, profile) {

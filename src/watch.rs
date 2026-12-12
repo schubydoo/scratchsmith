@@ -40,7 +40,7 @@ fn watch(
         // stderr, like every other status line: stdout is the report.
         eprintln!(
             "watching {} for changes; press Ctrl-C to stop",
-            binary.display()
+            crate::resolver::printable(binary)
         );
         wait_for_change(binary, packed, sleep);
         let (stamped, result) = pack_current(binary, &mut pack);
@@ -80,7 +80,7 @@ fn wait_for_change(path: &Path, packed: Stamp, sleep: &mut dyn FnMut()) -> Stamp
         if absent_polls == ABSENT_NOTICE_POLLS {
             eprintln!(
                 "{} is gone; still watching for it to come back",
-                path.display()
+                crate::resolver::printable(path)
             );
         }
         last = now;

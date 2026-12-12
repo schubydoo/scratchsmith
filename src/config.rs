@@ -161,9 +161,9 @@ impl Config {
     /// error, never a panic.
     pub fn load(path: &Path) -> Result<Config> {
         let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading config {}", path.display()))?;
-        let cfg: Config =
-            toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
+            .with_context(|| format!("reading config {}", crate::resolver::printable(path)))?;
+        let cfg: Config = toml::from_str(&text)
+            .with_context(|| format!("parsing config {}", crate::resolver::printable(path)))?;
         cfg.reject_nested_profiles(path)?;
         Ok(cfg)
     }
@@ -223,7 +223,7 @@ impl Config {
             let advice = advice[..1].to_uppercase() + &advice[1..];
             bail!(
                 "{}: {} is not allowed: profiles cannot nest. {advice}",
-                path.display(),
+                crate::resolver::printable(path),
                 found[0]
             )
         }
@@ -233,7 +233,7 @@ impl Config {
             .collect();
         bail!(
             "{}: {} are not allowed: profiles cannot nest. Fix each one: {}",
-            path.display(),
+            crate::resolver::printable(path),
             found.join(", "),
             fixes.join("; ")
         )

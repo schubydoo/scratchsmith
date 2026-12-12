@@ -2,6 +2,7 @@
 //! via a docker-archive tarball, a daemonless **OCI archive**, and a direct registry
 //! push. Layers are reproducible.
 
+use crate::resolver::printable;
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -137,7 +138,7 @@ pub fn write_oci_archive(
         return std::fs::File::create(out)
             .map_err(anyhow::Error::from)
             .and_then(|file| write(&file))
-            .with_context(|| format!("writing the OCI archive {}", out.display()));
+            .with_context(|| format!("writing the OCI archive {}", printable(out)));
     }
 
     // Otherwise write a sibling file and rename it over the destination, so a reader never
@@ -158,7 +159,7 @@ pub fn write_oci_archive(
         .suffix(".tmp")
         .permissions(std::fs::Permissions::from_mode(0o666))
         .tempfile_in(dir)
-        .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
+        .with_context(|| format!("creating a temporary file in {}", printable(dir)))?;
     // Replacing an archive must not loosen it: the in-place write kept the old file's mode,
     // so carry it over BEFORE any bytes land in the sibling. Set afterwards, a private 0600
     // archive would sit in a world-readable sibling for as long as the write takes. (Its
@@ -171,7 +172,7 @@ pub fn write_oci_archive(
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
     // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive.
     tmp.persist(out)
-        .with_context(|| format!("moving the OCI archive into place at {}", out.display()))?;
+        .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
     Ok(())
 }
 
@@ -249,7 +250,7 @@ fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()>
         .create_new(true)
         .mode(0o600)
         .open(out)
-        .with_context(|| format!("creating {}", out.display()))?;
+        .with_context(|| format!("creating {}", printable(out)))?;
     let mut ar = tar::Builder::new(file);
     append_bytes(&mut ar, &config_name, &built.config_bytes)?;
     append_bytes(&mut ar, &layer_name, &built.layer.gzip)?;
@@ -299,10 +300,7 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
         let entry = entry.map_err(|e| {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.
-            let at = e
-                .path()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| root.display().to_string());
+            let at = e.path().map(printable).unwrap_or_else(|| printable(root));
             anyhow::Error::new(e).context(format!("reading the staged rootfs entry {at}"))
         })?;
         let path = entry.into_path();
@@ -329,7 +327,7 @@ fn deterministic_tar(root: &Path) -> Result<Vec<u8>> {
         // otherwise fails with a bare "Permission denied (os error 13)": loud, but with nothing
         // to act on. Nothing up the chain adds a path, so it has to be added here.
         let meta = std::fs::symlink_metadata(&path)
-            .with_context(|| format!("reading the staged rootfs entry {}", path.display()))?;
+            .with_context(|| format!("reading the staged rootfs entry {}", printable(&path)))?;
         let mut header = tar::Header::new_gnu();
         header.set_mtime(0);
         header.set_uid(0);
@@ -337,7 +335,7 @@ fn deterministic_tar(root: &Path) -> Result<Vec<u8>> {
 
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&path)
-                .with_context(|| format!("reading the staged symlink {}", path.display()))?;
+                .with_context(|| format!("reading the staged symlink {}", printable(&path)))?;
             header.set_entry_type(tar::EntryType::Symlink);
             header.set_size(0);
             header.set_mode(0o777);
@@ -356,7 +354,7 @@ fn deterministic_tar(root: &Path) -> Result<Vec<u8>> {
             ar.append_data(&mut header, rel, std::io::empty())?;
         } else {
             let data = std::fs::read(&path)
-                .with_context(|| format!("reading the staged file {}", path.display()))?;
+                .with_context(|| format!("reading the staged file {}", printable(&path)))?;
             let exec = meta.permissions().mode() & 0o111 != 0;
             header.set_entry_type(tar::EntryType::Regular);
             header.set_size(data.len() as u64);

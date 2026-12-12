@@ -843,7 +843,7 @@ pub fn stage_records_at(
             return Err(skipped(anyhow::anyhow!(
                 "cannot record packages: {} is a file you added with --add-file, and the \
                  package records need that path",
-                image.display()
+                crate::resolver::printable(&image)
             )));
         }
         write_record(path, &image, bytes)
@@ -914,10 +914,10 @@ fn write_record(path: &Path, image: &Path, bytes: &[u8]) -> Result<()> {
         return Err(skipped(anyhow::anyhow!(
             "cannot record packages: {} is already in the image, and the package records \
              need that path",
-            image.display()
+            crate::resolver::printable(image)
         )));
     }
-    let context = || format!("writing {}", path.display());
+    let context = || format!("writing {}", crate::resolver::printable(path));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -946,12 +946,12 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
             bail!(
                 "cannot record packages: {} is a symlink in the staged tree, and writing \
                  through it would leave the image",
-                walked.display()
+                crate::resolver::printable(&walked)
             );
         }
         if !walked.exists() {
             std::fs::create_dir(&walked)
-                .with_context(|| format!("creating {}", walked.display()))?;
+                .with_context(|| format!("creating {}", crate::resolver::printable(&walked)))?;
             created.push(walked.clone());
         }
     }
