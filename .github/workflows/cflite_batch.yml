@@ -27,7 +27,6 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
-      security-events: write
       actions: read
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sanitizer }}
@@ -58,8 +57,10 @@ jobs:
       # cancelled run (the timeout, or a newer run) could upload an empty set and close alerts.
       - name: Upload SARIF
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: $/.github/actions/upload-sarif
         with:
-          sarif_file: cifuzz-sarif/results.sarif
-          checkout_path: cifuzz-sarif
+          sarif-file: cifuzz-sarif/results.sarif
           category: clusterfuzzlite
+          checkout-path: cifuzz-sarif
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
