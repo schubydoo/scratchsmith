@@ -678,7 +678,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   before the tool runs, and the error names the link: an explicit `sbom` or `image` fails the
   pack with exit `1`, and otherwise the report warns and names no packages. Replace the link in
   `DIR` with the file it names, or pack with `--packages none`. A relative link that stays in
-  `DIR` is fine.
+  `DIR` is fine. A database directory that scratchsmith cannot list, or one a level down, is
+  refused the same way, because the tool still opens the files in it by name.
 - **Another architecture.** An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's `ldconfig` cannot read the target's libraries.

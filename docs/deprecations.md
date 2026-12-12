@@ -485,6 +485,12 @@ report names no packages. A relative link that stays in the root, such as Fedora
 packages and not the root's, so no working image depends on it. Replace the link with the file it
 names in the root, or pack with `--packages none`.
 
+A database directory that scratchsmith cannot list, or a directory one level down in it, is
+refused the same way. The tool still opens the files in such a directory by name, so a link
+there that the check cannot see would read a host file. dpkg and rpm install their databases
+readable, so no working image depends on one that cannot be listed. Make the directory
+readable, or pack with `--packages none`.
+
 ### `--upx` with `--scan-fail-on` on a Go program
 
 `--scan-fail-on` fails the pack on a vulnerability that grype finds in the image. `--upx`

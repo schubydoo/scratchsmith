@@ -12,5 +12,9 @@ database before the tool runs. When you name `sbom` or `image` in `--packages`, 
 exit `1`. Otherwise it warns, and the report names no packages. A relative link that stays in the
 root, such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old
 reading listed the host's packages, not the root's, so no working image depends on it. Replace
-the link with the file it names in the root, or pack with `--packages none`. See
+the link with the file it names in the root, or pack with `--packages none`. A database
+directory that scratchsmith cannot list, or one a level down, is refused the same way, because
+the tool still opens the files in it by name, so a link in it cannot be checked. dpkg and rpm
+install these directories readable. Make the directory readable, or pack with
+`--packages none`. See
 [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).

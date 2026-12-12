@@ -348,17 +348,28 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
             crate::resolver::printable(path)
         )
     };
-    let Some(found) = same(dir).ok_or_else(|| refuse(dir))? else {
+    // A database that is missing, or is no directory, holds no link to check.
+    let Some(found) = same(dir).ok_or_else(|| refuse(dir))?.filter(|f| f.is_dir()) else {
         return Ok(());
     };
-    let entries = |at: &Path| -> Vec<std::fs::DirEntry> {
+    // A directory the guard cannot list hides its links, while the tool still opens the
+    // files in it by name and follows them (TASK-428), so it is refused.
+    let entries = |at: &Path, shown: &Path| -> Result<Vec<std::fs::DirEntry>> {
         std::fs::read_dir(at)
-            .map(|it| it.filter_map(std::result::Result::ok).collect())
-            .unwrap_or_default()
+            .and_then(Iterator::collect)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "refusing the package database under {}: cannot list {} ({e}), so a link \
+                     in it that this host's {tool} would follow out of the root cannot be \
+                     checked. Make the directory readable, or pack without --packages",
+                    crate::resolver::printable(shown_root),
+                    crate::resolver::printable(shown)
+                )
+            })
     };
     // `found` is the real directory both walks reach, so only a link below it can part them.
     let shown = |entry: &std::fs::DirEntry, rel: &Path| dir.join(rel).join(entry.file_name());
-    for entry in entries(&found) {
+    for entry in entries(&found, dir)? {
         let name = PathBuf::from(entry.file_name());
         let path = found.join(&name);
         let real = if entry.file_type().is_ok_and(|t| t.is_symlink()) {
@@ -369,7 +380,7 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
         let Some(sub) = real.filter(|r| r.is_dir()) else {
             continue;
         };
-        for inner in entries(&sub) {
+        for inner in entries(&sub, &dir.join(&name))? {
             if inner.file_type().is_ok_and(|t| t.is_symlink())
                 && same(&sub.join(inner.file_name())).is_none()
             {
@@ -1110,6 +1121,73 @@ mod tests {
         dpkg_root(&root);
         symlink("../status", root.join(admin).join("info/x.list")).unwrap();
         database_in_root(&root, &root.join(admin), "dpkg-query").unwrap();
+    }
+
+    #[test]
+    fn a_database_directory_that_cannot_be_listed_is_refused() {
+        // TASK-428 (F61): a database directory the guard cannot list hides its links from it,
+        // while the host's dpkg-query or rpm still opens the files in it by name and follows
+        // them out of the root. So such a directory, or one a level down, is refused.
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let host = base.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::write(host.join("status"), "Package: secret\n").unwrap();
+        let mode = |dir: &Path, mode: u32| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let admin = "var/lib/dpkg";
+        let status = base.join("status");
+        dpkg_root(&status);
+        std::fs::remove_file(status.join(admin).join("status")).unwrap();
+        symlink(host.join("status"), status.join(admin).join("status")).unwrap();
+        let info = base.join("info");
+        dpkg_root(&info);
+        symlink(host.join("status"), info.join(admin).join("info/x.list")).unwrap();
+        let rpm = base.join("rpm");
+        std::fs::create_dir_all(rpm.join("var/lib/rpm")).unwrap();
+        symlink(host.join("status"), rpm.join("var/lib/rpm/rpmdb.sqlite")).unwrap();
+        // The root, its database, the directory locked, the link in it, and the tool.
+        let cases = [
+            (&status, admin, admin, "status", "dpkg-query"),
+            (&info, admin, "var/lib/dpkg/info", "x.list", "dpkg-query"),
+            (&rpm, "var/lib/rpm", "var/lib/rpm", "rpmdb.sqlite", "rpm"),
+        ];
+        for (root, db, locked, link, tool) in cases {
+            let (db, locked_dir) = (root.join(db), root.join(locked));
+            // Listed, the link is refused.
+            let err = database_in_root(root, &db, tool).unwrap_err();
+            assert!(
+                format!("{err:#}").contains(&format!("{link} is a link")),
+                "{err:#}"
+            );
+            mode(&locked_dir, 0o111);
+            // Root, and some container setups, list it anyway, and then this proves nothing.
+            // CI runs the suite as a non-root user, where the skip fails instead.
+            if std::fs::read_dir(&locked_dir).is_ok() {
+                mode(&locked_dir, 0o755);
+                crate::test_support::skip_required(&format!(
+                    "cannot make {} unlistable (running as root?), so this test proves nothing",
+                    locked_dir.display()
+                ));
+                return;
+            }
+            // The host's tool still reaches the host file through it by name.
+            let through = std::fs::read_to_string(locked_dir.join(link));
+            let got = database_in_root(root, &db, tool);
+            mode(&locked_dir, 0o755);
+            assert_eq!(through.unwrap(), "Package: secret\n");
+            let err = format!("{:#}", got.expect_err("an unlistable directory passed"));
+            assert!(
+                err.contains(&format!("cannot list {}", locked_dir.display())),
+                "{err}"
+            );
+            assert!(
+                err.contains(tool) && err.contains("pack without --packages"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
