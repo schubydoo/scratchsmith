@@ -69,7 +69,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10 # its green runs take well under a minute; 10-minute floor, as in ci.yml
     permissions:
-      security-events: write
       contents: read
       actions: read
     steps:
@@ -109,10 +108,12 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
       - name: Upload SARIF
         if: steps.zizmor.outputs.have_sarif == 'true'
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: $/.github/actions/upload-sarif
         with:
-          sarif_file: results.sarif
+          sarif-file: results.sarif
           category: zizmor
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
 
   security-required-checks-passed:
     name: security required checks passed
