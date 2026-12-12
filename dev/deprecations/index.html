@@ -1938,6 +1938,11 @@ report names no packages. A relative link that stays in the root, such as Fedora
 <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading named the host's
 packages and not the root's, so no working image depends on it. Replace the link with the file it
 names in the root, or pack with <code>--packages none</code>.</p>
+<p>A database directory that scratchsmith cannot list, or a directory one level down in it, is
+refused the same way. The tool still opens the files in such a directory by name, so a link
+there that the check cannot see would read a host file. dpkg and rpm install their databases
+readable, so no working image depends on one that cannot be listed. Make the directory
+readable, or pack with <code>--packages none</code>.</p>
 <h3 id="-upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program<a class="headerlink" href="#-upx-with-scan-fail-on-on-a-go-program" title="Permanent link">&para;</a></h3>
 <p><code>--scan-fail-on</code> fails the pack on a vulnerability that grype finds in the image. <code>--upx</code>
 compresses only the packed program: the loader, the libraries and the NSS modules stay as they
