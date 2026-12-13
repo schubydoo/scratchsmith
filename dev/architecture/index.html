@@ -920,7 +920,7 @@ stable contract. A breaking change to any of them requires a new major version:<
   when the file loads, so it exits <code>1</code> too.</li>
 </ul>
 <p><strong>Not</strong> frozen (these can change in any release): human-readable text and warning wording, log
-output, <code>doctor</code>'s exact phrasing, the Rust <strong>library API</strong>, and the exact bytes of the produced
+output, the text reports (<code>--format text</code>) such as the <code>graph</code> tree, <code>doctor</code>'s exact phrasing, the Rust <strong>library API</strong>, and the exact bytes of the produced
 image. The crate's <code>pub</code> items exist for its own tests, not as a supported API. Layers stay
 reproducible for identical inputs, but that is a property, not a frozen API.</p>
 <p><strong><a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a></strong> covers

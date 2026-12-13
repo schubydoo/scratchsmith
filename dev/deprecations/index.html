@@ -794,10 +794,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-sysroot-package-database-that-links-out-of-the-root" class="md-nav__link">
+  <a href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --sysroot package database that links out of the root
+        A --sysroot package database that links out of the root or cannot be listed
       
     </span>
   </a>
@@ -1387,10 +1387,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-sysroot-package-database-that-links-out-of-the-root" class="md-nav__link">
+  <a href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --sysroot package database that links out of the root
+        A --sysroot package database that links out of the root or cannot be listed
       
     </span>
   </a>
@@ -1829,8 +1829,8 @@ working image has one.</p>
   runtime keeps.</li>
 <li>A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
   whether the lower files stay.</li>
-<li>A marker beneath a file or symlink that the same layer adds was applied before the layer's own
-  entries existed.</li>
+<li>A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
+  directory at that path, was applied before the layer's own entries existed.</li>
 <li>An entry or marker beneath a symlink from a lower layer, such as Debian's <code>var/run -&gt; /run</code>,
   followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
   overlay storage do, makes a directory over the link instead. That includes an entry that
@@ -1839,9 +1839,10 @@ working image has one.</p>
 </ul>
 <p>Now <code>unpack</code> refuses a layer with any of the last four, and exits <code>1</code> before it writes or
 deletes any file for it. The one exception is an entry that reaches a lower link through the
-layer's own link: <code>unpack</code> finds that only as it writes the layer, so the layer's whiteouts
-and its earlier entries are already applied to the target when it exits <code>1</code>. Runtimes disagree
-on each, so no tree is the image that runs. Docker and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+layer's own symlink, or through a hard link to the lower link: <code>unpack</code> finds that only as it
+writes the layer, so the layer's whiteouts and its earlier entries are already applied to the
+target when it exits <code>1</code>. Runtimes disagree on each, so no tree is the image that runs. Docker
+and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
 never both deleted and present, so no image they build holds one. A layer may still write
 beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
 layer's link or a symlink of its own that leads through no lower layer's link, which every
@@ -1931,17 +1932,17 @@ have fails the pack with exit <code>1</code>, and so does such a binary in <code
 relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and <code>$ORIGIN</code> reads the root's own
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.</p>
-<h3 id="a-sysroot-package-database-that-links-out-of-the-root">A <code>--sysroot</code> package database that links out of the root<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root" title="Permanent link">&para;</a></h3>
+<h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
 that led out of the root, or an absolute one, read the host's database or another host file,
 and the host's packages could land in the report, the SBOM and the image.</p>
 <p>Now scratchsmith refuses such a database before the tool runs. An explicit <code>sbom</code> or <code>image</code> in
-<code>--packages</code> (or the <code>packages</code> key) fails the pack with exit <code>1</code>, as any failed lookup does, and otherwise the pack warns and its
-report names no packages. A relative link that stays in the root, such as Fedora's
-<code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading named the host's
-packages and not the root's, so no working image depends on it. Replace the link with the file it
-names in the root, or pack with <code>--packages none</code>.</p>
+<code>--packages</code> (or the <code>packages</code> key) fails the pack with exit <code>1</code>, as any failed lookup does, and
+otherwise the pack warns and its report names no packages. A relative link that stays in the root,
+such as Fedora's <code>var/lib/rpm -&gt; ../../usr/lib/sysimage/rpm</code>, is read as before. The old reading
+named the host's packages and not the root's, so no working image depends on it. Replace the link
+with the file it names in the root, or pack with <code>--packages none</code>.</p>
 <p>A database directory that scratchsmith cannot list, or a directory one level down in it, is
 refused the same way. The tool still opens the files in such a directory by name, so a link
 there that the check cannot see would read a host file. dpkg and rpm install their databases

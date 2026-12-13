@@ -836,7 +836,7 @@ change what the job runs.</p>
 tool itself practices. <code>version:</code> overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else <code>latest</code>). The action only reads a version from a <code>vX.Y.Z</code> tag ref, so if you
 pin a commit SHA, also set <code>version:</code> to the matching release (for example <code>version: v2.2.0</code>).
-Otherwise a SHA pin downloads the latest release.</p>
+Otherwise a SHA pin, or a branch, downloads the latest release.</p>
 <h2 id="inputs">Inputs<a class="headerlink" href="#inputs" title="Permanent link">&para;</a></h2>
 <p>Most inputs map to the <code>pack</code> flag of the same name. See <a href="../configuration/">Configuration</a> for what
 each does, and <a href="../usage/">Usage</a> for the equivalent command-line recipes. A few inputs are
@@ -853,15 +853,16 @@ output is empty, because only the default docker-load sink sets it. Note that <c
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
 forks would run the fork's commands. <code>--no-hooks</code> in <code>args</code> skips them. Hooks and <code>--no-hooks</code>
 need scratchsmith v2.5.0 or later.</p>
-<p>scratchsmith (v2.6.0 or later) rewrites the runner's
-<a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
-in its own output and in hook output, so a line such as <code>::error::</code> or <code>::group::</code>, which can
-hold names from the packed binary, does nothing. In hook output it keeps <code>::add-mask::</code>, so a
-hook that masks a secret still keeps it out of the job log. scratchsmith's own output keeps no
-mask, so a name in it cannot blank the action's outputs. File commands such as <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code>
-and <code>$GITHUB_STEP_SUMMARY</code> still work. The action does this through scratchsmith alone, so a
-<code>version</code> input older than v2.6.0 rewrites nothing. A <code>run:</code> step gets the same rewrite, and a
-container that <code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for it (see
+<p>scratchsmith (v2.6.0 or later) rewrites the runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
+commands</a> in
+its own output and in hook output, so a line such as <code>::error::</code> or <code>::group::</code>, which can hold
+names from the packed binary, does nothing. In hook output it keeps a line that starts with
+<code>::add-mask::</code>, in lowercase and after any leading whitespace, so a hook that masks a secret still
+keeps it out of the job log. scratchsmith's own output, and that of the tools it runs, keeps no
+mask, so a name in it cannot blank the action's outputs. File commands such as <code>$GITHUB_OUTPUT</code>,
+<code>$GITHUB_ENV</code> and <code>$GITHUB_STEP_SUMMARY</code> still work. The action does this through scratchsmith
+alone, so a <code>version</code> input older than v2.6.0 rewrites nothing. A <code>run:</code> step gets the same
+rewrite, and a container that <code>docker run</code> starts needs <code>-e GITHUB_ACTIONS</code> for it (see
 <a href="../usage/#in-ci">Usage</a>).</p>
 <p>The action reads the JSON report, so every pack through it runs the <code>--packages</code> lookup by default. The
 <code>report</code> output holds a <code>packages</code> list and a <code>timings</code> object. To turn the lookup off, set

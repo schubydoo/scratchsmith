@@ -1516,8 +1516,8 @@ program started, but that object will not. The warning quotes the engine's messa
 and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
 database.</p>
 <p>When syft, grype, <code>cosign verify</code>, <code>strip</code>, <code>upx</code>, <code>ldconfig</code>, <code>localedef</code>, <code>dpkg-query</code>, <code>rpm</code>,
-the engine's <code>load</code>, or <code>go env</code> and <code>go version -m</code> for <code>pack go</code> fails, the error quotes the last 20 lines of its messages, 10 for a tool
-stopped at its limit. So does a failed <code>--smoke</code> run, with the container's messages. One line
+the engine's <code>load</code>, or <code>go env</code> and <code>go version -m</code> for <code>pack go</code> fails, the error quotes the
+last 20 lines of its messages, 10 for a tool stopped at its limit. So does a failed <code>--smoke</code> run, with the container's messages. One line
 stays on the error's own line, and two or more go on lines of their own behind <code>|</code>. Each is cut
 at 512 bytes and escaped when it holds a character that breaks or reorders a line, so a tool's
 output, or text a registry or a packed binary gave it, cannot pass for a line of scratchsmith's
@@ -1529,13 +1529,13 @@ quotes, the first quoted line reads <code>…(N earlier lines)</code>. A cut lin
 tool that printed nothing shows <code>(no messages)</code>. A <code>--packages</code> lookup that fails with only a
 warning puts the tool's lines on one line, separated by <code>|</code>.</p>
 <p>scratchsmith escapes every path that it quotes in its own errors and warnings, a path you typed
-too, such as an <code>--output</code> directory, an <code>--oci-archive</code> file, a config file or the archive that
-<code>unpack</code> reads: a newline shows as
-<code>\n</code>, a tab as <code>\t</code>, an escape character as <code>\u{1b}</code>, and a quote, apostrophe or backslash as
-<code>\"</code>, <code>\'</code> or <code>\\</code>, also in an honest name such as <code>/opt/John's app</code>. Bytes that are not UTF-8
-show as <code>�</code>. The <code>warnings</code> list in <code>--format json</code> holds the same escaped text, so a script that
-matches a path in a warning must match the escaped form. The text report also escapes any whole
-warning line that still holds a character that breaks or reorders a line.</p>
+too, such as an <code>--output</code> directory, an <code>--oci-archive</code> file, a config file, a binary that is not
+there, or the archive and directory of <code>unpack</code>: a newline shows as <code>\n</code>, a tab as <code>\t</code>, an escape
+character as <code>\u{1b}</code>, and a quote, apostrophe or backslash as <code>\"</code>, <code>\'</code> or <code>\\</code>, also in an
+honest name such as <code>/opt/John's app</code>. Bytes that are not UTF-8 show as <code>�</code>. The <code>warnings</code> list in
+<code>--format json</code> holds the same escaped text, so a script that matches a path in a warning must
+match the escaped form. The text report also escapes any whole warning line that still holds a
+character that breaks or reorders a line.</p>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>
@@ -2069,8 +2069,9 @@ root you keep pinned for your builds:</p>
   before the tool runs, and the error names the link: an explicit <code>sbom</code> or <code>image</code> fails the
   pack with exit <code>1</code>, and otherwise the report warns and names no packages. Replace the link in
   <code>DIR</code> with the file it names, or pack with <code>--packages none</code>. A relative link that stays in
-  <code>DIR</code> is fine. A database directory that scratchsmith cannot list, or one a level down, is
-  refused the same way, because the tool still opens the files in it by name.</li>
+  <code>DIR</code> is fine. A database directory that scratchsmith cannot list, or a directory one level
+  down in it, is refused the same way: the check cannot see the links in it, while the tool
+  still opens its files by name. Make the directory readable, or pack with <code>--packages none</code>.</li>
 <li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.
@@ -2224,11 +2225,11 @@ on a glibc host the NSS modules, as for any dynamic binary:</p>
 <a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--format<span class="w"> </span>json<span class="w"> </span>./app<span class="w">              </span><span class="c1"># machine-readable adjacency list</span>
 <a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app<span class="w">   </span><span class="c1"># add a dlopen'd library, like pack</span>
 </code></pre></div>
-<p>The tree's first line is <code>binary:</code> and the binary's file name, with its real path. The tree
-shows each library in full the first time. A later repeat is marked <code>(*)</code>, so
-a shared dependency or a cycle does not print twice. A dependency that does not resolve is
-shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the tree. If the binary
-has a loader (<code>PT_INTERP</code>), the last line names it.</p>
+<p>The tree's first line is <code>binary:</code>, the binary's file name and, in parentheses, its real path, for
+example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
+repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
+does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
+tree. If the binary has a loader (<code>PT_INTERP</code>), the last line names it.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -2351,7 +2352,8 @@ whose name ends in <code>/</code>, a repeated or empty PAX <code>path</code>, <c
 is not a number or differs from the header's, an empty GNU long
 name or link, and a name prefix or mode that Go reads another way. It refuses an opaque whiteout
 at the image root, a whiteout and an entry for the same path or beneath it, and a whiteout
-beneath a file or symlink that the same layer adds. It skips a PAX global header, as Docker does. It refuses a
+beneath a file or symlink that the same layer adds, even when the layer also adds a directory at
+that path. It skips a PAX global header, as Docker does. It refuses a
 layer whose first bytes are a compression format that its media type does not name, because
 runtimes decompress by those bytes, and image JSON that gives a key <code>unpack</code> reads in another
 case, or any key twice, because Go-based tools match keys in any case. It reads each archive
@@ -2526,7 +2528,9 @@ shell, in the order the list gives:</p>
 <li><strong>Output.</strong> A hook reads no input. Its output goes to standard error, so standard output
   stays the report, and <code>--format json</code> stays one JSON value. Scratchsmith prints each
   command on standard error before it runs. In GitHub Actions, a workflow command in hook
-  output does nothing, except <code>::add-mask::</code> (see <a href="#in-ci">In CI</a>).</li>
+  output does nothing, except a line that starts with <code>::add-mask::</code> (see <a href="#in-ci">In CI</a>).
+  Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
+  prints the command before the hook can mask anything.</li>
 <li><strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
@@ -2551,25 +2555,26 @@ trust. In CI, do not pass it a file from a pull request you have not read.</p>
 <p>To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
 see <strong><a href="../github-action/">GitHub Action</a></strong>.</p>
 <p>When <code>GITHUB_ACTIONS</code> is <code>true</code>, as on every GitHub Actions runner, scratchsmith rewrites the
-runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow commands</a>
-in its output, and in the output of every program it runs, hooks included. Its output can hold
-names from the packed binary and its libraries, and a line such as <code>::error::</code> there would
-otherwise act on the job. A <code>::</code> at the start of a line, after any leading whitespace, becomes
-<code>:\u003a</code>, and <code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a
-string, where it reads back as the same text, so a JSON parser sees the same values. In a hook's
-output, on standard output or standard error, a line that starts with <code>::add-mask::</code> passes
-through unchanged, so a hook that masks a secret still keeps it out of the job log. Every other
-workflow command, such as <code>::group::</code> and <code>::notice::</code>, is rewritten, so a hook that folds its log
-or annotates the job no longer does. scratchsmith's own output keeps no command, <code>::add-mask::</code>
-included: a mask hides its value inside any text, so a name that printed <code>::add-mask::sha256:</code>
-would otherwise blank every job output that holds a digest. Each line goes out whole, so a hook's
-line and scratchsmith's never join into one line, and a line longer than 64 KiB is ended there.
-File commands still
-work: a hook can still write to <code>$GITHUB_OUTPUT</code>,
-<code>$GITHUB_ENV</code> and <code>$GITHUB_STEP_SUMMARY</code>. A container that a <code>run:</code> step
-starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code> image</a>,
-does not see the runner's variables, so pass <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code>
-or a <code>uses: docker://</code> step gets the variable from the runner.</p>
+runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
+commands</a> in
+its output, and in the output of every program it runs, hooks included. Its output can hold names
+from the packed binary and its libraries, and a line such as <code>::error::</code> there would otherwise act
+on the job. A <code>::</code> at the start of a line, after any leading whitespace, becomes <code>:\u003a</code>, and
+<code>##[</code> anywhere becomes <code>#\u0023[</code>. In <code>--format json</code> the change is inside a string, where it reads
+back as the same text, so a JSON parser sees the same values. In a hook's output, on standard
+output or standard error, a line that starts with <code>::add-mask::</code> (in lowercase), after any leading
+whitespace, passes through unchanged, so a hook that masks a secret still keeps it out of the job
+log. Every other workflow command, such as <code>::group::</code> and <code>::notice::</code>, is rewritten, so a hook
+that folds its log or annotates the job no longer does. scratchsmith's own output, and that of the
+other programs it runs, keeps no command, <code>::add-mask::</code> included: a mask hides its value inside
+any text, so a name that printed <code>::add-mask::sha256:</code> would otherwise blank every job output that
+holds a digest. Each line goes out whole, so a hook's line and scratchsmith's never join into one
+line, and a line longer than 64 KiB is ended there. File commands still work: a hook can still
+write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and <code>$GITHUB_STEP_SUMMARY</code>. A container that a <code>run:</code> step
+starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
+image</a>, does not see the runner's variables, so pass
+<code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
+from the runner.</p>
 <h2 id="run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container — the <code>:toolbox</code> image<a class="headerlink" href="#run-pack-in-a-container-the-toolbox-image" title="Permanent link">&para;</a></h2>
 <p>The <code>FROM scratch</code> release image carries the binary and nothing else: no shell, no tools, and no
 certificate store. It runs every subcommand that needs no external tool. That is <code>lint</code>,
