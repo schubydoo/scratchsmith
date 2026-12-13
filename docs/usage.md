@@ -1549,7 +1549,7 @@ image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's va
 `-e GITHUB_ACTIONS` to it. A job-level `container:` or a `uses: docker://` step gets the variable
 from the runner.
 
-## Run `pack` in a container — the `:toolbox` image
+## Run `pack` in a container: the `:toolbox` image
 
 The `FROM scratch` release image carries the binary and nothing else: no shell, no tools, and no
 certificate store. It runs every subcommand that needs no external tool. That is `lint`,

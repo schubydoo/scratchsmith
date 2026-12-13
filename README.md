@@ -14,7 +14,8 @@
   <a href="https://blog.rust-lang.org/2026/05/28/Rust-1.96.0/"><img src="https://img.shields.io/badge/MSRV-1.96-blue" alt="MSRV 1.96"></a>
 </p>
 
-Scratchsmith packs a prebuilt dynamic Linux binary and the libraries its loader finds into a minimal, non-root `FROM scratch` image, with no Dockerfile.
+Scratchsmith packs a prebuilt dynamic Linux binary and its shared libraries into a minimal, non-root `FROM scratch` OCI image, with no Dockerfile.
+It can also write an SBOM, scan the image for known vulnerabilities, and sign a pushed image.
 
 ## Install
 
@@ -24,20 +25,20 @@ Linux only (amd64 or arm64). On macOS or Windows, use a Linux container or WSL2.
 curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | bash
 ```
 
-The script downloads the binary and checks its checksum. With cosign installed, it also checks the signature of the checksums.
+The script downloads the binary and checks its checksum. With cosign installed, it also checks the signature of the checksums. It installs to `~/.local/bin`, or to `/usr/local/bin` as root. If that directory is not on your `PATH`, the script warns you.
 
-Other methods: [Homebrew, cargo, release binaries, container image](#installation-options)
+Other methods: [Homebrew and cargo](#installation-options), or [release binaries and the container image](docs/installation.md).
 
 ## Quick start
 
-Pack a dynamic binary into a scratch image, then run the image:
+You need a running Docker engine. Pack a program that your host already has, then run the image:
 
 ```sh
-scratchsmith pack ./app
-docker run --rm scratchsmith/app:packed --version
+scratchsmith pack /usr/bin/id
+docker run --rm scratchsmith/id:packed
 ```
 
-`pack` loads the image `scratchsmith/app:packed` into Docker, and the container prints the version of `app`.
+`pack` loads the image `scratchsmith/id:packed` into Docker. The container prints a line that starts with `uid=65532(nonroot)`, the non-root user of the image. To pack your own program, give its path. Without Docker, read [Pack without a daemon](#pack-without-a-daemon).
 
 [Website](https://schubydoo.github.io/scratchsmith/) · [Usage](docs/usage.md) · [GitHub Action](docs/github-action.md) · [Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md)
 
@@ -47,25 +48,27 @@ docker run --rm scratchsmith/app:packed --version
 
 ## Why Scratchsmith
 
-Scratchsmith is a daemonless supply-chain packager. If you can rebuild your program as a static binary (`CGO_ENABLED=0`, musl), do that. A static binary needs no loader and no shared libraries. Scratchsmith is for the binaries that static linking cannot help:
+Scratchsmith builds the image itself and needs a container engine only to load it. If you can rebuild your program as a static binary (`CGO_ENABLED=0`, musl), do that. A static binary needs no loader and no shared libraries. Scratchsmith is for the binaries that static linking cannot help:
 
 - Closed-source or vendor binaries that you cannot recompile.
 - glibc binaries that use NSS, `dlopen` or locales. Static glibc breaks these quietly, often only in production.
 - Go programs built with cgo, which link the host's libc (glibc on most hosts) for the libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it with its libraries.
 
-It packs a static binary too: the resolver detects it and stages the single file. You get a non-root image without a hand-written multi-stage build. Add `--sbom` for an SBOM, and run `lint` for a hardening report. [Comparison & limitations](docs/comparison.md) names what it does not do.
+It packs a static binary too. The resolver detects it and stages no loader and no libraries. `pack go` builds a static Go program and packs it the same way.
+
+You get a non-root image without a hand-written multi-stage build. Add `--sbom` for an SBOM (this needs syft). Run `lint` for a hardening report. [Comparison & limitations](docs/comparison.md) names what it does not do.
 
 ## How it works
 
 - Resolve: Scratchsmith finds the binary's shared libraries by the loader's own rules (RPATH/RUNPATH/`$ORIGIN`, the interpreter, versioned soname symlinks). It supports a dynamic glibc ELF, and a musl/Alpine one on x86_64.
-- Stage: for glibc, it also stages what a program looks up at runtime: NSS modules, a working `nsswitch.conf`, and minimal `passwd`/`group` files.
+- Stage: it copies the loader and the libraries, and recreates the soname symlinks. It adds minimal `passwd` and `group` files. For glibc, it also stages the NSS modules and a working `nsswitch.conf`.
 - Assemble: it builds a non-root image with reproducible layers.
 
 `pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. [Architecture](docs/architecture.md) has the details.
 
 ## Usage
 
-The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase. Each character that an image name cannot hold becomes `-`. A run of separators that an image name cannot hold becomes one `-`, and a separator at the start or the end is dropped. If no letter or digit is left, `<name>` is `image`.
+The image is `scratchsmith/<name>:packed`, where `<name>` is the file name in lowercase. [Usage](docs/usage.md#quick-start) has the full naming rule.
 
 ### Build and pack a Go program
 
@@ -88,7 +91,9 @@ scratchsmith pack --push ghcr.io/you/app:latest ./app     # straight to a regist
 
 For more recipes, including the SBOM, scan and size gates, image metadata, and signing, read [Usage](docs/usage.md). To pack in CI, read [GitHub Action](docs/github-action.md). To run `pack` inside a container, see the [`:toolbox` section of Usage](docs/usage.md#run-pack-in-a-container-the-toolbox-image).
 
-### What works today
+## What works today
+
+Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table for each capability and its flag.
 
 <details>
 <summary>Every capability, with the flag that turns it on</summary>
@@ -137,10 +142,6 @@ For more recipes, including the SBOM, scan and size gates, image metadata, and s
 
 </details>
 
-## Configuration
-
-Put the defaults for `pack` in a `scratchsmith.toml` and load it with `--config`. A command-line flag overrides the file, and `[profile.<name>]` blocks layer environment-specific overrides on top. The full key reference and the layering rules are in [Configuration](docs/configuration.md).
-
 ## Installation options
 
 ```sh
@@ -163,6 +164,10 @@ Every release has these:
 
 The exact `gh attestation` and `cosign verify` commands are in [Verifying releases](docs/verifying.md). Release binaries from v2.2.0 on are reproducible: [REPRODUCE.md](REPRODUCE.md) shows how to rebuild one from its tag and compare it byte for byte.
 
+## Configuration
+
+Put the defaults for `pack` in a `scratchsmith.toml` and load it with `--config`. A command-line flag overrides the file, and `[profile.<name>]` blocks layer environment-specific overrides on top. The full key reference and the layering rules are in [Configuration](docs/configuration.md).
+
 ## Documentation
 
 The full docs are at <https://schubydoo.github.io/scratchsmith/> (searchable, versioned). The sources also render on GitHub:
@@ -175,11 +180,10 @@ The full docs are at <https://schubydoo.github.io/scratchsmith/> (searchable, ve
 - [Verifying releases](docs/verifying.md): cosign signatures, SLSA provenance, and the SBOM.
 - [Comparison & limitations](docs/comparison.md): how Scratchsmith compares, and what it does not do.
 - [Architecture](docs/architecture.md): how (fetch →) resolve → stage → assemble works, and the 1.0 stability contract.
-- [Contributing](CONTRIBUTING.md) · [Compatibility](COMPATIBILITY.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup, the invariants, and the PR flow, and read the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues through [SECURITY.md](SECURITY.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup, the invariants, and the PR flow, and read the [Code of Conduct](CODE_OF_CONDUCT.md). [COMPATIBILITY.md](COMPATIBILITY.md) lists what stays stable across releases. Report security issues through [SECURITY.md](SECURITY.md).
 
 ## License
 
