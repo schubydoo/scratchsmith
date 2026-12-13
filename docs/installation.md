@@ -13,20 +13,40 @@ curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install
 ```
 
 Piping to `bash` runs [`install.sh`](https://github.com/schubydoo/scratchsmith/blob/main/install.sh).
-You can read it first. Without `VERSION`, it finds the latest release from the github.com release
-page, not the GitHub API, so the API's limit on anonymous calls does not stop it on a shared
-network. The `VERSION` and `BIN_DIR` env vars override the tag and install
-directory. `VERSION` takes the tag with or without its leading `v`, for example
-`curl -fsSL …/install.sh | VERSION=v2.2.0 bash`. In CI, take the script from the same release's
-tag rather than `main`, so a later change to it cannot change what the job runs:
-`curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v2.2.0/install.sh | VERSION=v2.2.0 bash`.
-Without cosign, the script warns and verifies only the SHA-256. With cosign
-installed, a missing signature bundle stops the install. The `INSECURE_ALLOW_MISSING_SIGNATURE=1`
-env var installs anyway and verifies only the SHA-256. A signature that fails to verify still
-stops the install.
-If a download stalls for 30 seconds, the script stops with an error. It does not
-retry. That limit needs curl, or a wget that takes `-T`. A BusyBox wget that was built with no
-timeout feature can still hang. Uninstall with `--uninstall`:
+You can read it first. The script needs `tar` and `sha256sum`. If it cannot write to the install
+directory, it uses `sudo`. It then runs `scratchsmith --version`. If the directory is not on
+your `PATH`, the script warns.
+
+Without `VERSION`, it finds the latest release from the github.com release
+page, not the GitHub API. So the limit of the API on anonymous calls does not stop it on a shared
+network.
+
+The `VERSION` and `BIN_DIR` env vars override the tag and install directory. `VERSION` takes the
+tag with or without its leading `v`, for example:
+
+```sh
+curl -fsSL …/install.sh | VERSION=v2.2.0 bash
+```
+
+In CI, take the script from the tag of the same release, not from `main`. Then a later change to
+the script cannot change what the job runs:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v2.2.0/install.sh | VERSION=v2.2.0 bash
+```
+
+The signature check works as follows:
+
+- Without cosign, the script warns and verifies only the SHA-256.
+- With cosign installed, a missing signature bundle stops the install. The
+  `INSECURE_ALLOW_MISSING_SIGNATURE=1` env var installs anyway and verifies only the SHA-256.
+- A signature that fails to verify still stops the install.
+
+If a download stalls for 30 seconds, the script stops with an error. It does not retry. That limit
+needs curl, or a wget that takes `-T`. A BusyBox wget that was built with no timeout feature can
+still hang.
+
+To uninstall, pass `--uninstall`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | bash -s -- --uninstall
@@ -94,8 +114,14 @@ cargo build --release
 ```
 
 Run `scratchsmith doctor` to see which optional external tools (syft, strip, tini, …) are present.
-It also checks for `go`, which `pack go` uses to build a Go program from its module, and `gcc`,
-the C compiler that `pack go --cgo` runs on the program's cgo code, Go's own included.
+It also checks for `go`, which `pack go` uses to build a Go program from its module. It checks
+for `gcc` too, the C compiler that `pack go --cgo` runs on the program's cgo code, Go's own
+included. If `CC`
+names another compiler, `pack go --cgo` runs that one instead, but `doctor` checks only `gcc`.
+
+`doctor` always exits `0`, so it cannot gate a CI job. Each row starts with `ok`, `warn` or
+`MISS`. `warn` means that the tool is present but cannot do all of its job on this host. `MISS`
+means that the tool was not found.
 
 ## Shell completions
 
@@ -106,3 +132,5 @@ scratchsmith --completions bash | sudo tee /etc/bash_completion.d/scratchsmith
 scratchsmith --completions zsh  > ~/.zfunc/_scratchsmith    # ensure ~/.zfunc is on $fpath
 scratchsmith --completions fish > ~/.config/fish/completions/scratchsmith.fish
 ```
+
+`--completions` runs alone. With a subcommand, it exits `2`.

@@ -11,82 +11,96 @@ report's `source` differ (see [Usage](usage.md#fetch-and-pack-a-go-module)).
 A `[hooks]` `pre-pack` command runs before Resolve, and a `post-pack` command after the image is
 delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
 
-1. **Resolve**: emulate the `ld.so` search order from the ELF itself (RPATH is transitive,
-   RUNPATH is not, `$ORIGIN` is per-object). An object that has RUNPATH searches no RPATH,
-   neither its own nor one it inherits. A name that an object loaded earlier already carries,
-   as the name it was needed by or as its `DT_SONAME`, resolves to that object with no search,
-   as `ld.so` does. A library found through a symlink expands `$ORIGIN` to the directory that
-   holds the symlink, as `ld.so` does, and stages from its real file. Each RPATH or RUNPATH
-   string is a `:` list, and its entries are searched in order. A file of another ELF class or
-   machine than the binary, such as a 32-bit copy in `lib` ahead of the 64-bit one in `lib64`,
-   is skipped and the search goes on, as `ld.so` skips it. When every copy is of another arch,
-   or the binary names the file by path, that file still stages, and a warning says the image
-   cannot load it. An empty entry means the directory the program starts in.
-   A build cannot know that directory, so Scratchsmith does not search an empty entry. If the
-   split entries miss, a string that holds `:` is also tried whole as one directory, before the
-   default directories. The loader finds a `DT_NEEDED` library there only through the image's
-   `ld.so.cache`. If `ldconfig` does not cache the library under the needed name, Scratchsmith
-   does not take it. The name must start with `lib` or `ld-` and hold `.so`, or start with
-   `ld.so.` or `ld64.so.`. The library's own soname must be that name, or absent. An `--include`
-   file in that directory stages with no such check. Three kinds of entry are searched here as
-   they always were, though `ld.so` does not search them: a wholly empty string (read as
-   `$ORIGIN`), a relative entry (read against the object's directory, where `ld.so` reads it
-   against the working directory), and a name glued to a token, such as `$ORIGINX` or
-   `$ORIGIN_x` (expanded, where `ld.so` keeps it literal). A library found only through such an
-   entry loads from the image's `ld.so.cache`, if `ldconfig` caches it under the needed name by
-   the rule above. `pack` prints one note on stderr for the entry, and the note names any
-   library that the cache does not list, which the image then cannot load. For an x86_64 binary,
-   `$PLATFORM` is read as `x86_64`, and for an aarch64 binary as `aarch64`. For any other architecture the
-   token has no value, and a search path that holds it fails the pack wherever the loader
-   would search it. glibc reads it as `haswell` or `xeon_phi` on some Intel CPUs,
-   but those copies are optimized builds that not every CPU can run, so they never stage. A
-   library missing as `x86_64` but present under such a name gets a hint, and a library that
-   ships while `ld.so` on such a CPU would load such a copy gets a note on stderr. glibc 2.33
-   and later also try a `glibc-hwcaps/<level>` subdirectory of each directory first, such as
-   `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Scratchsmith stages the
-   baseline copy, so the image runs on every CPU of its arch. A library that has such a copy
-   gets a note on stderr, and a library found only as such a copy gets a hint. Under
-   `--sysroot`, these notes and hints, and the check that a library is of the binary's arch,
-   follow each link the way a chroot of the root sees it, so a link that leads out of the root
-   names and reads no host file. `$LIB` takes
-   the value the glibc in the host root (or the `--sysroot` root) uses, read from the directory where the first
-   `libc.so.6` of the binary's arch sits, without a leading `usr/`: `lib/x86_64-linux-gnu` on
-   Debian and Ubuntu, `lib64` on Fedora, `lib` on Arch. When that value is not `lib64` (`lib`
-   for a 32-bit binary), that old fixed value is searched next, so a library found there before
-   still resolves. `ld.so` does not search that old value, so `pack` prints a note on stderr for
-   a library found only there: at run time, only the image's `ld.so.cache` can find it. A
-   string that holds `:`, tried whole, uses the glibc value only. With no such `libc.so.6`, the
-   old value is the only one. Scratchsmith never scrapes the host's `ldd`, `ld.so.cache`, or
-   `LD_LIBRARY_PATH`, so the result is deterministic.
+1. **Resolve**: emulate the `ld.so` search order from the ELF itself. RPATH and RUNPATH are lists
+   of directories stored in the ELF that tell the loader where to look. `$ORIGIN` in them stands
+   for the directory of the object that names it. RPATH is transitive, RUNPATH is not, and
+   `$ORIGIN` is per-object.
+    - An object that has RUNPATH searches no RPATH, neither its own nor one it inherits. An object
+      loaded earlier can already carry a name, as the name it was needed by or as its
+      `DT_SONAME`. That name then resolves to that object with no search, as `ld.so` does. A library found
+      through a symlink expands `$ORIGIN` to the directory that holds the symlink, as `ld.so`
+      does, and stages from its real file.
+    - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
+      of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
+      every copy is of another arch, or the binary names the file by path, that file still stages.
+      A warning then says that the image cannot load it.
+    - Each RPATH or RUNPATH string is a `:` list, and its entries are searched in order. An empty
+      entry means the directory the program starts in. A build cannot know that directory, so
+      Scratchsmith does not search an empty entry.
+    - If the split entries miss, a string that holds `:` is also tried whole as one directory,
+      before the default directories. The loader finds a `DT_NEEDED` library (one that an ELF lists as needed) there only through
+      the `ld.so.cache` of the image. If `ldconfig` does not cache the library under the needed
+      name, Scratchsmith does not take it. The name must start with `lib` or `ld-` and hold
+      `.so`, or start with `ld.so.` or `ld64.so.`. The soname of the library, the name that it records for
+      itself, must be that name, or absent. An `--include` file in that directory stages with no such check.
+    - Three kinds of entry are searched here as they always were, though `ld.so` does not search
+      them. The first is a wholly empty string, read as `$ORIGIN`. The second is a relative
+      entry, read against the directory of the object, where `ld.so` reads it against the working
+      directory. The third is a name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`, which
+      is expanded, where `ld.so` keeps it literal. A library can be found only through such an
+      entry. If `ldconfig` caches it under the needed name, by the rule above, it loads
+      at run time from the `ld.so.cache` of the image. `pack` prints one note on stderr
+      for the entry. The note names any library that the cache does not list, which the image
+      then cannot load.
+    - `$PLATFORM` is a token that the loader replaces with a CPU name. For an x86_64 binary,
+      `$PLATFORM` is read as `x86_64`, and for an aarch64 binary as `aarch64`. For any other
+      architecture the token has no value, and a search path that holds it fails the pack wherever
+      the loader searches it. glibc reads it as `haswell` or `xeon_phi` on some Intel CPUs. But
+      those copies are optimized builds that not every CPU can run, so they never stage. A library
+      missing as `x86_64` but present under such a name gets a hint. A library that ships, where
+      `ld.so` on such a CPU loads such a copy, gets a note on stderr.
+    - glibc 2.33 and later also try a `glibc-hwcaps/<level>` subdirectory of each directory
+      first, such as `glibc-hwcaps/x86-64-v3`, on a CPU that supports that level. Such a
+      subdirectory holds copies built for newer CPUs. Scratchsmith stages the baseline copy, so the
+      image runs on every CPU of its arch. A library that has such a copy gets a note on stderr,
+      and a library found only as such a copy gets a hint.
+    - Under `--sysroot`, these notes and hints, and the check that a library is of the arch of the
+      binary, follow each link the way a chroot of the root sees it. So a link that leads out of the
+      root names and reads no host file.
+    - `$LIB` is a token for the library directory of glibc. It takes the value that the glibc in
+      the host root (or the `--sysroot` root) uses. Scratchsmith reads it from the directory where
+      the first `libc.so.6` of the arch of the binary sits, without a leading `usr/`. That is
+      `lib/x86_64-linux-gnu` on Debian and Ubuntu, `lib64` on Fedora, and `lib` on Arch.
+    - When that value is not `lib64` (`lib` for a 32-bit binary), that old fixed value is
+      searched next, so a library found there before still resolves. `ld.so` does not search that
+      old value, so `pack` prints a note on stderr for a library found only there. At run time,
+      only the `ld.so.cache` of the image can find it. A string that holds `:`, tried whole, uses
+      the glibc value only. With no such `libc.so.6`, the old value is the only one.
+    - Scratchsmith never scrapes the `ldd`, `ld.so.cache`, or `LD_LIBRARY_PATH` of the host, so
+      the result is deterministic.
 2. **Stage**: copy the interpreter to its verbatim path (another path to the loader becomes a
    relative symlink to that copy), mirror the libraries, recreate versioned-soname symlinks,
-   regenerate `ld.so.cache`, and add the glibc NSS pieces. Each NSS module, from the directory
-   of glibc's `libc.so.6`, is checked before it stages: its real path, a regular file, and a
-   shared object of libc's class and machine. That is stricter than a library, which stages
-   with a note when its class or machine differs. The resolver keeps each library, each
-   `--include`d file and the loader open from its first read, and the stager copies that open
-   file, so a file swapped in at the path afterwards does not ship. The resolver holds at most
-   256 files open at once, across the whole pack, well under the usual limit of 1024 open
-   files. Past that, it keeps the SHA-256 of the bytes it read, and the staged copy must have
-   the same bytes. An NSS module that is also one of those libraries copies from the same open
-   file. Any other NSS module is hashed when it is checked, and its copy must match that hash.
-   An ELF's copy must also still be the kind of ELF that was read first. The host's `ldconfig`
-   writes the cache for a binary of the host's architecture. It names a link after each
-   library's soname, so before it runs, Scratchsmith refuses any ELF in the tree whose soname has a `..` part. For another
-   architecture, packed from a
-   [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes it in that format
-   itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no cache and no
-   NSS (see [The musl backend](#the-musl-backend)). A static binary gets no cache either, and
-   `ldconfig` never runs for it, since it has no loader to read one, unless an `--add-binary`
-   library brings libraries of its own.
+   regenerate `ld.so.cache`, and add the glibc NSS pieces. NSS (name service switch) modules are
+   the plugins that glibc loads at run time to look up names, such as hosts and users.
+    - NSS checks: each NSS module, from the directory of glibc's `libc.so.6`, is checked before
+      it stages. It must be at its real path, a regular file, and a shared object of libc's class
+      and machine. That is stricter than a library. A library of another class or machine stages
+      with a note.
+    - Swap protection: the resolver keeps each library, each `--include`d file and the loader
+      open from its first read. The stager copies that open file, so a file swapped in at the
+      path afterwards does not ship. The resolver holds at most 256 files open at once, across
+      the whole pack, well under the usual limit of 1024 open files. Past that, it keeps the
+      SHA-256 of the bytes it read, and the staged copy must have the same bytes. An NSS module
+      that is also one of those libraries copies from the same open file. Any other NSS module
+      is hashed when it is checked, and its copy must match that hash. An ELF's copy must also
+      still be the kind of ELF that was read first.
+    - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
+      architecture. It names a link after each library's soname. So before it runs, Scratchsmith
+      refuses any ELF in the tree whose soname has a `..` part.
+    - Other cache rules: for another architecture, packed from a
+      [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes the cache in that
+      format itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no
+      cache and no NSS (see [The musl backend](#the-musl-backend)). A static binary gets no cache
+      either, since it has no loader to read one, and `ldconfig` never runs for it. The
+      exception is an `--add-binary` library that brings libraries of its own.
 3. **Assemble**: build a non-root image with reproducible layers (sorted entries, zeroed
    mtime/uid/gid). The uncompressed `diff_id` and the gzip layer digest are computed
    separately, which avoids the classic unpullable-image bug.
 
 ## The musl backend
 
-The binary's program interpreter (`PT_INTERP`) picks the rules. A loader named `ld-musl-*` selects
-musl's rules for the whole graph, and any other loader selects the glibc rules above, which do not
+The binary's program interpreter (`PT_INTERP`) picks the rules. A loader path that contains `ld-musl`
+or `libc.musl` selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
 change. The musl backend supports x86_64 only, and a musl binary for any other architecture fails
 the pack. musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each
 one:
@@ -141,7 +155,8 @@ stable contract. A breaking change to any of them requires a new major version:
   `[hooks]` command gets, and what they hold.
 - **Exit codes**: `0` on success. `2` on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as `--watch --format json` or `pack` with no
-  binary. `1` on any other failure, such as a failed pack. Before 2.0.0, a refusal made after the
+  binary. `1` on any other failure, such as a failed pack. One exception exits `1`: `pack go` with no
+  source, when no file named `go` exists. See [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md). Before 2.0.0, a refusal made after the
   parse exited `1`.
   For `scratchsmith.toml` the same rule holds. A value that parses and is then refused exits `2`,
   for example a `label` with no `=`. A file that cannot be read or parsed exits `1`, for example a

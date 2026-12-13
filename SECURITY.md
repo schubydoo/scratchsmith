@@ -36,35 +36,49 @@ Report privately, either:
 
 Scratchsmith packs **third-party binaries you provide** into container images. It does
 not sandbox or vet those binaries. A malicious input binary produces a malicious image.
-Report security-relevant behavior such as the following: the resolver stages files outside
-the intended set, or staging does a path traversal. Also report a false "safe" signal from the
-smoke-run or the hardening lint, a false pass from `verify` (it accepts a signature or
-attestation from an identity you did not name, or an image that has none), or a release pipeline
-that produces unsigned/mis-attested artifacts. `unpack` extracts image archives you did not build, so report it writing outside
-the target directory (path traversal, a symlink or hardlink escape), keeping an unsafe
-tar entry such as a setuid bit, or reading an entry differently from how a container runtime
-reads it, so the unpacked tree is not the image that runs. Also report an archive that makes
-`unpack` use more memory, disk or time than [its limits](docs/usage.md#unpack-an-image) allow,
-or an ELF that makes `pack`, `graph` or `lint` copy more than
-[the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
-Also report a `--sysroot` pack that reads or ships a host file, a registry login or token sent to
-anything but an `https` realm (or a loopback `http` one), and, on GitHub Actions, output from
-scratchsmith or a tool it runs that the runner reads as any workflow command, and hook output
-that it reads as one other than `::add-mask::`. Also report a file name, tool output or registry answer that forges a line of
-scratchsmith's own output or reaches the terminal as a control sequence, and a pack whose staged
-files another local user can read.
+Report security-relevant behavior such as the following:
+
+- The resolver stages files outside the intended set, or staging does a path traversal.
+- The smoke-run or the hardening lint gives a false "safe" signal.
+- `verify` gives a false pass. It accepts a signature or attestation from an identity you did not
+  name, or an image that has none.
+- A release pipeline produces unsigned/mis-attested artifacts.
+- `unpack` extracts image archives you did not build. Report it writing outside the target
+  directory (path traversal, a symlink or hardlink escape).
+- `unpack` keeps an unsafe tar entry such as a setuid bit.
+- `unpack` reads an entry differently from how a container runtime reads it, so the unpacked
+  tree is not the image that runs.
+- An archive makes `unpack` use more memory, disk or time than
+  [its limits](docs/usage.md#unpack-an-image) allow.
+- An ELF makes `pack`, `graph` or `lint` copy more than
+  [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
+- A `--sysroot` pack reads or ships a host file.
+- A registry login or token goes to anything but an `https` realm (or a loopback `http` one).
+- On GitHub Actions, the runner reads output from scratchsmith or a tool it runs as any workflow
+  command.
+- On GitHub Actions, the runner reads hook output as a workflow command other than
+  `::add-mask::`.
+- A file name, tool output or registry answer forges a line of scratchsmith's own output, or
+  reaches the terminal as a control sequence.
+- Another local user can read the staged files of a pack.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
-toolchain on code you named, as you. It does not sandbox that build. Report a version that is
-not exact and is still built, a module that the Go checksum database did not check with no
-warning in the report, a `GOOS`, `GOARCH`, `GOFLAGS`, `GOTOOLCHAIN` or `CGO_ENABLED` setting
-of yours that reaches the build, or a program that lands anywhere in the image but
-`/usr/local/bin/<name>`.
-With `--cgo`, the host's C compiler also runs on the build's cgo code, the module's, its
-dependencies' and Go's own, within the compiler flags Go lets a module set, and your `CC` and
+toolchain on code you named, as you. It does not sandbox that build. Report any of these for
+`pack go`:
+
+- a version that is not exact and is still built
+- a module that the Go checksum database did not check, with no warning in the report
+- a `GOOS`, `GOARCH`, `GOFLAGS`, `GOTOOLCHAIN` or `CGO_ENABLED` setting of yours that reaches
+  the build
+- a program that lands anywhere in the image but `/usr/local/bin/<name>`
+
+With `--cgo`, the host's C compiler also runs on the build's cgo code: the module's, its
+dependencies' and Go's own. It runs within the compiler flags Go lets a module set. Your `CC` and
 cgo flag variables (`CGO_CFLAGS`, `CGO_LDFLAGS` and the like, not `CGO_ENABLED`) apply on
-purpose. Report a build that runs host code beyond that compiler scope, or a cgo build that
-starts without `--cgo` or `cgo = true`.
+purpose. Report any of these for `--cgo`:
+
+- a build that runs host code beyond that compiler scope
+- a cgo build that starts without `--cgo` or `cgo = true`
 
 That C code can copy any file you can read into the program, for example with the
 assembler's `.incbin`, and so into the image, and nothing in the report, the lint or the SBOM

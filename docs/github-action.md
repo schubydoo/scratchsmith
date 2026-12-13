@@ -1,7 +1,9 @@
 # GitHub Action
 
 Pack in CI with no shell glue. The composite action downloads the signed release binary for the
-runner, verifies it against the release checksums, and runs `pack`:
+runner, verifies it against the release checksums, and runs `pack`. The action runs only on a Linux x86_64
+or arm64 runner. It needs `curl`, `sha256sum` and `jq`, and Docker for the default image load.
+GitHub-hosted Ubuntu runners have all of them.
 
 ```yaml
 - uses: schubydoo/scratchsmith@v<ver>   # pin to a release tag
@@ -106,14 +108,23 @@ Otherwise a SHA pin, or a branch, downloads the latest release.
 
 Most inputs map to the `pack` flag of the same name. See [Configuration](configuration.md) for what
 each does, and [Usage](usage.md) for the equivalent command-line recipes. A few inputs are
-action-specific. `version` picks which release to download. `output` maps to `--no-build --output`.
-`args` is split on whitespace and appended to the command. Quotes are not honoured, so a value
-cannot hold a space, and an unquoted `*` or `?` expands against the workspace. It is the escape
-hatch for any flag without a dedicated input, for example
-`--oci-archive out.tar`, or `--push <ref> --sign` for a daemonless, cosign-signed push (that job
-needs `permissions: id-token: write`). With `--push` or `--oci-archive` in `args`, the `image`
-output is empty, because only the default docker-load sink sets it. Note that `push` publishes with
-`docker tag`/`docker push`, **not** pack's daemonless, cosign-signable `--push`.
+action-specific:
+
+- `version` picks which release to download.
+- `output` maps to `--no-build --output`.
+- `args` is the escape hatch for any flag without a dedicated input. For example, use
+  `--oci-archive out.tar`, or `--push <ref> --sign` for a daemonless, cosign-signed push (that job
+  needs `permissions: id-token: write`). The action handles `args` this way:
+    - It splits the value on whitespace and appends the parts to the command.
+    - Quotes are not honoured, so a value cannot hold a space.
+    - An unquoted `*` or `?` expands against the workspace.
+
+With `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, the `image`
+output is empty. Only the default docker-load sink sets it. The sink is where `pack` delivers the
+image. With an empty `image`, the `push` input fails.
+
+Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
+cosign-signable `--push`.
 
 `--config <file>` in `args` also runs that file's
 [hooks](usage.md#run-your-own-steps-before-and-after-a-pack) on the runner, and their output goes
@@ -121,17 +132,21 @@ to the job log. Point it only at a file you trust: a workflow that runs on pull 
 forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
 need scratchsmith v2.5.0 or later.
 
-scratchsmith (v2.6.0 or later) rewrites the runner's [workflow
+A workflow command is a line, such as `::error::`, that the runner acts on. scratchsmith (v2.6.0
+or later) rewrites the runner's [workflow
 commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
-its own output and in hook output, so a line such as `::error::` or `::group::`, which can hold
-names from the packed binary, does nothing. In hook output it keeps a line that starts with
-`::add-mask::`, in lowercase and after any leading whitespace, so a hook that masks a secret still
-keeps it out of the job log. scratchsmith's own output, and that of the tools it runs, keeps no
-mask, so a name in it cannot blank the action's outputs. File commands such as `$GITHUB_OUTPUT`,
-`$GITHUB_ENV` and `$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith
-alone, so a `version` input older than v2.6.0 rewrites nothing. A `run:` step gets the same
-rewrite, and a container that `docker run` starts needs `-e GITHUB_ACTIONS` for it (see
-[Usage](usage.md#in-ci)).
+its own output and in hook output. So a line such as `::error::` or `::group::`, which can hold
+names from the packed binary, does nothing.
+
+In hook output it keeps a line that starts with `::add-mask::`, in lowercase and after any
+leading whitespace. So a hook that masks a secret still keeps it out of the job log.
+scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot
+blank the outputs of the action. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY` still work.
+
+The action does this through scratchsmith alone, so a `version` input older than v2.6.0 rewrites
+nothing. A `run:` step gets the same rewrite. A container that `docker run` starts needs
+`-e GITHUB_ACTIONS` for it (see [Usage](usage.md#in-ci)).
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The
 `report` output holds a `packages` list and a `timings` object. To turn the lookup off, set
@@ -146,7 +161,7 @@ the `packages` input to `none`.
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `workdir` | | Image `WORKDIR`. |
-| `user` | `65532` | Image user `UID[:GID]`. Empty keeps the non-root default (65532). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it. |
+| `user` | *(empty: the non-root `65532:65532`)* | Image user `UID[:GID]`. Empty keeps the non-root default `65532:65532`. Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it. |
 | `label` | | OCI image labels, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `healthcheck` | | `HEALTHCHECK` in exec form, one token per line. It must name an executable in the image. |
 | `strip` | `false` | Strip symbols from the binary and libraries. |
@@ -179,6 +194,6 @@ the `packages` input to `none`.
 
 | Output | Description |
 |---|---|
-| `image` | The loaded image tag. It is empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args` replaced the docker load. |
+| `image` | The loaded image tag. It is empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the docker load. |
 | `rootfs` | The staged rootfs directory. When an image was built instead, this is empty. |
 | `report` | The full pack report as JSON. |

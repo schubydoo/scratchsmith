@@ -58,7 +58,8 @@ cannot hold such a program.
   static analysis. Scratchsmith *warns* about a `dlopen` reference in the binary's dynamic
   symbol table, and it lets you force-stage those libraries with `--include <lib>`. It is not
   a blanket "any binary just works" guarantee.
-- **Loading into a container engine is the *default* sink.** The default hands the image to a
+- **Loading into a container engine is the *default* sink.** The sink is where `pack` delivers
+  the image. The default hands the image to a
   local engine for convenience: `docker` by default, or `--runtime podman|nerdctl` for those.
   You can also go daemon-free entirely with `--push <ref>` (straight to a registry),
   `--oci-archive <file>` (an OCI archive), or `--no-build --output` (a rootfs).
@@ -67,13 +68,16 @@ cannot hold such a program.
   attaches the SBOM as a signed attestation. Both apply only to the registry-push sink, because
   cosign signs a registry image. Release *artifacts* are separately cosign-signed with SLSA
   provenance ([Verifying releases](verifying.md)).
-- **`pack go` builds Go only, for the host's architecture, with the host's Go.** It needs
-  `go` on your PATH, builds with cgo off unless you pass `--cgo`, and takes exact versions only
-  (a semver tag or a pseudo-version). `--cgo` links against the host's libc, so it cannot go
-  with `--sysroot` (exit `2`), and when the C compiler targets musl on a host other than
-  x86_64, such as arm64 Alpine, it is refused before the build (exit `1`), because Scratchsmith
-  packs musl on x86_64 only. It builds for the architecture the host runs, so an arm64 image
-  needs an arm64 host. It cannot run with `[hooks]` that list a command (pass `--no-hooks`) or
-  with `--watch` (exit `2`). The `:toolbox` image has no Go, so `pack go` does not work inside
-  it; build the program on the host and pack its path instead. Other languages are not fetched
-  yet.
+- **`pack go` builds Go only, for the host's architecture, with the host's Go.** Other languages
+  are not fetched yet.
+    - Requirements: it needs `go` on your PATH. It builds with cgo off unless you pass `--cgo`,
+      and it takes exact versions only (a semver tag or a pseudo-version).
+    - Refusals: `--cgo` links against the host's libc, so it cannot go with `--sysroot` (exit
+      `2`). If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine,
+      `--cgo` is refused before the build (exit `1`). Scratchsmith packs musl on x86_64 only.
+      `pack go` cannot run with `[hooks]` that list a command (pass `--no-hooks`) or with
+      `--watch` (exit `2`).
+    - Host architecture: it builds for the architecture the host runs, so an arm64 image needs an
+      arm64 host.
+    - Toolbox: the `:toolbox` image has no Go, so `pack go` does not work inside it. Build the
+      program on the host and pack its path instead.
