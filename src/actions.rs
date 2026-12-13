@@ -456,6 +456,13 @@ mod tests {
         f.feed(b"::error::x\n", &mut out);
         assert_eq!(out, b":\\u003aerror::x\n");
 
+        // The limit is 64 KiB, and a line of exactly that length is still held whole.
+        assert_eq!(LONGEST_LINE, 65_536);
+        let mut held = Lines::new(Vec::new());
+        held.write(&vec![b'a'; 65_536], &mut Neutraliser::for_hooks())
+            .unwrap();
+        assert!(held.to.is_empty(), "a line at the limit is not ended");
+
         // A filter's last partial line goes out, and the next write, from another filter,
         // starts on a new line, so the two never make one line for the runner.
         a.finish().unwrap();
