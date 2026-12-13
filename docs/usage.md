@@ -184,11 +184,12 @@ warning puts the tool's lines on one line, separated by ` | `.
 
 scratchsmith escapes every path that it quotes in its own errors and warnings, a path you typed
 too, such as an `--output` directory, an `--oci-archive` file, a config file, a binary that is not
-there, or the archive and directory of `unpack`: a newline shows as `\n`, a tab as `\t`, an escape character as `\u{1b}`, and a quote, apostrophe or backslash as
-`\"`, `\'` or `\\`, also in an honest name such as `/opt/John's app`. Bytes that are not UTF-8
-show as `�`. The `warnings` list in `--format json` holds the same escaped text, so a script that
-matches a path in a warning must match the escaped form. The text report also escapes any whole
-warning line that still holds a character that breaks or reorders a line.
+there, or the archive and directory of `unpack`: a newline shows as `\n`, a tab as `\t`, an escape
+character as `\u{1b}`, and a quote, apostrophe or backslash as `\"`, `\'` or `\\`, also in an
+honest name such as `/opt/John's app`. Bytes that are not UTF-8 show as `�`. The `warnings` list in
+`--format json` holds the same escaped text, so a script that matches a path in a warning must
+match the escaped form. The text report also escapes any whole warning line that still holds a
+character that breaks or reorders a line.
 
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
@@ -852,12 +853,11 @@ scratchsmith graph --format json ./app              # machine-readable adjacency
 scratchsmith graph --include libplugin.so.1 ./app   # add a dlopen'd library, like pack
 ```
 
-The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path,
-for example `binary: app (/work/app)`. The tree
-shows each library in full the first time. A later repeat is marked `(*)`, so
-a shared dependency or a cycle does not print twice. A dependency that does not resolve is
-shown as `(missing)`, and `graph` then exits with code 1 after it prints the tree. If the binary
-has a loader (`PT_INTERP`), the last line names it.
+The tree's first line is `binary: `, the binary's file name and, in parentheses, its real path, for
+example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
+repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
+does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
+tree. If the binary has a loader (`PT_INTERP`), the last line names it.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`

@@ -121,16 +121,16 @@ to the job log. Point it only at a file you trust: a workflow that runs on pull 
 forks would run the fork's commands. `--no-hooks` in `args` skips them. Hooks and `--no-hooks`
 need scratchsmith v2.5.0 or later.
 
-scratchsmith (v2.6.0 or later) rewrites the runner's
-[workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
-in its own output and in hook output, so a line such as `::error::` or `::group::`, which can
-hold names from the packed binary, does nothing. In hook output it keeps a line that starts
-with `::add-mask::`, so a hook that masks a secret still keeps it out of the job log.
-scratchsmith's own output, and that of the tools it runs, keeps no mask, so a name in it cannot
-blank the action's outputs. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
-`$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith alone, so a
-`version` input older than v2.6.0 rewrites nothing. A `run:` step gets the same rewrite, and a
-container that `docker run` starts needs `-e GITHUB_ACTIONS` for it (see
+scratchsmith (v2.6.0 or later) rewrites the runner's [workflow
+commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
+its own output and in hook output, so a line such as `::error::` or `::group::`, which can hold
+names from the packed binary, does nothing. In hook output it keeps a line that starts with
+`::add-mask::`, in lowercase and after any leading whitespace, so a hook that masks a secret still
+keeps it out of the job log. scratchsmith's own output, and that of the tools it runs, keeps no
+mask, so a name in it cannot blank the action's outputs. File commands such as `$GITHUB_OUTPUT`,
+`$GITHUB_ENV` and `$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith
+alone, so a `version` input older than v2.6.0 rewrites nothing. A `run:` step gets the same
+rewrite, and a container that `docker run` starts needs `-e GITHUB_ACTIONS` for it (see
 [Usage](usage.md#in-ci)).
 
 The action reads the JSON report, so every pack through it runs the `--packages` lookup by default. The

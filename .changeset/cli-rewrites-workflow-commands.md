@@ -5,12 +5,12 @@ default: security
 #### Workflow commands in scratchsmith's output no longer act on a GitHub Actions job
 
 scratchsmith's report, warnings and hook output carry names from the packed binary and its
-libraries, so a binary could print `::error::`, `::group::` or a `##[` command that the runner
-then acted on. Whenever `GITHUB_ACTIONS` is `true`, as on every runner, scratchsmith now rewrites
-them in its own output and in the output of every program it runs, hooks included: a `::` that
-starts a line, after any leading whitespace, prints as `:\u003a`, and `##[` anywhere prints as
-`#\u0023[`. `--format json` still parses to the same values. In a hook's output, on standard
-output or standard error, a line that starts with `::add-mask::`, after any leading whitespace,
+libraries, so a binary could print `::error::`, `::group::` or a `##[` command that the runner then
+acted on. Whenever `GITHUB_ACTIONS` is `true`, as on every runner, scratchsmith now rewrites them
+in its own output and in the output of every program it runs, hooks included: a `::` that starts a
+line, after any leading whitespace, prints as `:\u003a`, and `##[` anywhere prints as `#\u0023[`.
+`--format json` still parses to the same values. In a hook's output, on standard output or standard
+error, a line that starts with `::add-mask::`, in lowercase and after any leading whitespace,
 passes through unchanged, so a hook that masks a secret keeps working. Every line goes out whole,
 so a hook's line never joins one of scratchsmith's, and a line longer than 64 KiB is ended there.
 scratchsmith's own output, and that of the other programs it runs, keeps no mask, because a mask

@@ -168,13 +168,14 @@ post-pack = [["./scripts/notify.sh", "--channel", "builds"]]
 timeout-secs = 900
 ```
 
-A relative program path, such as `./scripts/notify.sh`, is read from the directory where you
-run scratchsmith, not from the directory of the file. In GitHub Actions, a workflow command such
-as `::group::` in a hook's output (standard output or standard error) does nothing. A line that
-starts with `::add-mask::` still masks its value, and file commands such as `$GITHUB_OUTPUT`
-still work (see [Usage](usage.md#in-ci)). A bare name, such as `go`, is looked up in `PATH`. A config file with hooks makes this host run its commands, so pass `--config` only
-for a file you trust. In this release, a `[hooks]` table that lists a command fails the pack
-with exit code 2 together with `[fetch]`, `pack go` or `--watch`; pass `--no-hooks` or set
-`enabled = false` for those packs.
+A relative program path, such as `./scripts/notify.sh`, is read from the directory where you run
+scratchsmith, not from the directory of the file. A bare name, such as `go`, is looked up in
+`PATH`. In GitHub Actions, a workflow command such as `::group::` in a hook's output (standard
+output or standard error) does nothing. A line that starts with `::add-mask::`, in lowercase and
+after any leading whitespace, still masks its value, and file commands such as `$GITHUB_OUTPUT`
+still work (see [Usage](usage.md#in-ci)). A config file with hooks makes this host run its
+commands, so pass `--config` only for a file you trust. In this release, a `[hooks]` table that
+lists a command fails the pack with exit code 2 together with `[fetch]`, `pack go` or `--watch`;
+pass `--no-hooks` or set `enabled = false` for those packs.
 [Usage](usage.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, and what a failure does.
