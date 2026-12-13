@@ -123,8 +123,13 @@ Pack a dynamic binary into a scratch image and run it:
 
 ```sh
 scratchsmith pack ./app
-docker run --rm scratchsmith/app:packed --version   # image is scratchsmith/<name>:packed, <name> lowercased (other characters an image name cannot hold become -)
+docker run --rm scratchsmith/app:packed --version   # image is scratchsmith/<name>:packed
 ```
+
+The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercase. Each character
+that an image name cannot hold becomes `-`. A run of separators that an image name cannot hold
+becomes one `-`, and a separator at the start or the end is dropped. If no letter or digit is
+left, `<name>` is `image`.
 
 To build a Go program from its module and pack it, name an exact version (you need `go` on
 your PATH):
@@ -155,8 +160,13 @@ top. The full key reference and the layering rules are in
 
 ## Verifying releases
 
-Every release is keyless-signed with cosign, carries a SLSA build-provenance attestation (Build Level
-3 from v2.2.0 on, Level 2 before that), and from v1.0.0 on ships a CycloneDX SBOM of its own dependency graph. The exact `gh attestation` and
+Every release has these:
+
+- a keyless cosign signature
+- a SLSA build-provenance attestation, at Build Level 3 from v2.2.0 on, and Level 2 before that
+- from v1.0.0 on, a CycloneDX SBOM of its own dependency graph
+
+The exact `gh attestation` and
 `cosign verify` commands are in **[Verifying releases](docs/verifying.md)**.
 Release binaries from v2.2.0 on are reproducible: **[REPRODUCE.md](REPRODUCE.md)** shows how to
 rebuild one from its tag and compare it byte for byte.

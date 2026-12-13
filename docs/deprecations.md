@@ -2,21 +2,27 @@
 
 Scratchsmith keeps its contract in
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-Only a major version can change it, and nothing on it disappears without notice. This page lists everything on the way out,
-and what you write instead.
+Only a major version can change it, except for the security refusals that
+[Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists. Nothing else on
+it disappears without notice. This page lists everything on the way out, and what you write
+instead.
 
-This page has one list for each kind of change. Two kinds change only in a major version:
-deprecated input shapes and tolerances. Refused input is a third kind, because a minor release
-can refuse input that is the attack itself, or a flag pair whose gate passes what it never
-checked. The last list, Removed in 2.0.0, shows what version
-2.0.0 changed after its deprecation cycle ended. Most inputs there now fail, and one gets a new
-default. It also shows five changes in 2.0.0 with no warning first:
+This page has four lists, one for each kind of change:
+
+- Deprecated input shapes: these warn now, and the next major version refuses them.
+- Tolerances: these also change only in a major version.
+- Refused input: a minor release can refuse input that is the attack itself, or a flag pair whose
+  gate passes what it never checked.
+- Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
+  there now fail, and one gets a new default.
+
+The last list also shows five changes in 2.0.0 with no warning first:
 
 - an exit code
 - an output directory that cannot be listed
 - an `--include` file that is not a regular file
 - a program or a library at a package record path
-- a `DT_NEEDED` library in a directory whose name holds `:`
+- a `DT_NEEDED` library (a library that an ELF lists as needed) in a directory whose name holds `:`
 
 A deprecated input shape still works. Scratchsmith accepts it, prints one warning line to
 standard error, and exits with the same code as before. The next major version refuses it.
@@ -36,7 +42,7 @@ names each one.
 | A `diff` argument that is not a directory, such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | An `index --sign` source named by a tag, such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | An empty uid in `--user` or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
-| A `--smoke` run that exits with code 125 | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with no arguments can pack without `--smoke` |
+| A `--smoke` run that exits with code 125 | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
 | A `--smoke` run after the pack warned of a library version the image lacks, such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
 | `--upx` (or `upx = true`) with `--sbom` or `--scan` (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
@@ -88,7 +94,8 @@ FIFO waited forever for a writer, or read a writer's stream with no end. Now `pa
 refuse such a library before they open it, and exit `1`. No library is a FIFO, so no working
 image depends on one.
 
-`pack` also stages the NSS modules that glibc loads by name from libc's directory
+`pack` also stages the NSS modules, the plugins that glibc loads by name to look up users and
+hosts. glibc loads them from libc's directory
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2`, as `--nss` selects). Through 2.5.0,
 it copied whatever sat at those names. Now a module that is not a regular file refuses the pack
 in the same way.
@@ -97,6 +104,9 @@ A FIFO that you name with `--include` is still read, so `graph --include <(cat l
 works. `pack` reads it too, but then it refuses to stage it, because it is not a regular file, and
 exits `1`. Both commands open the FIFO and wait for a writer, as `cat` does. With no writer they
 wait until you stop them, and that is accepted behavior.
+
+Both commands read at most 256 MiB from a FIFO or device that you name with `--include`. If it
+gives more, they refuse it and exit `1`.
 
 ### A file that is not an ELF, named by the binary, a library or an NSS module
 
@@ -117,16 +127,21 @@ never worked. `pack` also takes the NSS directory only from glibc's own `libc.so
 
 ### A library, loader or included file swapped while `pack` runs
 
-`pack` read each library, the loader and each `--include`d file twice: once to resolve the binary's dependencies, and again to copy
-it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
-the file it named. Now `pack` holds each library, each `--include`d file and the loader open from
-the first read and copies that open file, so a swap at the path changes nothing. An NSS module
-that is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
-Past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads instead, and
-refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed when `pack`
-checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
-write the directory while `pack` runs, so no working pack depends on it. The refused copy is
-removed, so an `--output` tree keeps no part of it.
+`pack` read each library, the loader and each `--include`d file twice: once to resolve the
+binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
+that path between the two reads shipped the file it named.
+
+Held open: now `pack` holds each library, each `--include`d file and the loader open from the
+first read and copies that open file, so a swap at the path changes nothing. An NSS module that
+is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
+
+Past 256 files: past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads
+instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed when
+`pack` checks it, and refused the same way if its copy differs.
+
+A refused copy: such a swap needs someone else who can write the directory while `pack` runs, so
+no working pack depends on it. The refused copy is removed, so an `--output` tree keeps no part
+of it.
 
 ### An ELF that the loader cannot load, named by the binary, a library or an NSS module
 
@@ -155,13 +170,18 @@ If the binary itself also names that file, the refusal comes first.
 its loader and its soname. `lint` copies them too, to tell glibc from musl. Every entry of a crafted file can name one long string, so a
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.
 
-Now `pack` and `graph` refuse, and exit `1`, an ELF with a name over 4096 bytes, or with more than
-65536 names or 1 MiB of names in all. A `DT_RPATH` or `DT_RUNPATH` value is a list of paths
+Now `pack` and `graph` refuse an ELF, and exit `1`, when it has:
+
+- a name over 4096 bytes
+- more than 65536 names
+- more than 1 MiB of names in all
+
+A `DT_RPATH` or `DT_RUNPATH` value is a list of paths
 separated by `:`, so the 4096-byte limit applies to each path in it, not to the whole list. No
 loader opens a library name or a path over `PATH_MAX` (4096 bytes), and a real binary holds tens
 of names, so no working binary is refused. The glibc version warning reads the version names
-under the same limits, and skips a file past them. `lint` stops reading the names at these
-limits and reports the binary's hardening as it would a glibc binary.
+under the same limits, and skips a file past them. `lint` does not fail on such a file. It cannot
+tell the libc, so it reports the hardening as for a glibc binary.
 
 ### A `--smoke` run whose loader refused a library version
 
@@ -320,11 +340,15 @@ made, so a small archive could fill the target filesystem's inodes. A symlink al
 target to the path that `unpack` keeps for each setuid file and restricted directory, so a small
 layer could make those records many times its size.
 
-Now `unpack` refuses, and exits `1`, an image whose layers make more than 4,000,000 files,
-directories and links in all, counting the parent directories that each entry's path makes. It
-refuses an entry path over 64 KiB, before or after its symlinks resolve, an entry whose path
-makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths and hard link names over
-64 MiB in all. A layer whose entries alone pass the first limit is refused before it changes
+Now `unpack` refuses these, and exits `1`:
+
+- an image whose layers make more than 4,000,000 files, directories and links in all, counting
+  the parent directories that each entry's path makes
+- an entry path over 64 KiB, before or after its symlinks resolve
+- an entry whose path makes more than 1,024 parent directories
+- setuid, setgid and restricted directory paths and hard link names over 64 MiB in all
+
+A layer whose entries alone pass the first limit is refused before it changes
 anything.
 
 ### A whiteout that climbs above the image root
@@ -347,7 +371,7 @@ Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime d
 - A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
   `unpack` honors it, as Docker does.
 - An opaque marker at the image root (`.wh..wh..opq`) cleared every lower layer, which an overlay
-  runtime keeps.
+  runtime keeps. An overlay runtime stacks each layer as its own directory.
 - A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
   whether the lower files stay.
 - A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
@@ -359,16 +383,21 @@ Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime d
   then `y/app.pid`, or a hard link to the lower link.
 
 Now `unpack` refuses a layer with any of the last four, and exits `1` before it writes or
-deletes any file for it. The one exception is an entry that reaches a lower link through the
-layer's own symlink, or through a hard link to the lower link: `unpack` finds that only as it
-writes the layer, so the layer's whiteouts and its earlier entries are already applied to the
-target when it exits `1`. Runtimes disagree on each, so no tree is the image that runs. Docker
-and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
-never both deleted and present, so no image they build holds one. A layer may still write
-beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
-layer's link or a symlink of its own that leads through no lower layer's link, which every
-runtime places the same way. A directory that the layer adds over a lower directory does not
-count, because it merges with the lower one and keeps a link that lies beneath it.
+deletes any file for it. Runtimes disagree on each, so no tree is the image that runs.
+
+The one exception to that order is an entry that reaches a lower link through the layer's own
+symlink, or through a hard link to the lower link. `unpack` finds that only as it writes the
+layer. So the whiteouts and earlier entries of the layer are already applied to the target when
+it exits `1`.
+
+Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a
+symlink and never both deleted and present, so no image they build holds one of these cases.
+
+A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
+a directory over the link of a lower layer, or a symlink of its own that leads through no link of
+a lower layer. Every runtime places these the same way. A directory that the layer adds over a
+lower directory does not count. It merges with the lower one and keeps a link that lies beneath
+it.
 
 ### An OCI archive with two `index.json` files, or a name image tools read another way
 

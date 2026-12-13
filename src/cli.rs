@@ -305,7 +305,8 @@ pub enum Command {
         /// Add a minimal init (tini) as pid 1 wrapping the entrypoint.
         #[arg(long)]
         init: bool,
-        /// Add an empty, world-writable /tmp (mode 1777, owned by root); an existing one is kept.
+        /// Add an empty, world-writable /tmp (mode 1777, owned by root). An existing /tmp directory is
+        /// kept and set to 1777. A /tmp that is not a directory fails the pack.
         #[arg(long)]
         tmp: bool,
         /// Copy a host file into the image: `SRC:DST`, or `SRC` to keep its own absolute
@@ -362,7 +363,8 @@ pub enum Command {
         #[arg(long = "require", value_name = "SONAME")]
         require: Vec<String>,
         /// Pack again each time the binary changes, until interrupted. For the default load
-        /// and --oci-archive only. Not with a program built from a source, or with `[hooks]`.
+        /// and --oci-archive only. Not with --format json, a program built from a source, or
+        /// `[hooks]`.
         #[arg(long, conflicts_with_all = ["push", "no_build"])]
         watch: bool,
         /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).

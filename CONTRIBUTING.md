@@ -44,10 +44,17 @@ and `cargo test` still passes:
 **In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
 that loses a tool then reports a green suite having run nothing.
 
-These are strict in CI: `cc`, `go`, `musl-gcc` and musl's loader at `/lib`, `strip`, `upx`,
-Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft`, `unshare -r`, the binaries
-`/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, a host `libc.so.6`, a dpkg database
-(`dpkg-query` with `/var/lib/dpkg/status`), and a non-root user. A missing one **fails** the
+These are strict in CI:
+
+- `cc`, `go`, `musl-gcc` and musl's loader at `/lib`
+- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
+- the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
+- a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
+- the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
+  (`qemu-user`)
+- a non-root user
+
+A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
 is a broken runner. If the `CI` environment variable holds anything other than an opt-out word,
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,

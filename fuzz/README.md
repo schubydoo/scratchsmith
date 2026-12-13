@@ -22,6 +22,7 @@ cargo +nightly fuzz run <target>
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers and the field reads. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a foreign-arch `--sysroot` pack writes: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
+| `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
@@ -56,7 +57,7 @@ in CI, and they are not committed:
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
   two musl-shaped ELFs (x86_64 and aarch64).
 - `unpack`: a real OCI-layout archive whose blob digests match.
-- `registry_parse`: a valid child manifest, config blob, token response, and an index with no `mediaType`.
+- `registry_parse` and `workflow_commands`: a valid child manifest, config blob, token response, and an index with no `mediaType`.
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
   rows, and two status stanzas.
@@ -102,9 +103,10 @@ cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 ```
 
 `tests/fuzz_corpus_replay.rs` replays the byte-in corpora from `fuzz/corpus/`. It is
-`#[ignore]`d, so a normal `cargo test` and CI skip it. The `resolve_graph` and
-`unpack_structured` targets take structured input, so the local replay skips them. The weekly
-report covers both, because it replays every target's stored corpus.
+`#[ignore]`d, so a normal `cargo test` and CI skip it. The `resolve_graph`, `unpack_structured`
+and `ld_cache` targets take structured input, so the local replay skips them. The local replay
+also skips `workflow_commands`, which has no replay test yet. The weekly report covers all four,
+because it replays every target's stored corpus.
 
 ## Checking it compiles
 

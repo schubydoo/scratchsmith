@@ -34,7 +34,7 @@ inputs:
     required: false
     default: ""
   user:
-    description: Image user `UID[:GID]`. Empty keeps the non-root default (65532). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.
+    description: Image user `UID[:GID]`. Empty keeps the non-root default (`65532:65532`). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.
     required: false
     default: ""
   strip:
@@ -213,7 +213,7 @@ inputs:
 
 outputs:
   image:
-    description: The loaded image tag (empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args` replaced the docker load).
+    description: The loaded image tag (empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the docker load).
     value: ${{ steps.pack.outputs.image }}
   rootfs:
     description: The staged rootfs directory (empty when an image was built).
