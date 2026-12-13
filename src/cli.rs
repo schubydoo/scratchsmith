@@ -60,9 +60,9 @@ fn pack_target(
             let ecosystem = word.to_str().and_then(crate::fetch::Ecosystem::from_word);
             let Some(crate::fetch::Ecosystem::Go) = ecosystem else {
                 bail!(UsageError(format!(
-                    "{:?} is not an ecosystem to build from: the one ecosystem is `go`. To pack \
-                     a file, pass only its path",
-                    word.display().to_string()
+                    "\"{}\" is not an ecosystem to build from: the one ecosystem is `go`. To \
+                     pack a file, pass only its path",
+                    printable(&word)
                 )));
             };
             let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
@@ -109,9 +109,9 @@ fn pack_target(
 
 fn cgo_without_source(path: &Path) -> anyhow::Error {
     UsageError(format!(
-        "--cgo builds a Go program with cgo on, and {:?} is a file to pack, not a source. Drop \
-         --cgo, or build from the module: pack go <package>@<version> --cgo",
-        path.display()
+        "--cgo builds a Go program with cgo on, and \"{}\" is a file to pack, not a source. \
+         Drop --cgo, or build from the module: pack go <package>@<version> --cgo",
+        printable(path)
     ))
     .into()
 }
