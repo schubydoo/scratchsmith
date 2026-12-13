@@ -24,6 +24,8 @@ Linux only (amd64 or arm64). On macOS or Windows, use a Linux container or WSL2.
 curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | bash
 ```
 
+The script downloads the binary and checks its checksum. With cosign installed, it also checks the signature of the checksums.
+
 Other methods: [Homebrew, cargo, release binaries, container image](#installation-options)
 
 ## Quick start
@@ -49,9 +51,9 @@ Scratchsmith is a daemonless supply-chain packager. If you can rebuild your prog
 
 - Closed-source or vendor binaries that you cannot recompile.
 - glibc binaries that use NSS, `dlopen` or locales. Static glibc breaks these quietly, often only in production.
-- Go programs built with cgo, which link the host's libc for its DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it with its libraries.
+- Go programs built with cgo, which link the host's libc (glibc on most hosts) for the libc's DNS resolver, user lookups or other C code. `pack go --cgo` builds one from its module and packs it with its libraries.
 
-It packs a static binary too: the resolver detects it and stages the single file. You then get an SBOM, a hardening report and a non-root image without a hand-written multi-stage build. [Comparison & limitations](docs/comparison.md) names what it does not do.
+It packs a static binary too: the resolver detects it and stages the single file. You get a non-root image without a hand-written multi-stage build. Add `--sbom` for an SBOM, and run `lint` for a hardening report. [Comparison & limitations](docs/comparison.md) names what it does not do.
 
 ## How it works
 
@@ -59,7 +61,7 @@ It packs a static binary too: the resolver detects it and stages the single file
 - Stage: for glibc, it also stages what a program looks up at runtime: NSS modules, a working `nsswitch.conf`, and minimal `passwd`/`group` files.
 - Assemble: it builds a non-root image with reproducible layers.
 
-`pack go` adds a fetch step in front: it builds a Go module with your Go toolchain, cgo off, then packs the result. [Architecture](docs/architecture.md) has the details.
+`pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. [Architecture](docs/architecture.md) has the details.
 
 ## Usage
 
@@ -67,7 +69,7 @@ The image is `scratchsmith/<name>:packed`. `<name>` is the file name in lowercas
 
 ### Build and pack a Go program
 
-Name the module and an exact version. You need `go` on your PATH.
+Name the package and an exact version. You need `go` on your PATH.
 
 ```sh
 scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b
@@ -140,8 +142,6 @@ For more recipes, including the SBOM, scan and size gates, image metadata, and s
 Put the defaults for `pack` in a `scratchsmith.toml` and load it with `--config`. A command-line flag overrides the file, and `[profile.<name>]` blocks layer environment-specific overrides on top. The full key reference and the layering rules are in [Configuration](docs/configuration.md).
 
 ## Installation options
-
-The install script downloads the binary and checks its checksum. With cosign installed, it also checks the signature of the checksums.
 
 ```sh
 brew install schubydoo/scratchsmith/scratchsmith
