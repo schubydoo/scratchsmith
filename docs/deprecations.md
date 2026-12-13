@@ -413,11 +413,14 @@ files in one archive, so no working image has one.
 Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
 writes `/index.json`, `a/../index.json` and `index.json` to one place, so the last one names the
 image there. `unpack` now reads each name as such a tool cleans it, so any two of them refuse the
-archive, and so do two `manifest.json` files. It also refuses a name that climbs above the
-archive's root, which those tools refuse too, and a link, a directory or a sparse entry at
-`index.json`, `manifest.json` or a blob's name, or a link or file at `blobs/` or
-`blobs/sha256/`, because a tool that follows it reads other bytes than the entry `unpack`
-verified. No OCI layout writer stores any of these.
+archive, and so do two `manifest.json` files. It also refuses these entries:
+
+- a name that climbs above the archive's root, which those tools refuse too
+- a link, a directory or a sparse entry at `index.json`, `manifest.json` or a blob's name
+- a link or file at `blobs/` or `blobs/sha256/`
+
+A tool that follows one of the last two reads other bytes than the entry `unpack` verified. No
+OCI layout writer stores any of these.
 
 ### An OCI archive whose `manifest.json` names another image
 
@@ -425,11 +428,14 @@ verified. No OCI layout writer stores any of these.
 in place of `index.json`. Through 2.5.0, `unpack` read only `index.json`, so an archive whose
 `manifest.json` named another image showed `unpack` one image and loaded another.
 
-Now `unpack` refuses, and exits `1`, an archive whose `manifest.json` lists an image that
-`index.json` does not, or another image that a host running the applied one could also run, or
-a path that is not one of the archive's blobs. The platform comes from each image's config,
-which `docker load` reads, not from a label in `index.json`, and its names are read as Docker
-reads them, so `x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386
+Now `unpack` refuses an archive whose `manifest.json` lists any of these, and exits `1`:
+
+- an image that `index.json` does not list
+- a second image for the same platform as the applied image
+- a path that is not one of the archive's blobs
+
+The platform comes from each image's config, which `docker load` reads, not from a label in
+`index.json`. Its names are read as Docker reads them, so `x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386
 images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose `manifest.json` lists only some of its
 images still unpacks. `docker save` writes both files from one image list, so no archive it
 writes is refused.

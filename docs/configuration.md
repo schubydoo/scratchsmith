@@ -14,7 +14,7 @@ have none), and **a command-line value overrides the file**.
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. The image always sets `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `env` entry for `PATH` replaces it. |
 | `workdir` | `--workdir` | Image `WORKDIR`. |
-| `user` | `--user` | Image user `UID[:GID]`. Defaults to a non-root UID. A root user prints a warning. A root user is `root`, uid `0` in any spelling such as `00`, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as `" "`, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as `65532`, or leave `user` out. |
+| `user` | `--user` | Image user `UID[:GID]`. Defaults to a non-root UID. A root user prints a warning. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `label` | `--label` | OCI image label `KEY=VALUE` (list, and `--label` is repeatable). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. A program that `pack go` built also gets `org.opencontainers.image.source` and `org.opencontainers.image.version` labels unless you set them. |
 | `healthcheck` | `--healthcheck` | Container `HEALTHCHECK` in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary. Interval, timeout and retries use Docker's defaults, and you cannot change them. A runtime that reads only the OCI image config ignores the healthcheck. |
 | `strip` | `--strip` | Strip symbols from the binary and libraries. A non-ELF `--include` file ships unchanged. |
@@ -28,16 +28,16 @@ have none), and **a command-line value overrides the file**.
 | `ca-certs` | `--ca-certs` | Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`, linked from `/etc/ssl/cert.pem`). |
 | `tz` | `--tz` | Add the resolved local timezone (`/etc/localtime`). |
 | `tmp` | `--tmp` | Add an empty `/tmp` directory, mode `1777` and owned by uid 0, so the non-root user can write there. A `--no-build` rootfs keeps the mode, owned by the user who packed it. |
-| `init` | `--init` | Add a minimal init (`tini`) as pid 1 wrapping the entrypoint. A static `tini-static` is preferred. A dynamic `tini` still packs, with a warning. |
-| `add-file` | `--add-file` | Copy a host file into the image (list). Each entry is `SRC:DST`, or a bare absolute `SRC` to keep the host path. With the default `symlinks = "copy-all"` the entry takes regular files only. A missing source, a directory, or a `DST` already in the image then fails the pack. Another `symlinks` mode changes that for a source that is itself a symlink. In an image the file lands owned by uid 0 at mode `0644`, or `0755` for an executable source. The layer writer canonicalizes modes, so do not add a secret this way. |
+| `init` | `--init` | Add a minimal init (`tini`) as pid 1 wrapping the entrypoint. A static `tini-static` is preferred. A dynamic `tini` still packs, with a warning. If the image does not hold its loader and libraries, that tini does not start. See [Usage](usage.md#add-an-init). |
+| `add-file` | `--add-file` | Copy a host file into the image (list). Each entry is `SRC:DST`, or a bare absolute `SRC` to keep the host path. Do not add a secret this way. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `add-binary` | `--add-binary` | Copy a host ELF into the image with the shared libraries it needs (list, same `SRC:DST` or `SRC` form as `add-file`). A program's libraries are resolved by its own loader's rules (glibc's or musl's). An added shared library's libraries follow the rules of the packed binary's libc. They are staged once. These fail the pack: an ELF for another architecture, a program for another loader, and a program or library that uses the other libc. So does a file that uses `$ORIGIN` with a `DST` outside its real directory. See [Usage](usage.md#add-a-program-with-its-libraries). |
-| `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list). Name it as glibc does, such as `en_US.UTF-8`. The data comes from a matching directory under `/usr/lib/locale`, first under `sysroot` when it is set, then on the host. When there is none, `localedef` compiles the locale from `/usr/share/i18n`. The host `locale-archive` is never copied. Set `LANG`, `LC_ALL`, or a per-category `LC_*` entry with `--env` to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit `2`. |
+| `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list). Name it as glibc does, such as `en_US.UTF-8`. glibc only. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary path and each `add-file` source. See [Usage](usage.md) for the mode table. |
 | `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). |
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code `2`. Not with `fetch.cgo` or `--cgo` (exit code `2`). See [Usage](usage.md#pack-against-a-sysroot). |
-| `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups: `files`, `dns`, or `none` (list). Fewer modules trim CVE surface. A mode without `files` also drops `/etc/passwd` and `/etc/group`, which glibc reads through the `files` module. Default: `files` and `dns`. glibc only: set for a musl binary, it fails the pack with exit `2`. The module file sits beside glibc's `libc.so.6`. If it is not a shared object of libc's ELF class and machine, the pack fails with exit `1`. An example is a link to a host file. Leave that module out of this list. |
+| `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups: `files`, `dns`, or `none` (list). Default: `files` and `dns`. Fewer modules trim CVE surface. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files: `report`, `sbom`, `image`, or `none` (list). Default: `report,sbom` (`report` before 2.0, see [Deprecations](deprecations.md#removed-in-200)). See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages). |
-| `deny` | `--deny` | If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and `add-binary` libraries are all in scope, matched by any name the library has in the image. Each of these names counts: a soname it was asked for, and the last part of one that is a path. Its own `DT_SONAME` (the name that the library records for itself) and its file name count too. This is a CI policy gate. Read library sonames from `scratchsmith graph`. It does not list the NSS modules or the libraries of an `add-binary` program, so read those from the pack report. |
+| `deny` | `--deny` | If this library ships, the pack fails (list). This is a CI policy gate. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `require` | `--require` | If this library does not ship, the pack fails (list). Same scope as `deny`. |
 | `sign` | `--sign` | cosign-sign the pushed image (keyless, by digest). Requires a push target. |
 | `push-untagged` | `--push-untagged` | Push the image by its digest only, creating or moving no image tag (`sign` still adds cosign's `sha256-<hex>` signature tags). The push reference then names just the repository. Needs a push target, like `sign`. See [Usage](usage.md#quick-start). |
@@ -118,6 +118,52 @@ source = "github.com/owner/repo/cmd/tool@v1.4.2"
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
 `--format` and `--verbose`, `--watch` and `--no-hooks` stay command-line-only. They are not
 config keys.
+
+## More about `user`, `add-file`, `locale`, `nss` and `deny`
+
+`user`:
+
+- A root user is `root`, uid `0` in any spelling such as `00`, or an empty uid, which the runtime
+  runs as root.
+- An empty uid, or one of only whitespace such as `" "`, is deprecated, and 3.0 refuses it.
+  Docker does not start an image with a uid of only whitespace.
+- Write a uid such as `65532`, or leave `user` out.
+
+`add-file`:
+
+- With the default `symlinks = "copy-all"` the entry takes regular files only. A missing source,
+  a directory, or a `DST` already in the image then fails the pack.
+- Another `symlinks` mode changes that for a source that is itself a symlink.
+- In an image the file lands owned by uid 0 at mode `0644`, or `0755` for an executable source.
+  The layer writer canonicalizes modes, so do not add a secret this way.
+
+`locale`:
+
+- The data comes from a matching directory under `/usr/lib/locale`, first under `sysroot` when
+  it is set, then on the host. When there is none, `localedef` compiles the locale from
+  `/usr/share/i18n`. The host `locale-archive` is never copied.
+- To select the locale, set `LANG`, `LC_ALL`, or a per-category `LC_*` entry with `--env`. If
+  nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not
+  stage, the pack warns as well.
+- glibc only: set for a musl binary, it fails the pack with exit `2`.
+
+`nss`:
+
+- A mode without `files` also drops `/etc/passwd` and `/etc/group`, which glibc reads through
+  the `files` module.
+- glibc only: set for a musl binary, it fails the pack with exit `2`.
+- The module file sits beside glibc's `libc.so.6`. If it is not a shared object of libc's ELF
+  class and machine, the pack fails with exit `1`. An example is a link to a host file. Leave
+  that module out of the list.
+
+`deny` (and `require`, which has the same scope):
+
+- Resolved libraries, the loader, NSS modules and `add-binary` libraries are all in scope.
+- A library matches by any name it has in the image: a soname it was asked for, the last part of
+  a soname that is a path, its own `DT_SONAME` (the name that the library records for itself),
+  and its file name.
+- Read library sonames from `scratchsmith graph`. It does not list the NSS modules or the
+  libraries of an `add-binary` program, so read those from the pack report.
 
 ## More about `fetch.cgo` and `packages`
 
@@ -208,8 +254,8 @@ scratchsmith, not from the directory of the file. A bare name, such as `go`, is 
 output or standard error) does nothing. A line that starts with `::add-mask::`, in lowercase and
 after any leading whitespace, still masks its value, and file commands such as `$GITHUB_OUTPUT`
 still work (see [Usage](usage.md#in-ci)). A config file with hooks makes this host run its
-commands, so pass `--config` only for a file you trust. In this release, a `[hooks]` table that
-lists a command fails the pack with exit code 2 together with `[fetch]`, `pack go` or `--watch`;
-pass `--no-hooks` or set `enabled = false` for those packs.
+commands, so pass `--config` only for a file you trust. In this release, hooks cannot run with
+`[fetch]`, `pack go` or `--watch`. If `[hooks]` lists a command, those packs exit with code 2.
+For those packs, pass `--no-hooks` or set `enabled = false`.
 [Usage](usage.md#run-your-own-steps-before-and-after-a-pack) says when each hook runs, what it
 is given, and what a failure does.

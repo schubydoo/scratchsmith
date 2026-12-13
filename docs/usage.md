@@ -96,12 +96,16 @@ the SBOM as a signed attestation:
 scratchsmith pack --push ghcr.io/you/app:latest --sbom --sign ./app
 ```
 
-`--sign` checks that cosign runs before anything is pushed. It signs the digest of the manifest
-that scratchsmith sent. If the registry reports no digest, it still signs that one. If the
-registry reports a different digest, it refuses to sign. Without `--sign`, a different digest
-does not fail the push. The report gets a warning that names both digests. If signing fails after the push, the error says that the image was pushed
-but is not signed. `index --sign` works the same way. Give `index --sign` its sources by digest:
-a tag source warns, as [Multi-arch images](#multi-arch-images) explains.
+`--sign` signs the digest of the manifest that scratchsmith sent:
+
+- Before anything is pushed, `--sign` checks that cosign runs.
+- If the registry reports no digest, scratchsmith still signs the digest it sent.
+- If the registry reports a different digest, `--sign` refuses to sign. Without `--sign`, a
+  different digest does not fail the push. The report gets a warning that names both digests.
+- If signing fails after the push, the error says that the image was pushed but is not signed.
+
+`index --sign` works the same way. Give `index --sign` its sources by digest: a tag source warns,
+as [Multi-arch images](#multi-arch-images) explains.
 
 A reference with no tag pushes to `latest`, as it always has. To push the image without
 creating or moving an image tag, add `--push-untagged` and name only the repository:
@@ -182,7 +186,9 @@ symbol)`, `fortify` is `false` and `fortify_detectable` is `false`. `--fail-on n
 be checked there, so it fails every musl binary: `lint` warns on standard error that the gate
 cannot be checked, prints the report and exits `1`. The other gates work for musl as for glibc.
 
-`--smoke` runs the image once. These results fail the pack, because the binary did not start:
+`--smoke` runs the image once, as built: the entrypoint with the default `--cmd` arguments, and
+no input on standard input. So choose `--cmd` defaults that are safe to run once at pack time.
+These results fail the pack, because the binary did not start:
 
 - a library or the loader is missing
 - the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
@@ -494,10 +500,9 @@ The records depend on the package manager of the build host, or of the root with
   Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
   `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.
-- When the pack writes no records (only the `report` output, such as `--packages report`, or the
-  default without `--sbom` or `--scan`), scratchsmith asks dpkg or rpm only which package owns
-  each file and reads no package records, so a record that the database cannot give no longer
-  empties the report's list.
+- Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
+  Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
+  records. So a record that the database cannot give does not empty the list of the report.
 - If the pack stages a file, a link or a directory at a path that a record needs, scratchsmith
   keeps it and does not replace or remove it. It can be a file that you add with `--add-file`.
   When the host keeps the program or a library at that path, it can be that file too. A
@@ -573,11 +578,22 @@ pack. A `--no-build` rootfs has the same mode, owned by the user who ran the pac
 written to `/tmp` live in the container's writable layer, so mount a `--tmpfs` instead when
 the container runs with `--read-only`.
 
+## Add an init
+
+`--init` copies tini to `/tini` in the image and sets the ENTRYPOINT to `/tini -- <entrypoint>`,
+so tini runs as pid 1. It takes the first static tini it finds, and looks for `tini-static`
+first. A dynamic `tini` packs with a warning. If the image does not also hold its loader and
+libraries, that tini does not start. With `--sysroot`, tini comes from the root, as
+[Pack against a sysroot](#pack-against-a-sysroot) explains.
+
 ## Add a host file
 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). To add any other host file, use `--add-file`. A scratch image starts empty. A program that
-reads a configuration file, a template, or a data file at runtime needs that file copied in.
+it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`, and `--tz` reads the
+host's `/etc/localtime`. If that file is not on the host, the pack fails with exit `1`. With
+`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`.
+
+A scratch image starts empty. A program that reads a configuration file, a template, or a data file at runtime needs that file copied in.
 
 ```sh
 scratchsmith pack --add-file ./app.conf:/etc/app/app.conf ./app   # copy to a chosen path
@@ -616,11 +632,17 @@ the detail.
 libraries it needs, so it fails in the image with `error while loading shared libraries`.
 `--add-binary` takes the same `SRC[:DST]` form and also resolves the program's libraries, by the
 rules of its own loader (glibc's or musl's). An added shared library names no loader, so it
-follows the packed binary's libc. In a musl image, its libraries resolve as musl finds them when
-the packed program `dlopen`s it: the library's own search path, then the program's, then musl's
-system path, and a name the program already loaded needs no search. `--smoke` starts only the
-entrypoint. It fails for an added library only when the pack already warned that the library
-needs a version the image lacks, so run the image on a path that loads the library to check it.
+follows the packed binary's libc. In a musl image, musl finds the libraries of an added library
+as it does when the packed program `dlopen`s it, in this order:
+
+- a name the program already loaded, with no search
+- the library's own search path
+- the program's search path
+- musl's system path
+
+`--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
+that the library needs a version the image lacks, the smoke run passes with a deprecation
+warning, and 3.0 fails it. To check the library, run the image on a path that loads it.
 
 `$ORIGIN` in an added file's RPATH or RUNPATH names its real directory on the host, and the
 loader reads it from the program's directory in the image. So the pack fails when a program that
@@ -769,9 +791,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`,
       and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
       link, `pack` or `graph` fails with exit `1`.
-    - The notes, hints and warnings about other copies of a library follow links the same way. Such
-      a copy is a `$PLATFORM` or `glibc-hwcaps` copy, a copy of another arch, or one in a directory
-      whose name holds `:`. So a link under `DIR` that leads out of it names and reads no host file.
+    - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
+      directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
+      hints and warnings about such copies follow links the same way. So a link under `DIR` that
+      leads out of it names and reads no host file.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
   `sysroot` field names the root (`/` without the flag), so a reader can map a path.
 - **Packages.** `--packages` reads the dpkg or rpm database under `DIR`, and the os-release
@@ -817,7 +840,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   scratchsmith pack --sysroot /usr/aarch64-linux-gnu --oci-archive app-arm64.tar ./app
   ```
 - **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
-  another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them.
+  another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them,
+  except a musl binary that is not x86_64 or whose loader is not `ld-musl-x86_64.so.1`. `graph`
+  refuses that one with exit `1`.
 
 ### A root from a distro image
 
@@ -887,7 +912,8 @@ before a source exits `2`. To pack a file, pass only its path.
     - from your environment only: a `GOTOOLCHAIN` other than `local`, and a `CGO_ENABLED` that
       differs from what `--cgo` sets
 
-  If you set those last two with `go env -w`, they are overridden with no warning.
+  If you set `GOTOOLCHAIN` or `CGO_ENABLED` with `go env -w`, scratchsmith overrides them with
+  no warning.
   Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 - **Settings it keeps.** The rest of your Go environment applies. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
@@ -905,7 +931,9 @@ before a source exits `2`. To pack a file, pass only its path.
 - **A static program.** With cgo off, the program is static. The image gets no loader, no
   libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works on
   Alpine too. An `--add-binary` library that brings libraries of its own still gets the
-  cache, so that pack still needs `ldconfig`.
+  cache, so that pack still needs `ldconfig`. A static program links no libc, so the pack stages
+  no NSS module and prints a warning that says so. That warning is expected. The image still
+  gets `/etc/passwd` and `/etc/group`.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:
@@ -996,12 +1024,25 @@ tree. If the binary has a loader (`PT_INTERP`), the last line names it.
 program and its libraries, which `pack` also stages. The pack report lists the NSS modules
 under its payload sizes (`size.entries` in `--format json`).
 
-`graph --format json` prints one object: `root` (the binary's real path), `interpreter` (the
-loader, or null), `libc` (`"glibc"`, `"musl"`, or null with no loader), `sysroot` (the
-`--sysroot` directory, or `/`), `nodes` and `missing`
-(every soname that did not resolve). Each node has `id` (its real path), `name` (the soname the
-loader searched for, the loader's own file name for its node, or the binary's file name),
-`needs` (the ids of the nodes it needs) and `missing` (its own sonames that did not resolve).
+`graph --format json` prints one object with these fields:
+
+| Field | Meaning |
+|---|---|
+| `root` | The binary's real path |
+| `interpreter` | The loader, or null |
+| `libc` | `"glibc"`, `"musl"`, or null with no loader |
+| `sysroot` | The `--sysroot` directory, or `/` |
+| `nodes` | The nodes of the graph, with the fields below |
+| `missing` | Every soname that did not resolve |
+
+Each node has these fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | Its real path |
+| `name` | The soname the loader searched for, the loader's own file name for its node, or the binary's file name |
+| `needs` | The ids of the nodes it needs |
+| `missing` | Its own sonames that did not resolve |
 
 ## See each decision with `--verbose`
 
@@ -1014,11 +1055,17 @@ scratchsmith graph --verbose ./app
 ```
 
 `pack` and `graph` then print one line on standard error for each decision, each starting
-`verbose: `. The lines say which directories each object searches, the file each `DT_NEEDED`
-name (a library that the ELF lists as needed) resolves to (or that it is not found, or already loaded), and, for `pack`, the binary,
-interpreter, libraries and name-service files it stages, each link it makes, and the directories
-in the image's `/etc/ld.so.cache` (for musl, the search path file it writes). Standard output
-and every other line stay as they are without the flag, so `--format json` still prints only
+`verbose: `. Each line says one of these:
+
+- the directories that an object searches
+- the file that a `DT_NEEDED` name (a library that the ELF lists as needed) resolves to, or that
+  it is not found, or already loaded
+- for `pack`: the binary, interpreter, libraries and name-service files it stages
+- for `pack`: each link it makes
+- for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
+  it writes)
+
+Standard output and every other line stay as they are without the flag, so `--format json` still prints only
 JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change in any
 release.
 
@@ -1034,8 +1081,14 @@ scratchsmith pack --require libseccomp.so.2 ./app  # fail if seccomp is missing
 
 Both flags repeat and match exactly. The resolved libraries, the loader, the NSS modules and the
 shared libraries added with `--add-binary` are all in scope. A library matches by every name it
-has in the image: each soname it was asked for, the last part of one that is a path, its own
-`DT_SONAME`, and its file name. So a binary that names `libssl.so.3` by a path or by another link
+has in the image:
+
+- each soname it was asked for
+- the last part of a soname that is a path
+- the soname that the library records for itself (`DT_SONAME`)
+- its file name
+
+So a binary that names `libssl.so.3` by a path or by another link
 is still caught by `--deny libssl.so.3`. Read the library names from `scratchsmith graph`. The
 NSS modules and the libraries of an `--add-binary` program are not in `graph`, so read those from
 the pack report.
@@ -1058,10 +1111,17 @@ prints as `~ path (mode 0755 -> 0644)`, so a lost exec bit or a world-writable d
 `--exit-code`. A symlink has no mode of its own, so only its target is compared. An empty
 directory in only one tree prints as `+ path/ (empty directory)` or `- path/ (empty directory)`.
 A directory that holds anything shows through the files in it. `diff` then prints the total
-size delta. `--format json` emits the same data for a machine: `added` and `removed` (each
-entry has `path` and `size`), `changed` (a list of paths), `mode_changed` (each with `path`,
-`before` and `after` as four octal digits), the empty directories in `dirs_added` and
-`dirs_removed`, and the total file bytes of each tree in `size_before` and `size_after`.
+size delta.
+
+`--format json` emits the same data for a machine:
+
+| Field | Meaning |
+|---|---|
+| `added`, `removed` | The added and the removed files, each with `path` and `size` |
+| `changed` | A list of the changed paths |
+| `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
+| `dirs_added`, `dirs_removed` | The empty directories |
+| `size_before`, `size_after` | The total file bytes of each tree |
 
 A staged rootfs keeps the modes from the host: a directory gets its mode from the umask, and a
 file keeps the mode of its source. The image layer rewrites them, to `0755` for a directory and
@@ -1113,14 +1173,15 @@ Combine `unpack` with `diff` to compare two images: unpack both, then run
 [A root from a distro image](#a-root-from-a-distro-image).
 
 The archive can also hold the `manifest.json` that `docker load` reads. `unpack` refuses the
-archive in two cases:
+archive when `docker load` can load a different image than the one `unpack` applies. That
+happens in two cases:
 
 - `manifest.json` names an image that `index.json` does not name.
-- `manifest.json` names another image that a host running the applied image can also run.
+- `manifest.json` names a second image for the same platform as the applied image.
 
-For this check,
-`unpack` reads the config of each image as Docker does. `x86_64` is `amd64`, an amd64 host
-runs a 386 image, and an arm64 host runs an arm one.
+For this check, `unpack` reads the platform from the config of each image, as Docker does.
+`x86_64` is `amd64`. An amd64 host runs a 386 image, and an arm64 host runs an arm one, so
+each of these pairs counts as one platform.
 
 When a later layer holds an entry for a path that exists, `unpack` replaces that path, as a
 container runtime does. A directory over a directory keeps its contents. A symlink that a layer
@@ -1129,9 +1190,13 @@ layer. So a file that the same layer puts under its `var/run -> /run` lands in `
 
 `unpack` refuses an entry or hard link that leaves the target, and exits `1`. It also refuses a
 layer whose entry or whiteout lies beneath a symlink from a lower layer, because runtimes place it
-differently. For example, layer 1 has `var/run -> /run`, and layer 2 writes `var/run/x`. `unpack`
-refuses layer 2. An overlay runtime stacks each layer as its own directory, and it makes a directory
-over the link. Other runtimes follow the link. These cases are fine or need care:
+differently. An overlay runtime stacks each layer as its own directory, so it makes a directory
+over the link. Other runtimes follow the link. For example:
+
+1. Layer 1 has `var/run -> /run`.
+2. Layer 2 writes `var/run/x`, so `unpack` refuses layer 2.
+
+These cases are fine or need care:
 
 - An entry is fine there when the same layer replaces that path itself earlier in the tar, such
   as a directory over the link.
@@ -1257,7 +1322,9 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 
 Scratchsmith resolves against the host's libraries, so without `--sysroot` it packs a dynamic
 binary for the architecture it runs on. A static x86_64 or aarch64 binary takes its own
-architecture (`amd64` or `arm64`) on any host. With an arm64 root,
+architecture (`amd64` or `arm64`) on any host. To `--strip` a static binary of the other
+architecture, install `aarch64-linux-gnu-strip` or `x86_64-linux-gnu-strip`, or `llvm-strip`.
+Without one, the pack fails with exit `1`. With an arm64 root,
 [`--sysroot`](#pack-against-a-sysroot) packs a dynamic arm64 glibc binary on an amd64 host, and
 the other way round, so one runner can pack both halves of an index. To publish a multi-arch
 image, run `pack --push` for each architecture, on one runner or a CI matrix. Then
@@ -1287,8 +1354,8 @@ pushes anything. If a source is itself a multi-arch index, `index` exits `1`. If
 the same platform (os, architecture and variant), `index` exits `1` too.
 
 With `--sign`, name each source by digest. `index` lists the digest the registry serves for each
-source, and for a tag that is whatever image the tag names at that moment, so the signature
-would vouch for an image that someone with push access may have swapped in. `pack --push` reports
+source. A tag can move, so for a tag that is the image the tag names at that moment. Someone
+with push access can swap in another image, and the signature then vouches for it. `pack --push` reports
 the digest it pushed in `--format json`: as `signed` when you add `--sign` to the per-arch push,
 or as `pushed` with `--push-untagged`. A plain `pack --push` reports only the tag.
 
