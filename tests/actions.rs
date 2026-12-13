@@ -69,6 +69,38 @@ fn workflow_commands_in_names_and_hook_output_are_rewritten() {
 }
 
 #[test]
+fn hook_output_is_written_before_the_step_after_the_hook() {
+    // TASK-443: the hook's pipe is drained before scratchsmith goes on. Here a process the hook
+    // left running writes the last line after the hook exits, and scratchsmith's own error
+    // follows. Without the wait, scratchsmith exits first and that line is lost.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"printf first; (sleep 1; printf ' last') &\"]]\n",
+    )
+    .unwrap();
+    let args = [
+        "pack",
+        "--config",
+        "s.toml",
+        "-n",
+        "-o",
+        "rootfs",
+        "/nonexistent/x",
+    ];
+    let out = run(tmp.path(), &args, true);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    let hook = stderr
+        .find("first last")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    let error = stderr
+        .find("/nonexistent/x")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(hook < error, "{stderr}");
+}
+
+#[test]
 fn scratchsmith_own_output_keeps_no_add_mask() {
     // TASK-432 (F1): a mask matches any part of a value, so a binary named
     // `::add-mask::sha256:` must not make the runner blank every job output that holds a digest.
