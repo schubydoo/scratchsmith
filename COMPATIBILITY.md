@@ -49,7 +49,8 @@ A breaking change to any of these requires a new **major** version. This page is
   reach them. It is **not** a supported library. Do not depend on `scratchsmith::…` as an API.
   Drive the CLI instead. (A `cargo-semver-checks` CI job surfaces `pub`-API changes for
   information only, never as a gate.)
-- Human-readable text: help wording, warnings, log output, `doctor`'s phrasing, error messages.
+- Human-readable text: help wording, warnings, log output, `doctor`'s phrasing, error messages,
+  and the text reports (`--format text`), such as the `graph` tree.
 - The exact bytes of the produced image. Layers stay reproducible for identical inputs, but
   that is a property, not a frozen API.
 

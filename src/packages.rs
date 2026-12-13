@@ -343,7 +343,7 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
         anyhow::anyhow!(
             "refusing the package database under {}: {} is a link that this host's {tool} would \
              follow out of the root, so it would read a host file in its place. Replace the link \
-             with the file it names in the root, or pack without --packages",
+             with the file it names in the root, or pack with --packages none",
             crate::resolver::printable(shown_root),
             crate::resolver::printable(path)
         )
@@ -361,7 +361,7 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
                 anyhow::anyhow!(
                     "refusing the package database under {}: cannot list {} ({e}), so a link \
                      in it that this host's {tool} would follow out of the root cannot be \
-                     checked. Make the directory readable, or pack without --packages",
+                     checked. Make the directory readable, or pack with --packages none",
                     crate::resolver::printable(shown_root),
                     crate::resolver::printable(shown)
                 )
@@ -1184,7 +1184,7 @@ mod tests {
                 "{err}"
             );
             assert!(
-                err.contains(tool) && err.contains("pack without --packages"),
+                err.contains(tool) && err.contains("pack with --packages none"),
                 "{err}"
             );
         }
@@ -1219,7 +1219,7 @@ mod tests {
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
         let err = refused(&root, admin);
         assert!(err.contains("var/lib/dpkg/status is a link"), "{err}");
-        assert!(err.contains("pack without --packages"), "{err}");
+        assert!(err.contains("pack with --packages none"), "{err}");
         let root = fresh("list");
         symlink(
             host.join("info/secret.list"),

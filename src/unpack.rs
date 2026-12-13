@@ -2246,8 +2246,8 @@ fn walk_in_root(
                     let mut link = image_of(&chain);
                     link.push(&name);
                     bail!(
-                        "refusing {}: the path to it follows {}, a symlink from a lower layer, \
-                         which runtimes do not all follow",
+                        "refusing {}: the path to it follows {}, a symlink from a lower layer or \
+                         a hard link to one, which runtimes do not all follow",
                         shown(rel.display(), SHOWN_MAX),
                         shown(link.display(), SHOWN_MAX)
                     );

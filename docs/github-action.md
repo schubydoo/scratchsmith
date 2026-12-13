@@ -100,7 +100,7 @@ Pin `@v<ver>` to a specific release tag (or a commit SHA). That is the same supp
 tool itself practices. `version:` overrides which scratchsmith release the action runs (defaults to
 the pinned tag, else `latest`). The action only reads a version from a `vX.Y.Z` tag ref, so if you
 pin a commit SHA, also set `version:` to the matching release (for example `version: v2.2.0`).
-Otherwise a SHA pin downloads the latest release.
+Otherwise a SHA pin, or a branch, downloads the latest release.
 
 ## Inputs
 
@@ -124,10 +124,11 @@ need scratchsmith v2.5.0 or later.
 scratchsmith (v2.6.0 or later) rewrites the runner's
 [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
 in its own output and in hook output, so a line such as `::error::` or `::group::`, which can
-hold names from the packed binary, does nothing. In hook output it keeps `::add-mask::`, so a
-hook that masks a secret still keeps it out of the job log. scratchsmith's own output keeps no
-mask, so a name in it cannot blank the action's outputs. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV`
-and `$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith alone, so a
+hold names from the packed binary, does nothing. In hook output it keeps a line that starts
+with `::add-mask::`, so a hook that masks a secret still keeps it out of the job log.
+scratchsmith's own output, and that of the tools it runs, keeps no mask, so a name in it cannot
+blank the action's outputs. File commands such as `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
+`$GITHUB_STEP_SUMMARY` still work. The action does this through scratchsmith alone, so a
 `version` input older than v2.6.0 rewrites nothing. A `run:` step gets the same rewrite, and a
 container that `docker run` starts needs `-e GITHUB_ACTIONS` for it (see
 [Usage](usage.md#in-ci)).

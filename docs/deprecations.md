@@ -350,8 +350,8 @@ Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime d
   runtime keeps.
 - A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
   whether the lower files stay.
-- A marker beneath a file or symlink that the same layer adds was applied before the layer's own
-  entries existed.
+- A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
+  directory at that path, was applied before the layer's own entries existed.
 - An entry or marker beneath a symlink from a lower layer, such as Debian's `var/run -> /run`,
   followed the link. A runtime that extracts each layer on its own, as Docker's and containerd's
   overlay storage do, makes a directory over the link instead. That includes an entry that
@@ -360,9 +360,10 @@ Through 2.5.0, `unpack` also placed some whiteouts and entries where a runtime d
 
 Now `unpack` refuses a layer with any of the last four, and exits `1` before it writes or
 deletes any file for it. The one exception is an entry that reaches a lower link through the
-layer's own link: `unpack` finds that only as it writes the layer, so the layer's whiteouts
-and its earlier entries are already applied to the target when it exits `1`. Runtimes disagree
-on each, so no tree is the image that runs. Docker and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
+layer's own symlink, or through a hard link to the lower link: `unpack` finds that only as it
+writes the layer, so the layer's whiteouts and its earlier entries are already applied to the
+target when it exits `1`. Runtimes disagree on each, so no tree is the image that runs. Docker
+and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
 never both deleted and present, so no image they build holds one. A layer may still write
 beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
 layer's link or a symlink of its own that leads through no lower layer's link, which every
@@ -475,7 +476,7 @@ relative `PT_INTERP` is an unresolved dependency (exit `1`), and `$ORIGIN` reads
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.
 
-### A `--sysroot` package database that links out of the root
+### A `--sysroot` package database that links out of the root or cannot be listed
 
 `--packages` under `--sysroot` asks this host's `dpkg-query` or `rpm` about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
@@ -483,11 +484,11 @@ that led out of the root, or an absolute one, read the host's database or anothe
 and the host's packages could land in the report, the SBOM and the image.
 
 Now scratchsmith refuses such a database before the tool runs. An explicit `sbom` or `image` in
-`--packages` (or the `packages` key) fails the pack with exit `1`, as any failed lookup does, and otherwise the pack warns and its
-report names no packages. A relative link that stays in the root, such as Fedora's
-`var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading named the host's
-packages and not the root's, so no working image depends on it. Replace the link with the file it
-names in the root, or pack with `--packages none`.
+`--packages` (or the `packages` key) fails the pack with exit `1`, as any failed lookup does, and
+otherwise the pack warns and its report names no packages. A relative link that stays in the root,
+such as Fedora's `var/lib/rpm -> ../../usr/lib/sysimage/rpm`, is read as before. The old reading
+named the host's packages and not the root's, so no working image depends on it. Replace the link
+with the file it names in the root, or pack with `--packages none`.
 
 A database directory that scratchsmith cannot list, or a directory one level down in it, is
 refused the same way. The tool still opens the files in such a directory by name, so a link

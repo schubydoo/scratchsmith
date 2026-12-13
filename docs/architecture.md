@@ -149,7 +149,7 @@ stable contract. A breaking change to any of them requires a new major version:
   when the file loads, so it exits `1` too.
 
 **Not** frozen (these can change in any release): human-readable text and warning wording, log
-output, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced
+output, the text reports (`--format text`) such as the `graph` tree, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced
 image. The crate's `pub` items exist for its own tests, not as a supported API. Layers stay
 reproducible for identical inputs, but that is a property, not a frozen API.
 
