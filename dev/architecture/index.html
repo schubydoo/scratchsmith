@@ -802,20 +802,30 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   entry means the directory the program starts in. A build cannot know that directory, so
   Scratchsmith does not search an empty entry.</li>
 <li>If the split entries miss, a string that holds <code>:</code> is also tried whole as one directory,
-  before the default directories. The loader finds a <code>DT_NEEDED</code> library (one that an ELF lists as needed) there only through
-  the <code>ld.so.cache</code> of the image. If <code>ldconfig</code> does not cache the library under the needed
-  name, Scratchsmith does not take it. The name must start with <code>lib</code> or <code>ld-</code> and hold
-  <code>.so</code>, or start with <code>ld.so.</code> or <code>ld64.so.</code>. The soname of the library, the name that it records for
-  itself, must be that name, or absent. An <code>--include</code> file in that directory stages with no such check.</li>
+  before the default directories. The loader finds a <code>DT_NEEDED</code> library (one that an ELF
+  lists as needed) there only through the <code>ld.so.cache</code> of the image. If <code>ldconfig</code> caches
+  the library under the needed name, Scratchsmith takes it. Otherwise it does not. An
+  <code>--include</code> file in that directory stages with no such check. Both of these must be true
+  for <code>ldconfig</code> to cache the library:<ul>
+<li>The name starts with <code>lib</code> or <code>ld-</code> and holds <code>.so</code>, or starts with <code>ld.so.</code> or
+  <code>ld64.so.</code>.</li>
+<li>The soname of the library, the name that it records for itself, is that name, or is
+  absent.</li>
+</ul>
+</li>
 <li>Three kinds of entry are searched here as they always were, though <code>ld.so</code> does not search
-  them. The first is a wholly empty string, read as <code>$ORIGIN</code>. The second is a relative
-  entry, read against the directory of the object, where <code>ld.so</code> reads it against the working
-  directory. The third is a name glued to a token, such as <code>$ORIGINX</code> or <code>$ORIGIN_x</code>, which
-  is expanded, where <code>ld.so</code> keeps it literal. A library can be found only through such an
-  entry. If <code>ldconfig</code> caches it under the needed name, by the rule above, it loads
-  at run time from the <code>ld.so.cache</code> of the image. <code>pack</code> prints one note on stderr
-  for the entry. The note names any library that the cache does not list, which the image
-  then cannot load.</li>
+  them:<ul>
+<li>A wholly empty string. Scratchsmith reads it as <code>$ORIGIN</code>.</li>
+<li>A relative entry. Scratchsmith reads it against the directory of the object, and
+  <code>ld.so</code> reads it against the working directory.</li>
+<li>A name glued to a token, such as <code>$ORIGINX</code> or <code>$ORIGIN_x</code>. Scratchsmith expands
+  the token, and <code>ld.so</code> keeps the name literal.</li>
+</ul>
+</li>
+<li>A library can be found only through such an entry. If <code>ldconfig</code> caches it under the
+  needed name, by the rule above, it loads at run time from the <code>ld.so.cache</code> of the image.
+  <code>pack</code> prints one note on stderr for the entry. The note names any library that the cache
+  does not list, which the image then cannot load.</li>
 <li><code>$PLATFORM</code> is a token that the loader replaces with a CPU name. For an x86_64 binary,
   <code>$PLATFORM</code> is read as <code>x86_64</code>, and for an aarch64 binary as <code>aarch64</code>. For any other
   architecture the token has no value, and a search path that holds it fails the pack wherever
@@ -878,9 +888,10 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
 <h2 id="the-musl-backend">The musl backend<a class="headerlink" href="#the-musl-backend" title="Permanent link">&para;</a></h2>
 <p>The binary's program interpreter (<code>PT_INTERP</code>) picks the rules. A loader path that contains <code>ld-musl</code>
 or <code>libc.musl</code> selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
-change. The musl backend supports x86_64 only, and a musl binary for any other architecture fails
-the pack. musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each
-one:</p>
+change. The musl backend supports one loader only: <code>ld-musl-x86_64.so.1</code> on an x86_64 binary.
+<code>pack</code> and <code>graph</code> refuse any other musl loader name or architecture with exit <code>1</code>.
+(<code>pack --sysroot</code> refuses every musl binary, with exit <code>2</code>.)</p>
+<p>musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each one:</p>
 <ol>
 <li><strong>No cache.</strong> musl has no <code>ld.so.cache</code> and no <code>ldconfig</code>, so <code>pack</code> writes neither and never
    runs <code>ldconfig</code>. musl opens a library only at the path its search found. When that path is

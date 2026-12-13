@@ -469,6 +469,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#more-about-user-add-file-locale-nss-and-deny" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More about user, add-file, locale, nss and deny
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-about-fetchcgo-and-packages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -725,6 +736,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#more-about-user-add-file-locale-nss-and-deny" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More about user, add-file, locale, nss and deny
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-about-fetchcgo-and-packages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -833,7 +855,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning. A root user is <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as <code>65532</code>, or leave <code>user</code> out.</td>
+<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning. See <a href="#more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code></a>.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
@@ -903,12 +925,12 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>init</code></td>
 <td><code>--init</code></td>
-<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. A static <code>tini-static</code> is preferred. A dynamic <code>tini</code> still packs, with a warning.</td>
+<td>Add a minimal init (<code>tini</code>) as pid 1 wrapping the entrypoint. A static <code>tini-static</code> is preferred. A dynamic <code>tini</code> still packs, with a warning. If the image does not hold its loader and libraries, that tini does not start. See <a href="../usage/#add-an-init">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>add-file</code></td>
 <td><code>--add-file</code></td>
-<td>Copy a host file into the image (list). Each entry is <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. With the default <code>symlinks = "copy-all"</code> the entry takes regular files only. A missing source, a directory, or a <code>DST</code> already in the image then fails the pack. Another <code>symlinks</code> mode changes that for a source that is itself a symlink. In an image the file lands owned by uid 0 at mode <code>0644</code>, or <code>0755</code> for an executable source. The layer writer canonicalizes modes, so do not add a secret this way.</td>
+<td>Copy a host file into the image (list). Each entry is <code>SRC:DST</code>, or a bare absolute <code>SRC</code> to keep the host path. Do not add a secret this way. See <a href="#more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code></a>.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
@@ -918,7 +940,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>locale</code></td>
 <td><code>--locale</code></td>
-<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied. Set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code> to select the locale. If nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not stage, the pack warns as well. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</td>
+<td>Stage a compiled glibc locale under <code>/usr/lib/locale</code> (list). Name it as glibc does, such as <code>en_US.UTF-8</code>. glibc only. See <a href="#more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code></a>.</td>
 </tr>
 <tr>
 <td><code>symlinks</code></td>
@@ -938,7 +960,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
-<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Fewer modules trim CVE surface. A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through the <code>files</code> module. Default: <code>files</code> and <code>dns</code>. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. The module file sits beside glibc's <code>libc.so.6</code>. If it is not a shared object of libc's ELF class and machine, the pack fails with exit <code>1</code>. An example is a link to a host file. Leave that module out of this list.</td>
+<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Default: <code>files</code> and <code>dns</code>. Fewer modules trim CVE surface. See <a href="#more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code></a>.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
@@ -948,7 +970,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>deny</code></td>
 <td><code>--deny</code></td>
-<td>If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope, matched by any name the library has in the image. Each of these names counts: a soname it was asked for, and the last part of one that is a path. Its own <code>DT_SONAME</code> (the name that the library records for itself) and its file name count too. This is a CI policy gate. Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules or the libraries of an <code>add-binary</code> program, so read those from the pack report.</td>
+<td>If this library ships, the pack fails (list). This is a CI policy gate. See <a href="#more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code></a>.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
@@ -1062,6 +1084,51 @@ the file sets:</p>
 <p>The delivery sinks <code>--oci-archive &lt;file&gt;</code> and <code>--no-build</code> / <code>--output &lt;dir&gt;</code>, the display-only
 <code>--format</code> and <code>--verbose</code>, <code>--watch</code> and <code>--no-hooks</code> stay command-line-only. They are not
 config keys.</p>
+<h2 id="more-about-user-add-file-locale-nss-and-deny">More about <code>user</code>, <code>add-file</code>, <code>locale</code>, <code>nss</code> and <code>deny</code><a class="headerlink" href="#more-about-user-add-file-locale-nss-and-deny" title="Permanent link">&para;</a></h2>
+<p><code>user</code>:</p>
+<ul>
+<li>A root user is <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime
+  runs as root.</li>
+<li>An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it.
+  Docker does not start an image with a uid of only whitespace.</li>
+<li>Write a uid such as <code>65532</code>, or leave <code>user</code> out.</li>
+</ul>
+<p><code>add-file</code>:</p>
+<ul>
+<li>With the default <code>symlinks = "copy-all"</code> the entry takes regular files only. A missing source,
+  a directory, or a <code>DST</code> already in the image then fails the pack.</li>
+<li>Another <code>symlinks</code> mode changes that for a source that is itself a symlink.</li>
+<li>In an image the file lands owned by uid 0 at mode <code>0644</code>, or <code>0755</code> for an executable source.
+  The layer writer canonicalizes modes, so do not add a secret this way.</li>
+</ul>
+<p><code>locale</code>:</p>
+<ul>
+<li>The data comes from a matching directory under <code>/usr/lib/locale</code>, first under <code>sysroot</code> when
+  it is set, then on the host. When there is none, <code>localedef</code> compiles the locale from
+  <code>/usr/share/i18n</code>. The host <code>locale-archive</code> is never copied.</li>
+<li>To select the locale, set <code>LANG</code>, <code>LC_ALL</code>, or a per-category <code>LC_*</code> entry with <code>--env</code>. If
+  nothing selects a staged locale, the pack warns. If a selector names a locale the pack did not
+  stage, the pack warns as well.</li>
+<li>glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</li>
+</ul>
+<p><code>nss</code>:</p>
+<ul>
+<li>A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through
+  the <code>files</code> module.</li>
+<li>glibc only: set for a musl binary, it fails the pack with exit <code>2</code>.</li>
+<li>The module file sits beside glibc's <code>libc.so.6</code>. If it is not a shared object of libc's ELF
+  class and machine, the pack fails with exit <code>1</code>. An example is a link to a host file. Leave
+  that module out of the list.</li>
+</ul>
+<p><code>deny</code> (and <code>require</code>, which has the same scope):</p>
+<ul>
+<li>Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope.</li>
+<li>A library matches by any name it has in the image: a soname it was asked for, the last part of
+  a soname that is a path, its own <code>DT_SONAME</code> (the name that the library records for itself),
+  and its file name.</li>
+<li>Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules or the
+  libraries of an <code>add-binary</code> program, so read those from the pack report.</li>
+</ul>
 <h2 id="more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code><a class="headerlink" href="#more-about-fetchcgo-and-packages" title="Permanent link">&para;</a></h2>
 <p><code>fetch.cgo</code> builds a dynamic program linked against this host's libc (glibc on a glibc host),
 and the pack adds its libraries. It needs a C compiler. The module's C code runs with your file
@@ -1139,9 +1206,9 @@ scratchsmith, not from the directory of the file. A bare name, such as <code>go<
 output or standard error) does nothing. A line that starts with <code>::add-mask::</code>, in lowercase and
 after any leading whitespace, still masks its value, and file commands such as <code>$GITHUB_OUTPUT</code>
 still work (see <a href="../usage/#in-ci">Usage</a>). A config file with hooks makes this host run its
-commands, so pass <code>--config</code> only for a file you trust. In this release, a <code>[hooks]</code> table that
-lists a command fails the pack with exit code 2 together with <code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>;
-pass <code>--no-hooks</code> or set <code>enabled = false</code> for those packs.
+commands, so pass <code>--config</code> only for a file you trust. In this release, hooks cannot run with
+<code>[fetch]</code>, <code>pack go</code> or <code>--watch</code>. If <code>[hooks]</code> lists a command, those packs exit with code 2.
+For those packs, pass <code>--no-hooks</code> or set <code>enabled = false</code>.
 <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Usage</a> says when each hook runs, what it
 is given, and what a failure does.</p>
 

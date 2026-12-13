@@ -874,7 +874,7 @@ installs it to <code>~/.local/bin</code> (or <code>/usr/local/bin</code> as root
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
 <p>Piping to <code>bash</code> runs <a href="https://github.com/schubydoo/scratchsmith/blob/main/install.sh"><code>install.sh</code></a>.
-You can read it first. The script needs <code>tar</code> and <code>sha256sum</code>. If it cannot write to the install
+You can read it first. The script needs <code>tar</code>, <code>sha256sum</code>, and <code>curl</code> or <code>wget</code>. If it cannot write to the install
 directory, it uses <code>sudo</code>. It then runs <code>scratchsmith --version</code>. If the directory is not on
 your <code>PATH</code>, the script warns.</p>
 <p>Without <code>VERSION</code>, it finds the latest release from the github.com release
@@ -901,6 +901,9 @@ still hang.</p>
 <p>To uninstall, pass <code>--uninstall</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--uninstall
 </code></pre></div>
+<p><code>--uninstall</code> removes one binary: the first it finds in <code>$BIN_DIR</code>, on <code>PATH</code>, in
+<code>/usr/local/bin</code> or in <code>~/.local/bin</code>. If it cannot write to that directory, it uses <code>sudo</code>.
+To remove a second copy, run it again, or set <code>BIN_DIR</code> to the directory of that copy.</p>
 <h2 id="homebrew">Homebrew<a class="headerlink" href="#homebrew" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>brew<span class="w"> </span>install<span class="w"> </span>schubydoo/scratchsmith/scratchsmith
 </code></pre></div>

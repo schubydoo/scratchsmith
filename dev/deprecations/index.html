@@ -1881,20 +1881,26 @@ files in one archive, so no working image has one.</p>
 <p>Through 2.5.0, the check missed other names for the same file. A tool that extracts the archive
 writes <code>/index.json</code>, <code>a/../index.json</code> and <code>index.json</code> to one place, so the last one names the
 image there. <code>unpack</code> now reads each name as such a tool cleans it, so any two of them refuse the
-archive, and so do two <code>manifest.json</code> files. It also refuses a name that climbs above the
-archive's root, which those tools refuse too, and a link, a directory or a sparse entry at
-<code>index.json</code>, <code>manifest.json</code> or a blob's name, or a link or file at <code>blobs/</code> or
-<code>blobs/sha256/</code>, because a tool that follows it reads other bytes than the entry <code>unpack</code>
-verified. No OCI layout writer stores any of these.</p>
+archive, and so do two <code>manifest.json</code> files. It also refuses these entries:</p>
+<ul>
+<li>a name that climbs above the archive's root, which those tools refuse too</li>
+<li>a link, a directory or a sparse entry at <code>index.json</code>, <code>manifest.json</code> or a blob's name</li>
+<li>a link or file at <code>blobs/</code> or <code>blobs/sha256/</code></li>
+</ul>
+<p>A tool that follows one of the last two reads other bytes than the entry <code>unpack</code> verified. No
+OCI layout writer stores any of these.</p>
 <h3 id="an-oci-archive-whose-manifestjson-names-another-image">An OCI archive whose <code>manifest.json</code> names another image<a class="headerlink" href="#an-oci-archive-whose-manifestjson-names-another-image" title="Permanent link">&para;</a></h3>
 <p><code>docker save</code> writes a Docker <code>manifest.json</code> beside the OCI layout, and <code>docker load</code> reads it
 in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read only <code>index.json</code>, so an archive whose
 <code>manifest.json</code> named another image showed <code>unpack</code> one image and loaded another.</p>
-<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an archive whose <code>manifest.json</code> lists an image that
-<code>index.json</code> does not, or another image that a host running the applied one could also run, or
-a path that is not one of the archive's blobs. The platform comes from each image's config,
-which <code>docker load</code> reads, not from a label in <code>index.json</code>, and its names are read as Docker
-reads them, so <code>x86_64</code> is <code>amd64</code>. A host runs every variant of its arch up to its own, 386
+<p>Now <code>unpack</code> refuses an archive whose <code>manifest.json</code> lists any of these, and exits <code>1</code>:</p>
+<ul>
+<li>an image that <code>index.json</code> does not list</li>
+<li>a second image for the same platform as the applied image</li>
+<li>a path that is not one of the archive's blobs</li>
+</ul>
+<p>The platform comes from each image's config, which <code>docker load</code> reads, not from a label in
+<code>index.json</code>. Its names are read as Docker reads them, so <code>x86_64</code> is <code>amd64</code>. A host runs every variant of its arch up to its own, 386
 images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of its
 images still unpacks. <code>docker save</code> writes both files from one image list, so no archive it
 writes is refused.</p>

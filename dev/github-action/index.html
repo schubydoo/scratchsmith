@@ -836,7 +836,8 @@ The script comes from that release's tag too, not <code>main</code>, so a later 
 change what the job runs.</p>
 <p>Pin <code>@v&lt;ver&gt;</code> to a specific release tag (or a commit SHA). That is the same supply-chain hygiene the
 tool itself practices. <code>version:</code> overrides which scratchsmith release the action runs (defaults to
-the pinned tag, else <code>latest</code>). The action only reads a version from a <code>vX.Y.Z</code> tag ref, so if you
+the pinned tag, else <code>latest</code>). The action reads a version only from a tag ref that starts <code>vX.Y.Z</code>, such as <code>v2.2.0</code> or the
+pre-release <code>v2.2.0-rc.1</code>. So if you
 pin a commit SHA, also set <code>version:</code> to the matching release (for example <code>version: v2.2.0</code>).
 Otherwise a SHA pin, or a branch, downloads the latest release.</p>
 <h2 id="inputs">Inputs<a class="headerlink" href="#inputs" title="Permanent link">&para;</a></h2>
@@ -1003,12 +1004,12 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>add-file</code></td>
 <td></td>
-<td>Copy host files into the image, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. Regular files only, and a missing source, a directory, or a <code>DST</code> already in the image fails the pack. A <code>symlinks</code> mode that stages a link changes two of those rules for a symlink source. A preserved link is staged as a link, so a link to a directory no longer fails. Under <code>skip-unsafe</code>, an entry the pack cannot honor stages nothing and warns. A taken <code>DST</code> still fails under every mode. The file lands owned by uid 0 at mode <code>0644</code>, or <code>0755</code> for an executable source, so do not add a secret this way.</td>
+<td>Copy host files into the image, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. The file lands owned by uid 0 at mode <code>0644</code>, or <code>0755</code> for an executable source, so do not add a secret this way. <a href="../usage/#add-a-host-file">Usage</a> gives the rules, the cases that fail the pack, and how a <code>symlinks</code> mode changes them.</td>
 </tr>
 <tr>
 <td><code>add-binary</code></td>
 <td></td>
-<td>Copy host ELF programs into the image with the shared libraries they need, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. Each program's libraries resolve by its own loader's rules, and an added shared library's by the rules of the packed binary's libc. A library both need is staged once. An ELF for another architecture, a program for another loader, or a program or library that uses the other libc fails the pack, and so does one that uses <code>$ORIGIN</code> with a <code>DST</code> outside its real directory. A path may hold spaces, which <code>args</code> cannot pass. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>. Needs scratchsmith v2.1.0 or later.</td>
+<td>Copy host ELF programs into the image with the shared libraries they need, one <code>SRC:DST</code> per line. A bare absolute <code>SRC</code> keeps its own path. A path can hold spaces, which <code>args</code> cannot pass. <a href="../usage/#add-a-program-with-its-libraries">Usage</a> gives the rules and the cases that fail the pack. Needs scratchsmith v2.1.0 or later.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
