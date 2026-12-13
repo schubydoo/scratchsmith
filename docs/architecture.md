@@ -109,8 +109,9 @@ The binary's program interpreter (`PT_INTERP`) picks the rules. A loader path th
 or `libc.musl` selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
 change. The musl backend supports one loader only: `ld-musl-x86_64.so.1` on an x86_64 binary.
 `pack` and `graph` refuse any other musl loader name or architecture with exit `1`.
-(`pack --sysroot` refuses every musl binary, with exit `2`.) musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each
-one:
+(`pack --sysroot` refuses every musl binary, with exit `2`.)
+
+musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each one:
 
 1. **No cache.** musl has no `ld.so.cache` and no `ldconfig`, so `pack` writes neither and never
    runs `ldconfig`. musl opens a library only at the path its search found. When that path is

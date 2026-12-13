@@ -591,8 +591,9 @@ libraries, that tini does not start. With `--sysroot`, tini comes from the root,
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
 it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`, and `--tz` reads the
 host's `/etc/localtime`. If that file is not on the host, the pack fails with exit `1`. With
-`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`. A scratch image starts empty. A program that
-reads a configuration file, a template, or a data file at runtime needs that file copied in.
+`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`.
+
+A scratch image starts empty. A program that reads a configuration file, a template, or a data file at runtime needs that file copied in.
 
 ```sh
 scratchsmith pack --add-file ./app.conf:/etc/app/app.conf ./app   # copy to a chosen path
@@ -840,7 +841,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   ```
 - **Not yet covered.** With `pack`, a musl binary exits `2`, and so does a dynamic binary of
   another architecture than the host's that is neither x86_64 nor aarch64. `graph` reads them,
-  except a musl binary whose loader is not `ld-musl-x86_64.so.1` on an x86_64 binary. `graph`
+  except a musl binary that is not x86_64 or whose loader is not `ld-musl-x86_64.so.1`. `graph`
   refuses that one with exit `1`.
 
 ### A root from a distro image
