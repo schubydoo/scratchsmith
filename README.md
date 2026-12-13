@@ -43,7 +43,7 @@ docker run --rm scratchsmith/id:packed
 [Website](https://schubydoo.github.io/scratchsmith/) · [Usage](docs/usage.md) · [GitHub Action](docs/github-action.md) · [Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md)
 
 <p align="center">
-  <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it" width="720">
+  <img src="docs/demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532" width="720">
 </p>
 
 ## Why Scratchsmith
