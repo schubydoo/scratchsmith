@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install
 ```
 
 Piping to `bash` runs [`install.sh`](https://github.com/schubydoo/scratchsmith/blob/main/install.sh).
-You can read it first. The script needs `tar` and `sha256sum`. If it cannot write to the install
+You can read it first. The script needs `tar`, `sha256sum`, and `curl` or `wget`. If it cannot write to the install
 directory, it uses `sudo`. It then runs `scratchsmith --version`. If the directory is not on
 your `PATH`, the script warns.
 
@@ -51,6 +51,10 @@ To uninstall, pass `--uninstall`:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh | bash -s -- --uninstall
 ```
+
+`--uninstall` removes one binary: the first it finds in `$BIN_DIR`, on `PATH`, in
+`/usr/local/bin` or in `~/.local/bin`. If it cannot write to that directory, it uses `sudo`.
+To remove a second copy, run it again, or set `BIN_DIR` to the directory of that copy.
 
 ## Homebrew
 

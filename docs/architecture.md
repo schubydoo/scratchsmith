@@ -28,20 +28,26 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       entry means the directory the program starts in. A build cannot know that directory, so
       Scratchsmith does not search an empty entry.
     - If the split entries miss, a string that holds `:` is also tried whole as one directory,
-      before the default directories. The loader finds a `DT_NEEDED` library (one that an ELF lists as needed) there only through
-      the `ld.so.cache` of the image. If `ldconfig` does not cache the library under the needed
-      name, Scratchsmith does not take it. The name must start with `lib` or `ld-` and hold
-      `.so`, or start with `ld.so.` or `ld64.so.`. The soname of the library, the name that it records for
-      itself, must be that name, or absent. An `--include` file in that directory stages with no such check.
+      before the default directories. The loader finds a `DT_NEEDED` library (one that an ELF
+      lists as needed) there only through the `ld.so.cache` of the image. If `ldconfig` caches
+      the library under the needed name, Scratchsmith takes it. Otherwise it does not. An
+      `--include` file in that directory stages with no such check. Both of these must be true
+      for `ldconfig` to cache the library:
+        - The name starts with `lib` or `ld-` and holds `.so`, or starts with `ld.so.` or
+          `ld64.so.`.
+        - The soname of the library, the name that it records for itself, is that name, or is
+          absent.
     - Three kinds of entry are searched here as they always were, though `ld.so` does not search
-      them. The first is a wholly empty string, read as `$ORIGIN`. The second is a relative
-      entry, read against the directory of the object, where `ld.so` reads it against the working
-      directory. The third is a name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`, which
-      is expanded, where `ld.so` keeps it literal. A library can be found only through such an
-      entry. If `ldconfig` caches it under the needed name, by the rule above, it loads
-      at run time from the `ld.so.cache` of the image. `pack` prints one note on stderr
-      for the entry. The note names any library that the cache does not list, which the image
-      then cannot load.
+      them:
+        - A wholly empty string. Scratchsmith reads it as `$ORIGIN`.
+        - A relative entry. Scratchsmith reads it against the directory of the object, and
+          `ld.so` reads it against the working directory.
+        - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands
+          the token, and `ld.so` keeps the name literal.
+    - A library can be found only through such an entry. If `ldconfig` caches it under the
+      needed name, by the rule above, it loads at run time from the `ld.so.cache` of the image.
+      `pack` prints one note on stderr for the entry. The note names any library that the cache
+      does not list, which the image then cannot load.
     - `$PLATFORM` is a token that the loader replaces with a CPU name. For an x86_64 binary,
       `$PLATFORM` is read as `x86_64`, and for an aarch64 binary as `aarch64`. For any other
       architecture the token has no value, and a search path that holds it fails the pack wherever
@@ -101,8 +107,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
 
 The binary's program interpreter (`PT_INTERP`) picks the rules. A loader path that contains `ld-musl`
 or `libc.musl` selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
-change. The musl backend supports x86_64 only, and a musl binary for any other architecture fails
-the pack. musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each
+change. The musl backend supports one loader only: `ld-musl-x86_64.so.1` on an x86_64 binary.
+`pack` and `graph` refuse any other musl loader name or architecture with exit `1`.
+(`pack --sysroot` refuses every musl binary, with exit `2`.) musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each
 one:
 
 1. **No cache.** musl has no `ld.so.cache` and no `ldconfig`, so `pack` writes neither and never

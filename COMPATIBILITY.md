@@ -140,12 +140,15 @@ change:
 ## Breaking changes in 2.0.0
 
 Each item below warned on stderr before 2.0, from the release that the Deprecations page names,
-with five exceptions. The `--no-build` output directory that cannot be listed had no warning.
-An `--include` file that is not a regular file and starts like an ELF had no warning.
-A program or an `--include` library at a package record path had no warning.
-A `DT_NEEDED` library that `ldconfig` does not cache in a directory whose name holds `:` had no
-warning.
-The last item changed an exit code with no warning.
+with five exceptions:
+
+- The `--no-build` output directory that cannot be listed had no warning.
+- An `--include` file that is not a regular file and starts like an ELF had no warning.
+- A program or an `--include` library at a package record path had no warning.
+- A `DT_NEEDED` library that `ldconfig` does not cache in a directory whose name holds `:` had
+  no warning.
+- The last item of the list below changed an exit code with no warning.
+
 The [Deprecations](docs/deprecations.md) page lists what to write instead.
 
 - A library that sits only in an inherited `RPATH` directory, needed by an object that has
