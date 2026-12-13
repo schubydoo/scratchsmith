@@ -856,8 +856,8 @@
 
 
 <h1 id="verifying-releases">Verifying releases<a class="headerlink" href="#verifying-releases" title="Permanent link">&para;</a></h1>
-<p>Release artifacts are keyless-signed (cosign) and carry a SLSA build-provenance attestation, at Build
-Level 3 from v2.2.0 on.
+<p>Release artifacts are keyless-signed (cosign). They carry a SLSA build-provenance attestation, at
+Build Level 3 from v2.2.0 on.
 Each release from v1.0.0 on also ships a CycloneDX SBOM of Scratchsmith's own dependency graph. That file is
 <code>scratchsmith-v&lt;ver&gt;.cdx.json</code>, and it is listed in <code>checksums.txt</code>, so the signature and
 provenance cover it too. It reflects the full <code>Cargo.lock</code> graph, so it includes build- and

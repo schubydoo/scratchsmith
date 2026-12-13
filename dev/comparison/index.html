@@ -883,7 +883,8 @@ cannot hold such a program.</p>
   static analysis. Scratchsmith <em>warns</em> about a <code>dlopen</code> reference in the binary's dynamic
   symbol table, and it lets you force-stage those libraries with <code>--include &lt;lib&gt;</code>. It is not
   a blanket "any binary just works" guarantee.</li>
-<li><strong>Loading into a container engine is the <em>default</em> sink.</strong> The default hands the image to a
+<li><strong>Loading into a container engine is the <em>default</em> sink.</strong> The sink is where <code>pack</code> delivers
+  the image. The default hands the image to a
   local engine for convenience: <code>docker</code> by default, or <code>--runtime podman|nerdctl</code> for those.
   You can also go daemon-free entirely with <code>--push &lt;ref&gt;</code> (straight to a registry),
   <code>--oci-archive &lt;file&gt;</code> (an OCI archive), or <code>--no-build --output</code> (a rootfs).</li>
@@ -892,16 +893,21 @@ cannot hold such a program.</p>
   attaches the SBOM as a signed attestation. Both apply only to the registry-push sink, because
   cosign signs a registry image. Release <em>artifacts</em> are separately cosign-signed with SLSA
   provenance (<a href="../verifying/">Verifying releases</a>).</li>
-<li><strong><code>pack go</code> builds Go only, for the host's architecture, with the host's Go.</strong> It needs
-  <code>go</code> on your PATH, builds with cgo off unless you pass <code>--cgo</code>, and takes exact versions only
-  (a semver tag or a pseudo-version). <code>--cgo</code> links against the host's libc, so it cannot go
-  with <code>--sysroot</code> (exit <code>2</code>), and when the C compiler targets musl on a host other than
-  x86_64, such as arm64 Alpine, it is refused before the build (exit <code>1</code>), because Scratchsmith
-  packs musl on x86_64 only. It builds for the architecture the host runs, so an arm64 image
-  needs an arm64 host. It cannot run with <code>[hooks]</code> that list a command (pass <code>--no-hooks</code>) or
-  with <code>--watch</code> (exit <code>2</code>). The <code>:toolbox</code> image has no Go, so <code>pack go</code> does not work inside
-  it; build the program on the host and pack its path instead. Other languages are not fetched
-  yet.</li>
+<li><strong><code>pack go</code> builds Go only, for the host's architecture, with the host's Go.</strong> Other languages
+  are not fetched yet.<ul>
+<li>Requirements: it needs <code>go</code> on your PATH. It builds with cgo off unless you pass <code>--cgo</code>,
+  and it takes exact versions only (a semver tag or a pseudo-version).</li>
+<li>Refusals: <code>--cgo</code> links against the host's libc, so it cannot go with <code>--sysroot</code> (exit
+  <code>2</code>). If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine,
+  <code>--cgo</code> is refused before the build (exit <code>1</code>). Scratchsmith packs musl on x86_64 only.
+  <code>pack go</code> cannot run with <code>[hooks]</code> that list a command (pass <code>--no-hooks</code>) or with
+  <code>--watch</code> (exit <code>2</code>).</li>
+<li>Host architecture: it builds for the architecture the host runs, so an arm64 image needs an
+  arm64 host.</li>
+<li>Toolbox: the <code>:toolbox</code> image has no Go, so <code>pack go</code> does not work inside it. Build the
+  program on the host and pack its path instead.</li>
+</ul>
+</li>
 </ul>
 
 

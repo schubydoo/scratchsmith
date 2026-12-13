@@ -1508,20 +1508,26 @@
 <h1 id="deprecations">Deprecations<a class="headerlink" href="#deprecations" title="Permanent link">&para;</a></h1>
 <p>Scratchsmith keeps its contract in
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
-Only a major version can change it, and nothing on it disappears without notice. This page lists everything on the way out,
-and what you write instead.</p>
-<p>This page has one list for each kind of change. Two kinds change only in a major version:
-deprecated input shapes and tolerances. Refused input is a third kind, because a minor release
-can refuse input that is the attack itself, or a flag pair whose gate passes what it never
-checked. The last list, Removed in 2.0.0, shows what version
-2.0.0 changed after its deprecation cycle ended. Most inputs there now fail, and one gets a new
-default. It also shows five changes in 2.0.0 with no warning first:</p>
+Only a major version can change it, except for the security refusals that
+<a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> lists. Nothing else on
+it disappears without notice. This page lists everything on the way out, and what you write
+instead.</p>
+<p>This page has four lists, one for each kind of change:</p>
+<ul>
+<li>Deprecated input shapes: these warn now, and the next major version refuses them.</li>
+<li>Tolerances: these also change only in a major version.</li>
+<li>Refused input: a minor release can refuse input that is the attack itself, or a flag pair whose
+  gate passes what it never checked.</li>
+<li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
+  there now fail, and one gets a new default.</li>
+</ul>
+<p>The last list also shows five changes in 2.0.0 with no warning first:</p>
 <ul>
 <li>an exit code</li>
 <li>an output directory that cannot be listed</li>
 <li>an <code>--include</code> file that is not a regular file</li>
 <li>a program or a library at a package record path</li>
-<li>a <code>DT_NEEDED</code> library in a directory whose name holds <code>:</code></li>
+<li>a <code>DT_NEEDED</code> library (a library that an ELF lists as needed) in a directory whose name holds <code>:</code></li>
 </ul>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints one warning line to
 standard error, and exits with the same code as before. The next major version refuses it.</p>
@@ -1569,7 +1575,7 @@ names each one.</p>
 <td>A <code>--smoke</code> run that exits with code 125</td>
 <td>2.6.0</td>
 <td>Fails the pack</td>
-<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with no arguments can pack without <code>--smoke</code></td>
+<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (<code>--cmd</code>) can pack without <code>--smoke</code></td>
 </tr>
 <tr>
 <td>A <code>--smoke</code> run after the pack warned of a library version the image lacks, such as in an <code>--add-binary</code> file</td>
@@ -1623,7 +1629,8 @@ and this section lists each case.</p>
 FIFO waited forever for a writer, or read a writer's stream with no end. Now <code>pack</code> and <code>graph</code>
 refuse such a library before they open it, and exit <code>1</code>. No library is a FIFO, so no working
 image depends on one.</p>
-<p><code>pack</code> also stages the NSS modules that glibc loads by name from libc's directory
+<p><code>pack</code> also stages the NSS modules, the plugins that glibc loads by name to look up users and
+hosts. glibc loads them from libc's directory
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code>, as <code>--nss</code> selects). Through 2.5.0,
 it copied whatever sat at those names. Now a module that is not a regular file refuses the pack
 in the same way.</p>
@@ -1631,6 +1638,8 @@ in the same way.</p>
 works. <code>pack</code> reads it too, but then it refuses to stage it, because it is not a regular file, and
 exits <code>1</code>. Both commands open the FIFO and wait for a writer, as <code>cat</code> does. With no writer they
 wait until you stop them, and that is accepted behavior.</p>
+<p>Both commands read at most 256 MiB from a FIFO or device that you name with <code>--include</code>. If it
+gives more, they refuse it and exit <code>1</code>.</p>
 <h3 id="a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module">A file that is not an ELF, named by the binary, a library or an NSS module<a class="headerlink" href="#a-file-that-is-not-an-elf-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
 <p>A <code>DT_NEEDED</code> entry in the binary or in a library names a file. The binary's program
 interpreter (<code>PT_INTERP</code>) names a file too. Through 1.7.2, scratchsmith staged that file, and
@@ -1645,16 +1654,18 @@ that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
 <h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
-<p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the binary's dependencies, and again to copy
-it into the image. Through 2.5.0, a link swapped in at that path between the two reads shipped
-the file it named. Now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from
-the first read and copies that open file, so a swap at the path changes nothing. An NSS module
-that is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.
-Past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads instead, and
-refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is hashed when <code>pack</code>
-checks it, and refused the same way if its copy differs. Such a swap needs someone else who can
-write the directory while <code>pack</code> runs, so no working pack depends on it. The refused copy is
-removed, so an <code>--output</code> tree keeps no part of it.</p>
+<p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
+binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
+that path between the two reads shipped the file it named.</p>
+<p>Held open: now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from the
+first read and copies that open file, so a swap at the path changes nothing. An NSS module that
+is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.</p>
+<p>Past 256 files: past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads
+instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is hashed when
+<code>pack</code> checks it, and refused the same way if its copy differs.</p>
+<p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
+no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
+of it.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
@@ -1675,13 +1686,18 @@ If the binary itself also names that file, the refusal comes first.</p>
 <p><code>pack</code> and <code>graph</code> copy the names an ELF holds: each <code>DT_NEEDED</code> library, its search paths,
 its loader and its soname. <code>lint</code> copies them too, to tell glibc from musl. Every entry of a crafted file can name one long string, so a
 1 MiB file could make scratchsmith copy gigabytes. Through 2.5.0, it did so with no limit.</p>
-<p>Now <code>pack</code> and <code>graph</code> refuse, and exit <code>1</code>, an ELF with a name over 4096 bytes, or with more than
-65536 names or 1 MiB of names in all. A <code>DT_RPATH</code> or <code>DT_RUNPATH</code> value is a list of paths
+<p>Now <code>pack</code> and <code>graph</code> refuse an ELF, and exit <code>1</code>, when it has:</p>
+<ul>
+<li>a name over 4096 bytes</li>
+<li>more than 65536 names</li>
+<li>more than 1 MiB of names in all</li>
+</ul>
+<p>A <code>DT_RPATH</code> or <code>DT_RUNPATH</code> value is a list of paths
 separated by <code>:</code>, so the 4096-byte limit applies to each path in it, not to the whole list. No
 loader opens a library name or a path over <code>PATH_MAX</code> (4096 bytes), and a real binary holds tens
 of names, so no working binary is refused. The glibc version warning reads the version names
-under the same limits, and skips a file past them. <code>lint</code> stops reading the names at these
-limits and reports the binary's hardening as it would a glibc binary.</p>
+under the same limits, and skips a file past them. <code>lint</code> does not fail on such a file. It cannot
+tell the libc, so it reports the hardening as for a glibc binary.</p>
 <h3 id="a-smoke-run-whose-loader-refused-a-library-version">A <code>--smoke</code> run whose loader refused a library version<a class="headerlink" href="#a-smoke-run-whose-loader-refused-a-library-version" title="Permanent link">&para;</a></h3>
 <p><code>--smoke</code> fails the pack when the image could not start the binary. Through 2.5.0, it read a
 missing library or loader as that, but not glibc's refusal of a library version, such as
@@ -1804,11 +1820,15 @@ Overlay mounts stop near 500 layers, so no runtime runs such an image.</p>
 made, so a small archive could fill the target filesystem's inodes. A symlink also added its
 target to the path that <code>unpack</code> keeps for each setuid file and restricted directory, so a small
 layer could make those records many times its size.</p>
-<p>Now <code>unpack</code> refuses, and exits <code>1</code>, an image whose layers make more than 4,000,000 files,
-directories and links in all, counting the parent directories that each entry's path makes. It
-refuses an entry path over 64 KiB, before or after its symlinks resolve, an entry whose path
-makes more than 1,024 parent directories, and setuid, setgid and restricted directory paths and hard link names over
-64 MiB in all. A layer whose entries alone pass the first limit is refused before it changes
+<p>Now <code>unpack</code> refuses these, and exits <code>1</code>:</p>
+<ul>
+<li>an image whose layers make more than 4,000,000 files, directories and links in all, counting
+  the parent directories that each entry's path makes</li>
+<li>an entry path over 64 KiB, before or after its symlinks resolve</li>
+<li>an entry whose path makes more than 1,024 parent directories</li>
+<li>setuid, setgid and restricted directory paths and hard link names over 64 MiB in all</li>
+</ul>
+<p>A layer whose entries alone pass the first limit is refused before it changes
 anything.</p>
 <h3 id="a-whiteout-that-climbs-above-the-image-root">A whiteout that climbs above the image root<a class="headerlink" href="#a-whiteout-that-climbs-above-the-image-root" title="Permanent link">&para;</a></h3>
 <p>A whiteout marker is a layer entry named <code>.wh.&lt;name&gt;</code>, which deletes <code>&lt;name&gt;</code> from the layers
@@ -1826,7 +1846,7 @@ working image has one.</p>
 <li>A marker whose name is not UTF-8 was extracted as a file, and the file it names stayed. Now
   <code>unpack</code> honors it, as Docker does.</li>
 <li>An opaque marker at the image root (<code>.wh..wh..opq</code>) cleared every lower layer, which an overlay
-  runtime keeps.</li>
+  runtime keeps. An overlay runtime stacks each layer as its own directory.</li>
 <li>A marker and an entry for the same path, or beneath it, in one layer. Runtimes disagree on
   whether the lower files stay.</li>
 <li>A marker beneath a file or symlink that the same layer adds, even when the layer also adds a
@@ -1838,16 +1858,18 @@ working image has one.</p>
   then <code>y/app.pid</code>, or a hard link to the lower link.</li>
 </ul>
 <p>Now <code>unpack</code> refuses a layer with any of the last four, and exits <code>1</code> before it writes or
-deletes any file for it. The one exception is an entry that reaches a lower link through the
-layer's own symlink, or through a hard link to the lower link: <code>unpack</code> finds that only as it
-writes the layer, so the layer's whiteouts and its earlier entries are already applied to the
-target when it exits <code>1</code>. Runtimes disagree on each, so no tree is the image that runs. Docker
-and BuildKit record a layer from the paths that changed, which are never beneath a symlink and
-never both deleted and present, so no image they build holds one. A layer may still write
-beneath a path that it replaces itself earlier in the layer, such as a directory over a lower
-layer's link or a symlink of its own that leads through no lower layer's link, which every
-runtime places the same way. A directory that the layer adds over a lower directory does not
-count, because it merges with the lower one and keeps a link that lies beneath it.</p>
+deletes any file for it. Runtimes disagree on each, so no tree is the image that runs.</p>
+<p>The one exception to that order is an entry that reaches a lower link through the layer's own
+symlink, or through a hard link to the lower link. <code>unpack</code> finds that only as it writes the
+layer. So the whiteouts and earlier entries of the layer are already applied to the target when
+it exits <code>1</code>.</p>
+<p>Docker and BuildKit record a layer from the paths that changed. Those paths are never beneath a
+symlink and never both deleted and present, so no image they build holds one of these cases.</p>
+<p>A layer can still write beneath a path that it replaces itself earlier in the layer. Examples are
+a directory over the link of a lower layer, or a symlink of its own that leads through no link of
+a lower layer. Every runtime places these the same way. A directory that the layer adds over a
+lower directory does not count. It merges with the lower one and keeps a link that lies beneath
+it.</p>
 <h3 id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" title="Permanent link">&para;</a></h3>
 <p>An OCI archive holds one <code>index.json</code>, which names the image. A tar file can still hold two
 entries with that name, or <code>index.json</code> and <code>./index.json</code>. Through 2.0.2, <code>unpack</code> kept the

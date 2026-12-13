@@ -874,28 +874,39 @@ installs it to <code>~/.local/bin</code> (or <code>/usr/local/bin</code> as root
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash
 </code></pre></div>
 <p>Piping to <code>bash</code> runs <a href="https://github.com/schubydoo/scratchsmith/blob/main/install.sh"><code>install.sh</code></a>.
-You can read it first. Without <code>VERSION</code>, it finds the latest release from the github.com release
-page, not the GitHub API, so the API's limit on anonymous calls does not stop it on a shared
-network. The <code>VERSION</code> and <code>BIN_DIR</code> env vars override the tag and install
-directory. <code>VERSION</code> takes the tag with or without its leading <code>v</code>, for example
-<code>curl -fsSL …/install.sh | VERSION=v2.2.0 bash</code>. In CI, take the script from the same release's
-tag rather than <code>main</code>, so a later change to it cannot change what the job runs:
-<code>curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/v2.2.0/install.sh | VERSION=v2.2.0 bash</code>.
-Without cosign, the script warns and verifies only the SHA-256. With cosign
-installed, a missing signature bundle stops the install. The <code>INSECURE_ALLOW_MISSING_SIGNATURE=1</code>
-env var installs anyway and verifies only the SHA-256. A signature that fails to verify still
-stops the install.
-If a download stalls for 30 seconds, the script stops with an error. It does not
-retry. That limit needs curl, or a wget that takes <code>-T</code>. A BusyBox wget that was built with no
-timeout feature can still hang. Uninstall with <code>--uninstall</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--uninstall
+You can read it first. The script needs <code>tar</code> and <code>sha256sum</code>. If it cannot write to the install
+directory, it uses <code>sudo</code>. It then runs <code>scratchsmith --version</code>. If the directory is not on
+your <code>PATH</code>, the script warns.</p>
+<p>Without <code>VERSION</code>, it finds the latest release from the github.com release
+page, not the GitHub API. So the limit of the API on anonymous calls does not stop it on a shared
+network.</p>
+<p>The <code>VERSION</code> and <code>BIN_DIR</code> env vars override the tag and install directory. <code>VERSION</code> takes the
+tag with or without its leading <code>v</code>, for example:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>…/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="nv">VERSION</span><span class="o">=</span>v2.2.0<span class="w"> </span>bash
+</code></pre></div>
+<p>In CI, take the script from the tag of the same release, not from <code>main</code>. Then a later change to
+the script cannot change what the job runs:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/v2.2.0/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="nv">VERSION</span><span class="o">=</span>v2.2.0<span class="w"> </span>bash
+</code></pre></div>
+<p>The signature check works as follows:</p>
+<ul>
+<li>Without cosign, the script warns and verifies only the SHA-256.</li>
+<li>With cosign installed, a missing signature bundle stops the install. The
+  <code>INSECURE_ALLOW_MISSING_SIGNATURE=1</code> env var installs anyway and verifies only the SHA-256.</li>
+<li>A signature that fails to verify still stops the install.</li>
+</ul>
+<p>If a download stalls for 30 seconds, the script stops with an error. It does not retry. That limit
+needs curl, or a wget that takes <code>-T</code>. A BusyBox wget that was built with no timeout feature can
+still hang.</p>
+<p>To uninstall, pass <code>--uninstall</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--uninstall
 </code></pre></div>
 <h2 id="homebrew">Homebrew<a class="headerlink" href="#homebrew" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>brew<span class="w"> </span>install<span class="w"> </span>schubydoo/scratchsmith/scratchsmith
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>brew<span class="w"> </span>install<span class="w"> </span>schubydoo/scratchsmith/scratchsmith
 </code></pre></div>
 <h2 id="cargo">Cargo<a class="headerlink" href="#cargo" title="Permanent link">&para;</a></h2>
 <p>Build and install from source with Cargo (Rust <strong>1.96+</strong>):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>cargo<span class="w"> </span>install<span class="w"> </span>--locked<span class="w"> </span>scratchsmith
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>cargo<span class="w"> </span>install<span class="w"> </span>--locked<span class="w"> </span>scratchsmith
 </code></pre></div>
 <p><code>--locked</code> builds with the dependency versions the release was tested with. Without it, Cargo
 resolves the dependencies fresh and can pick crates that need a newer Rust than 1.96.</p>
@@ -903,12 +914,12 @@ resolves the dependencies fresh and can pick crates that need a newer Rust than 
 <p>Download a release binary, Linux <strong>amd64</strong> or <strong>arm64</strong>, from the
 <a href="https://github.com/schubydoo/scratchsmith/releases/latest">latest release</a>. Verify the signature
 and provenance first (see <a href="../verifying/">Verifying releases</a>):</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>tar<span class="w"> </span>-xzf<span class="w"> </span>scratchsmith-*-linux-amd64.tar.gz<span class="w">   </span><span class="c1"># or -linux-arm64</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>./scratchsmith-*/scratchsmith<span class="w"> </span>--version
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>tar<span class="w"> </span>-xzf<span class="w"> </span>scratchsmith-*-linux-amd64.tar.gz<span class="w">   </span><span class="c1"># or -linux-arm64</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>./scratchsmith-*/scratchsmith<span class="w"> </span>--version
 </code></pre></div>
 <h2 id="container-image">Container image<a class="headerlink" href="#container-image" title="Permanent link">&para;</a></h2>
 <p>Pull the signed image:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest
 </code></pre></div>
 <p><code>:latest</code> is a minimal <code>FROM scratch</code> image. It runs every subcommand that needs no external
 tool, <code>index</code> included. It does <strong>not</strong> run <code>pack</code>, because a scratch image carries none of the
@@ -924,20 +935,26 @@ them with the <code>cosign verify</code> command in <a href="../verifying/">Veri
 <a href="../verifying/#the-toolbox-image">the toolbox tags</a>.</p>
 <h2 id="build-from-source">Build from source<a class="headerlink" href="#build-from-source" title="Permanent link">&para;</a></h2>
 <p>Rust <strong>1.96+</strong>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/schubydoo/scratchsmith
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nb">cd</span><span class="w"> </span>scratchsmith
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>cargo<span class="w"> </span>build<span class="w"> </span>--release
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="c1"># binary at target/release/scratchsmith</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/schubydoo/scratchsmith
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="nb">cd</span><span class="w"> </span>scratchsmith
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>cargo<span class="w"> </span>build<span class="w"> </span>--release
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="c1"># binary at target/release/scratchsmith</span>
 </code></pre></div>
 <p>Run <code>scratchsmith doctor</code> to see which optional external tools (syft, strip, tini, …) are present.
-It also checks for <code>go</code>, which <code>pack go</code> uses to build a Go program from its module, and <code>gcc</code>,
-the C compiler that <code>pack go --cgo</code> runs on the program's cgo code, Go's own included.</p>
+It also checks for <code>go</code>, which <code>pack go</code> uses to build a Go program from its module. It checks
+for <code>gcc</code> too, the C compiler that <code>pack go --cgo</code> runs on the program's cgo code, Go's own
+included. If <code>CC</code>
+names another compiler, <code>pack go --cgo</code> runs that one instead, but <code>doctor</code> checks only <code>gcc</code>.</p>
+<p><code>doctor</code> always exits <code>0</code>, so it cannot gate a CI job. Each row starts with <code>ok</code>, <code>warn</code> or
+<code>MISS</code>. <code>warn</code> means that the tool is present but cannot do all of its job on this host. <code>MISS</code>
+means that the tool was not found.</p>
 <h2 id="shell-completions">Shell completions<a class="headerlink" href="#shell-completions" title="Permanent link">&para;</a></h2>
 <p>Generate a script for your shell and drop it where the shell looks:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>bash<span class="w"> </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>tee<span class="w"> </span>/etc/bash_completion.d/scratchsmith
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>zsh<span class="w">  </span>&gt;<span class="w"> </span>~/.zfunc/_scratchsmith<span class="w">    </span><span class="c1"># ensure ~/.zfunc is on $fpath</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>fish<span class="w"> </span>&gt;<span class="w"> </span>~/.config/fish/completions/scratchsmith.fish
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>bash<span class="w"> </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>tee<span class="w"> </span>/etc/bash_completion.d/scratchsmith
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>zsh<span class="w">  </span>&gt;<span class="w"> </span>~/.zfunc/_scratchsmith<span class="w">    </span><span class="c1"># ensure ~/.zfunc is on $fpath</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>scratchsmith<span class="w"> </span>--completions<span class="w"> </span>fish<span class="w"> </span>&gt;<span class="w"> </span>~/.config/fish/completions/scratchsmith.fish
 </code></pre></div>
+<p><code>--completions</code> runs alone. With a subcommand, it exits <code>2</code>.</p>
 
 
 

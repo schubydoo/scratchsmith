@@ -469,6 +469,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#more-about-fetchcgo-and-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More about fetch.cgo and packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -714,6 +725,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#more-about-fetchcgo-and-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More about fetch.cgo and packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#profiles" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -786,7 +808,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>fetch.cgo</code></td>
 <td><code>--cgo</code></td>
-<td>In the <code>[fetch]</code> table: build the Go program with cgo on, for a dynamic program linked against this host's libc (glibc on a glibc host) and packed with its libraries. Default <code>false</code>. Needs a C compiler. The module's C code runs with your file access and can copy any file you can read into the image, so set it only for code you trust (see <a href="../usage/#build-with-cgo">Usage</a>). With <code>sysroot</code> it fails the pack with exit code 2. When the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the pack with exit code 1 before the build. A source on the command line replaces the whole <code>[fetch]</code> table, this key included, so pass <code>--cgo</code> with it. See <a href="../usage/#build-with-cgo">Usage</a>.</td>
+<td>In the <code>[fetch]</code> table: build the Go program with cgo on. Default <code>false</code>. Set it only for code you trust. See <a href="#more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code></a> and <a href="../usage/#build-with-cgo">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>entrypoint</code></td>
@@ -801,7 +823,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>env</code></td>
 <td><code>--env</code></td>
-<td>Image environment entries, each <code>KEY=VALUE</code> (list). An entry with no <code>=</code> fails the pack with exit code 2. Write <code>KEY=</code> for an empty value.</td>
+<td>Image environment entries, each <code>KEY=VALUE</code> (list). An entry with no <code>=</code> fails the pack with exit code 2. Write <code>KEY=</code> for an empty value. The image always sets <code>PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin</code>. An <code>env</code> entry for <code>PATH</code> replaces it.</td>
 </tr>
 <tr>
 <td><code>workdir</code></td>
@@ -811,7 +833,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>user</code></td>
 <td><code>--user</code></td>
-<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning: <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as <code>65532</code>, or leave <code>user</code> out.</td>
+<td>Image user <code>UID[:GID]</code>. Defaults to a non-root UID. A root user prints a warning. A root user is <code>root</code>, uid <code>0</code> in any spelling such as <code>00</code>, or an empty uid, which the runtime runs as root. An empty uid, or one of only whitespace such as <code>" "</code>, is deprecated, and 3.0 refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as <code>65532</code>, or leave <code>user</code> out.</td>
 </tr>
 <tr>
 <td><code>label</code></td>
@@ -821,7 +843,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>healthcheck</code></td>
 <td><code>--healthcheck</code></td>
-<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary.</td>
+<td>Container <code>HEALTHCHECK</code> in exec form (list, and repeatable). It runs inside the scratch image, so it must name an executable present there, typically the packed binary. Interval, timeout and retries use Docker's defaults, and you cannot change them. A runtime that reads only the OCI image config ignores the healthcheck.</td>
 </tr>
 <tr>
 <td><code>strip</code></td>
@@ -836,7 +858,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>smoke</code></td>
 <td><code>--smoke</code></td>
-<td>Run the built image once. If the binary cannot start, the pack fails. Needs the default load sink: with <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code> it fails with exit code 2.</td>
+<td>Run the built image once. If the binary cannot start, the pack fails. Needs the default load sink. The sink is where <code>pack</code> delivers the image. With <code>push</code>, <code>--oci-archive</code> or <code>--no-build</code>, it fails with exit code 2.</td>
 </tr>
 <tr>
 <td><code>sbom</code></td>
@@ -891,7 +913,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>add-binary</code></td>
 <td><code>--add-binary</code></td>
-<td>Copy a host ELF into the image with the shared libraries it needs (list, same <code>SRC:DST</code> or <code>SRC</code> form as <code>add-file</code>). A program's libraries are resolved by its own loader's rules (glibc's or musl's), and an added shared library's by the rules of the packed binary's libc. They are staged once. An ELF for another architecture, a program for another loader, or a program or library that uses the other libc fails the pack, and so does one that uses <code>$ORIGIN</code> with a <code>DST</code> outside its real directory. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>.</td>
+<td>Copy a host ELF into the image with the shared libraries it needs (list, same <code>SRC:DST</code> or <code>SRC</code> form as <code>add-file</code>). A program's libraries are resolved by its own loader's rules (glibc's or musl's). An added shared library's libraries follow the rules of the packed binary's libc. They are staged once. These fail the pack: an ELF for another architecture, a program for another loader, and a program or library that uses the other libc. So does a file that uses <code>$ORIGIN</code> with a <code>DST</code> outside its real directory. See <a href="../usage/#add-a-program-with-its-libraries">Usage</a>.</td>
 </tr>
 <tr>
 <td><code>locale</code></td>
@@ -916,17 +938,17 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>nss</code></td>
 <td><code>--nss</code></td>
-<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Fewer modules trim CVE surface. A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through the <code>files</code> module. Default: <code>files</code> and <code>dns</code>. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. A module whose file beside glibc's <code>libc.so.6</code> is not a shared object of libc's ELF class and machine, such as a link to a host file, fails the pack with exit <code>1</code>. Leave that module out of this list.</td>
+<td>Name-service (NSS) modules to stage for glibc name lookups: <code>files</code>, <code>dns</code>, or <code>none</code> (list). Fewer modules trim CVE surface. A mode without <code>files</code> also drops <code>/etc/passwd</code> and <code>/etc/group</code>, which glibc reads through the <code>files</code> module. Default: <code>files</code> and <code>dns</code>. glibc only: set for a musl binary, it fails the pack with exit <code>2</code>. The module file sits beside glibc's <code>libc.so.6</code>. If it is not a shared object of libc's ELF class and machine, the pack fails with exit <code>1</code>. An example is a link to a host file. Leave that module out of this list.</td>
 </tr>
 <tr>
 <td><code>packages</code></td>
 <td><code>--packages</code></td>
-<td>Where to record the distribution packages that own the bundled files: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code> (list). Default: <code>report,sbom</code> (<code>report</code> before 2.0, see <a href="../deprecations/#removed-in-200">Deprecations</a>). With the text report and no value set, scratchsmith drops <code>report</code>. <code>sbom</code> shows the packages to <code>--sbom</code> and <code>--scan</code>. If neither is on, <code>sbom</code> does nothing. A <code>sbom</code> you set then warns, and the default stays quiet. <code>image</code> adds package records and <code>/etc/os-release</code> to the image. Needs a dpkg or rpm database on the host, or under <code>sysroot</code> when it is set, read with this host's <code>dpkg-query</code> or <code>rpm</code>. Under <code>sysroot</code>, a database that links out of the root, or a database directory that cannot be listed, is refused (see <a href="../usage/#pack-against-a-sysroot">Usage</a>). Without one, <code>image</code> you set fails the pack. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> you set fails the pack too. The default stays quiet there.</td>
+<td>Where to record the distribution packages that own the bundled files: <code>report</code>, <code>sbom</code>, <code>image</code>, or <code>none</code> (list). Default: <code>report,sbom</code> (<code>report</code> before 2.0, see <a href="../deprecations/#removed-in-200">Deprecations</a>). See <a href="#more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code></a>.</td>
 </tr>
 <tr>
 <td><code>deny</code></td>
 <td><code>--deny</code></td>
-<td>If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope, matched by any name the library has in the image: a soname it was asked for, the last part of one that is a path, its own <code>DT_SONAME</code>, or its file name. This is a CI policy gate. Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules or the libraries of an <code>add-binary</code> program, so read those from the pack report.</td>
+<td>If this library ships, the pack fails (list). Resolved libraries, the loader, NSS modules and <code>add-binary</code> libraries are all in scope, matched by any name the library has in the image. Each of these names counts: a soname it was asked for, and the last part of one that is a path. Its own <code>DT_SONAME</code> (the name that the library records for itself) and its file name count too. This is a CI policy gate. Read library sonames from <code>scratchsmith graph</code>. It does not list the NSS modules or the libraries of an <code>add-binary</code> program, so read those from the pack report.</td>
 </tr>
 <tr>
 <td><code>require</code></td>
@@ -951,7 +973,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>max-size</code></td>
 <td><code>--max-size</code></td>
-<td>If the packed image exceeds this size, the pack fails. The packed image is the fully-staged rootfs: payload + NSS includes + runtime extras + added files + locales + the <code>--packages image</code> records. Write the size as <code>12MB</code>, <code>512KiB</code>, or a bare byte count (K/M/G are ×1000, Ki/Mi/Gi are ×1024).</td>
+<td>If the packed image exceeds this size, the pack fails. The packed image is the fully-staged rootfs: payload + NSS includes + runtime extras + added files + locales + the <code>--packages image</code> records. Write the size as <code>12MB</code>, <code>512KiB</code>, or a bare byte count (K/M/G are ×1000, Ki/Mi/Gi are ×1024). The number can have a decimal part, such as <code>1.5MB</code>, and <code>B</code> is also a unit. The unit ignores case. A bad size or an unknown unit fails the pack with exit code 2.</td>
 </tr>
 <tr>
 <td><code>runtime</code></td>
@@ -1038,7 +1060,33 @@ the file sets:</p>
 <a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># cgo = true                    # build with cgo on: a dynamic program on the host's libc</span>
 </code></pre></div>
 <p>The delivery sinks <code>--oci-archive &lt;file&gt;</code> and <code>--no-build</code> / <code>--output &lt;dir&gt;</code>, the display-only
-<code>--format</code>, <code>--watch</code> and <code>--no-hooks</code> stay command-line-only. They are not config keys.</p>
+<code>--format</code> and <code>--verbose</code>, <code>--watch</code> and <code>--no-hooks</code> stay command-line-only. They are not
+config keys.</p>
+<h2 id="more-about-fetchcgo-and-packages">More about <code>fetch.cgo</code> and <code>packages</code><a class="headerlink" href="#more-about-fetchcgo-and-packages" title="Permanent link">&para;</a></h2>
+<p><code>fetch.cgo</code> builds a dynamic program linked against this host's libc (glibc on a glibc host),
+and the pack adds its libraries. It needs a C compiler. The module's C code runs with your file
+access. It can copy any file you can read into the image, so set the key only for code you trust
+(see <a href="../usage/#build-with-cgo">Usage</a>).</p>
+<ul>
+<li>With <code>sysroot</code>, it fails the pack with exit code 2.</li>
+<li>If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the
+  pack with exit code 1 before the build.</li>
+<li>A source on the command line replaces the whole <code>[fetch]</code> table, this key included. So pass
+  <code>--cgo</code> with it.</li>
+</ul>
+<p><code>packages</code> works as follows:</p>
+<ul>
+<li>With the text report and no value set, scratchsmith drops <code>report</code>.</li>
+<li><code>sbom</code> shows the packages to <code>--sbom</code> and <code>--scan</code>. If neither is on, <code>sbom</code> does nothing. A
+  <code>sbom</code> you set then warns, and the default stays quiet.</li>
+<li><code>image</code> adds package records and <code>/etc/os-release</code> to the image.</li>
+<li>The lookup needs a dpkg or rpm database on the host, or under <code>sysroot</code> when it is set. It reads
+  the database with this host's <code>dpkg-query</code> or <code>rpm</code>.</li>
+<li>Under <code>sysroot</code>, a database that links out of the root, or a database directory that cannot be
+  listed, is refused (see <a href="../usage/#pack-against-a-sysroot">Usage</a>).</li>
+<li>Without a database, an <code>image</code> you set fails the pack. If <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code>
+  you set fails the pack too. The default stays quiet there.</li>
+</ul>
 <h2 id="profiles">Profiles<a class="headerlink" href="#profiles" title="Permanent link">&para;</a></h2>
 <p>Group keys under <code>[profile.&lt;name&gt;]</code> and pick one with <code>--profile &lt;name&gt;</code> (which requires
 <code>--config</code>). A profile <strong>layers over the base config</strong>, so shared keys live at the top level and
@@ -1051,15 +1099,22 @@ per-environment overrides go in the profile:</p>
 <a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">sign</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="n">push</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"ghcr.io/you/app:latest"</span>
 </code></pre></div>
+<p>If <code>--profile</code> names a profile that the file does not define, <code>pack</code> exits <code>2</code>. The error lists
+the profiles that the file defines.</p>
 <p>Values layer in this order, <strong>last wins</strong>: base config → the selected <code>[profile.&lt;name&gt;]</code> → any
-command-line flag. Booleans OR together, so a profile or a flag can switch something <strong>on</strong> but
-not off. To switch it off, remove the key from the file. A scalar is replaced by the more specific
-layer. A non-empty list replaces the one beneath it. A <code>[profile.&lt;name&gt;.fetch]</code> table replaces
-the base <code>[fetch]</code> table whole, so give it every key it needs: a profile table with no <code>cgo</code>
-builds with cgo off. No flag turns off a <code>cgo = true</code>, but a source on the command line
-replaces the whole table, <code>cgo</code> included. A profile cannot swap one of <code>binary</code> and <code>[fetch]</code>
-for the other: the two together fail the pack with exit code 2, even with a path
-on the command line, so keep the one a profile swaps in out of the base.</p>
+command-line flag. Each kind of value layers in its own way:</p>
+<ul>
+<li>Booleans: they OR together, so a profile or a flag can switch something <strong>on</strong> but not off. To
+  switch it off, remove the key from the file.</li>
+<li>Scalars: the more specific layer replaces the value.</li>
+<li>Lists: a non-empty list replaces the one beneath it.</li>
+<li><code>[fetch]</code>: a <code>[profile.&lt;name&gt;.fetch]</code> table replaces the base <code>[fetch]</code> table whole, so give
+  it every key it needs. A profile table with no <code>cgo</code> builds with cgo off. No flag turns off a
+  <code>cgo = true</code>, but a source on the command line replaces the whole table, <code>cgo</code> included.</li>
+<li><code>binary</code> and <code>[fetch]</code>: a profile cannot swap one for the other. The two together fail the
+  pack with exit code 2, even with a path on the command line. So keep the one a profile swaps
+  in out of the base.</li>
+</ul>
 <p>A <code>[profile.&lt;name&gt;.hooks]</code> table layers key by key. A non-empty <code>pre-pack</code> or <code>post-pack</code>
 replaces the base's list, and an empty <code>[]</code> keeps it, so a profile cannot drop one stage
 alone. <code>timeout-secs</code> and <code>enabled</code> take the profile's value, unlike a top-level boolean, so
