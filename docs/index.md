@@ -20,7 +20,7 @@ For a Go program published as a module, name its package and an exact version in
 `scratchsmith pack go example.com/tool@v1.2.3` builds it with your Go toolchain, cgo off, and
 packs the result the same way.
 
-<img src="demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it">
+<img src="demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532">
 
 ## Why not just static-link + `FROM scratch`?
 

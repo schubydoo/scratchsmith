@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The scripted session asciinema records. Types each command behind a prompt at
-# human speed, pauses so the output can be read, then runs it. Kept honest:
-# SBOM + strip + smoke + size + a real run — no signing (not shipped yet).
+# human speed, pauses so the output can be read, then runs it. It records the
+# README quick start exactly: pack a binary every Linux host has, then run it.
 #
 # Pacing knobs (seconds): CHAR = per-keystroke, PRE = pause after typing before
 # running, POST = pause after the command's output so it can be read. Bump these
@@ -32,10 +32,8 @@ demo() {
     sleep "$POST"
 }
 
-demo 'file greet'
-demo 'scratchsmith pack --sbom --strip --smoke ./greet'
-demo "docker image ls scratchsmith/greet:packed --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}'"
-demo 'docker run --rm scratchsmith/greet:packed'
+demo 'scratchsmith pack /usr/bin/id'
+demo 'docker run --rm scratchsmith/id:packed'
 
 # Hold on the final frame — a fresh prompt plus a long pause — so the run output
 # (the whole payoff) stays readable before the SVG loops back to the start.
