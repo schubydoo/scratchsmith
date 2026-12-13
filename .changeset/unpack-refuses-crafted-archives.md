@@ -7,7 +7,7 @@ default: security
 Before, a crafted archive made `unpack` show other files than the ones Docker or containerd run. `unpack` now refuses such an archive with exit `1`:
 
 - metadata that image tools read as another image, such as a second `index.json` or a `manifest.json` that disagrees
-- tar entries that runtimes read another way, such as repeated PAX headers (extra entry fields) or unusual modes
+- tar entries that runtimes read another way, such as a PAX field (an extra entry field) that is given twice or empty, or unusual modes
 - whiteouts (deletion markers) or entries that runtimes place another way, such as a path beneath a lower layer's symlink
 - archives past fixed limits, such as more than 500 layers
 
