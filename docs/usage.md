@@ -560,8 +560,9 @@ empty `/tmp`, mode `1777` and owned by uid 0, the same as on a Linux host. If a 
 from an RPATH (a search path that a binary records for its libraries) under `/tmp` already made it, `/tmp` keeps that library and only its mode is
 set. The image's non-root user can then write there with no `--tmpfs` at run time.
 
-An existing `/tmp` directory stays, and gets mode `1777`. If the image already has a file or a
-link at `/tmp`, for example from `--add-file`, `--tmp` fails the pack.
+An existing `/tmp` directory stays, and gets mode `1777`. If an earlier staging step left a file
+or a link at `/tmp`, `--tmp` fails the pack. `--add-file` with an image path of `/tmp` fails too,
+because `--tmp` already made that directory.
 
 ```sh
 scratchsmith pack --tmp ./app
