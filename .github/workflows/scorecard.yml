@@ -37,6 +37,7 @@ jobs:
       id-token: write # publish results to the public Scorecard API
       contents: read
       actions: read
+      security-events: write # upload-sarif below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,10 +65,13 @@ jobs:
           results_format: sarif
           publish_results: true
           repo_token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      # Not $/.github/actions/upload-sarif, unlike the other SARIF jobs. publish_results makes the
+      # Scorecard API reject a job that holds a step outside its allowlist (a local action is
+      # one), and the Scorecard SARIF holds several runs of one tool, which the public
+      # code-scanning endpoint refuses in one category. codeql-action combines them. This job
+      # runs only on main, weekly and on ruleset changes, so GITHUB_TOKEN's budget is enough.
       - name: Upload SARIF
-        uses: $/.github/actions/upload-sarif
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif-file: results.sarif
+          sarif_file: results.sarif
           category: scorecard
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
