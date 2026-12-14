@@ -172,8 +172,10 @@ pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::proce
 }
 
 /// `child.try_wait()` for a watched child. The reap runs under the lock, so `send` never
-/// signals the child alone by a pid the kernel has handed on. A group outlives its leader, so
-/// the group path needs no such guard. Once scratchsmith is ending by a
+/// signals the child alone by a pid the kernel has handed on. A group id stays taken while any
+/// member lives, so the group path needs no such guard, but for one short window: a group that
+/// empties during the grace frees its id, and a new group could take it between `end_by`'s last
+/// liveness check and its SIGKILL. Once scratchsmith is ending by a
 /// signal it does not return: the status would let scratchsmith go on and exit by a code of its
 /// own.
 pub(crate) fn try_reap(child: &mut std::process::Child) -> std::io::Result<Option<ExitStatus>> {
@@ -258,11 +260,12 @@ const FORWARDED: [i32; 4] = [
     signal_hook::consts::SIGQUIT,
 ];
 
-// Without the handler, a signal ends scratchsmith as in 2.6.0, and the parent-death signal ends
-// the child alone.
+// Without the handler, a signal ends scratchsmith as it did with none, and the parent-death
+// signal ends the child alone.
 fn no_handler(e: &std::io::Error) {
     eprintln!(
-        "warning: scratchsmith cannot pass a Ctrl-C or SIGTERM on to its tools and hooks: {e}"
+        "warning: scratchsmith cannot pass SIGINT, SIGTERM, SIGHUP or SIGQUIT on to its tools \
+         and hooks: {e}"
     );
 }
 
@@ -634,10 +637,14 @@ pub(crate) mod tests {
 
     /// The arguments for `sh` as a stand-in's tool, given `STAND_IN`'s directory. The tool
     /// starts a grandchild and writes both pids. On SIGTERM or SIGINT it records that it ran
-    /// its handler.
+    /// its handler, and the grandchild records a SIGINT.
     pub(crate) fn tool_args(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+        // A shell starts a background job with SIGINT ignored, and a shell cannot trap a signal
+        // ignored at its start, so `env` gives the grandchild back the default action.
         let script = r#"trap 'echo > "$3"; exit 0' TERM; trap 'echo > "$4"; exit 0' INT
-            sleep 30 & echo $! > "$1"; echo $$ > "$2"; wait"#;
+            env --default-signal=INT sh -c 'trap "echo > \"$0\"; exit 0" INT
+                while :; do sleep 1; done' "$5" &
+            echo $! > "$1"; echo $$ > "$2"; wait"#;
         vec![
             "-c".into(),
             script.into(),
@@ -646,6 +653,7 @@ pub(crate) mod tests {
             dir.join("tool").into(),
             dir.join("trapped").into(),
             dir.join("interrupted").into(),
+            dir.join("grandchild-interrupted").into(),
         ]
     }
 
@@ -694,6 +702,12 @@ pub(crate) mod tests {
         /// The tool ran its SIGINT handler.
         pub(crate) fn interrupted(&self) -> bool {
             self.reap.1.path().join("interrupted").exists()
+        }
+
+        /// The tool's child ran its SIGINT handler, so the forward reached it, not only the
+        /// SIGKILL after the grace.
+        pub(crate) fn grandchild_interrupted(&self) -> bool {
+            self.reap.1.path().join("grandchild-interrupted").exists()
         }
 
         fn ended(&self, name: &str) -> bool {
@@ -793,6 +807,10 @@ pub(crate) mod tests {
         );
         assert!(ended.tool(), "the hook is still running");
         assert!(ended.grandchild(), "the hook's child is still running");
+        assert!(
+            ended.grandchild_interrupted(),
+            "the hook's child did not run its SIGINT handler"
+        );
         assert_eq!(
             ended.status.signal(),
             Some(rustix::process::Signal::INT.as_raw())

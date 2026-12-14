@@ -495,7 +495,16 @@ mod tests {
             ended.interrupted(),
             "the probe did not run its SIGINT handler"
         );
+        assert!(ended.tool(), "the probe is still running");
         assert!(ended.grandchild(), "the probe's child is still running");
+        assert!(
+            ended.grandchild_interrupted(),
+            "the probe's child did not run its SIGINT handler"
+        );
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&ended.status),
+            Some(rustix::process::Signal::INT.as_raw())
+        );
     }
 
     #[test]

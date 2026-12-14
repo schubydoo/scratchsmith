@@ -888,6 +888,10 @@ mod tests {
         );
         assert!(ended.tool(), "the tool is still running");
         assert!(ended.grandchild(), "the tool's child is still running");
+        assert!(
+            ended.grandchild_interrupted(),
+            "the tool's child did not run its SIGINT handler"
+        );
         assert_eq!(
             ended.status.signal(),
             Some(rustix::process::Signal::INT.as_raw())

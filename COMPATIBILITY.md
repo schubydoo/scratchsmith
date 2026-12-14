@@ -39,9 +39,10 @@ A breaking change to any of these requires a new **major** version. This page is
     - `1` on any other failure, such as a failed pack.
 
   The exceptions and history:
-    - Signals: from 2.6.1, a run ended by a signal ends by that signal. As PID 1 of a pid
-      namespace, where the kernel drops that signal, it exits `128` plus the signal number.
-      This is outside the `0`/`1`/`2` contract, and additive.
+    - Signals: a run ended by a signal still ends by that signal. New: as PID 1 of a pid
+      namespace, where the kernel drops that signal, it exits `128` plus the signal number,
+      once a tool or hook has started. This is outside the `0`/`1`/`2` contract, and
+      additive.
     - `pack go` exception: one command-line refusal exits `1`. If no file named `go` exists,
       `pack go` with no source exits `1`. A file of that name can be packed, so this counts as a
       missing file.
