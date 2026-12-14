@@ -301,7 +301,8 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::proc::own_group(&mut command);
-    let Ok(mut child) = command.spawn() else {
+    // Watched, so a Ctrl-C reaches the probe's group too.
+    let Ok(mut child) = crate::proc::spawn_watched(&mut command) else {
         return Ok(None);
     };
     let deadline = Instant::now() + limit;
@@ -329,7 +330,7 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
     }
     // Both pipes are at EOF, so the tool has exited or is about to, unless it closed them itself.
     loop {
-        match child.try_wait() {
+        match crate::proc::try_reap(&mut child) {
             Ok(Some(status)) => {
                 let [stdout, stderr] = out;
                 return Ok(Some(Output {
@@ -349,7 +350,7 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
 fn stop(child: &mut std::process::Child) -> TimedOut {
     crate::proc::kill_group(child);
     let _ = child.kill();
-    let _ = child.wait();
+    crate::proc::reap(child);
     TimedOut
 }
 
@@ -468,6 +469,42 @@ mod tests {
             run_limited(Command::new("/nonexistent/tool"), limit),
             Ok(None)
         ));
+    }
+
+    #[test]
+    fn probes_a_tool() {
+        // The stand-in of `an_interrupt_stops_a_probe_and_what_it_started`. On its own it does
+        // nothing.
+        let Some(dir) = std::env::var_os(crate::proc::tests::STAND_IN) else {
+            return;
+        };
+        let mut command = Command::new("sh");
+        command.args(crate::proc::tests::tool_args(std::path::Path::new(&dir)));
+        let _ = run_limited(command, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn an_interrupt_stops_a_probe_and_what_it_started() {
+        // TASK-556. A probe leads a group of its own, so scratchsmith passes a Ctrl-C on to it.
+        let ended = crate::proc::tests::stand_in_ends_by(
+            "doctor::tests::probes_a_tool",
+            &[],
+            rustix::process::Signal::INT,
+        );
+        assert!(
+            ended.interrupted(),
+            "the probe did not run its SIGINT handler"
+        );
+        assert!(ended.tool(), "the probe is still running");
+        assert!(ended.grandchild(), "the probe's child is still running");
+        assert!(
+            ended.grandchild_interrupted(),
+            "the probe's child did not run its SIGINT handler"
+        );
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&ended.status),
+            Some(rustix::process::Signal::INT.as_raw())
+        );
     }
 
     #[test]

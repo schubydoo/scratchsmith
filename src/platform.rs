@@ -18,45 +18,117 @@ pub struct Platform {
 impl Platform {
     /// Whether an image of `os`, `architecture` and `variant` is this platform. A platform
     /// with no variant matches every variant of its arch, as `docker pull --platform` does,
-    /// but an alias that implies one (`armhf`, `armel`) matches only that variant. Like
-    /// containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides are
-    /// read through `normalized`, so `x86_64` and `amd64` are one arch.
+    /// but an alias that implies one (`armhf`, `armel`) matches only that variant. Both sides
+    /// are read through `normalized`, so `x86_64` and `amd64` are one arch, and an arm64
+    /// image that names no variant counts as `arm64/v8`.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
-        let (our_os, our_arch, mut our_variant) =
-            normalized(&self.os, &self.architecture, self.variant.as_deref());
-        // `linux/arm64` matches every arm64 variant, so its implied v8 must not narrow it.
-        if self.variant.is_none() && our_arch == "arm64" {
-            our_variant = None;
+        self.wanted()
+            .matches(&normalized(os, architecture, variant))
+    }
+
+    /// This platform read through `normalized` once, to compare with many images.
+    pub(crate) fn wanted(&self) -> Wanted {
+        Wanted {
+            platform: normalized(&self.os, &self.architecture, self.variant.as_deref()),
+            // `linux/arm64` matches every arm64 variant, so an implied default must not narrow it.
+            any_variant: self.variant.is_none()
+                && !matches!(fold(&self.architecture).as_str(), "armhf" | "armel"),
         }
-        let (os, architecture, variant) = normalized(os, architecture, variant);
-        (our_os, our_arch) == (os, architecture) && our_variant.is_none_or(|v| Some(v) == variant)
     }
 }
 
-/// The OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker compares
-/// them: the OS in lower case (`macos` is darwin), and the arch's other names (`x86_64`,
-/// `aarch64` and more) mapped to Go's. Of its variant rules, only these, when no variant is
-/// given: arm64 is `v8`, `armhf` is `arm/v7` and `armel` is `arm/v6` (TASK-557 has the rest).
-pub(crate) fn normalized(
-    os: &str,
-    architecture: &str,
-    variant: Option<&str>,
-) -> (String, String, Option<String>) {
-    let os = match os.to_ascii_lowercase().as_str() {
+/// A `Platform` as `normalized` reads it, from `Platform::wanted`.
+pub(crate) struct Wanted {
+    platform: Normalized,
+    any_variant: bool,
+}
+
+impl Wanted {
+    /// Whether the flag names a variant to match, itself or through `armhf`/`armel`.
+    pub(crate) fn names_variant(&self) -> bool {
+        !self.any_variant
+    }
+
+    /// The flag as Docker reads it, when that differs from `flag` as written in a way that
+    /// decides a match.
+    pub(crate) fn read_as(&self, flag: &Platform) -> Option<&Normalized> {
+        let ours = &self.platform;
+        let changed = ours.os != flag.os
+            || ours.architecture != flag.architecture
+            || (self.names_variant() && ours.variant != flag.variant);
+        changed.then_some(ours)
+    }
+
+    /// Whether an image that `normalized` read is this platform.
+    pub(crate) fn matches(&self, image: &Normalized) -> bool {
+        let ours = &self.platform;
+        (&ours.os, &ours.architecture) == (&image.os, &image.architecture)
+            && (self.any_variant || ours.variant == image.variant)
+    }
+}
+
+/// An image's `os`, `architecture` and `variant` as `normalized` reads them.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Normalized {
+    pub(crate) os: String,
+    pub(crate) architecture: String,
+    pub(crate) variant: Option<String>,
+}
+
+impl fmt::Display for Normalized {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.os, self.architecture)?;
+        if let Some(variant) = &self.variant {
+            write!(f, "/{variant}")?;
+        }
+        Ok(())
+    }
+}
+
+// Go's `strings.ToLower` maps one character to one, so U+0130 is `i`; Rust's first char of
+// each mapping gives the same.
+fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// The platform as containerd's `platforms.Normalize` reads it, which is how Docker compares
+/// them: the OS in lower case (`macos` is darwin, an empty one the host's, linux), the arch's
+/// other names (`x86_64`, `aarch64` and more) mapped to Go's, and the variant in lower case
+/// with its defaults filled in. An amd64 image with no variant is `v1` here and an arm64 one
+/// `v8`, where containerd clears those instead: the two give the same classes.
+pub(crate) fn normalized(os: &str, architecture: &str, variant: Option<&str>) -> Normalized {
+    let os = match fold(os).as_str() {
+        "" => "linux".to_owned(),
         "macos" => "darwin".to_owned(),
         os => os.to_owned(),
     };
-    let variant = variant.map(str::to_owned);
-    let (arch, variant) = match architecture.to_ascii_lowercase().as_str() {
-        "i386" => ("386".to_owned(), variant),
-        "x86_64" | "x86-64" => ("amd64".to_owned(), variant),
-        "aarch64" => ("arm64".to_owned(), variant),
-        "armhf" => ("arm".to_owned(), variant.or(Some("v7".to_owned()))),
-        "armel" => ("arm".to_owned(), variant.or(Some("v6".to_owned()))),
-        arch => (arch.to_owned(), variant),
+    let variant = variant.map(fold).filter(|v| !v.is_empty());
+    let (architecture, variant) = match (fold(architecture).as_str(), variant.as_deref()) {
+        ("i386", _) => ("386".to_owned(), None),
+        ("x86_64" | "x86-64" | "amd64", None | Some("v1")) => {
+            ("amd64".to_owned(), Some("v1".to_owned()))
+        }
+        ("x86_64" | "x86-64", _) => ("amd64".to_owned(), variant),
+        ("aarch64" | "arm64", None | Some("8" | "v8" | "v8.0")) => {
+            ("arm64".to_owned(), Some("v8".to_owned()))
+        }
+        ("aarch64" | "arm64", Some("9" | "9.0" | "v9.0")) => {
+            ("arm64".to_owned(), Some("v9".to_owned()))
+        }
+        ("aarch64", _) => ("arm64".to_owned(), variant),
+        // The alias names the variant, over any the image gives.
+        ("armhf", _) | ("arm", None | Some("7")) => ("arm".to_owned(), Some("v7".to_owned())),
+        ("armel", _) => ("arm".to_owned(), Some("v6".to_owned())),
+        ("arm", Some(v @ ("5" | "6" | "8"))) => ("arm".to_owned(), Some(format!("v{v}"))),
+        (arch, _) => (arch.to_owned(), variant),
     };
-    let variant = variant.or_else(|| (arch == "arm64").then(|| "v8".to_owned()));
-    (os, arch, variant)
+    Normalized {
+        os,
+        architecture,
+        variant,
+    }
 }
 
 impl FromStr for Platform {
@@ -145,7 +217,8 @@ mod tests {
         let v7: Platform = "linux/arm/v7".parse().unwrap();
         assert!(v7.matches("linux", "arm", Some("v7")));
         assert!(!v7.matches("linux", "arm", Some("v6")));
-        assert!(!v7.matches("linux", "arm", None));
+        // Plain `arm` is arm/v7 (TASK-557).
+        assert!(v7.matches("linux", "arm", None));
     }
 
     // TASK-469: an alias matches its Go name from either side, as Docker reads them.
@@ -206,5 +279,106 @@ mod tests {
         assert!(!v8.matches("linux", "arm64", Some("v9")));
         let arm_v8: Platform = "linux/arm/v8".parse().unwrap();
         assert!(!arm_v8.matches("linux", "arm", None));
+    }
+
+    // TASK-557: variants compare as containerd's `platforms.Normalize` reads them, from either side.
+    #[test]
+    fn variants_compare_after_docker_normalizes_them() {
+        let both = |a: &str, b: &str| {
+            let (a, b): (Platform, Platform) = (a.parse().unwrap(), b.parse().unwrap());
+            a.matches(&b.os, &b.architecture, b.variant.as_deref())
+                && b.matches(&a.os, &a.architecture, a.variant.as_deref())
+        };
+        for (a, b) in [
+            ("linux/arm64/v8", "linux/arm64/8"),
+            ("linux/arm64/v8", "linux/arm64/v8.0"),
+            ("linux/arm64/v9", "linux/arm64/9"),
+            ("linux/arm/v7", "linux/arm/7"),
+            ("linux/arm/v6", "linux/arm/6"),
+            ("linux/amd64/v1", "linux/amd64"),
+            ("linux/i386/v1", "linux/386"),
+        ] {
+            assert!(both(a, b), "{a} vs {b}");
+        }
+        let v8: Platform = "linux/arm64/v8".parse().unwrap();
+        assert!(v8.matches("linux", "arm64", Some("V8")));
+        assert!(v8.matches("linux", "AArch64", Some("8")));
+        assert!(!v8.matches("linux", "arm64", Some("9")));
+        let v1: Platform = "linux/amd64/v1".parse().unwrap();
+        assert!(v1.matches("linux", "x86_64", None));
+        assert!(v1.matches("linux", "amd64", Some("V1")));
+        assert!(!v1.matches("linux", "amd64", Some("v2")));
+        let v2: Platform = "linux/amd64/v2".parse().unwrap();
+        assert!(!v2.matches("linux", "amd64", None));
+        assert!(!v2.matches("linux", "amd64", Some("2")));
+        // An alias keeps a variant that is not its default.
+        assert!(v2.matches("linux", "x86_64", Some("v2")));
+        assert!(v2.matches("linux", "x86-64", Some("V2")));
+        let v8_2: Platform = "linux/arm64/v8.2".parse().unwrap();
+        assert!(v8_2.matches("linux", "aarch64", Some("v8.2")));
+        assert!(!v8_2.matches("linux", "aarch64", None));
+        for (a, b) in [
+            ("linux/arm64/v9", "linux/arm64/9.0"),
+            ("linux/arm64/v9", "linux/arm64/v9.0"),
+            ("linux/arm/v5", "linux/arm/5"),
+            ("linux/arm/v8", "linux/arm/8"),
+        ] {
+            assert!(both(a, b), "{a} vs {b}");
+        }
+    }
+
+    // TASK-557: the flag's alias sets its variant too, over the one it gives.
+    #[test]
+    fn an_armhf_or_armel_flag_reads_as_its_arm_variant() {
+        let armhf_v6: Platform = "linux/armhf/v6".parse().unwrap();
+        assert!(armhf_v6.matches("linux", "arm", Some("v7")));
+        assert!(!armhf_v6.matches("linux", "arm", Some("v6")));
+        let armel_v7: Platform = "linux/armel/v7".parse().unwrap();
+        assert!(armel_v7.matches("linux", "arm", Some("v6")));
+        assert!(!armel_v7.matches("linux", "arm", Some("v7")));
+    }
+
+    // TASK-557: an empty variant is no variant, so it takes the arch's default.
+    #[test]
+    fn an_empty_variant_is_no_variant() {
+        for (flag, arch) in [
+            ("linux/arm64/v8", "arm64"),
+            ("linux/amd64/v1", "x86_64"),
+            ("linux/arm/v7", "arm"),
+        ] {
+            let p: Platform = flag.parse().unwrap();
+            assert!(p.matches("linux", arch, Some("")), "{flag}");
+        }
+        assert_eq!(normalized("linux", "ppc64le", Some("")).variant, None);
+    }
+
+    // TASK-557: like containerd, plain `arm` is arm/v7, and `armhf`/`armel` set their variant over
+    // any the image gives.
+    #[test]
+    fn plain_arm_reads_as_arm_v7() {
+        let v7: Platform = "linux/arm/v7".parse().unwrap();
+        assert!(v7.matches("linux", "arm", None));
+        assert!(v7.matches("linux", "armhf", Some("v6")));
+        assert!(!v7.matches("linux", "armel", Some("v7")));
+        let v6: Platform = "linux/arm/v6".parse().unwrap();
+        assert!(v6.matches("linux", "armel", Some("v7")));
+        assert!(!v6.matches("linux", "arm", None));
+        assert!(!v6.matches("linux", "armhf", Some("v6")));
+        let arm: Platform = "linux/arm".parse().unwrap();
+        assert!(arm.matches("linux", "arm", Some("v5")));
+    }
+
+    // TASK-557: Docker reads an empty OS as the host's, linux, and folds case as Go's
+    // `strings.ToLower` does, one character to one.
+    #[test]
+    fn an_empty_os_is_linux_and_case_folds_as_go_does() {
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        assert!(amd64.matches("", "amd64", None));
+        assert!(!"windows/amd64"
+            .parse::<Platform>()
+            .unwrap()
+            .matches("", "amd64", None));
+        assert!(amd64.matches("L\u{130}NUX", "AMD64", None));
+        assert_eq!(normalized("l\u{130}nux", "x86_64", None).os, "linux");
     }
 }

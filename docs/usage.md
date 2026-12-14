@@ -219,13 +219,24 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
-If scratchsmith ends early, by Ctrl-C or a kill, the running tool is killed too. syft, grype and
-the cosign checks of `verify` run in a process group of their own, so a terminal's Ctrl-C does
-not reach them. When scratchsmith ends, every tool gets SIGKILL, so it cannot clean up. A process
-that such a tool started runs on until it finishes. `cosign sign` and `cosign attest` share the
-process group of scratchsmith, so a terminal's Ctrl-C still reaches them and the processes they
-started. The kernel kills cosign as scratchsmith ends, often before cosign handles the Ctrl-C.
-A kill of scratchsmith alone stops only cosign itself.
+If scratchsmith ends early, the running tool ends too. syft, grype and the cosign checks of
+`verify` run in a process group of their own, so a terminal's Ctrl-C does not reach them
+directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
+terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
+every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
+kills what is left with SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in
+those 2 seconds does nothing more: scratchsmith still waits up to 2 seconds, then sends SIGKILL.
+`cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's
+Ctrl-C or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
+SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
+seconds. A signal that
+scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
+ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
+a process that the tool started runs on until it finishes. scratchsmith can be PID 1 in a
+container, as in the toolbox image started by `docker run` without `--init`. There the kernel
+does not let it end by its own signal. Once a tool or hook has started, it exits with 128 plus
+the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
@@ -938,9 +949,11 @@ before a source exits `2`. To pack a file, pass only its path.
   standard output.
 - **Time limit.** If a build runs longer than 30 minutes, it is killed with every process it
   started, and the pack exits `1`.
-- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C or a kill, the `go` command
-  is killed too. It gets SIGKILL, so it cannot clean up. A process that it started, such as a
-  compiler or `git`, runs on until it finishes. The temporary directory it built into,
+- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the `go` command and every process in its
+  process group. They get 2 seconds to end, then scratchsmith kills what is left. If
+  scratchsmith gets SIGKILL, the kernel kills the `go` command. A process that it started,
+  such as a compiler or `git`, runs on until it finishes. The temporary directory it built into,
   `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an end, during the
   build or the pack after it. Cancelling a GitHub Actions run stops the shell of the step, not
   scratchsmith. scratchsmith and the build go on until they finish, unless the end-of-job cleanup
@@ -1237,22 +1250,35 @@ scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 `--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
 index (as `pack --oci-archive` writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
-index (as skopeo writes). Without a variant it matches
-any variant, and an arm64 image that names no variant counts as `arm64/v8`, as in Docker.
-`--platform` reads arch and OS aliases as Docker does, in the flag and in the archive. The
-flag takes lower case. In the archive, the case of the OS and arch does not matter. These
-names are the same:
+index (as skopeo writes). A `--platform` without a
+variant matches every variant. The exceptions are `linux/armhf` and `linux/armel`, which match
+only `arm/v7` and `arm/v6`. `--platform` reads arch, variant and OS aliases as Docker
+does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
+the OS, arch and variant does not matter. These names are the same:
 
 - `x86_64`, `x86-64` and `amd64`
 - `aarch64` and `arm64`
-- `i386` and `386`
-- `armhf` with no variant, and `arm/v7`
-- `armel` with no variant, and `arm/v6`
+- `i386` and `386`, and `i386` keeps no variant, in the flag or the image
+- `armhf` and `arm/v7`, whatever variant the flag or the image gives
+- `armel` and `arm/v6`, whatever variant the flag or the image gives
+- `arm/5` and `arm/v5`, and the same for `6`, `7` and `8`
+- `arm64/8`, `arm64/v8.0` and `arm64/v8`
+- `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`
 - `macos` and `darwin`
+
+Other variants match only as written, in any case. So `amd64/2` and `amd64/v2` differ.
+An image in the archive with no variant has its arch's default: `amd64/v1`, `arm64/v8` and
+`arm/v7`. An image with an empty or missing OS reads as `linux`. The flag refuses an empty
+part.
 
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
-than one does.
+than one does. Beside a name that Docker reads another way, the error shows that reading,
+such as `"linux/armhf/v6" (read as "linux/arm/v7")`. It shows the flag's reading the same way,
+such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a variant, an image's
+default variant counts as a reading, such as `"linux/arm" (read as "linux/arm/v7")`. When more than one image matches and
+their variants differ, the error also names how Docker reads each one, such as
+`"linux/arm/v7", "linux/arm/v6"`.
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.
@@ -1451,8 +1477,9 @@ is the same on two looks in a row. That keeps most half-written binaries out. If
 stalls for longer, the pack of the half-written file fails, and the finished file packs next.
 If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.
 
-Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith does not catch the
-interrupt, so the exit status is the one your shell gives a process that Ctrl-C ended.
+Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
+running tool or hook, then ends by it. So the exit status is the one your shell gives a process
+that Ctrl-C ended.
 
 Only the binary is watched. A change to a library or to an `--add-file` source does not start a
 pack. The next pack that the binary starts picks it up. A change to the configuration file is
@@ -1521,10 +1548,12 @@ post-pack = [["./scripts/notify.sh"]]
   prints the command before the hook can mask anything.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
-  kill, the running command is killed too (with SIGKILL, so it cannot clean up), but a process
-  that it started runs on. Cancelling a GitHub Actions run stops the step's shell, not
-  scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
+  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
+  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
+  started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
+  scratchsmith and the hook go on until they finish, unless the runner's
   end-of-job cleanup stops them first.
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.

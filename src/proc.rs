@@ -6,6 +6,8 @@ use anyhow::{bail, Context, Result};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
@@ -40,7 +42,7 @@ pub fn run_streaming(
     }
     command.stdin(Stdio::null());
     own_group(command);
-    let mut child = match command.spawn() {
+    let mut child = match spawn_watched(command) {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("{what} not found, or its #! interpreter is missing; {hint}")
@@ -61,8 +63,8 @@ pub fn run_streaming(
 /// process in that group.
 pub(crate) fn own_group(command: &mut Command) {
     command.process_group(0);
-    // Its own group keeps a terminal's Ctrl-C from reaching the child, so the kernel stops it
-    // when scratchsmith ends instead.
+    // Its own group keeps a terminal's Ctrl-C from reaching the child, so `end_by` passes the
+    // signal on, and the kernel stops it if scratchsmith ends another way.
     dies_with_scratchsmith(command);
 }
 
@@ -101,33 +103,240 @@ fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<
 }
 
 /// Wait for `child` to exit, or for `limit` to pass. Past it, kill the child's process group and
-/// the child, and return `None`.
+/// the child, and return `None`. While it waits, a SIGINT, SIGTERM, SIGHUP or SIGQUIT to
+/// scratchsmith reaches the child's group too, then SIGKILL after the grace. A child that leads
+/// no group gets only a SIGTERM or SIGHUP (`end_by`).
 pub(crate) fn wait_within(
     child: &mut std::process::Child,
     what: &str,
     limit: Duration,
 ) -> Result<Option<ExitStatus>> {
+    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
+        bail!("{what} has no process id");
+    };
+    watch(pid);
+    let _unwatch = Unwatch(pid);
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
     let deadline = Instant::now().checked_add(limit);
     loop {
-        if let Some(status) = child
-            .try_wait()
-            .with_context(|| format!("waiting for {what}"))?
-        {
+        if let Some(status) = try_reap(child).with_context(|| format!("waiting for {what}"))? {
             return Ok(Some(status));
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // After `own_group` the group id is the child's pid. A child without its own group
-            // has no group of that id, so only the direct kill reaches it. A group already gone
-            // is fine.
-            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
+            // A child without its own group has no group of its pid, so only the direct kill
+            // reaches it.
+            kill_group(child);
             let _ = child.kill();
-            let _ = child.wait();
+            reap(child);
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// TASK-556. The children that `wait_within` waits on. A child in a group of its own misses a
+// terminal's Ctrl-C, so scratchsmith passes the signal on to it.
+static WATCHED: Mutex<Vec<rustix::process::Pid>> = Mutex::new(Vec::new());
+// Set by `end_by`: scratchsmith is ending by a signal, so no wait returns any more.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+// How long the children have to handle the signal before SIGKILL.
+const GRACE: Duration = Duration::from_secs(2);
+
+fn watched() -> MutexGuard<'static, Vec<rustix::process::Pid>> {
+    WATCHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Takes the child out of `WATCHED` on every way out of `wait_within`, an error included.
+struct Unwatch(rustix::process::Pid);
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        watched().retain(|&p| p != self.0);
+    }
+}
+
+/// Spawn `command`'s child and watch it under one lock, so a signal that arrives between the
+/// two cannot miss the child. `wait_within` also watches a child spawned any other way.
+pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::process::Child> {
+    install_handler();
+    let mut watched = watched();
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        drop(watched);
+        park();
+    }
+    let child = command.spawn()?;
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        watched.push(pid);
+    }
+    Ok(child)
+}
+
+/// `child.try_wait()` for a watched child. The reap runs under the lock, so `send` never
+/// signals the child alone by a pid the kernel has handed on. A group id stays taken while any
+/// member lives, so the group path needs no such guard, but for one short window: a group that
+/// empties during the grace frees its id, and a new group could take it between `end_by`'s last
+/// liveness check and its SIGKILL. Once scratchsmith is ending by a
+/// signal it does not return: the status would let scratchsmith go on and exit by a code of its
+/// own.
+pub(crate) fn try_reap(child: &mut std::process::Child) -> std::io::Result<Option<ExitStatus>> {
+    let watched = watched();
+    let exited = child.try_wait()?;
+    if exited.is_some() {
+        unwatch_reaped(watched, child);
+    }
+    Ok(exited)
+}
+
+/// `child.wait()` for a watched child that is being killed, as `try_reap` does.
+pub(crate) fn reap(child: &mut std::process::Child) {
+    let watched = watched();
+    let _ = child.wait();
+    unwatch_reaped(watched, child);
+}
+
+fn unwatch_reaped(
+    mut watched: MutexGuard<'static, Vec<rustix::process::Pid>>,
+    child: &std::process::Child,
+) {
+    watched.retain(|p| p.as_raw_nonzero().get() as u32 != child.id());
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        drop(watched);
+        park();
+    }
+}
+
+fn watch(pid: rustix::process::Pid) {
+    install_handler();
+    let mut watched = watched();
+    if watched.contains(&pid) {
+        return;
+    }
+    watched.push(pid);
+}
+
+// Catch `FORWARDED` from the first child on, so until then each keeps its default action.
+fn install_handler() {
+    static HANDLER: Once = Once::new();
+    HANDLER.call_once(|| {
+        // A signal scratchsmith inherited as ignored (a `nohup`, a shell's background job) stays
+        // ignored, as it was with no handler.
+        let caught: Vec<i32> = FORWARDED
+            .into_iter()
+            .filter(|&signal| !ignored(signal))
+            .collect();
+        // `Signals` is made on its own thread: dropped, it would leave its signals caught by no
+        // one, so a failed spawn has to leave nothing registered and the default actions in place.
+        let (ready, installed) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("signals".into())
+            .spawn(move || match signal_hook::iterator::Signals::new(caught) {
+                Ok(mut signals) => {
+                    let _ = ready.send(());
+                    if let Some(signal) = signals.forever().next() {
+                        end_by(signal);
+                    }
+                }
+                Err(e) => {
+                    no_handler(&e);
+                    let _ = ready.send(());
+                }
+            });
+        // A child spawned after this returns is covered.
+        match spawned {
+            Ok(_) => {
+                let _ = installed.recv();
+            }
+            Err(e) => no_handler(&e),
+        }
+    });
+}
+
+// What scratchsmith passes on to its children before it ends by it: an interrupt, a kill, a
+// closed terminal or a dropped ssh session, and a quit.
+const FORWARDED: [i32; 4] = [
+    signal_hook::consts::SIGINT,
+    signal_hook::consts::SIGTERM,
+    signal_hook::consts::SIGHUP,
+    signal_hook::consts::SIGQUIT,
+];
+
+// Without the handler, a signal ends scratchsmith as it did with none, and the parent-death
+// signal ends the child alone.
+fn no_handler(e: &std::io::Error) {
+    eprintln!(
+        "warning: scratchsmith cannot pass SIGINT, SIGTERM, SIGHUP or SIGQUIT on to its tools \
+         and hooks: {e}"
+    );
+}
+
+fn ignored(signal: i32) -> bool {
+    let mut old = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: with no new action, sigaction only writes the current one into `old`.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), old.as_mut_ptr()) };
+    // SAFETY: zeroed is a valid sigaction, and a successful call filled it.
+    read == 0 && unsafe { old.assume_init() }.sa_sigaction == libc::SIG_IGN
+}
+
+// Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
+// left, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
+fn end_by(signal: i32) -> ! {
+    let signalled = {
+        let watched = watched();
+        INTERRUPTED.store(true, Ordering::SeqCst);
+        watched.clone()
+    };
+    let forward =
+        rustix::process::Signal::from_named_raw(signal).unwrap_or(rustix::process::Signal::TERM);
+    // A child that leads no group shares scratchsmith's, so a terminal already sent it its
+    // Ctrl-C or Ctrl-\. A second one can read as a force-quit.
+    let alone = matches!(
+        forward,
+        rustix::process::Signal::TERM | rustix::process::Signal::HUP
+    );
+    for &pid in &signalled {
+        send(pid, forward, alone);
+    }
+    let until = Instant::now() + GRACE;
+    while Instant::now() < until && signalled.iter().any(|&pid| alive(pid)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
+        send(pid, rustix::process::Signal::KILL, true);
+    }
+    // SAFETY: plain system calls on a local signal set: restore the default action, unblock the
+    // signal and send it to this thread.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(signal);
+    }
+    // Still here: as PID 1 of a pid namespace (a container with no init) the kernel drops a
+    // signal left to its default action, so exit with the code a shell gives that signal.
+    std::process::exit(128 + signal)
+}
+
+// To the child's group, or with `alone` to the child alone when it leads none (a terminal tool).
+// The child alone is signalled only while still watched, that is not yet reaped.
+fn send(pid: rustix::process::Pid, signal: rustix::process::Signal, alone: bool) {
+    if rustix::process::kill_process_group(pid, signal).is_err() && alone {
+        let watched = watched();
+        if watched.contains(&pid) {
+            let _ = rustix::process::kill_process(pid, signal);
+        }
+    }
+}
+
+fn alive(pid: rustix::process::Pid) -> bool {
+    rustix::process::test_kill_process_group(pid).is_ok() || watched().contains(&pid)
+}
+
+// Wait for `end_by` to end the process.
+fn park() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
     }
 }
 
@@ -227,7 +436,7 @@ fn quote_line(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // TASK-427: the kept stderr is 64 KiB.
@@ -420,5 +629,275 @@ mod tests {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         assert_eq!(read_tail(&data[..], 1000), data[data.len() - 1000..]);
         assert_eq!(read_tail(&data[..10], 1000), data[..10]);
+    }
+
+    // TASK-556. Set to a directory, this makes a test the stand-in for scratchsmith of
+    // `stand_in_ends_by`.
+    pub(crate) const STAND_IN: &str = "SCRATCHSMITH_INTERRUPT_STAND_IN";
+
+    /// The arguments for `sh` as a stand-in's tool, given `STAND_IN`'s directory. The tool
+    /// starts a grandchild and writes both pids. On SIGTERM or SIGINT it records that it ran
+    /// its handler, and the grandchild records a SIGINT.
+    pub(crate) fn tool_args(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+        // A shell starts a background job with SIGINT ignored, and a shell cannot trap a signal
+        // ignored at its start, so `env` gives the grandchild back the default action.
+        let script = r#"trap 'echo > "$3"; exit 0' TERM; trap 'echo > "$4"; exit 0' INT
+            env --default-signal=INT sh -c 'trap "echo > \"$0\"; exit 0" INT
+                while :; do sleep 1; done' "$5" &
+            echo $! > "$1"; echo $$ > "$2"; wait"#;
+        vec![
+            "-c".into(),
+            script.into(),
+            "sh".into(),
+            dir.join("grandchild").into(),
+            dir.join("tool").into(),
+            dir.join("trapped").into(),
+            dir.join("interrupted").into(),
+            dir.join("grandchild-interrupted").into(),
+        ]
+    }
+
+    use rustix::process::Pid;
+
+    // Kills a stand-in and what it started, so nothing runs on after a failed check.
+    struct Reap(std::process::Child, tempfile::TempDir);
+
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            for name in ["tool", "grandchild"] {
+                if let Some(pid) = read_pid(self.1.path(), name).and_then(Pid::from_raw) {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+            }
+        }
+    }
+
+    fn read_pid(dir: &std::path::Path, name: &str) -> Option<i32> {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        text.trim().parse().ok()
+    }
+
+    /// A stand-in ended by a signal. What it started is killed when this drops.
+    pub(crate) struct Ended {
+        reap: Reap,
+        pub status: ExitStatus,
+    }
+
+    impl Ended {
+        pub(crate) fn tool(&self) -> bool {
+            self.ended("tool")
+        }
+
+        pub(crate) fn grandchild(&self) -> bool {
+            self.ended("grandchild")
+        }
+
+        /// The tool ran its SIGTERM handler.
+        pub(crate) fn trapped(&self) -> bool {
+            self.reap.1.path().join("trapped").exists()
+        }
+
+        /// The tool ran its SIGINT handler.
+        pub(crate) fn interrupted(&self) -> bool {
+            self.reap.1.path().join("interrupted").exists()
+        }
+
+        /// The tool's child ran its SIGINT handler, so the forward reached it, not only the
+        /// SIGKILL after the grace.
+        pub(crate) fn grandchild_interrupted(&self) -> bool {
+            self.reap.1.path().join("grandchild-interrupted").exists()
+        }
+
+        fn ended(&self, name: &str) -> bool {
+            crate::test_support::ended(read_pid(self.reap.1.path(), name).unwrap())
+        }
+    }
+
+    /// Run the test `test` of this binary as a stand-in for scratchsmith, with `STAND_IN` and
+    /// `env` set, wait until its tool runs, and end it with `signal`.
+    pub(crate) fn stand_in_ends_by(
+        test: &str,
+        env: &[(&str, &str)],
+        signal: rustix::process::Signal,
+    ) -> Ended {
+        end(start(test, env, false), signal)
+    }
+
+    // Start the stand-in and wait until its tool runs. With `ignore_int` it starts with SIGINT
+    // ignored, as a shell's background job does.
+    fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut command = match ignore_int {
+            true => {
+                let mut c = Command::new("sh");
+                c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
+                c
+            }
+            false => Command::new(exe),
+        };
+        command
+            .args([test, "--exact"])
+            .env(STAND_IN, dir.path())
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let reap = Reap(command.spawn().unwrap(), dir);
+        let until = Instant::now() + Duration::from_secs(20);
+        for name in ["tool", "grandchild"] {
+            while read_pid(reap.1.path(), name).is_none() {
+                assert!(Instant::now() < until, "the stand-in never started {name}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        reap
+    }
+
+    // The stand-in's exit, or a panic if it runs on: a regression fails rather than hangs.
+    fn exit_of(child: &mut std::process::Child) -> ExitStatus {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < until, "the stand-in still runs");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn end(mut reap: Reap, signal: rustix::process::Signal) -> Ended {
+        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        rustix::process::kill_process(pid, signal).unwrap();
+        let status = exit_of(&mut reap.0);
+        Ended { reap, status }
+    }
+
+    #[test]
+    fn runs_a_hook() {
+        // The stand-in of `an_interrupt_stops_a_hook_and_what_it_started`. On its own it does
+        // nothing.
+        let Some(dir) = std::env::var_os(STAND_IN) else {
+            return;
+        };
+        let _ = run_streaming(
+            Command::new("sh").args(tool_args(std::path::Path::new(&dir))),
+            "the hook",
+            "",
+            Duration::from_secs(60),
+            true,
+        );
+    }
+
+    #[test]
+    fn an_interrupt_stops_a_hook_and_what_it_started() {
+        // TASK-556. A hook leads a group of its own, out of reach of a terminal's Ctrl-C, so
+        // scratchsmith passes the interrupt on, then ends by it as it did without a handler.
+        use std::os::unix::process::ExitStatusExt;
+        let ended = stand_in_ends_by(
+            "proc::tests::runs_a_hook",
+            &[],
+            rustix::process::Signal::INT,
+        );
+        assert!(
+            ended.interrupted(),
+            "the hook did not run its SIGINT handler"
+        );
+        assert!(ended.tool(), "the hook is still running");
+        assert!(ended.grandchild(), "the hook's child is still running");
+        assert!(
+            ended.grandchild_interrupted(),
+            "the hook's child did not run its SIGINT handler"
+        );
+        assert_eq!(
+            ended.status.signal(),
+            Some(rustix::process::Signal::INT.as_raw())
+        );
+    }
+
+    #[test]
+    fn as_pid_1_a_sigterm_exits_143() {
+        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
+        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
+        let usable = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+            return;
+        }
+        // Kills the stand-in, and with it every process of its namespace, and `unshare`.
+        struct Reap(std::process::Child, Option<Pid>);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                if let Some(pid) = self.1 {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let unshare = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["proc::tests::runs_a_hook", "--exact"])
+            .env(STAND_IN, dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut reap = Reap(unshare, None);
+        let until = Instant::now() + Duration::from_secs(20);
+        while read_pid(dir.path(), "tool").is_none() {
+            assert!(
+                Instant::now() < until,
+                "the stand-in never started its tool"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The pids in the files are the namespace's own. Outside it, the stand-in is the one
+        // child of `unshare`.
+        let parent = reap.0.id().to_string();
+        let stand_in = std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .find(|pid| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                stat.rsplit(") ").next().and_then(|f| f.split(' ').nth(1)) == Some(&parent)
+            })
+            .and_then(Pid::from_raw)
+            .expect("no child of unshare");
+        reap.1 = Some(stand_in);
+        rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
+        let status = exit_of(&mut reap.0);
+        assert_eq!(status.code(), Some(143), "{status}");
+    }
+
+    #[test]
+    fn an_interrupt_ignored_from_the_start_stays_ignored() {
+        // TASK-556. As with no handler, a SIGINT that scratchsmith inherited as ignored does
+        // nothing, and a SIGTERM still ends it. The wait covers the forward's grace period.
+        use std::os::unix::process::ExitStatusExt;
+        let mut reap = start("proc::tests::runs_a_hook", &[], true);
+        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+        std::thread::sleep(GRACE + Duration::from_millis(1500));
+        assert!(
+            reap.0.try_wait().unwrap().is_none(),
+            "an ignored SIGINT ended the stand-in"
+        );
+        let ended = end(reap, rustix::process::Signal::TERM);
+        assert!(ended.trapped(), "the hook did not run its SIGTERM handler");
+        assert_eq!(
+            ended.status.signal(),
+            Some(rustix::process::Signal::TERM.as_raw())
+        );
     }
 }
