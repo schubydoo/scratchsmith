@@ -212,7 +212,7 @@ fn quote_line(line: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
     // TASK-427: the kept stderr is 64 KiB.
@@ -356,24 +356,11 @@ pub(crate) mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert!(ended(pid), "the grandchild {pid} is still running");
+        assert!(
+            crate::test_support::ended(pid),
+            "the grandchild {pid} is still running"
+        );
     }
-
-    /// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
-    /// init for a moment, so this polls its state.
-    pub(crate) fn ended(pid: i32) -> bool {
-        let gone = || {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
-                .unwrap_or(true)
-        };
-        let until = Instant::now() + Duration::from_secs(10);
-        while !gone() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        gone()
-    }
-
     #[test]
     fn limit_text_reads_naturally() {
         assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");

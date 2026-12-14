@@ -743,21 +743,59 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
+        assert!(
+            err.starts_with("sh did not finish within 1 second"),
+            "{err}"
+        );
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         assert!(
-            crate::proc::tests::ended(pid),
+            crate::test_support::ended(pid),
             "the grandchild {pid} is still running"
         );
-        // With the grandchild gone, the pipe closes and the tail reaches the error.
+    }
+
+    #[test]
+    fn a_stopped_tool_s_tail_reaches_the_error_past_a_child_holding_the_pipe() {
+        // TASK-467. The background `sleep` holds the stderr pipe open. Once the group kill
+        // ends it, the pipe closes and the tail reaches the error.
+        let err = run_tool_within(
+            "sh",
+            &["-c".into(), "echo early >&2; sleep 30 & wait".into()],
+            "hint",
+            Io::Captured,
+            Duration::from_secs(1),
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(
             err,
             "sh did not finish within 1 second, so scratchsmith stopped it; its last messages: \
              early"
         );
+    }
+
+    #[test]
+    fn a_terminal_tool_that_stalls_is_stopped() {
+        // TASK-467. A terminal tool leads no group, so only the direct kill stops it.
+        let started = Instant::now();
+        let err = run_tool_within(
+            "sleep",
+            &["30".into()],
+            "hint",
+            Io::Terminal,
+            Duration::from_secs(1),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "sleep did not finish within 1 second, so scratchsmith stopped it"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -782,7 +820,8 @@ mod tests {
 
     #[test]
     fn waits_on_a_tool() {
-        // Only the child of `an_interrupt_stops_the_tool` runs a tool here.
+        // The helper process of `an_interrupt_stops_the_tool`, which runs this test binary again
+        // with `STAND_IN` set. On its own, without `STAND_IN`, it does nothing.
         let Some(dir) = std::env::var_os(STAND_IN) else {
             return;
         };
@@ -806,14 +845,24 @@ mod tests {
         // TASK-467. In its own group, a captured tool no longer gets a terminal's Ctrl-C, so
         // the kernel has to stop it when scratchsmith ends. The tool's own children run on:
         // nothing forwards the signal to them yet.
+        // Kills the stand-in if the test panics first, so it does not run on.
+        struct Reap(std::process::Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
-        let mut stand_in = Command::new(std::env::current_exe().unwrap())
-            .args(["supplychain::tests::waits_on_a_tool", "--exact"])
-            .env(STAND_IN, dir.path())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut stand_in = Reap(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["supplychain::tests::waits_on_a_tool", "--exact"])
+                .env(STAND_IN, dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
         let read_pid = |name: &str| {
             let until = Instant::now() + Duration::from_secs(20);
             loop {
@@ -827,10 +876,10 @@ mod tests {
         };
         let tool = read_pid("tool");
         let grandchild = read_pid("grandchild");
-        let pid = rustix::process::Pid::from_raw(stand_in.id() as i32).unwrap();
+        let pid = rustix::process::Pid::from_raw(stand_in.0.id() as i32).unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
-        let _ = stand_in.wait();
-        let tool_ended = crate::proc::tests::ended(tool);
+        let _ = stand_in.0.wait();
+        let tool_ended = crate::test_support::ended(tool);
         if let Some(pid) = rustix::process::Pid::from_raw(grandchild) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }

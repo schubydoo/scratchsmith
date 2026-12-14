@@ -3,7 +3,7 @@
 //! `src/lib.rs` declares this module under `cfg(test)`, and `tests/common` includes the same
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
-//! ways to skip.
+//! ways to skip. It also holds `ended`, the check that a stopped process is gone.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -84,4 +84,19 @@ fn env_truthy(name: &str) -> bool {
         ),
         Err(_) => false,
     }
+}
+
+/// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
+/// init for a moment, so this polls its state.
+pub fn ended(pid: i32) -> bool {
+    let gone = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
+            .unwrap_or(true)
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    gone()
 }
