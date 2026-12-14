@@ -1222,6 +1222,16 @@ index (as `pack --oci-archive` writes), or from the image's config when the inde
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
 index (as skopeo writes). Without a variant it matches
 any variant, and an arm64 image that names no variant counts as `arm64/v8`, as in Docker.
+`--platform` reads arch and OS aliases as Docker does, in the flag and in the archive. Case
+does not matter. These names are the same:
+
+- `x86_64`, `x86-64` and `amd64`
+- `aarch64` and `arm64`
+- `i386` and `386`
+- `armhf`, `armel` and `arm`
+- `macos` and `darwin`
+
+So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
 than one does.
 

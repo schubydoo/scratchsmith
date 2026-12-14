@@ -18,13 +18,32 @@ pub struct Platform {
 impl Platform {
     /// Whether an image of `os`, `architecture` and `variant` is this platform. A platform
     /// with no variant matches every variant of its arch, as `docker pull --platform` does.
-    /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`.
+    /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides
+    /// are read through [`normalized`], so `x86_64` and `amd64` are one arch.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
+        let ours = normalized(&self.os, &self.architecture);
+        let (os, architecture) = normalized(os, architecture);
         let variant = variant.or((architecture == "arm64").then_some("v8"));
-        self.os == os
-            && self.architecture == architecture
-            && self.variant.as_deref().is_none_or(|v| Some(v) == variant)
+        ours == (os, architecture) && self.variant.as_deref().is_none_or(|v| Some(v) == variant)
     }
+}
+
+/// An OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker compares
+/// them: the OS in lower case (`macos` is darwin), and the arch's other names (`x86_64`,
+/// `aarch64`, `armhf` and more) mapped to Go's. Variant aliases (`armhf` as `v7`) are not read.
+pub(crate) fn normalized(os: &str, architecture: &str) -> (String, String) {
+    let os = match os.to_ascii_lowercase().as_str() {
+        "macos" => "darwin".to_owned(),
+        os => os.to_owned(),
+    };
+    let arch = match architecture.to_ascii_lowercase().as_str() {
+        "i386" => "386".to_owned(),
+        "x86_64" | "x86-64" => "amd64".to_owned(),
+        "aarch64" => "arm64".to_owned(),
+        "armhf" | "armel" => "arm".to_owned(),
+        arch => arch.to_owned(),
+    };
+    (os, arch)
 }
 
 impl FromStr for Platform {
@@ -114,6 +133,30 @@ mod tests {
         assert!(v7.matches("linux", "arm", Some("v7")));
         assert!(!v7.matches("linux", "arm", Some("v6")));
         assert!(!v7.matches("linux", "arm", None));
+    }
+
+    // TASK-469: an alias matches its Go name from either side, as Docker reads them.
+    #[test]
+    fn an_alias_matches_its_go_name_both_ways() {
+        for (alias, go) in [
+            ("linux/x86_64", "linux/amd64"),
+            ("linux/x86-64", "linux/amd64"),
+            ("linux/aarch64", "linux/arm64"),
+            ("linux/i386", "linux/386"),
+            ("linux/armhf", "linux/arm"),
+            ("linux/armel", "linux/arm"),
+            ("macos/arm64", "darwin/arm64"),
+        ] {
+            let (a, g): (Platform, Platform) = (alias.parse().unwrap(), go.parse().unwrap());
+            assert!(a.matches(&g.os, &g.architecture, None), "{alias} vs {go}");
+            assert!(g.matches(&a.os, &a.architecture, None), "{go} vs {alias}");
+        }
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        assert!(amd64.matches("Linux", "X86_64", None));
+        assert!(!amd64.matches("linux", "aarch64", None));
+        let aarch64_v8: Platform = "linux/aarch64/v8".parse().unwrap();
+        assert!(aarch64_v8.matches("linux", "arm64", None));
+        assert!(aarch64_v8.matches("linux", "AArch64", None));
     }
 
     // scratchsmith's own arm64 images name no variant; Docker's `linux/arm64/v8` still finds them.
