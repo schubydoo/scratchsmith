@@ -4731,10 +4731,17 @@ pub(crate) mod tests {
                 other => return other,
             }
         };
-        [
-            read(walk_in_root(dir(), Path::new(rel), flags)),
-            read(kernel()),
-        ]
+        let walked = read(walk_in_root(dir(), Path::new(rel), flags));
+        // Without openat2 (before Linux 5.6, or blocked by seccomp), only the walk's own
+        // result is checked: it stands in for the kernel's, so the comparison is skipped.
+        let probe = rustix::fs::openat2(dir(), ".", flags, Mode::empty(), resolve);
+        if let Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) = probe {
+            crate::test_support::skip_optional(
+                "openat2 is unavailable, so the walk is not compared with it",
+            );
+            return [walked.clone(), walked];
+        }
+        [walked, read(kernel())]
     }
 
     #[test]
