@@ -39,7 +39,7 @@ runs:
         use-cache: false
     # Pinned prebuilt (not `cargo install`): cargo-zigbuild tracks zig's breaking CLI, so a
     # skew would only surface at release time. Renovate bumps the pin.
-    - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+    - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
       with:
         tool: cargo-zigbuild@0.24.0
     - name: Build (static musl via zig)
