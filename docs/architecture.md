@@ -89,7 +89,7 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       SHA-256 of the bytes it read, and the staged copy must have the same bytes. An NSS module
       that is also one of those libraries copies from the same open file. Any other NSS module
       copies from the file that its check read, and the copy must match the hash of that read.
-      Under `--sysroot`, every open of a file in the root stays inside the root. An ELF's copy must also
+      Under `--sysroot`, each of the stager's opens of a file in the root stays inside the root. An ELF's copy must also
       still be the kind of ELF that was read first.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith

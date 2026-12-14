@@ -907,7 +907,16 @@ pub fn stage_records_at(
         };
         let host = ["etc/os-release", "usr/lib/os-release"]
             .iter()
-            .find_map(|p| std::fs::read(crate::resolver::canonical_in(root, &root.join(p))?).ok())
+            .find_map(|p| {
+                let real = crate::resolver::canonical_in(root, &root.join(p))?;
+                #[cfg(test)]
+                if let Some(swap) = tests::AFTER_OS_RELEASE_WALK.with(std::cell::Cell::get) {
+                    swap(&real);
+                }
+                // The read stays in the root too, so a link swapped in after the walk
+                // cannot lead to a host file (TASK-562).
+                crate::resolver::read_in_root(root, &real).ok()
+            })
             .with_context(|| format!("reading {whose} os-release, which names the distribution"))
             .map_err(skipped)?;
         create_dirs(rootfs, &rootfs.join("etc"), &mut staged.dirs)?;
@@ -973,6 +982,53 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
 mod tests {
     use super::*;
     use crate::test_support::required;
+
+    // Runs between the walk to the root's os-release and its read (TASK-562).
+    thread_local! {
+        pub(super) static AFTER_OS_RELEASE_WALK: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // TASK-562. The root's `etc` swapped for a link to a host directory after the walk: the
+    // read of os-release stays in the root, through openat2 and its fallback walk, so the
+    // host's os-release does not ship.
+    #[test]
+    fn a_root_os_release_dir_swapped_for_a_host_link_reads_no_host_byte() {
+        // `<base>/root/etc` becomes a link to `<base>/host`, once.
+        fn swap(real: &Path) {
+            let etc = real.parent().unwrap();
+            if etc.symlink_metadata().unwrap().is_symlink() {
+                return;
+            }
+            let base = etc.ancestors().nth(2).unwrap();
+            std::fs::rename(etc, etc.with_extension("walked")).unwrap();
+            std::os::unix::fs::symlink(base.join("host"), etc).unwrap();
+        }
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            std::fs::create_dir_all(root.join("etc")).unwrap();
+            std::fs::write(root.join("etc/os-release"), "ID=root\n").unwrap();
+            std::fs::create_dir_all(base.join("host")).unwrap();
+            std::fs::write(base.join("host/os-release"), "ID=host\n").unwrap();
+            let owners = Owners {
+                records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
+                ..Owners::default()
+            };
+            let rootfs = base.join("rootfs");
+            std::fs::create_dir_all(&rootfs).unwrap();
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            AFTER_OS_RELEASE_WALK.with(|hook| hook.set(Some(swap)));
+            let result = stage_records_at(&rootfs, &owners, &[], &root);
+            AFTER_OS_RELEASE_WALK.with(|hook| hook.set(None));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            let shipped = std::fs::read_to_string(rootfs.join("etc/os-release")).ok();
+            assert_ne!(shipped.as_deref(), Some("ID=host\n"), "walk: {walk}");
+            let err = format!("{:#}", result.expect_err("the root has no os-release left"));
+            assert!(err.contains("os-release"), "walk: {walk}: {err}");
+        }
+    }
 
     // A dpkg database under a root, as an arm64 Debian root keeps it: a multiarch database
     // (`info/format` 1), so a `Multi-Arch: same` package's file list is arch-qualified.

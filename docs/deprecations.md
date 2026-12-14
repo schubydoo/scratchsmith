@@ -136,8 +136,9 @@ first read and copies that open file, so a swap at the path changes nothing. An 
 is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
 
 Past 256 files: past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads
-instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS module is hashed when
-`pack` checks it, and refused the same way if its copy differs.
+instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS module is copied from
+the file that its check read. Its copy must match the hash of that read, so a change in place is
+refused the same way.
 
 A refused copy: such a swap needs someone else who can write the directory while `pack` runs, so
 no working pack depends on it. The refused copy is removed, so an `--output` tree keeps no part

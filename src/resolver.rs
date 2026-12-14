@@ -4870,6 +4870,46 @@ pub(crate) mod tests {
         );
     }
 
+    // TASK-562. `read_in_root` opens inside the root: a file behind a directory swapped for a
+    // host link is not read, through openat2 and its fallback walk.
+    #[test]
+    fn read_in_root_under_a_dir_swapped_for_a_host_link_reads_no_host_byte() {
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            touch(&root.join("lib/f"));
+            fs::create_dir_all(&host).unwrap();
+            fs::write(host.join("f"), b"HOST").unwrap();
+            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
+            std::os::unix::fs::symlink(&host, root.join("lib")).unwrap();
+            assert_not_found(&read_in_root(&root, &root.join("lib/f")).expect_err(how));
+        });
+    }
+
+    // A FIFO in the root is refused unread: the bytes its writer put in it are still there.
+    #[test]
+    fn read_in_root_refuses_a_fifo_unread() {
+        use rustix::fs::{Mode, OFlags};
+        use std::io::{Read, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let fifo = root.join("fifo");
+        mkfifo(&fifo);
+        // Held read-write, so the FIFO has a writer and never ends.
+        let held: fs::File =
+            rustix::fs::open(&fifo, OFlags::RDWR | OFlags::NONBLOCK, Mode::empty())
+                .unwrap()
+                .into();
+        (&held).write_all(b"DATA").unwrap();
+        let err =
+            returns(move || read_in_root(&root, &fifo).map_err(|e| format!("{e:#}"))).unwrap_err();
+        assert!(err.contains("is not a regular file"), "{err}");
+        let mut left = [0u8; 8];
+        let n = (&held).read(&mut left).unwrap();
+        assert_eq!(&left[..n], b"DATA");
+    }
+
     #[test]
     fn a_relative_root_is_refused_not_read_from_the_working_directory() {
         let err = open_in(Path::new("root"), Path::new("root/lib/libc.so.6"), false).unwrap_err();

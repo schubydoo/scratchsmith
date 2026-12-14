@@ -432,9 +432,16 @@ pub fn stage_added_files_in(
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for file in files {
+        // The source's own name, its directory walked in a `--sysroot` root, so the lstat and
+        // readlink below see the root's entry, not one the host's walk reaches.
+        let named = match root == Path::new("/") {
+            true => None,
+            false => crate::resolver::named_in(root, &file.src),
+        };
+        let named = named.as_deref().unwrap_or(&file.src);
         // symlink_metadata describes the link itself, so this runs BEFORE any decision to
         // follow it. metadata() would error on a broken link that Preserve can still honor.
-        let link_md = std::fs::symlink_metadata(&file.src)
+        let link_md = std::fs::symlink_metadata(named)
             .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
 
         if link_md.file_type().is_symlink() && mode != SymlinkMode::CopyAll {
@@ -442,7 +449,7 @@ pub fn stage_added_files_in(
             // this too, further down, where it also reports a bad SOURCE first: "you named a
             // directory" is more useful to the user than "the destination is taken".
             ensure_not_staged(dest, &file.dst, flag)?;
-            let value = std::fs::read_link(&file.src)
+            let value = std::fs::read_link(named)
                 .with_context(|| format!("{flag}: reading link {}", printable(&file.src)))?;
             let safe = link_target_in_image(dest, &file.dst, &value);
             match mode {
@@ -785,7 +792,7 @@ fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
         }
         let from = src.join(OsStr::from_bytes(name.to_bytes()));
         let to = target.join(OsStr::from_bytes(name.to_bytes()));
-        // The entry's own type, so a link or a device is never opened.
+        // The entry's own type: a link is never followed, and a device is refused unread.
         let ty = entry.file_type();
         if ![
             FileType::Directory,
@@ -795,6 +802,10 @@ fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
         .contains(&ty)
         {
             return Err(neither(&from));
+        }
+        #[cfg(test)]
+        if let Some(swap) = tests::BEFORE_LOCALE_OPEN.with(std::cell::Cell::get) {
+            swap(&from);
         }
         // NOFOLLOW: a link swapped in since fails the open (ELOOP) and is never followed.
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
@@ -1049,11 +1060,20 @@ pub fn stage_default_includes(
                         real.map(|real| (crate::resolver::open_in(root, &real, true), real));
                     let (file, real) = match opened {
                         Some((Ok(file), real)) => (file, real),
-                        Some((Err(e), real)) if e.kind() != std::io::ErrorKind::NotFound => {
+                        // The walk found it, so the root changed under the pack.
+                        Some((Err(e), real)) if e.kind() == std::io::ErrorKind::NotFound => {
+                            return Err(e).with_context(|| {
+                                format!(
+                                    "{} changed while scratchsmith packed it: it was there when                                      its links were walked, and not when it was opened",
+                                    printable(&real)
+                                )
+                            });
+                        }
+                        Some((Err(e), real)) => {
                             return Err(e)
                                 .with_context(|| format!("cannot read {}", printable(&real)));
                         }
-                        _ => {
+                        None => {
                             report
                                 .warnings
                                 .push(format!("NSS module not found: {name}"));
@@ -2123,6 +2143,61 @@ mod tests {
     thread_local! {
         pub(super) static AFTER_NSS_CHECK: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
+    }
+
+    // Runs between a locale entry's listing and its open (TASK-562).
+    thread_local! {
+        pub(super) static BEFORE_LOCALE_OPEN: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // TASK-562. A --sysroot locale directory swapped for a host link after the walk is not
+    // copied from the host, through openat2 and its fallback walk.
+    #[test]
+    fn a_sysroot_locale_dir_swapped_for_a_host_link_reads_no_host_byte() {
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            let dir = root.join("usr/lib/locale/xx_XX.UTF-8");
+            make_file(&dir.join("LC_CTYPE"), b"root");
+            make_file(&base.join("host/LC_CTYPE"), b"HOST SECRET");
+            fs::rename(&dir, root.join("usr/lib/locale/walked")).unwrap();
+            std::os::unix::fs::symlink(base.join("host"), &dir).unwrap();
+            let target = base.join("dest/usr/lib/locale/xx_XX.UTF-8");
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            let result = copy_dir_into(&root, &dir, &target);
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            assert!(
+                walk_files(&base.join("dest"))
+                    .iter()
+                    .all(|f| fs::read(f).unwrap() != b"HOST SECRET"),
+                "walk: {walk}: the host's locale shipped"
+            );
+            assert!(result.is_err(), "walk: {walk}");
+        }
+    }
+
+    // TASK-562. A locale file swapped for a link after its directory was listed fails its open
+    // (ELOOP), so the link is never followed.
+    #[test]
+    fn a_locale_entry_swapped_for_a_link_after_the_listing_is_refused() {
+        fn swap(from: &Path) {
+            let secret = from.parent().unwrap().parent().unwrap().join("secret");
+            fs::remove_file(from).unwrap();
+            std::os::unix::fs::symlink(secret, from).unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let src = base.join("locale");
+        make_file(&src.join("LC_CTYPE"), b"ctype");
+        fs::write(base.join("secret"), b"HOST SECRET").unwrap();
+        BEFORE_LOCALE_OPEN.with(|hook| hook.set(Some(swap)));
+        let result = copy_dir_into(Path::new("/"), &src, &base.join("dest"));
+        BEFORE_LOCALE_OPEN.with(|hook| hook.set(None));
+        let msg = format!("{:#}", result.expect_err("a link is refused"));
+        assert!(msg.contains("is neither a file nor a directory"), "{msg}");
+        assert!(!base.join("dest/LC_CTYPE").exists());
     }
 
     // Runs between an NSS module's walk in the root and its open (TASK-562).
@@ -4042,14 +4117,11 @@ mod tests {
                     .all(|f| fs::read(f).unwrap() != secret),
                 "walk: {walk}: a host module shipped: {result:?}"
             );
-            let report = result.unwrap();
+            // The walk found the module, so its absence at the open is the root changing.
+            let msg = format!("{:#}", result.expect_err("the root changed mid-pack"));
             assert!(
-                report
-                    .warnings
-                    .iter()
-                    .any(|w| w == "NSS module not found: libnss_files.so.2"),
-                "walk: {walk}: {:?}",
-                report.warnings
+                msg.contains("changed while scratchsmith packed it"),
+                "walk: {walk}: {msg}"
             );
         }
     }
