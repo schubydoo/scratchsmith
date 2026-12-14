@@ -456,9 +456,11 @@ with no variant as `arm/v7`. It reads an image with no OS as `linux`. So an `arm
 an `armhf` image is two images for `--platform linux/arm/v7`, and `unpack` refuses that
 archive too.
 
-An `armhf` or `armel` image now counts as `arm/v7` or `arm/v6`, whatever variant it gives,
-and an `i386` image's variant is dropped. So a `--platform` with the old variant no longer
-matches it.
+An `armhf` or `armel` image now counts as `arm/v7` or `arm/v6`, whatever variant it gives.
+So `--platform linux/arm/v6` no longer matches an `armhf` image that gives `v6`. An `i386`
+image's variant is now dropped. So `--platform linux/386/v1` no longer matches an `i386`
+image that gives `v1`. `--platform linux/i386/v1` still matches it, as both sides drop the
+variant.
 
 An image that `unpack` now reads by its alias can also make a `--platform` with no variant
 match two images. An example is an `armhf` image beside an `arm/v6` image, for

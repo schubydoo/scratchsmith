@@ -1222,7 +1222,8 @@ scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 index (as `pack --oci-archive` writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
 index (as skopeo writes). A `--platform` without a
-variant matches every variant. `--platform` reads arch, variant and OS aliases as Docker
+variant matches every variant. The exceptions are `linux/armhf` and `linux/armel`, which match
+only `arm/v7` and `arm/v6`. `--platform` reads arch, variant and OS aliases as Docker
 does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
 the OS, arch and variant does not matter. These names are the same:
 
@@ -1243,7 +1244,8 @@ part.
 
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
-than one does.
+than one does. Beside a name that Docker reads another way, the error shows that reading,
+such as `"linux/armhf/v6" (read as "linux/arm/v7")`.
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.

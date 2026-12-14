@@ -60,6 +60,16 @@ pub(crate) struct Normalized {
     pub(crate) variant: Option<String>,
 }
 
+impl fmt::Display for Normalized {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.os, self.architecture)?;
+        if let Some(variant) = &self.variant {
+            write!(f, "/{variant}")?;
+        }
+        Ok(())
+    }
+}
+
 // Go's `strings.ToLower` maps one character to one, so U+0130 is `i`; Rust's first char of
 // each mapping gives the same.
 fn fold(s: &str) -> String {
