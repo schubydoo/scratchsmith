@@ -38,27 +38,8 @@ pub fn run_streaming(
             command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
         }
     }
-    command.stdin(Stdio::null()).process_group(0);
-    // Its own group keeps a terminal's Ctrl-C from reaching the step, so the kernel stops it
-    // when scratchsmith ends instead, however it ends. The signal is sent when the thread that
-    // spawned the child exits, so this must run on a thread that waits for the child, as the
-    // loop below does. It reaches the direct child only: what that child started runs on.
-    let parent = rustix::process::getpid();
-    // SAFETY: the closure runs in the child between fork and exec, and makes only two raw
-    // system calls (prctl and getppid), which allocate nothing and take no lock.
-    unsafe {
-        command.pre_exec(move || {
-            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-            // A parent that ended before the call above left the child to init, and no signal
-            // will come: stop now rather than run on unwatched.
-            if rustix::process::getppid() != Some(parent) {
-                return Err(std::io::Error::other(
-                    "scratchsmith exited before the step started",
-                ));
-            }
-            Ok(())
-        });
-    }
+    command.stdin(Stdio::null());
+    own_group(command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -76,7 +57,50 @@ pub fn run_streaming(
     wait(&mut child, what, limit)
 }
 
+/// Start `command`'s child in a process group of its own, so `wait_within` can stop it and every
+/// process it started.
+pub(crate) fn own_group(command: &mut Command) {
+    command.process_group(0);
+    // Its own group keeps a terminal's Ctrl-C from reaching the child, so the kernel stops it
+    // when scratchsmith ends instead, however it ends. The signal is sent when the thread that
+    // spawned the child exits, so this must run on a thread that waits for the child, as
+    // `wait_within` does. It reaches the direct child only: what that child started runs on.
+    let parent = rustix::process::getpid();
+    // SAFETY: the closure runs in the child between fork and exec, and makes only two raw
+    // system calls (prctl and getppid), which allocate nothing and take no lock.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+            // A parent that ended before the call above left the child to init, and no signal
+            // will come: stop now rather than run on unwatched.
+            if rustix::process::getppid() != Some(parent) {
+                return Err(std::io::Error::other(
+                    "scratchsmith exited before the step started",
+                ));
+            }
+            Ok(())
+        });
+    }
+}
+
 fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<ExitStatus> {
+    match wait_within(child, what, limit)? {
+        Some(status) => Ok(status),
+        None => bail!(
+            "{what} did not finish within {}, so scratchsmith stopped it and every process it \
+             started",
+            limit_text(limit)
+        ),
+    }
+}
+
+/// Wait for `child` to exit, or for `limit` to pass. Past it, kill the child's process group and
+/// the child, and return `None`.
+pub(crate) fn wait_within(
+    child: &mut std::process::Child,
+    what: &str,
+    limit: Duration,
+) -> Result<Option<ExitStatus>> {
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
     let deadline = Instant::now().checked_add(limit);
     loop {
@@ -84,25 +108,24 @@ fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<
             .try_wait()
             .with_context(|| format!("waiting for {what}"))?
         {
-            return Ok(status);
+            return Ok(Some(status));
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // The group id is the child's pid (`process_group(0)`). A group already gone is fine.
+            // After `own_group` the group id is the child's pid. A child without its own group
+            // has no group of that id, so only the direct kill reaches it. A group already gone
+            // is fine.
             if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
                 let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             }
+            let _ = child.kill();
             let _ = child.wait();
-            bail!(
-                "{what} did not finish within {}, so scratchsmith stopped it and every process \
-                 it started",
-                limit_text(limit)
-            );
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn limit_text(limit: Duration) -> String {
+pub(crate) fn limit_text(limit: Duration) -> String {
     let secs = limit.as_secs();
     match (secs / 60, secs % 60) {
         (1, 0) => "1 minute".into(),
@@ -189,7 +212,7 @@ fn quote_line(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // TASK-427: the kept stderr is 64 KiB.
@@ -333,7 +356,12 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        // A killed process may linger as a zombie of init for a moment, so poll its state.
+        assert!(ended(pid), "the grandchild {pid} is still running");
+    }
+
+    /// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
+    /// init for a moment, so this polls its state.
+    pub(crate) fn ended(pid: i32) -> bool {
         let gone = || {
             std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
@@ -343,7 +371,7 @@ mod tests {
         while !gone() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(gone(), "the grandchild {pid} is still running");
+        gone()
     }
 
     #[test]

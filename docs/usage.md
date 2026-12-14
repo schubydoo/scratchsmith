@@ -214,7 +214,9 @@ program started, but that object will not. The warning quotes the engine's messa
 
 syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
-and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
+and the limit. For syft, grype and `cosign verify`, the stop also ends every process the tool
+started. `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign
+itself. grype's limit leaves room for its first run, which downloads its vulnerability
 database.
 
 These tools quote their messages in the error when they fail:

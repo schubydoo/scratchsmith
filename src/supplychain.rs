@@ -387,6 +387,12 @@ fn run_tool_within(
         Io::Captured => command.stdin(Stdio::null()).stderr(Stdio::piped()),
         Io::Terminal => command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
     };
+    // A captured tool gets a group of its own, so the limit stops every process it started. A
+    // terminal tool stays in scratchsmith's group: in its own it would be a background job, and
+    // its read of cosign's login code would stop it (SIGTTIN). So the limit stops it alone.
+    if io == Io::Captured {
+        crate::proc::own_group(&mut command);
+    }
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -410,40 +416,28 @@ fn run_tool_within(
         std::thread::spawn(move || crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT))
     });
     let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Vec::new));
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .with_context(|| format!("waiting for {tool}"))?
-        {
-            break status;
+    let Some(status) = crate::proc::wait_within(&mut child, tool, limit)? else {
+        let mut msg = format!(
+            "{tool} did not finish within {}, so scratchsmith stopped it",
+            crate::proc::limit_text(limit)
+        );
+        // What the tool printed before it stalled is the best clue to why. The group kill closed
+        // the pipe, but a process that left the group may still hold it, so wait only briefly
+        // for the drain.
+        let give_up = Instant::now() + Duration::from_secs(1);
+        while !stderr.is_finished() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut msg = format!(
-                "{tool} did not finish within {}, so scratchsmith stopped it",
-                limit_text(limit)
-            );
-            // What the tool printed before it stalled is the best clue to why. The killed tool
-            // closed its end of the pipe, but a child of its own may still hold it, so wait
-            // only briefly for the drain.
-            let give_up = Instant::now() + Duration::from_secs(1);
-            while !stderr.is_finished() && Instant::now() < give_up {
-                std::thread::sleep(Duration::from_millis(10));
+        if stderr.is_finished() {
+            let said = stderr.join().unwrap_or_default();
+            if !said.trim_ascii().is_empty() {
+                msg = format!(
+                    "{msg}; its last messages:{}",
+                    crate::proc::quote_output(&said, TIMEOUT_TAIL_LINES)
+                );
             }
-            if stderr.is_finished() {
-                let said = stderr.join().unwrap_or_default();
-                if !said.trim_ascii().is_empty() {
-                    msg = format!(
-                        "{msg}; its last messages:{}",
-                        crate::proc::quote_output(&said, TIMEOUT_TAIL_LINES)
-                    );
-                }
-            }
-            bail!(msg);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        bail!(msg);
     };
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
@@ -461,16 +455,6 @@ fn run_tool_within(
 
 // How much of a stopped tool's stderr goes into the error.
 const TIMEOUT_TAIL_LINES: usize = 10;
-
-fn limit_text(limit: Duration) -> String {
-    let secs = limit.as_secs();
-    match (secs / 60, secs % 60) {
-        (1, 0) => "1 minute".into(),
-        (m, 0) if m > 0 => format!("{m} minutes"),
-        _ if secs == 1 => "1 second".into(),
-        _ => format!("{secs} seconds"),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -741,7 +725,121 @@ mod tests {
     }
 
     #[test]
+    fn the_limit_stops_what_a_captured_tool_started() {
+        // TASK-467. The shell starts a grandchild that would outlive a kill of the shell alone,
+        // and that holds the stderr pipe open. It writes its pid first.
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let script = format!(
+            "echo early >&2; sleep 30 & echo $! > {}; wait",
+            pidfile.display()
+        );
+        let err = run_tool_within(
+            "sh",
+            &["-c".into(), script.into()],
+            "hint",
+            Io::Captured,
+            Duration::from_secs(1),
+        )
+        .unwrap_err()
+        .to_string();
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            crate::proc::tests::ended(pid),
+            "the grandchild {pid} is still running"
+        );
+        // With the grandchild gone, the pipe closes and the tail reaches the error.
+        assert_eq!(
+            err,
+            "sh did not finish within 1 second, so scratchsmith stopped it; its last messages: \
+             early"
+        );
+    }
+
+    #[test]
+    fn a_captured_tool_leads_its_own_group_and_a_terminal_one_does_not() {
+        // TASK-467. A terminal tool in a group of its own would be a background job, and its
+        // read of cosign's login code would stop it (SIGTTIN).
+        let pgid = |io| {
+            let script = "read -r _ _ _ _ g _ < /proc/$$/stat; echo $$ $g";
+            let out = run_tool_capture("sh", &["-c".into(), script.into()], "hint", io).unwrap();
+            let out = String::from_utf8(out).unwrap();
+            let ids: Vec<i32> = out.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            (ids[0], ids[1])
+        };
+        let (pid, group) = pgid(Io::Captured);
+        assert_eq!(group, pid);
+        let (_, group) = pgid(Io::Terminal);
+        assert_eq!(group, rustix::process::getpgrp().as_raw_nonzero().get());
+    }
+
+    // Set to a directory, this runs `waits_on_a_tool` as a stand-in for scratchsmith.
+    const STAND_IN: &str = "SCRATCHSMITH_INTERRUPT_STAND_IN";
+
+    #[test]
+    fn waits_on_a_tool() {
+        // Only the child of `an_interrupt_stops_the_tool` runs a tool here.
+        let Some(dir) = std::env::var_os(STAND_IN) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let script = format!(
+            "sleep 30 & echo $! > {}; echo $$ > {}; wait",
+            dir.join("grandchild").display(),
+            dir.join("tool").display()
+        );
+        let _ = run_tool_within(
+            "sh",
+            &["-c".into(), script.into()],
+            "hint",
+            Io::Captured,
+            Duration::from_secs(60),
+        );
+    }
+
+    #[test]
+    fn an_interrupt_stops_the_tool() {
+        // TASK-467. In its own group, a captured tool no longer gets a terminal's Ctrl-C, so
+        // the kernel has to stop it when scratchsmith ends. The tool's own children run on:
+        // nothing forwards the signal to them yet.
+        let dir = tempfile::tempdir().unwrap();
+        let mut stand_in = Command::new(std::env::current_exe().unwrap())
+            .args(["supplychain::tests::waits_on_a_tool", "--exact"])
+            .env(STAND_IN, dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let read_pid = |name: &str| {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let text = std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    return pid;
+                }
+                assert!(Instant::now() < until, "the stand-in never started {name}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let tool = read_pid("tool");
+        let grandchild = read_pid("grandchild");
+        let pid = rustix::process::Pid::from_raw(stand_in.id() as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+        let _ = stand_in.wait();
+        let tool_ended = crate::proc::tests::ended(tool);
+        if let Some(pid) = rustix::process::Pid::from_raw(grandchild) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert!(tool_ended, "the tool {tool} is still running");
+    }
+
+    #[test]
     fn each_tool_has_its_own_limit() {
+        use crate::proc::limit_text;
         assert_eq!(limit_text(limit_for("syft")), "15 minutes");
         assert_eq!(limit_text(limit_for("grype")), "30 minutes");
         assert_eq!(limit_text(limit_for("cosign")), "10 minutes");
