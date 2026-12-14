@@ -1580,8 +1580,17 @@ binary, an <code>--add-binary</code> file or a staged library needs a library ve
 program started, but that object will not. The warning quotes the engine's messages for a 125.</p>
 <p>syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
-and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
-database.</p>
+and the limit. For syft, grype and the cosign checks of <code>verify</code> (<code>cosign verify</code> and
+<code>cosign verify-attestation</code>), the stop also ends every process in the tool's process group.
+<code>cosign sign</code> and <code>cosign attest</code> share the terminal, so the stop ends only cosign itself.
+grype's limit leaves room for its first run, which downloads its vulnerability database.</p>
+<p>If scratchsmith ends early, by Ctrl-C or a kill, the running tool is killed too. syft, grype and
+the cosign checks of <code>verify</code> run in a process group of their own, so a terminal's Ctrl-C does
+not reach them. When scratchsmith ends, every tool gets SIGKILL, so it cannot clean up. A process
+that such a tool started runs on until it finishes. <code>cosign sign</code> and <code>cosign attest</code> share the
+process group of scratchsmith, so a terminal's Ctrl-C still reaches them and the processes they
+started. The kernel kills cosign as scratchsmith ends, often before cosign handles the Ctrl-C.
+A kill of scratchsmith alone stops only cosign itself.</p>
 <p>These tools quote their messages in the error when they fail:</p>
 <ul>
 <li>syft, grype and <code>cosign verify</code></li>
