@@ -2694,20 +2694,20 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         return;
     };
     // Three host files that a Debian-based system has, each from a different flag.
-    let hosted = [
-        "/etc/debian_version",
-        "/etc/localtime",
-        "/etc/ssl/certs/ca-certificates.crt",
-    ];
     if !dpkg_host() {
         skip_required("needs a dpkg host");
+        return;
+    }
+    // Ubuntu ships /etc/debian_version in base-files.
+    if !std::path::Path::new("/etc/debian_version").exists() {
+        skip_required("needs /etc/debian_version");
         return;
     }
     if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
         skip_required("needs a CA bundle");
         return;
     }
-    if !hosted.iter().all(|p| std::path::Path::new(p).exists()) {
+    if !std::path::Path::new("/etc/localtime").exists() {
         common::skip_optional("needs a timezone");
         return;
     }

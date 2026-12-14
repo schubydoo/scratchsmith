@@ -46,7 +46,7 @@ that loses a tool then reports a green suite having run nothing.
 
 These are strict in CI:
 
-- `cc`, `go`, `musl-gcc` and musl's loader at `/lib`
+- `cc`, `go`, `musl-gcc`, musl's loader at `/lib` and its `libc.so` (all from `musl-tools`)
 - `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
@@ -145,8 +145,9 @@ A change that breaks one of these is wrong, even with every test green:
    targets compile, tests the shell completions, and packs and runs three real third-party tools
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
-   hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs`. The
-   secret scan, workflow audit and CodeQL gates run too.
+   hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
+   `required!`/`optional!` macros in unit tests). The secret scan, workflow audit and CodeQL gates
+   run too.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
 3. **Add a changeset** for any user-facing change (see below).

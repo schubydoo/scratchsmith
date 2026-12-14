@@ -1697,14 +1697,12 @@ mod tests {
     #[test]
     fn a_path_dpkg_would_read_as_a_pattern_is_never_asked() {
         // On a dpkg host `dpkg-query -S '/usr/bin/i?'` answers for id AND ip. Neither is
-        // the file that was asked about, so the answer must be empty. With no dpkg the
-        // query itself fails or is empty, which is the same answer.
-        let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]);
-        assert!(found.as_ref().map_or(true, Vec::is_empty), "{found:?}");
+        // the file that was asked about, so the answer must be empty. A pattern is never
+        // asked, so dpkg-query does not run and the answer is empty on every host.
+        let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]).unwrap();
+        assert_eq!(found, Vec::<(String, String)>::new());
         let premise = (dpkg_available() && Path::new("/usr/bin/id").exists()).then_some(());
         required!(premise, "no dpkg database that owns /usr/bin/id");
-        // On a dpkg host the query itself succeeds.
-        assert!(found.is_ok(), "{found:?}");
         // Guard the premise: the literal path IS owned, so an empty answer above is the
         // filter at work and not a host that knows nothing.
         let literal = search(Path::new("/"), &[PathBuf::from("/usr/bin/id")]).unwrap();

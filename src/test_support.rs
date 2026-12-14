@@ -20,8 +20,8 @@
 ///   only two jobs that run the suite.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`.
-/// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc` and puts musl's
-///   loader at `/lib/ld-musl-x86_64.so.1`.
+/// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc`, musl's loader
+///   at `/lib/ld-musl-x86_64.so.1` and its `libc.so`.
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
