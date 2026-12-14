@@ -2001,6 +2001,9 @@ fn find_loader(
     root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<FoundLoader>> {
+    // One path for the checks, the read, the messages and the return, with no host re-walk
+    // after the in-root walk (TASK-503). The opens below still follow links, so this narrows,
+    // and does not close, the window for a swapped link (TASK-558).
     let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
@@ -2015,14 +2018,14 @@ fn find_loader(
                  it, because that path can name any host file. Rebuild the binary with a \
                  real loader path.",
             escape_for_display(interp),
-            printable(&canonical(&loader))
+            printable(&loader)
         );
     }
     // The kernel loads an ET_DYN or an ET_EXEC interpreter. An ELF of another type (a
     // core dump holds a process's memory) is a host file the binary picked.
     // A corrupt loader fails here, before the walk, so the error is the same whether or
     // not a library lists it as DT_NEEDED.
-    let (parsed, pin) = source.read_pinned(&canonical(&loader)).with_context(|| {
+    let (parsed, pin) = source.read_pinned(&loader).with_context(|| {
         format!(
             "the program interpreter (PT_INTERP) `{}`",
             escape_for_display(interp)
@@ -2037,7 +2040,7 @@ fn find_loader(
                      any host file. Rebuild the binary with a real loader path.",
                 escape_for_display(interp),
                 elf_type_name(info.e_type),
-                printable(&canonical(&loader))
+                printable(&loader)
             );
         }
     }
@@ -2045,10 +2048,10 @@ fn find_loader(
         format!(
             "{} loads through the interpreter {interp}, found at {}",
             root_path.display(),
-            canonical(&loader).display()
+            loader.display()
         )
     });
-    Ok(Some((canonical(&loader), parsed, pin)))
+    Ok(Some((loader, parsed, pin)))
 }
 
 // A search-path entry that this resolver searches but ld.so does not. Decision-019 keeps the
@@ -4376,6 +4379,36 @@ pub(crate) mod tests {
         assert_eq!(resolved.source, canonical(&loader));
         assert!(has(&res, "../lib/libfoo.so"), "{:?}", res.libs);
         assert!(res.missing.is_empty());
+    }
+
+    // TASK-503: the loader is read, and returned, at the path the in-root walk found. Here the
+    // root is reached through a link, so a host re-walk would return the real/ path, not a
+    // path under the given root.
+    #[test]
+    fn the_loader_is_read_at_the_path_the_in_root_walk_found() {
+        struct Recording(std::cell::RefCell<Vec<PathBuf>>);
+        impl LinkInfoSource for Recording {
+            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                self.0.borrow_mut().push(path.to_path_buf());
+                Ok(Some(elf(&[], &[], &[], None)))
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        touch(&real.join("lib64/ld-linux-x86-64.so.2"));
+        let root = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &root).unwrap();
+        let source = Recording(Default::default());
+        let (found, _, _) = find_loader(
+            &Sysroot::new(&root),
+            "/lib64/ld-linux-x86-64.so.2",
+            &root.join("app/exe"),
+            &source,
+        )
+        .unwrap()
+        .expect("the loader is in the sysroot");
+        assert_eq!(*source.0.borrow(), std::slice::from_ref(&found));
+        assert!(found.starts_with(&root), "{}", found.display());
     }
 
     #[test]

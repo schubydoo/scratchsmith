@@ -635,7 +635,7 @@ fn parse_search(stdout: &str) -> Vec<(String, String)> {
             diverted.insert(format!("/{path}"), None);
             continue;
         }
-        if line.contains("diversion ") {
+        if line.starts_with("local diversion to: ") {
             continue; // the matching `to:` line
         }
         let Some((packages, path)) = line.split_once(": /") else {
@@ -1379,6 +1379,22 @@ mod tests {
                 // gets no credit and neither does anyone else.
             ]
             .map(|(p, f)| (p.to_string(), f.to_string()))
+        );
+    }
+
+    #[test]
+    fn owner_line_whose_path_holds_the_word_diversion_is_kept() {
+        let out = "pkg: /usr/share/doc/x/diversion notes\n\
+                   local diversion from: /opt/my diversion app/a\n\
+                   local diversion to: /opt/my diversion app/a.orig\n\
+                   diversion by dash from: /opt/dash diversion /b\n\
+                   diversion by dash to: /opt/dash diversion /b.distrib\n";
+        assert_eq!(
+            parse_search(out),
+            [(
+                "pkg".to_string(),
+                "/usr/share/doc/x/diversion notes".to_string()
+            )]
         );
     }
 
