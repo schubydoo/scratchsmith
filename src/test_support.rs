@@ -35,7 +35,8 @@
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
 ///   `libnss_files.so.2` beside its libc.
 /// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
-/// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`.
+/// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`, and a timezone at
+///   `/etc/localtime`.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///

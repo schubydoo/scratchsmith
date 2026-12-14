@@ -2693,12 +2693,13 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         skip_required("no id binary to pack");
         return;
     };
-    // Three host files that a Debian-based system has, each from a different flag.
     if !dpkg_host() {
         skip_required("needs a dpkg host");
         return;
     }
-    // Ubuntu ships /etc/debian_version in base-files.
+    // Three host files that a Debian-based system has, each from a different flag. Ubuntu
+    // ships /etc/debian_version in base-files, and `runtime_extras_stage_ca_and_tz_without_docker`
+    // in tests/pack.rs already needs the other two on every CI run.
     if !std::path::Path::new("/etc/debian_version").exists() {
         skip_required("needs /etc/debian_version");
         return;
@@ -2708,7 +2709,7 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         return;
     }
     if !std::path::Path::new("/etc/localtime").exists() {
-        common::skip_optional("needs a timezone");
+        skip_required("needs a timezone");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();

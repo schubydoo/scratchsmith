@@ -46,7 +46,7 @@ that loses a tool then reports a green suite having run nothing.
 
 These are strict in CI:
 
-- `cc`, `go`, `musl-gcc`, musl's loader at `/lib` and its `libc.so` (installed with `musl-tools`)
+- `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
@@ -58,6 +58,7 @@ These are strict in CI:
 - `libnss_files.so.2` beside the host libc
 - the `docker buildx` plugin
 - `/etc/debian_version` (from `base-files`)
+- the host timezone at `/etc/localtime`
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
@@ -65,8 +66,8 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, the `registry:2` pull, the host locale sources, the host's `os-release` and the host
-timezone (`/etc/localtime`) stay optional everywhere. The x86_64-only `$PLATFORM` CPU-name
+`tini`, the `registry:2` pull, the host locale sources and the host's `os-release` stay optional
+everywhere. The x86_64-only `$PLATFORM` CPU-name
 test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
