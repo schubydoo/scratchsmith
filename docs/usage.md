@@ -224,9 +224,10 @@ If scratchsmith ends early, the running tool ends too. syft, grype and the cosig
 directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
 terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
 every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
-kills what is left with SIGKILL and ends by the signal it got. `cosign sign` and
-`cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C or Ctrl-\
-reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
+kills what is left with SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in
+those 2 seconds does nothing more: scratchsmith still waits up to 2 seconds, then sends SIGKILL.
+`cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's
+Ctrl-C or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
 SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
 that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
 seconds. A signal that
