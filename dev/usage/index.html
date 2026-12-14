@@ -2185,7 +2185,8 @@ root you keep pinned for your builds:</p>
   <code>DIR</code> that way:<ul>
 <li>Search paths, <code>RPATH</code>, <code>RUNPATH</code> and the loader's <code>PT_INTERP</code> (the loader path that the ELF
   names) are read under <code>DIR</code>. So is every link value, so an absolute link inside <code>DIR</code> stays
-  inside it.</li>
+  inside it. The resolver's read of the loader and of each library walks its links the same
+  way, so a link swapped into <code>DIR</code> during the pack does not lead that read out of it.</li>
 <li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads

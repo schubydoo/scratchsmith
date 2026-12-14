@@ -1997,6 +1997,15 @@ have fails the pack with exit <code>1</code>, and so does such a binary in <code
 relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and <code>$ORIGIN</code> reads the root's own
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.</p>
+<p>A link swapped in after the walk: through 2.6.0, <code>pack</code> and <code>graph</code> found the loader and each
+library by that walk, and then the resolver opened the path through the host. A directory in the
+root swapped for a link to a host directory between the two steps made that read take a host
+file. Now the resolver's read stays inside the root. When the path is not there, the read fails
+with exit <code>1</code>. The read uses the kernel's <code>openat2</code> call. Where the kernel lacks <code>openat2</code>, or a
+seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, the stager copies
+the file that read held open. Past 256 held files it copies by path, and it refuses a copy whose
+SHA-256 differs from the read. Such a swap needs someone else who can write the root while
+<code>pack</code> runs, so no working pack depends on it.</p>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
