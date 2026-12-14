@@ -604,8 +604,8 @@ jobs:
           RUFF_VERSION: "0.17.6"
           RUFF_SHA256: "94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3"
           # renovate: datasource=github-releases depName=astral-sh/uv
-          UV_VERSION: "0.13.10"
-          UV_SHA256: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+          UV_VERSION: "0.13.13"
+          UV_SHA256: "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
           # renovate: datasource=github-releases depName=duckdb/duckdb
           DUCKDB_VERSION: "2.0.1"
           DUCKDB_SHA256: "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca"
