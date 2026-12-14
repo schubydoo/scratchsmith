@@ -904,7 +904,8 @@ fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs:
     };
     match opened {
         // No openat2 before Linux 5.6, and an older seccomp profile (Docker's) answers EPERM.
-        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => {
+        // EAGAIN: a rename anywhere raced a `..` step; the walk keeps `..` on its own fds.
+        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM | rustix::io::Errno::AGAIN) => {
             Ok(walk_in_root(dir, rel, flags)?.into())
         }
         other => Ok(other?.into()),
@@ -1066,13 +1067,11 @@ pub fn resolve_with(
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
         match find_loader(sysroot, interp, &root_path, source)? {
-            Some((loader, parsed, pin)) => {
+            Some((loader, info, pin)) => {
                 loader_names.push((interp.clone(), loader.clone()));
                 resolution.pins.insert(loader.clone(), pin);
-                if let Some(info) = &parsed {
-                    resolution.elf_types.insert(loader.clone(), info.e_type);
-                }
-                if let Some(name) = parsed.and_then(|info| info.soname) {
+                resolution.elf_types.insert(loader.clone(), info.e_type);
+                if let Some(name) = info.soname {
                     loader_names.push((name, loader.clone()));
                 }
                 resolution.interpreter = Some(ResolvedInterp {
@@ -1915,9 +1914,7 @@ fn resolve_musl(
 
     let found = find_loader(sysroot, interp, root_path, source)?;
     if let Some((real, info, pin)) = found.as_ref().map(|(r, i, p)| (r, i, p.clone())) {
-        if let Some(info) = info {
-            resolution.elf_types.insert(real.clone(), info.e_type);
-        }
+        resolution.elf_types.insert(real.clone(), info.e_type);
         resolution.pins.insert(real.clone(), pin);
     }
     let loader = found.map(|(real, _, _)| real);
@@ -2169,7 +2166,7 @@ fn resolve_musl(
 // Both backends stage it, so both refuse the same files here.
 // The loader's real path, what it read as, and what was kept of it: the file held open or its
 // digest.
-type FoundLoader = (PathBuf, Option<ElfInfo>, Option<Pin>);
+type FoundLoader = (PathBuf, ElfInfo, Option<Pin>);
 
 fn find_loader(
     sysroot: &Sysroot,
@@ -2212,7 +2209,7 @@ fn find_loader(
                 escape_for_display(interp)
             )
         })?;
-    let Some(info) = &parsed else {
+    let Some(info) = parsed else {
         return Err(not_elf());
     };
     // The kernel loads an ET_DYN or an ET_EXEC interpreter. An ELF of another type (a
@@ -2234,7 +2231,7 @@ fn find_loader(
             loader.display()
         )
     });
-    Ok(Some((loader, parsed, pin)))
+    Ok(Some((loader, info, pin)))
 }
 
 // A search-path entry that this resolver searches but ld.so does not. Decision-019 keeps the
@@ -4590,6 +4587,8 @@ pub(crate) mod tests {
         target: PathBuf,
         dir: PathBuf,
         link: PathBuf,
+        // Swap at the arch check's `read_in`, before the pinned read.
+        early: bool,
     }
 
     impl LinkInfoSource for SwapBeforeRead {
@@ -4606,11 +4605,28 @@ pub(crate) mod tests {
             path: &Path,
             regular_only: bool,
         ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+            self.swap(path);
+            GoblinSource.read_pinned_in(root, path, regular_only)
+        }
+
+        fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            if path == self.exe {
+                return Ok(Some(self.info.clone()));
+            }
+            if self.early {
+                self.swap(path);
+            }
+            GoblinSource.read_in(root, path)
+        }
+    }
+
+    impl SwapBeforeRead {
+        // Swap once, before the read of `target`.
+        fn swap(&self, path: &Path) {
             if path == self.target && !self.dir.is_symlink() {
                 fs::rename(&self.dir, self.dir.with_extension("walked")).unwrap();
                 std::os::unix::fs::symlink(&self.link, &self.dir).unwrap();
             }
-            GoblinSource.read_pinned_in(root, path, regular_only)
         }
     }
 
@@ -4652,6 +4668,7 @@ pub(crate) mod tests {
                 target: loader,
                 dir: root.join("lib64"),
                 link: host,
+                early: false,
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             let err = res.expect_err(&format!(
@@ -4682,6 +4699,7 @@ pub(crate) mod tests {
                 target: lib,
                 dir: root.join("app/libs"),
                 link: host,
+                early: false,
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             let err = res.expect_err(&format!(
@@ -4706,15 +4724,16 @@ pub(crate) mod tests {
             Ok(bytes)
         };
         let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+        // The kernel's `..` step fails with EAGAIN when any rename races it: try again.
+        let kernel = || loop {
+            match rustix::fs::openat2(dir(), rel, flags, Mode::empty(), resolve) {
+                Err(rustix::io::Errno::AGAIN) => continue,
+                other => return other,
+            }
+        };
         [
             read(walk_in_root(dir(), Path::new(rel), flags)),
-            read(rustix::fs::openat2(
-                dir(),
-                rel,
-                flags,
-                Mode::empty(),
-                resolve,
-            )),
+            read(kernel()),
         ]
     }
 
@@ -4771,6 +4790,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn read_in_under_a_dir_swapped_for_a_host_link_reads_no_host_byte() {
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            touch(&root.join("lib/libx.so"));
+            fs::create_dir_all(&host).unwrap();
+            fs::copy(std::env::current_exe().unwrap(), host.join("libx.so")).unwrap();
+            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
+            std::os::unix::fs::symlink(&host, root.join("lib")).unwrap();
+            let read = GoblinSource.read_in(&root, &root.join("lib/libx.so"));
+            assert_not_found(&read.expect_err(how));
+        });
+    }
+
+    // The smallest 32-bit x86 ELF header: an ET_DYN with no program or section headers.
+    fn elf32() -> Vec<u8> {
+        let mut header = b"\x7fELF\x01\x01\x01".to_vec();
+        header.resize(16, 0);
+        for half in [3u16, 3] {
+            header.extend(half.to_le_bytes()); // e_type ET_DYN, e_machine EM_386
+        }
+        header.extend(1u32.to_le_bytes()); // e_version
+        header.extend([0u8; 16]); // e_entry, e_phoff, e_shoff, e_flags
+        for half in [52u16, 32, 0, 40, 0, 0] {
+            header.extend(half.to_le_bytes());
+        }
+        header
+    }
+
+    // The arch check reads each candidate through `read_in`. A host read there would see the
+    // host's 32-bit copy and skip `lib` for `lib64`, so the resolution would pass.
+    #[test]
+    fn a_dir_swapped_before_the_arch_check_reads_no_host_byte() {
+        let parsed = parse_elf_info(&elf32()).unwrap();
+        assert!(!parsed.is_64 && parsed.machine == goblin::elf::header::EM_386);
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = root.join("a/exe");
+            touch(&exe);
+            let lib = root.join("a/lib/libx.so.1");
+            for copy in [&lib, &root.join("a/lib64/libx.so.1")] {
+                fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                fs::copy(std::env::current_exe().unwrap(), copy).unwrap();
+            }
+            fs::create_dir_all(&host).unwrap();
+            fs::write(host.join("libx.so.1"), elf32()).unwrap();
+            let src = SwapBeforeRead {
+                exe: exe.clone(),
+                info: elf(&["libx.so.1"], &["$ORIGIN/lib:$ORIGIN/lib64"], &[], None),
+                target: lib,
+                dir: root.join("a/lib"),
+                link: host,
+                early: true,
+            };
+            // The confined read of `lib` fails, so it fits, and the walk after the pick no
+            // longer finds it: missing, with no host copy read and no `lib64` picked.
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap();
+            assert!(
+                res.libs.is_empty() && res.missing == ["libx.so.1"],
+                "{how}: {res:?}"
+            );
+        });
+    }
+
+    #[test]
     fn a_loader_swapped_for_a_data_file_in_the_root_is_refused_by_its_one_read() {
         // The file the walk found starts like an ELF. The swap leads to a data file that stays
         // in the root, so only the bytes of the read can refuse it.
@@ -4789,6 +4876,7 @@ pub(crate) mod tests {
             target: loader,
             dir: root.join("lib64"),
             link: PathBuf::from("data"),
+            early: false,
         };
         let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap_err();
         assert!(format!("{err:#}").contains("not an ELF"), "{err:#}");
@@ -4961,7 +5049,7 @@ pub(crate) mod tests {
     // A FIFO loader is refused by the stat before its open, so it cannot block, inside a sysroot
     // and at `/`.
     #[test]
-    fn a_fifo_loader_is_refused_by_its_one_read_without_blocking() {
+    fn a_fifo_loader_is_refused_by_the_stat_before_any_open() {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical(tmp.path());
         let fifo = root.join("lib64/ld-fifo.so.2");
