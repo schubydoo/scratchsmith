@@ -3,6 +3,7 @@
 # with the status word, and `-s` output is "Key: value" stanzas with a blank line between.
 "diversion by "
 "local diversion from: /"
+"local diversion to: /"
 " from: /"
 " to: /"
 "diversion "
