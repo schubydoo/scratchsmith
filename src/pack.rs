@@ -86,7 +86,7 @@ fn check_lib_policy(
         }
         // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
         // that name, and a library named by another link or path is still that library.
-        if let Some(own) = resolver::read_elf_info(&lib.path)
+        if let Some(own) = resolver::read_elf_info_in(resolution.root(), &lib.path)
             .ok()
             .and_then(|i| i.soname)
         {
@@ -203,7 +203,8 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         .as_ref()
         .map(|root| resolver::named_in(root, binary).unwrap_or_else(|| binary.to_path_buf()));
     let binary = real.as_path();
-    let info = resolver::read_elf_info(binary)?;
+    let root = opts.sysroot.as_deref().unwrap_or(Path::new("/"));
+    let info = resolver::read_elf_info_in(root, binary)?;
     if info.is_musl() {
         refuse_glibc_only_options(binary, opts)?;
     }
@@ -336,10 +337,10 @@ fn add_binary_libs(
             false => resolver::locate(sysroot.root(), &add.src)
                 .with_context(|| format!("--add-binary {shown}"))?,
         };
-        let info = resolver::read_elf_info(&src).map_err(|e| {
+        let info = resolver::read_elf_info_in(sysroot.root(), &src).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
-            if is_readable_non_elf(&add.src) {
+            if is_readable_non_elf(sysroot.root(), &src) {
                 e.context(format!(
                     "--add-binary {shown} is not an ELF file: add it with --add-file"
                 ))
@@ -399,7 +400,7 @@ fn added_libs_fit(
     if ours == resolver::Libc::Musl {
         let objects = std::iter::once(added).chain(theirs.libs.iter().map(|l| l.path.as_path()));
         for object in objects {
-            let Some((file, version)) = std::fs::read(object)
+            let Some((file, version)) = resolver::read_in_root(theirs.root(), object)
                 .ok()
                 .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
                 .and_then(|v| v.needed.into_iter().find(|(_, v)| v.starts_with("GLIBC_")))
@@ -421,7 +422,7 @@ fn added_libs_fit(
         }
     }
     for lib in &theirs.libs {
-        let Ok(info) = resolver::read_elf_info(&lib.path) else {
+        let Ok(info) = resolver::read_elf_info_in(theirs.root(), &lib.path) else {
             continue;
         };
         if let Some(theirs) = info.libc.filter(|libc| *libc != ours) {
@@ -486,14 +487,18 @@ fn added_binary_fits(
     Ok(())
 }
 
-fn is_readable_non_elf(path: &Path) -> bool {
+// `path` opens inside `root`, without waiting on a FIFO.
+fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
     use std::io::Read;
     let mut magic = [0u8; 4];
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(mut file) = resolver::open_in(root, path, true) else {
         return false;
     };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
     let read = file.read(&mut magic).unwrap_or(0);
-    path.is_file() && magic[..read] != *b"\x7fELF"
+    magic[..read] != *b"\x7fELF"
 }
 
 // The resolver expands `$ORIGIN` against the added file's real host directory, and its
@@ -529,8 +534,8 @@ fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
     if !(opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())) {
         return Ok(());
     }
-    let bytes = std::fs::read(binary)
-        .with_context(|| format!("reading {}", resolver::printable(binary)))?;
+    let root = opts.sysroot.as_deref().unwrap_or(Path::new("/"));
+    let bytes = resolver::read_in_root(root, binary)?;
     if resolver::has_go_build_info(&bytes) {
         bail!(crate::cli::UsageError(GO_UPX_SCAN_GATE.into()));
     }
@@ -709,14 +714,19 @@ fn glibc_version_warnings(
 ) -> Vec<String> {
     // An object that cannot be read here was read by the resolver a moment ago, so this is
     // rare, and the pack does not depend on it: say nothing rather than fail.
+    let root = resolution.root();
     let read = |path: &Path| {
-        std::fs::read(path)
+        resolver::read_in_root(root, path)
             .ok()
             .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
             .unwrap_or_default()
     };
     let mut objects = vec![(binary.to_path_buf(), read(binary))];
-    objects.extend(added.iter().map(|a| (a.src.clone(), read(&a.src))));
+    // An added file is read where `--add-binary` found it, in the root under `--sysroot`.
+    objects.extend(added.iter().map(|a| {
+        let versions = resolver::locate_in(root, &a.src).map(|src| read(&src));
+        (a.src.clone(), versions.unwrap_or_default())
+    }));
     let mut provided = HashMap::new();
     for lib in &resolution.libs {
         let versions = read(&lib.path);
@@ -2387,13 +2397,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run.sh");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
-        assert!(is_readable_non_elf(&script));
+        assert!(is_readable_non_elf(Path::new("/"), &script));
         let empty = tmp.path().join("empty");
         std::fs::write(&empty, b"").unwrap();
-        assert!(is_readable_non_elf(&empty));
-        assert!(!is_readable_non_elf(Path::new("/usr/bin/id")));
-        assert!(!is_readable_non_elf(&tmp.path().join("missing")));
-        assert!(!is_readable_non_elf(tmp.path()));
+        assert!(is_readable_non_elf(Path::new("/"), &empty));
+        assert!(!is_readable_non_elf(
+            Path::new("/"),
+            Path::new("/usr/bin/id")
+        ));
+        assert!(!is_readable_non_elf(
+            Path::new("/"),
+            &tmp.path().join("missing")
+        ));
+        assert!(!is_readable_non_elf(Path::new("/"), tmp.path()));
     }
 
     #[test]

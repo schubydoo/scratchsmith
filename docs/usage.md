@@ -800,8 +800,13 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `DIR` that way:
     - Search paths, `RPATH`, `RUNPATH` and the loader's `PT_INTERP` (the loader path that the ELF
       names) are read under `DIR`. So is every link value, so an absolute link inside `DIR` stays
-      inside it. The resolver's read of the loader and of each library walks its links the same
-      way, so a link swapped into `DIR` during the pack does not lead that read out of it.
+      inside it. These reads of files under `DIR` walk their links the same way:
+        - the resolver's read of the loader and of each library
+        - the stager's copies, NSS modules, locale files and `--add-file` sources
+        - the os-release that `--packages` copies
+
+      So a link swapped into `DIR` during the pack does not lead those reads out of it.
+      `dpkg-query` and `rpm` open their database files under `DIR` by name, as before.
     - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
       a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
       is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads

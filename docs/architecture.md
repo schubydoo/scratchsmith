@@ -88,8 +88,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       the whole pack, well under the usual limit of 1024 open files. Past that, it keeps the
       SHA-256 of the bytes it read, and the staged copy must have the same bytes. An NSS module
       that is also one of those libraries copies from the same open file. Any other NSS module
-      is hashed when it is checked, and its copy must match that hash. An ELF's copy must also
-      still be the kind of ELF that was read first.
+      copies from the file that its check read, and the copy must match the hash of that read.
+      An ELF's copy must also still be the kind of ELF that was read first. Under `--sysroot`,
+      each of the stager's opens of a file in the root stays inside the root.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       refuses any ELF in the tree whose soname has a `..` part.
