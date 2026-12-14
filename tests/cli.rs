@@ -2188,7 +2188,7 @@ fn a_registry_command_with_a_ca_store_does_not_mention_the_bundled_roots() {
     // for reasons that have nothing to do with the code.
     let bundle = std::path::Path::new("/etc/ssl/certs/ca-certificates.crt");
     if !bundle.exists() {
-        common::skip_optional("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+        skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
         return;
     }
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -2703,8 +2703,12 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         skip_required("needs a dpkg host");
         return;
     }
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        skip_required("needs a CA bundle");
+        return;
+    }
     if !hosted.iter().all(|p| std::path::Path::new(p).exists()) {
-        common::skip_optional("needs a timezone and a CA bundle");
+        common::skip_optional("needs a timezone");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();

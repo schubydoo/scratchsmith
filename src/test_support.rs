@@ -56,7 +56,7 @@ pub fn skip_required(reason: &str) {
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
 ///   The host locale sources are the same, at 0.029s. Since then the coverage job installs
-///   tini and the test job does not, so each job runs one of the two tini tests. (`musl-gcc`
+///   tini and the test job does not, so each job runs only its half of the tini tests. (`musl-gcc`
 ///   was absent too, until both suite jobs began installing `musl-tools`.)
 /// - **Needs the network or the host's own data at test time.** The `registry:2` pull. A miss
 ///   there is an outage, not a broken runner.

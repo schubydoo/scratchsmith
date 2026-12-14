@@ -2194,7 +2194,7 @@ mod tests {
         );
     }
 
-    // An image of the other common architecture than this host's.
+    // A machine this host cannot run: x86_64 on aarch64, and aarch64 anywhere else.
     fn foreign_machine() -> u16 {
         match crate::resolver::host_machine() {
             goblin::elf::header::EM_AARCH64 => goblin::elf::header::EM_X86_64,

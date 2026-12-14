@@ -53,6 +53,10 @@ These are strict in CI:
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
   (`qemu-user`)
 - a non-root user
+- a tmpfs at `/dev/shm`
+- the CA bundle at `/etc/ssl/certs/ca-certificates.crt`
+- `libnss_files.so.2` beside the host libc
+- the `docker buildx` plugin
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
@@ -61,7 +65,7 @@ the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and th
 in any case.
 
 `tini`, the `registry:2` pull, the host locale sources, the host's `os-release`, the host
-timezone (`/etc/localtime`) and the host CA bundle stay optional everywhere. The
+timezone (`/etc/localtime`) stay optional everywhere. The
 x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
