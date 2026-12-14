@@ -1060,14 +1060,21 @@ pub fn stage_default_includes(
                         real.map(|real| (crate::resolver::open_in(root, &real, true), real));
                     let (file, real) = match opened {
                         Some((Ok(file), real)) => (file, real),
-                        // The walk found it, so the root changed under the pack.
-                        Some((Err(e), real)) if e.kind() == std::io::ErrorKind::NotFound => {
-                            return Err(e).with_context(|| {
-                                format!(
-                                    "{} changed while scratchsmith packed it: it was there when                                      its links were walked, and not when it was opened",
-                                    printable(&real)
-                                )
-                            });
+                        // The walk proved it there (the host's, or the one inside the root), so
+                        // the root changed under the pack. A host path outside the root that
+                        // `canonical_in` passed through unwalked is only missing.
+                        Some((Err(e), real))
+                            if e.kind() == std::io::ErrorKind::NotFound
+                                && (resolution.sysroot.as_os_str().is_empty()
+                                    || real.starts_with(&resolution.sysroot)) =>
+                        {
+                            return Err(e).with_context(|| nss_changed(&real));
+                        }
+                        Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => {
+                            report
+                                .warnings
+                                .push(format!("NSS module not found: {name}"));
+                            continue;
                         }
                         Some((Err(e), real)) => {
                             return Err(e)
@@ -1369,6 +1376,15 @@ fn check_staged_nss(
         "{} changed while scratchsmith packed it",
         crate::resolver::printable(real)
     )))
+}
+
+// An NSS module the walk found and the open did not.
+fn nss_changed(real: &Path) -> String {
+    format!(
+        "{} changed while scratchsmith packed it: it was there when its links were walked, and \
+         not when it was opened",
+        printable(real)
+    )
 }
 
 // Returns the SHA-256 of the bytes it checked, which the copy must match when the resolver did
@@ -4119,10 +4135,42 @@ mod tests {
             );
             // The walk found the module, so its absence at the open is the root changing.
             let msg = format!("{:#}", result.expect_err("the root changed mid-pack"));
-            assert!(
-                msg.contains("changed while scratchsmith packed it"),
-                "walk: {walk}: {msg}"
+            let module = base.join("root/usr/lib/x86_64-linux-gnu/libnss_files.so.2");
+            let want = format!(
+                "{} changed while scratchsmith packed it: it was there when its links were \
+                 walked, and not when it was opened",
+                module.display()
             );
+            assert!(msg.starts_with(&want), "walk: {walk}: {msg}");
+        }
+    }
+
+    // A sysroot that holds only the loader, and a binary outside it whose `$ORIGIN/lib` holds only
+    // libc.so.6: libc is a host path outside the root, and its missing modules warn, as before.
+    #[test]
+    fn missing_nss_modules_beside_a_libc_outside_the_sysroot_warn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        let loader = make_file(&root.join("lib64/ld-linux-x86-64.so.2"), &tiny_so(62));
+        let libc = make_file(&base.join("app/lib/libc.so.6"), &tiny_so(62));
+        let res = Resolution {
+            sysroot: root,
+            interpreter: Some(crate::resolver::ResolvedInterp {
+                image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
+                source: loader,
+            }),
+            libs: vec![ResolvedLib {
+                soname: "libc.so.6".into(),
+                path: libc,
+            }],
+            ..Default::default()
+        };
+        let report = stage_default_includes(&res, &base.join("dest"), &NssSelection::default())
+            .expect("a missing module only warns");
+        for name in ["libnss_files.so.2", "libnss_dns.so.2"] {
+            let want = format!("NSS module not found: {name}");
+            assert!(report.warnings.contains(&want), "{:?}", report.warnings);
         }
     }
 
