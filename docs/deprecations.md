@@ -451,16 +451,19 @@ Now `unpack` reads the aliases as Docker does. It refuses such an archive for th
 exits `1`. The error names the images' digests. A build tool writes one image per platform, so
 no working archive holds two that differ only by an alias.
 
-The same holds for variants and the OS. Docker reads variant `8` as `v8` and an `arm` image
-with no variant as `arm/v7`. It reads an image with no OS as `linux`. So `unpack` now refuses
-these archives too:
+The same holds for variants and the OS. `unpack` now refuses an archive with two images that
+Docker reads as one platform under the alias rules in [Usage](usage.md#unpack-an-image). The
+rules cover the variant defaults `amd64/v1`, `arm64/v8` and `arm/v7`. They also cover numeric
+variants, variant case, `armhf` and `armel`, and no OS as `linux`. For example, `unpack`
+refuses these archives:
 
-- a plain `arm` image beside an `arm/v7` or `armhf` image, for `--platform linux/arm/v7`
-- an `arm64` image beside an `arm64` image with variant `8`, for `--platform linux/arm64/v8`
+- an `amd64` image beside an `amd64/v1` image, for `--platform linux/amd64/v1`
+- a plain `arm` image beside an `armhf` image, for `--platform linux/arm/v7`
 - an image with no OS beside a `linux` image of the same arch
 
 An `armhf` or `armel` image now counts as `arm/v7` or `arm/v6`, whatever variant it gives.
-So `--platform linux/arm/v6` no longer matches an `armhf` image that gives `v6`. An `i386`
+So `--platform linux/arm/v6` no longer matches an `armhf` image that gives `v6`, and
+`--platform linux/arm/v7` no longer matches an `armel` image that gives `v7`. An `i386`
 image's variant is now dropped. So `--platform linux/386/v1` no longer matches an `i386`
 image that gives `v1`. `--platform linux/i386/v1` still matches it, as both sides drop the
 variant. But `--platform linux/i386/v1` no longer matches a `386` image that gives `v1`. The
