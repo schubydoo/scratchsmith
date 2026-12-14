@@ -813,13 +813,14 @@ async fn bearer_challenge(
         .send()
         .await
         .with_context(|| format!("probing {v2} for an auth challenge"))?;
-    let Some(challenge) = probe
+    let found: Vec<&str> = probe
         .headers()
         .get_all(reqwest::header::WWW_AUTHENTICATE)
         .iter()
         .filter_map(|h| h.to_str().ok())
-        .find_map(bearer_in)
-    else {
+        .filter_map(bearer_in)
+        .collect();
+    let Some(challenge) = first_with_realm(&found) else {
         return Ok(None);
     };
     let shown = crate::resolver::escape_for_display;
@@ -841,7 +842,7 @@ async fn bearer_challenge(
 // token is not followed by `=`. A comma inside a quoted string separates nothing.
 // Invariant: it finds a Bearer realm in every line where oci-client's http-auth parser finds one.
 // Where it missed one, a password login handed the password to oci-client, which sent it to that
-// realm with no https check. A differential run over 60M lines found no gap.
+// realm with no https check. Like oci-client, it prefers the first Bearer challenge with a realm.
 fn bearer_in(line: &str) -> Option<&str> {
     // Where each challenge starts, and whether it is Bearer.
     let mut starts = Vec::new();
@@ -872,9 +873,23 @@ fn bearer_in(line: &str) -> Option<&str> {
             _ => {}
         }
     }
-    let n = starts.iter().position(|&(_, bearer)| bearer)?;
-    let end = starts.get(n + 1).map_or(line.len(), |&(at, _)| at);
-    Some(line[starts[n].0..end].trim_end_matches(|c: char| c == ',' || c.is_whitespace()))
+    let bearers: Vec<&str> = (0..starts.len())
+        .filter(|&n| starts[n].1)
+        .map(|n| {
+            let end = starts.get(n + 1).map_or(line.len(), |&(at, _)| at);
+            line[starts[n].0..end].trim_end_matches(|c: char| c == ',' || c.is_whitespace())
+        })
+        .collect();
+    first_with_realm(&bearers)
+}
+
+// The first challenge that names a realm, else the first, whose error then says it has none.
+fn first_with_realm<'a>(challenges: &[&'a str]) -> Option<&'a str> {
+    challenges
+        .iter()
+        .find(|c| extract_challenge_param(c, "realm").is_some())
+        .or(challenges.first())
+        .copied()
 }
 
 /// Exchange a Docker identity token (an OAuth2 refresh token) for a short-lived bearer
@@ -2218,6 +2233,10 @@ mod tests {
             ("Basic dXNlcg==", None),
             (r#"Basic realm="x", bearer="1""#, None),
             ("Bearer", Some("Bearer")),
+            (
+                r#"Bearer, Bearer realm="https://r""#,
+                Some(r#"Bearer realm="https://r""#),
+            ),
             ("", None),
         ] {
             assert_eq!(bearer_in(line), want, "{line}");
@@ -2272,6 +2291,18 @@ mod tests {
                 "{what}: only the probe is sent"
             );
             assert_eq!(probes(&seen), 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_combined_line_with_a_redirecting_bearer_realm_is_refused() {
+        let line = r#"Basic realm="x", Bearer realm="{realm}",service="s""#;
+        for (what, plan) in [("identity token", identity_token()), ("login", password())] {
+            let redirect = ResponseTemplate::new(307).insert_header("Location", "/elsewhere");
+            let (got, seen) = auth_via_challenges(plan, &[line], redirect);
+            let err = format!("{:#}", got.expect_err(what));
+            assert!(err.contains("redirect"), "{what}: {err}");
+            assert!(!seen.iter().any(|r| r.url.path() == "/elsewhere"), "{what}");
         }
     }
 
