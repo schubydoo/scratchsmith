@@ -130,7 +130,8 @@ const TOOLS: &[Tool] = &[
 pub struct ToolStatus {
     pub name: &'static str,
     /// The tool's version (its `Version:` or `GitVersion:` line, else the first line) when
-    /// found; `None` when absent.
+    /// found; `None` when absent. `Some("no answer")` (tini: then its path) when the tool did not
+    /// answer within `PROBE_LIMIT`, with `limit` set to `NO_ANSWER`.
     pub version: Option<String>,
     pub purpose: &'static str,
     pub hint: &'static str,
@@ -207,6 +208,7 @@ fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>) -> ToolSt
     let (version, limit) = match picked {
         None => (None, None),
         Some((path, warning)) => {
+            // A timed-out tini row shows only the timeout, not also the dynamic-link warning.
             let (version, limit) = match run_version(&path, tool.version_args) {
                 Err(TimedOut) => ("no answer".to_string(), Some(NO_ANSWER)),
                 Ok(found) => (

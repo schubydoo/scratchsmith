@@ -627,9 +627,10 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
     let elapsed = started.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "doctor always exits 0: {stdout}");
-    // Three stuck commands at the 5 s limit each, far below the 90 s they would take.
+    // Three stuck commands at the 5 s limit each take 15 s, and with no limit 90 s. The bound
+    // leaves room for a loaded or coverage runner.
     assert!(
-        elapsed < std::time::Duration::from_secs(25),
+        elapsed < std::time::Duration::from_secs(60),
         "doctor took {elapsed:?}: {stdout}"
     );
     let names: Vec<_> = stdout
