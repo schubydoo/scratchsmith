@@ -1154,6 +1154,11 @@ fn config_file_applies_and_cli_overrides_it() {
             ])
             .output()
             .unwrap();
+        assert!(
+            out.status.success(),
+            "docker inspect {tag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let out = inspect(tag);
@@ -1164,7 +1169,7 @@ fn config_file_applies_and_cli_overrides_it() {
     rmi(tag);
 
     // CLI --user and --label override the config values (a non-empty CLI list replaces).
-    Command::new(bin)
+    let cli = Command::new(bin)
         .args([
             "pack",
             "--config",
@@ -1175,8 +1180,13 @@ fn config_file_applies_and_cli_overrides_it() {
             "clirole=cli",
             packed,
         ])
-        .status()
+        .output()
         .unwrap();
+    assert!(
+        cli.status.success(),
+        "the CLI-override pack failed: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
     let out = inspect(tag);
     assert!(
         out.contains("9999:9999"),
@@ -1801,6 +1811,50 @@ fn registry_digest(port: u16, repo: &str, tag: &str) -> String {
 const REGISTRY: &str =
     "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 
+// Starts the throwaway registry `name` on loopback `port` and waits until it serves. A failed
+// `docker run` (the pull needs the network) skips the test, and a registry that never serves
+// panics. Call it with `docker_lock()` held, so the guard runs before the lock is released.
+fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
+    let _ = Command::new("docker").args(["rm", "-f", name]).output();
+    // Loopback only: a published port bypasses the host firewall, and this unauthenticated
+    // registry serves the tag the test later pulls and runs.
+    let publish = format!("127.0.0.1:{port}:5000");
+    let up = Command::new("docker")
+        .args(["run", "-d", "--name", name, "-p", &publish, REGISTRY])
+        .output()
+        .unwrap();
+    if !up.status.success() {
+        skip_optional("could not start registry:2");
+        return None;
+    }
+    let cleanup = DockerCleanup(vec![docker_args(&["rm", "-f", name])]);
+    for _ in 0..40 {
+        if registry_serves(port) {
+            return Some(cleanup);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    panic!("registry container {name} on 127.0.0.1:{port} never answered GET /v2/");
+}
+
+// An HTTP answer to `GET /v2/`, not a bare connect: Docker's port proxy can accept a
+// connection before the registry in the container serves.
+fn registry_serves(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let mut head = [0; 7];
+    write!(
+        s,
+        "GET /v2/ HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .is_ok()
+        && s.read_exact(&mut head).is_ok()
+        && &head == b"HTTP/1."
+}
+
 #[test]
 fn push_to_local_registry_is_pullable_and_runnable() {
     if !docker_available() {
@@ -1816,37 +1870,11 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let _g = docker_lock();
     // A throwaway registry:2 for a real push → pull round-trip. The push path itself
     // contacts no Docker daemon; docker is only used here to run the registry + verify.
-    let _ = Command::new("docker")
-        .args(["rm", "-f", "ss-test-reg"])
-        .output();
-    let up = Command::new("docker")
-        .args([
-            "run",
-            "-d",
-            "--name",
-            "ss-test-reg",
-            // Loopback only: a published port bypasses the host firewall, and this
-            // unauthenticated registry serves the tag the test later pulls and runs.
-            "-p",
-            "127.0.0.1:5099:5000",
-            REGISTRY,
-        ])
-        .output()
-        .unwrap();
-    if !up.status.success() {
-        skip_optional("could not start registry:2");
-        return;
-    }
-    let reference = "localhost:5099/scratchsmith/test:v1";
     // Declared after the lock, so it runs before the lock is released.
-    let mut cleanup = DockerCleanup(vec![docker_args(&["rm", "-f", "ss-test-reg"])]);
-    // Wait for the registry port to accept connections.
-    for _ in 0..40 {
-        if std::net::TcpStream::connect("127.0.0.1:5099").is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
+    let Some(mut cleanup) = start_registry("ss-test-reg", 5099) else {
+        return;
+    };
+    let reference = "localhost:5099/scratchsmith/test:v1";
 
     let report = scratchsmith::pack::pack(
         bin,
@@ -1951,33 +1979,9 @@ fn index_assembles_a_pushed_image_into_an_index() {
     let _g = docker_lock();
     // A throwaway registry:2 (distinct name/port from the push test above) for a real
     // push -> index round-trip. The index path contacts no Docker daemon.
-    let _ = Command::new("docker")
-        .args(["rm", "-f", "ss-test-reg-idx"])
-        .output();
-    let up = Command::new("docker")
-        .args([
-            "run",
-            "-d",
-            "--name",
-            "ss-test-reg-idx",
-            // Loopback only, as above: keep the unauthenticated registry off the LAN.
-            "-p",
-            "127.0.0.1:5098:5000",
-            REGISTRY,
-        ])
-        .output()
-        .unwrap();
-    if !up.status.success() {
-        skip_optional("could not start registry:2");
+    let Some(_cleanup) = start_registry("ss-test-reg-idx", 5098) else {
         return;
-    }
-    let _cleanup = DockerCleanup(vec![docker_args(&["rm", "-f", "ss-test-reg-idx"])]);
-    for _ in 0..40 {
-        if std::net::TcpStream::connect("127.0.0.1:5098").is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
+    };
 
     // Push a per-arch image, then assemble it into an index. One child here: the full
     // pull -> assemble -> push path is what this exercises end-to-end; multi-child assembly
