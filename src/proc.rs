@@ -58,13 +58,19 @@ pub fn run_streaming(
 }
 
 /// Start `command`'s child in a process group of its own, so `wait_within` can stop it and every
-/// process it started.
+/// process in that group.
 pub(crate) fn own_group(command: &mut Command) {
     command.process_group(0);
     // Its own group keeps a terminal's Ctrl-C from reaching the child, so the kernel stops it
-    // when scratchsmith ends instead, however it ends. The signal is sent when the thread that
-    // spawned the child exits, so this must run on a thread that waits for the child, as
-    // `wait_within` does. It reaches the direct child only: what that child started runs on.
+    // when scratchsmith ends instead.
+    dies_with_scratchsmith(command);
+}
+
+/// Have the kernel kill `command`'s child when scratchsmith ends, however it ends.
+pub(crate) fn dies_with_scratchsmith(command: &mut Command) {
+    // The signal is sent when the thread that spawned the child exits, so this must run on a
+    // thread that waits for the child, as `wait_within` does. It reaches the direct child only:
+    // what that child started runs on.
     let parent = rustix::process::getpid();
     // SAFETY: the closure runs in the child between fork and exec, and makes only two raw
     // system calls (prctl and getppid), which allocate nothing and take no lock.
@@ -361,6 +367,7 @@ mod tests {
             "the grandchild {pid} is still running"
         );
     }
+
     #[test]
     fn limit_text_reads_naturally() {
         assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");

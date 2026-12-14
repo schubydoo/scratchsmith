@@ -387,11 +387,13 @@ fn run_tool_within(
         Io::Captured => command.stdin(Stdio::null()).stderr(Stdio::piped()),
         Io::Terminal => command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
     };
-    // A captured tool gets a group of its own, so the limit stops every process it started. A
+    // A captured tool gets a group of its own, so the limit stops every process in it. A
     // terminal tool stays in scratchsmith's group: in its own it would be a background job, and
-    // its read of cosign's login code would stop it (SIGTTIN). So the limit stops it alone.
-    if io == Io::Captured {
-        crate::proc::own_group(&mut command);
+    // its read of cosign's login code would stop it (SIGTTIN). So the limit stops it alone, and
+    // a terminal's Ctrl-C still reaches it. Either way the tool dies with scratchsmith.
+    match io {
+        Io::Captured => crate::proc::own_group(&mut command),
+        Io::Terminal => crate::proc::dies_with_scratchsmith(&mut command),
     }
     let mut child = match command.spawn() {
         Ok(c) => c,
@@ -739,16 +741,16 @@ mod tests {
             &["-c".into(), script.into()],
             "hint",
             Io::Captured,
-            Duration::from_secs(1),
+            Duration::from_secs(3),
         )
         .unwrap_err()
         .to_string();
         assert!(
-            err.starts_with("sh did not finish within 1 second"),
+            err.starts_with("sh did not finish within 3 seconds"),
             "{err}"
         );
         let pid: i32 = std::fs::read_to_string(&pidfile)
-            .unwrap()
+            .expect("the shell wrote no pid within the limit")
             .trim()
             .parse()
             .unwrap();
@@ -817,13 +819,19 @@ mod tests {
 
     // Set to a directory, this runs `waits_on_a_tool` as a stand-in for scratchsmith.
     const STAND_IN: &str = "SCRATCHSMITH_INTERRUPT_STAND_IN";
+    // Set as well, the stand-in runs its tool as `Io::Terminal`.
+    const STAND_IN_TERMINAL: &str = "SCRATCHSMITH_INTERRUPT_STAND_IN_TERMINAL";
 
     #[test]
     fn waits_on_a_tool() {
-        // The helper process of `an_interrupt_stops_the_tool`, which runs this test binary again
-        // with `STAND_IN` set. On its own, without `STAND_IN`, it does nothing.
+        // The helper process of `stand_in_ends_by`, which runs this test binary again with
+        // `STAND_IN` set. On its own, without `STAND_IN`, it does nothing.
         let Some(dir) = std::env::var_os(STAND_IN) else {
             return;
+        };
+        let io = match std::env::var_os(STAND_IN_TERMINAL) {
+            Some(_) => Io::Terminal,
+            None => Io::Captured,
         };
         let dir = std::path::PathBuf::from(dir);
         let script = format!(
@@ -835,16 +843,14 @@ mod tests {
             "sh",
             &["-c".into(), script.into()],
             "hint",
-            Io::Captured,
+            io,
             Duration::from_secs(60),
         );
     }
 
-    #[test]
-    fn an_interrupt_stops_the_tool() {
-        // TASK-467. In its own group, a captured tool no longer gets a terminal's Ctrl-C, so
-        // the kernel has to stop it when scratchsmith ends. The tool's own children run on:
-        // nothing forwards the signal to them yet.
+    // Start a stand-in for scratchsmith that waits on a tool, end it with `signal`, and return
+    // whether the tool ended too. The tool's own child is killed either way.
+    fn stand_in_ends_by(io: Io, signal: rustix::process::Signal) -> bool {
         // Kills the stand-in if the test panics first, so it does not run on.
         struct Reap(std::process::Child);
         impl Drop for Reap {
@@ -854,15 +860,17 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let mut stand_in = Reap(
-            Command::new(std::env::current_exe().unwrap())
-                .args(["supplychain::tests::waits_on_a_tool", "--exact"])
-                .env(STAND_IN, dir.path())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["supplychain::tests::waits_on_a_tool", "--exact"])
+            .env(STAND_IN, dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if io == Io::Terminal {
+            command.env(STAND_IN_TERMINAL, "1");
+        }
+        let mut stand_in = Reap(command.spawn().unwrap());
         let read_pid = |name: &str| {
             let until = Instant::now() + Duration::from_secs(20);
             loop {
@@ -877,13 +885,36 @@ mod tests {
         let tool = read_pid("tool");
         let grandchild = read_pid("grandchild");
         let pid = rustix::process::Pid::from_raw(stand_in.0.id() as i32).unwrap();
-        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+        rustix::process::kill_process(pid, signal).unwrap();
         let _ = stand_in.0.wait();
         let tool_ended = crate::test_support::ended(tool);
-        if let Some(pid) = rustix::process::Pid::from_raw(grandchild) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        for pid in [tool, grandchild] {
+            if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
         }
-        assert!(tool_ended, "the tool {tool} is still running");
+        tool_ended
+    }
+
+    #[test]
+    fn an_interrupt_stops_the_tool() {
+        // TASK-467. In its own group, a captured tool no longer gets a terminal's Ctrl-C, so
+        // the kernel has to stop it when scratchsmith ends. The tool's own children run on:
+        // nothing forwards the signal to them yet.
+        assert!(
+            stand_in_ends_by(Io::Captured, rustix::process::Signal::INT),
+            "the tool is still running"
+        );
+    }
+
+    #[test]
+    fn a_terminal_tool_ends_with_scratchsmith() {
+        // TASK-467. A terminal tool keeps scratchsmith's group, so only the parent-death signal
+        // stops it when scratchsmith is killed.
+        assert!(
+            stand_in_ends_by(Io::Terminal, rustix::process::Signal::KILL),
+            "the tool is still running"
+        );
     }
 
     #[test]

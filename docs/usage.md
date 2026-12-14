@@ -215,15 +215,16 @@ program started, but that object will not. The warning quotes the engine's messa
 syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
 and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify` and
-`cosign verify-attestation`), the stop also ends every process the tool started.
+`cosign verify-attestation`), the stop also ends every process in the tool's process group.
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 If scratchsmith ends early, by Ctrl-C or a kill, the running tool is killed too. syft, grype and
 the cosign checks of `verify` run in a process group of their own, so a terminal's Ctrl-C does
-not reach them. When scratchsmith ends, they get SIGKILL, so they cannot clean up. A process that
-such a tool started runs on until it finishes. `cosign sign` and `cosign attest` share the
-terminal, so its Ctrl-C reaches them and the processes they started.
+not reach them. When scratchsmith ends, every tool gets SIGKILL, so it cannot clean up. A process
+that such a tool started runs on until it finishes. `cosign sign` and `cosign attest` share the
+process group of scratchsmith, so a terminal's Ctrl-C still reaches them and the processes they
+started.
 
 These tools quote their messages in the error when they fail:
 

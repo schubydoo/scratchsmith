@@ -25,10 +25,10 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/packages.rs` + `src/rpm.rs`: `--packages`, which package owns each bundled file (dpkg, rpm), and the records for the SBOM and the image.
 - `src/watch.rs`: `pack --watch`.
 - `src/hooks.rs`: `[hooks]`, the user's commands before and after `pack`, run through `proc::run_streaming`.
-- `src/fetch.rs`: `pack go`, which builds a Go program with the host's `go install` before the pack. `src/proc.rs` runs a child in its own process group, streams its output to stderr (through the hook filter for a hook), and kills the group at a time limit.
+- `src/fetch.rs`: `pack go`, which builds a Go program with the host's `go install` before the pack. `src/proc.rs` runs a child in its own process group, streams its output to stderr (through the hook filter for a hook), and kills the group at a time limit. Its `own_group`/`wait_within` also run `src/supplychain.rs`'s tools.
 - `src/actions.rs`: under GitHub Actions, rewrites workflow commands in scratchsmith's output and its children's (a hook keeps a line-start `::add-mask::`), and writes whole lines under one lock.
 - `src/verbose.rs`: the global `--verbose` decision lines (used by the resolver and stager).
-- `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate.
+- `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, the CI strict-skip gate, and `ended` (a stopped process is gone).
 - `src/platform.rs`: the `os/arch[/variant]` value of `unpack --platform`.
 - `src/{graph,diff,unpack,verify}.rs`: the `graph`, `diff`, `unpack` and `verify` subcommands. `unpack` reads untrusted image layers.
 - `src/{cli,lint,doctor,report,config}.rs` · `tests/`: integration tests.
