@@ -117,6 +117,7 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     #[test]
     fn push_unique_drops_repeats() {
@@ -181,14 +182,10 @@ mod tests {
     // A musl binary needs its libc, which is the loader. The graph lists the loader as a node.
     #[test]
     fn a_musl_binary_s_libc_edge_lands_on_the_loader_node() {
-        if std::process::Command::new("musl-gcc")
+        let musl_gcc = std::process::Command::new("musl-gcc")
             .arg("--version")
-            .output()
-            .is_err()
-        {
-            crate::test_support::skip_optional("musl-gcc is not installed");
-            return;
-        }
+            .output();
+        required!(musl_gcc.ok(), "musl-gcc is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("m.c");
         std::fs::write(&src, "int main(void){return 0;}\n").unwrap();

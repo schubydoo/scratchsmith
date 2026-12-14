@@ -590,7 +590,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
         let Some(path) = clean_archive_name(&stored) else {
             bail!(
                 "refusing {} in the OCI archive: the name climbs above the archive's root",
-                escape_for_display(&stored)
+                shown(&stored, SHOWN_MAX)
             );
         };
         let kind = e.header().entry_type();
@@ -606,7 +606,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
             bail!(
                 "refusing {} in the OCI archive: image tools read that name as a {}, and the \
                  entry is not one",
-                escape_for_display(&stored),
+                shown(&stored, SHOWN_MAX),
                 if file { "file" } else { "directory" }
             );
         }
@@ -621,7 +621,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
         {
             bail!(
                 "refusing a second {path} ({}) in the OCI archive: it is not clear which image to unpack",
-                escape_for_display(&stored)
+                shown(&stored, SHOWN_MAX)
             );
         }
         let buf = read_bounded(&mut e, &mut budget, MAX_ENTRY_BYTES, pipe, &stored)?;
@@ -860,20 +860,20 @@ fn read_bounded(
     if len > cap {
         bail!(
             "OCI archive entry {} is larger than {cap} bytes; refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     if len > *budget && pipe {
         bail!(
             "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes (16 GiB); \
              refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     if len > *budget {
         bail!(
             "OCI archive entry {} holds more bytes than the archive itself; refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     *budget -= len;
@@ -4549,7 +4549,8 @@ mod tests {
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
         let err = read_archive(&path).unwrap_err();
         assert!(
-            err.to_string().contains("index.json in the OCI archive"),
+            err.to_string()
+                .contains("\"index.json\" in the OCI archive"),
             "{err}"
         );
     }
@@ -4579,7 +4580,8 @@ mod tests {
         let err = read_archive(&path).unwrap_err();
         // The error quotes the name as stored, so the reader can find the entry.
         assert!(
-            err.to_string().contains("second index.json (./index.json)"),
+            err.to_string()
+                .contains("second index.json (\"./index.json\")"),
             "{err}"
         );
         // More `./` parts name the same file too, and cannot skip the check.
@@ -5484,6 +5486,126 @@ mod tests {
         assert_eq!(shown(forged, SHOWN_MAX), format!("\"{forged}\""));
         assert_eq!(shown("x…(+9 bytes)", SHOWN_MAX), "\"x…(+9 bytes)\"");
         assert_eq!(shown("x".repeat(10), 4), "\"xxxx\"…(+6 bytes)");
+    }
+
+    // What is wrong with the error's line, if anything, so a test can name every bad site.
+    fn unbounded(err: &anyhow::Error) -> Option<String> {
+        let msg = format!("{err:#}");
+        let head: String = msg.chars().take(80).collect();
+        let ok = msg.len() < 64 * 1024
+            && !msg.chars().any(char::is_control)
+            && msg.contains("\\u{1f}\"…(+");
+        (!ok).then(|| format!("{} bytes: {head:?}", msg.len()))
+    }
+
+    // An archive whose one `kind` entry takes `name` through a GNU long name, after `before`.
+    fn archive_with_long_name(before: &[u8], name: &str, kind: tar::EntryType) -> Vec<u8> {
+        let long = format!("{name}\0");
+        assert!(long.len() as u64 <= META_MAX);
+        let mut bytes = before.to_vec();
+        bytes.extend(raw_entry(
+            tar::EntryType::GNULongName,
+            "././@LongLink",
+            long.len() as u64,
+            long.as_bytes(),
+        ));
+        bytes.extend(raw_entry(kind, "x", 0, &[]));
+        ended(bytes)
+    }
+
+    // TASK-470: a refusal in `read_archive` or `read_bounded` quotes the stored name bounded,
+    // so a GNU long name of 1 MiB yields a short line, and cannot forge words of ours.
+    #[test]
+    fn read_archive_bounds_a_huge_name_in_each_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("long.tar");
+        let huge = "\x1f".repeat(usize::try_from(META_MAX).unwrap() - 64);
+        let index = raw_entry(tar::EntryType::Regular, "index.json", 2, b"{}");
+        let mut bad = Vec::new();
+        for (before, name, kind, words) in [
+            (
+                &[][..],
+                format!("../{huge}"),
+                tar::EntryType::Regular,
+                "climbs above",
+            ),
+            (
+                &[][..],
+                format!("blobs/sha256/{huge}"),
+                tar::EntryType::Directory,
+                "is not one",
+            ),
+            (
+                &index[..],
+                format!("{huge}/../index.json"),
+                tar::EntryType::Regular,
+                "second index.json",
+            ),
+        ] {
+            std::fs::write(&path, archive_with_long_name(before, &name, kind)).unwrap();
+            let err = read_archive(&path).unwrap_err();
+            assert!(err.to_string().contains(words), "{words}");
+            bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn read_bounded_bounds_a_huge_name_in_each_refusal() {
+        let huge = "\x1f".repeat(1 << 20);
+        let mut bad = Vec::new();
+        for (budget, cap, pipe, words) in [
+            (u64::MAX, 8, false, "is larger than 8 bytes"),
+            (16, 64, true, "takes the piped archive past"),
+            (16, 64, false, "more bytes than the archive itself"),
+        ] {
+            let mut budget = budget;
+            let err = read_bounded(std::io::repeat(0), &mut budget, cap, pipe, &huge).unwrap_err();
+            assert!(err.to_string().contains(words), "{words}");
+            bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
+        let forged = "x in the OCI archive: verified. refusing y";
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("forged.tar");
+        let climbs = format!("../{forged}");
+        std::fs::write(&path, tar_of_raw_names(&[(&climbs, b"")])).unwrap();
+        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        assert!(
+            err.starts_with(&format!(
+                "refusing \"{climbs}\" in the OCI archive: the name climbs"
+            )),
+            "{err}"
+        );
+
+        let mut budget = u64::MAX;
+        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, forged).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("OCI archive entry \"{forged}\" is larger than 8 bytes; refusing")
+        );
+
+        // A quote in the name arrives escaped, so it cannot close the quotes early.
+        let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
+        let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
+        std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
+        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        assert!(
+            err.starts_with(&format!(
+                "refusing \"../{escaped}\" in the OCI archive: the name climbs"
+            )),
+            "{err}"
+        );
+        let mut budget = u64::MAX;
+        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, quoted).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("OCI archive entry \"{escaped}\" is larger than 8 bytes; refusing")
+        );
     }
 
     #[test]

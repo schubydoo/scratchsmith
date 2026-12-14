@@ -2285,7 +2285,7 @@ fn a_registry_command_with_a_ca_store_does_not_mention_the_bundled_roots() {
     // for reasons that have nothing to do with the code.
     let bundle = std::path::Path::new("/etc/ssl/certs/ca-certificates.crt");
     if !bundle.exists() {
-        common::skip_optional("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+        skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
         return;
     }
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -2790,18 +2790,23 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         skip_required("no id binary to pack");
         return;
     };
-    // Three host files that a Debian-based system has, each from a different flag.
-    let hosted = [
-        "/etc/debian_version",
-        "/etc/localtime",
-        "/etc/ssl/certs/ca-certificates.crt",
-    ];
     if !dpkg_host() {
         skip_required("needs a dpkg host");
         return;
     }
-    if !hosted.iter().all(|p| std::path::Path::new(p).exists()) {
-        common::skip_optional("needs a timezone and a CA bundle");
+    // Three host files that a Debian-based system has, each from a different flag. Ubuntu
+    // ships /etc/debian_version in base-files, and `runtime_extras_stage_ca_and_tz_without_docker`
+    // in tests/pack.rs already needs the other two on every CI run.
+    if !std::path::Path::new("/etc/debian_version").exists() {
+        skip_required("needs /etc/debian_version");
+        return;
+    }
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        skip_required("needs a CA bundle");
+        return;
+    }
+    if !std::path::Path::new("/etc/localtime").exists() {
+        skip_required("needs a timezone");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();

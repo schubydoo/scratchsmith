@@ -36,7 +36,7 @@ and `cargo test` still passes:
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
-- `tini`: the `--init` test. With `tini` absent, a companion test instead checks that
+- `tini`: the `--init` tests. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
@@ -46,13 +46,19 @@ that loses a tool then reports a green suite having run nothing.
 
 These are strict in CI:
 
-- `cc`, `go`, `musl-gcc` and musl's loader at `/lib`
+- `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
 - `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
   (`qemu-user`)
 - a non-root user
+- a tmpfs at `/dev/shm`
+- the CA bundle at `/etc/ssl/certs/ca-certificates.crt`
+- `libnss_files.so.2` beside the host libc
+- the `docker buildx` plugin
+- `/etc/debian_version` (from `base-files`)
+- the host timezone at `/etc/localtime`
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
@@ -60,9 +66,9 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, the `registry:2` pull, the host locale sources, the host's `os-release`, the host
-timezone (`/etc/localtime`) and the host CA bundle stay optional everywhere. The
-x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
+`tini`, the `registry:2` pull, the host locale sources and the host's `os-release` stay optional
+everywhere. The x86_64-only `$PLATFORM` CPU-name
+test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value
@@ -141,8 +147,9 @@ A change that breaks one of these is wrong, even with every test green:
    targets compile, tests the shell completions, and packs and runs three real third-party tools
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
-   hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs`. The
-   secret scan, workflow audit and CodeQL gates run too.
+   hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
+   `required!`/`optional!` macros in unit tests). The secret scan, workflow audit and CodeQL gates
+   run too.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
 3. **Add a changeset** for any user-facing change (see below).
