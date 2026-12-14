@@ -395,7 +395,7 @@ fn run_tool_within(
         Io::Captured => crate::proc::own_group(&mut command),
         Io::Terminal => crate::proc::dies_with_scratchsmith(&mut command),
     }
-    let mut child = match command.spawn() {
+    let mut child = match crate::proc::spawn_watched(&mut command) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("{tool} not found; {hint}")
@@ -882,6 +882,10 @@ mod tests {
         // Ctrl-C, so scratchsmith passes it on, then ends by it as it did without a handler.
         use std::os::unix::process::ExitStatusExt;
         let ended = stand_in_ends_by(Io::Captured, rustix::process::Signal::INT);
+        assert!(
+            ended.interrupted(),
+            "the tool did not run its SIGINT handler"
+        );
         assert!(ended.tool(), "the tool is still running");
         assert!(ended.grandchild(), "the tool's child is still running");
         assert_eq!(

@@ -468,9 +468,9 @@ fn tool_available_go() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-// A killed scratchsmith takes `go install` with it: the build runs in its own process group,
-// out of reach of a terminal's Ctrl-C, so the kernel's parent-death signal has to stop it. A
-// fake `go` stands in, so the test needs no Go.
+// A killed scratchsmith takes `go install` with it: a SIGKILL runs no handler, so nothing
+// passes it on to the build's process group, and the kernel's parent-death signal has to stop
+// the build. A fake `go` stands in, so the test needs no Go.
 #[test]
 fn a_killed_pack_stops_the_build() {
     let dir = tempfile::tempdir().unwrap();

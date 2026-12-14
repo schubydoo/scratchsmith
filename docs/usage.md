@@ -221,13 +221,16 @@ grype's limit leaves room for its first run, which downloads its vulnerability d
 
 If scratchsmith ends early, the running tool ends too. syft, grype and the cosign checks of
 `verify` run in a process group of their own, so a terminal's Ctrl-C does not reach them
-directly. On Ctrl-C or SIGTERM, scratchsmith passes the same signal to the tool and to every
-process in its process group. They get 2 seconds to clean up and end. Then scratchsmith kills
-what is left with SIGKILL and ends by the signal it got. `cosign sign` and `cosign attest`
-share the process group of scratchsmith, so a terminal's Ctrl-C reaches them and the processes
-they started directly. A SIGTERM to scratchsmith alone reaches only cosign itself. If
-scratchsmith gets SIGKILL, the kernel kills each tool, but a process that the tool started runs
-on until it finishes.
+directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
+terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
+every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
+SIGKILL and ends by the signal it got. `cosign sign` and `cosign attest` share the process
+group of scratchsmith, so a terminal's Ctrl-C reaches them and the processes they started
+directly. They also get the signal that scratchsmith passes on, and the same 2 seconds. That
+signal reaches only cosign itself, not the processes it started. A signal that scratchsmith
+starts with as ignored, as a background job of a shell does with SIGINT, stays ignored. If
+scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
+that the tool started runs on until it finishes.
 
 These tools quote their messages in the error when they fail:
 
@@ -934,11 +937,11 @@ before a source exits `2`. To pack a file, pass only its path.
   standard output.
 - **Time limit.** If a build runs longer than 30 minutes, it is killed with every process it
   started, and the pack exits `1`.
-- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C or SIGTERM, scratchsmith
-  passes the same signal to the `go` command and every process it started. They get 2 seconds
-  to end, then scratchsmith kills what is left. If scratchsmith gets SIGKILL, the kernel kills
-  the `go` command, but a process that it started, such as a compiler or `git`, runs on until
-  it finishes. The temporary directory it built into,
+- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the `go` command and every process in its
+  process group. They get 2 seconds to end, then scratchsmith kills what is left. If
+  scratchsmith gets SIGKILL, the kernel kills the `go` command. A process that it started,
+  such as a compiler or `git`, runs on until it finishes. The temporary directory it built into,
   `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an end, during the
   build or the pack after it. Cancelling a GitHub Actions run stops the shell of the step, not
   scratchsmith. scratchsmith and the build go on until they finish, unless the end-of-job cleanup
@@ -1520,9 +1523,9 @@ post-pack = [["./scripts/notify.sh"]]
   prints the command before the hook can mask anything.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C or SIGTERM, scratchsmith
-  passes the same signal to the running command and every process it started. They get 2
-  seconds to clean up and end, then scratchsmith kills what is left. If scratchsmith gets
+  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
+  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left. If scratchsmith gets
   SIGKILL, the kernel kills the running command, but a process that it started runs on.
   Cancelling a GitHub Actions run stops the step's shell, not
   scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
