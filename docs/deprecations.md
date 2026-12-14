@@ -452,15 +452,19 @@ exits `1`. The error names the images' digests. A build tool writes one image pe
 no working archive holds two that differ only by an alias.
 
 The same holds for variants and the OS. Docker reads variant `8` as `v8` and an `arm` image
-with no variant as `arm/v7`. It reads an image with no OS as `linux`. So an `arm` image beside
-an `armhf` image is two images for `--platform linux/arm/v7`, and `unpack` refuses that
-archive too.
+with no variant as `arm/v7`. It reads an image with no OS as `linux`. So `unpack` now refuses
+these archives too:
+
+- a plain `arm` image beside an `arm/v7` or `armhf` image, for `--platform linux/arm/v7`
+- an `arm64` image beside an `arm64` image with variant `8`, for `--platform linux/arm64/v8`
+- an image with no OS beside a `linux` image of the same arch
 
 An `armhf` or `armel` image now counts as `arm/v7` or `arm/v6`, whatever variant it gives.
 So `--platform linux/arm/v6` no longer matches an `armhf` image that gives `v6`. An `i386`
 image's variant is now dropped. So `--platform linux/386/v1` no longer matches an `i386`
 image that gives `v1`. `--platform linux/i386/v1` still matches it, as both sides drop the
-variant.
+variant. But `--platform linux/i386/v1` no longer matches a `386` image that gives `v1`. The
+flag's variant is dropped, and the image keeps `v1`.
 
 An image that `unpack` now reads by its alias can also make a `--platform` with no variant
 match two images. An example is an `armhf` image beside an `arm/v6` image, for

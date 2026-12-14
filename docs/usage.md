@@ -1245,7 +1245,9 @@ part.
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
 than one does. Beside a name that Docker reads another way, the error shows that reading,
-such as `"linux/armhf/v6" (read as "linux/arm/v7")`.
+such as `"linux/armhf/v6" (read as "linux/arm/v7")`. When more than one image matches and
+their variants differ, the error also names how Docker reads each one, such as
+`"linux/arm/v7", "linux/arm/v6"`.
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.
