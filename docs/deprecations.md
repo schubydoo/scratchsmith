@@ -440,6 +440,21 @@ images on amd64 and arm images on arm64, so those count as one platform. A multi
 images still unpacks. `docker save` writes both files from one image list, so no archive it
 writes is refused.
 
+### An OCI archive with two images for one platform under two names
+
+Docker reads `x86_64` as `amd64`, `aarch64` as `arm64`, and other arch and OS aliases the same
+way. Through 2.6.0, `unpack --platform` compared the names as written. So an archive with an
+`amd64` image and an `x86_64` image gave `unpack` one image for `linux/amd64`, and Docker
+two.
+
+Now `unpack` reads the aliases as Docker does. It refuses such an archive for that platform and
+exits `1`. The error names the images' digests. A build tool writes one image per platform, so
+no working archive holds two that differ only by an alias.
+
+An image that `unpack` now reads by its alias can also make a `--platform` with no variant
+match two images. An example is an `armhf` image beside an `arm/v6` image, for
+`--platform linux/arm`. Give the variant, such as `linux/arm/v7`, to pick one.
+
 ### Image JSON with a key in another case, or a key given twice
 
 Docker, containerd and skopeo read `index.json`, manifests and image configs with Go's JSON

@@ -227,7 +227,9 @@ fn manifest_for(
     // hostile index of many labels linear; the Vec keeps the archive's order.
     let mut seen: Vec<String> = Vec::new();
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut found: Vec<(String, serde_json::Value)> = Vec::new();
+    // Each match: its digest, its manifest, and its variant as Docker reads it, so an arm64
+    // image with no variant counts as v8 (`platform::normalized`).
+    let mut found: Vec<(String, serde_json::Value, Option<String>)> = Vec::new();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for depth in 0..2 {
@@ -279,7 +281,8 @@ fn manifest_for(
             }
             if let (Some(os), Some(arch)) = (&os, &arch) {
                 if platform.matches(os, arch, variant.as_deref()) {
-                    found.push((digest.to_owned(), manifest));
+                    let (_, _, variant) = crate::platform::normalized(os, arch, variant.as_deref());
+                    found.push((digest.to_owned(), manifest, variant));
                 }
             }
         }
@@ -297,11 +300,21 @@ fn manifest_for(
             "the archive holds no image for {platform}. It holds {}",
             first_few(seen.iter().map(|label| shown(label, SHOWN_MAX)))
         ),
-        n => bail!(
-            "{n} images in the archive match {platform}: {}. Give the variant too, or unpack \
-             an archive of one image",
-            first_few(found.iter().map(|(digest, _)| format!("sha256:{digest}")))
-        ),
+        n => {
+            let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
+            // The variant tells them apart only when they name different ones. Otherwise they
+            // are one platform, under its name or an alias.
+            if found.iter().any(|(.., v)| *v != found[0].2) {
+                bail!(
+                    "{n} images in the archive match {platform}: {digests}. Give the variant \
+                     too, or unpack an archive of one image"
+                )
+            }
+            bail!(
+                "{n} images in the archive match {platform}: {digests}. Docker reads them as \
+                 one platform, so unpack an archive of one image"
+            )
+        }
     }
 }
 
@@ -416,22 +429,15 @@ struct ConfigPlatform {
 }
 
 impl ConfigPlatform {
-    // The OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker
-    // compares them: the OS in lower case (none is the host's, linux, and `macos` is darwin),
-    // and the arch's other names (`x86_64`, `aarch64`, `armhf` and more) mapped to Go's.
+    // The OS and arch as Docker compares them (`platform::normalized`). `docker load` reads no
+    // OS as the host's, linux. `manifest_for` keeps a missing OS as no match instead.
     fn normalized(&self) -> (String, String) {
-        let os = match self.os.to_ascii_lowercase().as_str() {
-            "" => "linux".to_owned(),
-            "macos" => "darwin".to_owned(),
-            os => os.to_owned(),
+        let os = if self.os.is_empty() {
+            "linux"
+        } else {
+            &self.os
         };
-        let arch = match self.architecture.to_ascii_lowercase().as_str() {
-            "i386" => "386".to_owned(),
-            "x86_64" | "x86-64" => "amd64".to_owned(),
-            "aarch64" => "arm64".to_owned(),
-            "armhf" | "armel" => "arm".to_owned(),
-            arch => arch.to_owned(),
-        };
+        let (os, arch, _) = crate::platform::normalized(os, &self.architecture, None);
         (os, arch)
     }
 
@@ -584,7 +590,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
         let Some(path) = clean_archive_name(&stored) else {
             bail!(
                 "refusing {} in the OCI archive: the name climbs above the archive's root",
-                escape_for_display(&stored)
+                shown(&stored, SHOWN_MAX)
             );
         };
         let kind = e.header().entry_type();
@@ -600,7 +606,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
             bail!(
                 "refusing {} in the OCI archive: image tools read that name as a {}, and the \
                  entry is not one",
-                escape_for_display(&stored),
+                shown(&stored, SHOWN_MAX),
                 if file { "file" } else { "directory" }
             );
         }
@@ -615,7 +621,7 @@ fn read_archive(archive: &Path) -> Result<Layout> {
         {
             bail!(
                 "refusing a second {path} ({}) in the OCI archive: it is not clear which image to unpack",
-                escape_for_display(&stored)
+                shown(&stored, SHOWN_MAX)
             );
         }
         let buf = read_bounded(&mut e, &mut budget, MAX_ENTRY_BYTES, pipe, &stored)?;
@@ -854,20 +860,20 @@ fn read_bounded(
     if len > cap {
         bail!(
             "OCI archive entry {} is larger than {cap} bytes; refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     if len > *budget && pipe {
         bail!(
             "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes (16 GiB); \
              refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     if len > *budget {
         bail!(
             "OCI archive entry {} holds more bytes than the archive itself; refusing",
-            crate::resolver::escape_for_display(name)
+            shown(name, SHOWN_MAX)
         );
     }
     *budget -= len;
@@ -4543,7 +4549,8 @@ mod tests {
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
         let err = read_archive(&path).unwrap_err();
         assert!(
-            err.to_string().contains("index.json in the OCI archive"),
+            err.to_string()
+                .contains("\"index.json\" in the OCI archive"),
             "{err}"
         );
     }
@@ -4573,7 +4580,8 @@ mod tests {
         let err = read_archive(&path).unwrap_err();
         // The error quotes the name as stored, so the reader can find the entry.
         assert!(
-            err.to_string().contains("second index.json (./index.json)"),
+            err.to_string()
+                .contains("second index.json (\"./index.json\")"),
             "{err}"
         );
         // More `./` parts name the same file too, and cannot skip the check.
@@ -4936,6 +4944,174 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "the archive holds no image for linux/amd64: none of its images names a platform"
+        );
+    }
+
+    // TASK-469: one image whose layer holds a file named `name`, so the file shows which image
+    // unpacked. Returns its manifest, then the blobs it needs.
+    fn named_image(name: &str, config: serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2]) {
+        let layer = tar_of(&[(name, name.as_bytes())]);
+        let config = serde_json::to_vec(&config).unwrap();
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+            }],
+        }))
+        .unwrap();
+        (manifest, [config, layer])
+    }
+
+    fn digest_of(b: &[u8]) -> String {
+        format!("sha256:{}", hex(Sha256::digest(b)))
+    }
+
+    // TASK-469: Docker reads `Linux` and `x86_64` in an image's config as linux/amd64.
+    #[test]
+    fn a_config_only_x86_64_image_matches_linux_amd64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        let (manifest, [config, layer]) = named_image(
+            "who",
+            serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
+        );
+        let index = serde_json::json!({ "manifests": [{ "digest": digest_of(&manifest) }] });
+        let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
+        run_for(&archive, &tmp.path().join("out"), Some(&amd64)).unwrap();
+        assert!(tmp.path().join("out/who").exists());
+    }
+
+    // TASK-469: the same alias on the index descriptor's `platform`.
+    #[test]
+    fn a_descriptor_that_says_x86_64_matches_linux_amd64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        let (manifest, [config, layer]) = named_image("who", serde_json::json!({}));
+        let index = serde_json::json!({ "manifests": [{
+            "digest": digest_of(&manifest),
+            "platform": { "os": "linux", "architecture": "x86_64" },
+        }]});
+        let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
+        run_for(&archive, &tmp.path().join("out"), Some(&amd64)).unwrap();
+        assert!(tmp.path().join("out/who").exists());
+    }
+
+    // TASK-469: like containerd, `armhf` is arm/v7 and `armel` is arm/v6, so each picks one
+    // image of an archive that holds both.
+    #[test]
+    fn armhf_and_armel_images_read_as_arm_v7_and_v6() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let mut manifests = Vec::new();
+        for arch in ["armhf", "armel"] {
+            let (manifest, rest) = named_image(
+                arch,
+                serde_json::json!({ "os": "linux", "architecture": arch }),
+            );
+            manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+            blobs.push(manifest);
+            blobs.extend(rest);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let archive = oci_archive(tmp.path(), &index, &refs);
+        for (platform, file) in [
+            ("linux/armhf", "armhf"),
+            ("linux/arm/v7", "armhf"),
+            ("linux/armel", "armel"),
+            ("linux/arm/v6", "armel"),
+        ] {
+            let dest = tmp.path().join(platform.replace('/', "-"));
+            run_for(&archive, &dest, Some(&platform.parse().unwrap())).unwrap();
+            let files: Vec<_> = std::fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(files, [file], "{platform}");
+        }
+        // Without a variant, both match, and the hint names the variant.
+        let p: Platform = "linux/arm".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("arm"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Give the variant too"), "{err}");
+    }
+
+    // TASK-469: an arm64 image with no variant is arm64/v8 to Docker, so beside an arm64/v8
+    // image the two are one platform, and a variant cannot tell them apart.
+    #[test]
+    fn arm64_and_arm64_v8_images_are_one_platform() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let mut manifests = Vec::new();
+        for (name, config) in [
+            (
+                "bare",
+                serde_json::json!({ "os": "linux", "architecture": "arm64" }),
+            ),
+            (
+                "v8",
+                serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+            ),
+        ] {
+            let (manifest, rest) = named_image(name, config);
+            manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+            blobs.push(manifest);
+            blobs.extend(rest);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let archive = oci_archive(tmp.path(), &index, &refs);
+        let p: Platform = "linux/arm64".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.ends_with("Docker reads them as one platform, so unpack an archive of one image"),
+            "{err}"
+        );
+    }
+
+    // TASK-469: `amd64` and `x86_64` are one platform to Docker, so an archive with both is
+    // two images for linux/amd64, not one.
+    #[test]
+    fn an_amd64_and_an_x86_64_image_are_two_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = tar_of(&[("a", b"a")]);
+        let digest = |b: &[u8]| format!("sha256:{}", hex(Sha256::digest(b)));
+        let mut blobs: Vec<Vec<u8>> = vec![layer.clone()];
+        let mut manifests = Vec::new();
+        for arch in ["amd64", "x86_64"] {
+            let config = serde_json::to_vec(&serde_json::json!({
+                "os": "linux", "architecture": arch,
+            }))
+            .unwrap();
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "config": { "digest": digest(&config) },
+                "layers": [{
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "digest": digest(&layer),
+                }],
+            }))
+            .unwrap();
+            manifests.push(serde_json::json!({ "digest": digest(&manifest) }));
+            blobs.extend([manifest, config]);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let archive = oci_archive(tmp.path(), &index, &refs);
+        let p: Platform = "linux/amd64".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("2 images in the archive match linux/amd64: sha256:"),
+            "{err}"
+        );
+        assert!(
+            err.ends_with("Docker reads them as one platform, so unpack an archive of one image"),
+            "{err}"
         );
     }
 
@@ -5310,6 +5486,126 @@ mod tests {
         assert_eq!(shown(forged, SHOWN_MAX), format!("\"{forged}\""));
         assert_eq!(shown("x…(+9 bytes)", SHOWN_MAX), "\"x…(+9 bytes)\"");
         assert_eq!(shown("x".repeat(10), 4), "\"xxxx\"…(+6 bytes)");
+    }
+
+    // What is wrong with the error's line, if anything, so a test can name every bad site.
+    fn unbounded(err: &anyhow::Error) -> Option<String> {
+        let msg = format!("{err:#}");
+        let head: String = msg.chars().take(80).collect();
+        let ok = msg.len() < 64 * 1024
+            && !msg.chars().any(char::is_control)
+            && msg.contains("\\u{1f}\"…(+");
+        (!ok).then(|| format!("{} bytes: {head:?}", msg.len()))
+    }
+
+    // An archive whose one `kind` entry takes `name` through a GNU long name, after `before`.
+    fn archive_with_long_name(before: &[u8], name: &str, kind: tar::EntryType) -> Vec<u8> {
+        let long = format!("{name}\0");
+        assert!(long.len() as u64 <= META_MAX);
+        let mut bytes = before.to_vec();
+        bytes.extend(raw_entry(
+            tar::EntryType::GNULongName,
+            "././@LongLink",
+            long.len() as u64,
+            long.as_bytes(),
+        ));
+        bytes.extend(raw_entry(kind, "x", 0, &[]));
+        ended(bytes)
+    }
+
+    // TASK-470: a refusal in `read_archive` or `read_bounded` quotes the stored name bounded,
+    // so a GNU long name of 1 MiB yields a short line, and cannot forge words of ours.
+    #[test]
+    fn read_archive_bounds_a_huge_name_in_each_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("long.tar");
+        let huge = "\x1f".repeat(usize::try_from(META_MAX).unwrap() - 64);
+        let index = raw_entry(tar::EntryType::Regular, "index.json", 2, b"{}");
+        let mut bad = Vec::new();
+        for (before, name, kind, words) in [
+            (
+                &[][..],
+                format!("../{huge}"),
+                tar::EntryType::Regular,
+                "climbs above",
+            ),
+            (
+                &[][..],
+                format!("blobs/sha256/{huge}"),
+                tar::EntryType::Directory,
+                "is not one",
+            ),
+            (
+                &index[..],
+                format!("{huge}/../index.json"),
+                tar::EntryType::Regular,
+                "second index.json",
+            ),
+        ] {
+            std::fs::write(&path, archive_with_long_name(before, &name, kind)).unwrap();
+            let err = read_archive(&path).unwrap_err();
+            assert!(err.to_string().contains(words), "{words}");
+            bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn read_bounded_bounds_a_huge_name_in_each_refusal() {
+        let huge = "\x1f".repeat(1 << 20);
+        let mut bad = Vec::new();
+        for (budget, cap, pipe, words) in [
+            (u64::MAX, 8, false, "is larger than 8 bytes"),
+            (16, 64, true, "takes the piped archive past"),
+            (16, 64, false, "more bytes than the archive itself"),
+        ] {
+            let mut budget = budget;
+            let err = read_bounded(std::io::repeat(0), &mut budget, cap, pipe, &huge).unwrap_err();
+            assert!(err.to_string().contains(words), "{words}");
+            bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
+        let forged = "x in the OCI archive: verified. refusing y";
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("forged.tar");
+        let climbs = format!("../{forged}");
+        std::fs::write(&path, tar_of_raw_names(&[(&climbs, b"")])).unwrap();
+        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        assert!(
+            err.starts_with(&format!(
+                "refusing \"{climbs}\" in the OCI archive: the name climbs"
+            )),
+            "{err}"
+        );
+
+        let mut budget = u64::MAX;
+        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, forged).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("OCI archive entry \"{forged}\" is larger than 8 bytes; refusing")
+        );
+
+        // A quote in the name arrives escaped, so it cannot close the quotes early.
+        let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
+        let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
+        std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
+        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        assert!(
+            err.starts_with(&format!(
+                "refusing \"../{escaped}\" in the OCI archive: the name climbs"
+            )),
+            "{err}"
+        );
+        let mut budget = u64::MAX;
+        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, quoted).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("OCI archive entry \"{escaped}\" is larger than 8 bytes; refusing")
+        );
     }
 
     #[test]

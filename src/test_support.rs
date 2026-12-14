@@ -3,7 +3,8 @@
 //! `src/lib.rs` declares this module under `cfg(test)`, and `tests/common` includes the same
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
-//! ways to skip.
+//! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
+//! the check that a stopped process is gone.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -20,8 +21,8 @@
 ///   only two jobs that run the suite.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`.
-/// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc` and puts musl's
-///   loader at `/lib/ld-musl-x86_64.so.1`.
+/// - `ci.yml` installs `musl-tools` in those two jobs, which gives `musl-gcc`, musl's loader
+///   at `/lib/ld-musl-x86_64.so.1` and its `libc.so`.
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
@@ -31,6 +32,12 @@
 /// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
+/// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
+/// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
+///   `libnss_files.so.2` beside its libc.
+/// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
+/// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`, and a timezone at
+///   `/etc/localtime`.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
@@ -52,7 +59,7 @@ pub fn skip_required(reason: &str) {
 /// - **Absent on the runner.** `tini` is absent on `ubuntu-latest`, proven by CI run
 ///   35544425984: its gated test returned in 0.05s or less while its neighbors took seconds.
 ///   The host locale sources are the same, at 0.029s. Since then the coverage job installs
-///   tini and the test job does not, so each job runs one of the two tini tests. (`musl-gcc`
+///   tini and the test job does not, so each job runs only its half of the tini tests. (`musl-gcc`
 ///   was absent too, until both suite jobs began installing `musl-tools`.)
 /// - **Needs the network or the host's own data at test time.** The `registry:2` pull. A miss
 ///   there is an outage, not a broken runner.
@@ -61,6 +68,37 @@ pub fn skip_required(reason: &str) {
 pub fn skip_optional(reason: &str) {
     eprintln!("skipping: {reason}");
 }
+
+/// The value inside a probe's `Option`, or a [`skip_required`] report and a `return` from the
+/// test. `reason` is evaluated only on a skip.
+///
+/// One expression, so the skip arm, which never runs in CI by design, is no line of its own
+/// that the patch coverage counts as missed. The unit tests only: the path below does not
+/// resolve in `tests/common`.
+#[allow(unused_macros)]
+macro_rules! required {
+    ($probe:expr, $reason:expr) => {
+        match $probe {
+            Some(value) => value,
+            None => return crate::test_support::skip_required($reason),
+        }
+    };
+}
+
+/// [`required!`] for a thing CI does not guarantee: the skip goes through [`skip_optional`].
+#[allow(unused_macros)]
+macro_rules! optional {
+    ($probe:expr, $reason:expr) => {
+        match $probe {
+            Some(value) => value,
+            None => return crate::test_support::skip_optional($reason),
+        }
+    };
+}
+
+// The macros and this re-export go unused in `tests/common`, which includes this file too.
+#[allow(unused_imports)]
+pub(crate) use {optional, required};
 
 // GitHub Actions sets CI=true. `SCRATCHSMITH_NO_CI_GATE` is the documented escape hatch
 // (`CONTRIBUTING.md`), for a machine that has CI set for an unrelated reason.
@@ -84,4 +122,19 @@ fn env_truthy(name: &str) -> bool {
         ),
         Err(_) => false,
     }
+}
+
+/// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
+/// init for a moment, so this polls its state.
+pub fn ended(pid: i32) -> bool {
+    let gone = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
+            .unwrap_or(true)
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    gone()
 }
