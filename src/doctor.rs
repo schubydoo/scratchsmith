@@ -2,8 +2,20 @@
 //! is for, so a user can see what will and won't work before packing.
 
 use anyhow::Result;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+// A version command answers in well under a second. A stuck tool or wrapper must not hold up
+// the report. `NO_ANSWER` names this limit.
+const PROBE_LIMIT: Duration = Duration::from_secs(5);
+const NO_ANSWER: &str = "did not answer within 5 seconds, so doctor stopped it";
+const RPMDB_NO_ANSWER: &str = "`rpmdb --help` did not answer within 5 seconds, so doctor stopped \
+     it and cannot tell whether `--packages image` works";
+
+/// A probe that did not end within its limit.
+struct TimedOut;
 
 struct Tool {
     name: &'static str,
@@ -118,7 +130,8 @@ const TOOLS: &[Tool] = &[
 pub struct ToolStatus {
     pub name: &'static str,
     /// The tool's version (its `Version:` or `GitVersion:` line, else the first line) when
-    /// found; `None` when absent.
+    /// found; `None` when absent. `Some("no answer")` (tini: then its path) when the tool did not
+    /// answer within `PROBE_LIMIT`, with `limit` set to `NO_ANSWER`.
     pub version: Option<String>,
     pub purpose: &'static str,
     pub hint: &'static str,
@@ -155,17 +168,28 @@ fn probe_tool(tool: &Tool) -> ToolStatus {
     if tool.name == "tini" {
         return tini_status(tool, crate::stager::find_tini().ok());
     }
-    let version = locate(tool.name, tool.version_args).map(|out| version_text(&out));
+    let version = match locate(tool.name, tool.version_args) {
+        Ok(found) => found.map(|out| version_text(&out)),
+        Err(TimedOut) => {
+            return ToolStatus {
+                name: tool.name,
+                version: Some("no answer".to_string()),
+                purpose: tool.purpose,
+                hint: tool.hint,
+                limit: Some(NO_ANSWER),
+            }
+        }
+    };
     // `rpmdb` ships with `rpm`, so its help text is asked only where rpm answered.
     let limit = (tool.name == "rpm" && version.is_some())
         .then(|| {
-            let help = Command::new("rpmdb")
-                .arg("--help")
-                .env("LC_ALL", "C")
-                .output()
-                .ok()
-                // Either stream: the same fallback as `run_version`.
-                .map(|out| [out.stdout, out.stderr].concat());
+            let mut rpmdb = Command::new("rpmdb");
+            rpmdb.arg("--help").env("LC_ALL", "C");
+            let Ok(out) = run_limited(rpmdb, PROBE_LIMIT) else {
+                return Some(RPMDB_NO_ANSWER);
+            };
+            // Either stream: the same fallback as `run_version`.
+            let help = out.map(|out| [out.stdout, out.stderr].concat());
             rpm_records_limit(help.as_ref().map(|text| String::from_utf8_lossy(text)))
         })
         .flatten();
@@ -184,13 +208,19 @@ fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>) -> ToolSt
     let (version, limit) = match picked {
         None => (None, None),
         Some((path, warning)) => {
-            let version = run_version(&path, tool.version_args)
-                .map(|out| version_text(&out))
-                .unwrap_or_else(|| "version unknown".to_string());
-            let limit = warning.is_some().then_some(
-                "dynamically linked, so --init stages it with a warning; install tini-static \
-                 for an init that needs nothing from the image",
-            );
+            // A timed-out tini row shows only the timeout, not also the dynamic-link warning.
+            let (version, limit) = match run_version(&path, tool.version_args) {
+                Err(TimedOut) => ("no answer".to_string(), Some(NO_ANSWER)),
+                Ok(found) => (
+                    found
+                        .map(|out| version_text(&out))
+                        .unwrap_or_else(|| "version unknown".to_string()),
+                    warning.is_some().then_some(
+                        "dynamically linked, so --init stages it with a warning; install \
+                         tini-static for an init that needs nothing from the image",
+                    ),
+                ),
+            };
             (Some(format!("{version} ({})", path.display())), limit)
         }
     };
@@ -218,27 +248,40 @@ fn rpm_records_limit(rpmdb_help: Option<impl AsRef<str>>) -> Option<&'static str
 
 // Try the bare name (PATH) then the system sbins where ldconfig usually lives, and return the
 // first answer to the tool's own version command. cosign takes no `--version`, only `version`.
-fn locate(name: &str, version_args: &[&str]) -> Option<String> {
-    [
+// With no answer, a candidate that timed out makes the whole tool a timeout.
+fn locate(name: &str, version_args: &[&str]) -> Result<Option<String>, TimedOut> {
+    let mut timed_out = false;
+    for candidate in [
         name.to_string(),
         format!("/usr/sbin/{name}"),
         format!("/sbin/{name}"),
-    ]
-    .into_iter()
-    .filter(|candidate| !candidate.contains('/') || std::path::Path::new(candidate).exists())
-    .find_map(|candidate| run_version(std::path::Path::new(&candidate), version_args))
+    ] {
+        if candidate.contains('/') && !std::path::Path::new(&candidate).exists() {
+            continue;
+        }
+        match run_version(std::path::Path::new(&candidate), version_args) {
+            Ok(Some(out)) => return Ok(Some(out)),
+            Ok(None) => {}
+            Err(TimedOut) => timed_out = true,
+        }
+    }
+    if timed_out {
+        Err(TimedOut)
+    } else {
+        Ok(None)
+    }
 }
 
-fn run_version(path: &std::path::Path, args: &[&str]) -> Option<String> {
+fn run_version(path: &std::path::Path, args: &[&str]) -> Result<Option<String>, TimedOut> {
     // GOTOOLCHAIN=local: in a module that asks for a newer Go, `go version` would otherwise
     // download that toolchain and report it instead of the one `pack go` uses.
-    let out = Command::new(path)
-        .args(args)
-        .env("GOTOOLCHAIN", "local")
-        .output()
-        .ok()?;
+    let mut command = Command::new(path);
+    command.args(args).env("GOTOOLCHAIN", "local");
+    let Some(out) = run_limited(command, PROBE_LIMIT)? else {
+        return Ok(None);
+    };
     if !out.status.success() {
-        return None;
+        return Ok(None);
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let text = if text.trim().is_empty() {
@@ -246,7 +289,77 @@ fn run_version(path: &std::path::Path, args: &[&str]) -> Option<String> {
     } else {
         text.into_owned()
     };
-    Some(text)
+    Ok(Some(text))
+}
+
+// Run `command` to its end and capture the head of its output, or kill its whole process group
+// at `limit`. Both pipes must reach EOF in time too: a background child of the tool can hold
+// one open after the tool exits. `None`: the command did not start.
+fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, TimedOut> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::proc::own_group(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return Ok(None);
+    };
+    let deadline = Instant::now() + limit;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|p| Box::new(p) as _),
+        child.stderr.take().map(|p| Box::new(p) as _),
+    ];
+    let mut open = 0;
+    for (i, pipe) in pipes.into_iter().enumerate() {
+        let Some(pipe) = pipe else { continue };
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((i, read_head(pipe, crate::proc::STDERR_KEPT)));
+        });
+        open += 1;
+    }
+    // A drain thread whose pipe a process outside the group holds open is left behind.
+    let mut out = [Vec::new(), Vec::new()];
+    for _ in 0..open {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((i, bytes)) => out[i] = bytes,
+            Err(_) => return Err(stop(&mut child)),
+        }
+    }
+    // Both pipes are at EOF, so the tool has exited or is about to, unless it closed them itself.
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let [stdout, stderr] = out;
+                return Ok(Some(Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            _ => return Err(stop(&mut child)),
+        }
+    }
+}
+
+// Kill `child`'s group and reap it. The only caller of `kill_group` here, and only ever reached
+// with `child` unreaped: the one reap that returns a status above returns at once.
+fn stop(child: &mut std::process::Child) -> TimedOut {
+    crate::proc::kill_group(child);
+    let _ = child.kill();
+    let _ = child.wait();
+    TimedOut
+}
+
+// The first `max` bytes of `pipe`: `version_text` reads the head. The rest is read and dropped,
+// so the tool never blocks on a full pipe, and EOF still marks its end.
+fn read_head(mut pipe: impl Read, max: usize) -> Vec<u8> {
+    let mut head = Vec::new();
+    let _ = (&mut pipe).take(max as u64).read_to_end(&mut head);
+    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    head
 }
 
 // The version to show. syft and grype open with `Application: syft` and cosign with an ASCII
@@ -328,8 +441,48 @@ mod tests {
     }
 
     #[test]
+    fn the_limit_text_matches_the_limit() {
+        let within = format!("within {},", crate::proc::limit_text(PROBE_LIMIT));
+        assert!(NO_ANSWER.contains(&within), "{NO_ANSWER}");
+        assert!(RPMDB_NO_ANSWER.contains(&within), "{RPMDB_NO_ANSWER}");
+    }
+
+    #[test]
+    fn the_limit_stops_a_hang_and_a_child_that_holds_the_pipe() {
+        let limit = Duration::from_millis(300);
+        for script in ["sleep 30", "sleep 30 & echo early"] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let started = Instant::now();
+            assert!(run_limited(command, limit).is_err(), "{script}");
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+        }
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo out; echo err >&2"]);
+        let out = run_limited(command, limit).ok().flatten().unwrap();
+        assert_eq!(
+            (&out.stdout[..], &out.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+        assert!(matches!(
+            run_limited(Command::new("/nonexistent/tool"), limit),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn read_head_keeps_the_first_bytes_and_reads_to_the_end() {
+        let mut pipe: &[u8] = b"abcdef";
+        assert_eq!(read_head(&mut pipe, 3), b"abc");
+        assert!(pipe.is_empty());
+    }
+
+    #[test]
     fn a_missing_tool_reports_no_version() {
-        assert!(locate("scratchsmith-definitely-not-a-real-tool", &["--version"]).is_none());
+        assert!(matches!(
+            locate("scratchsmith-definitely-not-a-real-tool", &["--version"]),
+            Ok(None)
+        ));
     }
 
     #[test]
