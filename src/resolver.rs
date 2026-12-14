@@ -703,6 +703,25 @@ pub trait LinkInfoSource {
     fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         Ok((self.read(path)?, None))
     }
+
+    /// [`LinkInfoSource::read_pinned`] with the open confined to `root`, the `--sysroot` root:
+    /// a link swapped in after the in-root walk still resolves inside it. With `regular_only`,
+    /// the same open reads anything but a regular file as `Ok(None)`, and does not wait on a
+    /// FIFO. A scripted source opens nothing, so it reads as [`LinkInfoSource::read_pinned`].
+    fn read_pinned_in(
+        &self,
+        _root: &Path,
+        path: &Path,
+        _regular_only: bool,
+    ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+        self.read_pinned(path)
+    }
+
+    /// [`LinkInfoSource::read`] with the open confined to `root`, as in
+    /// [`LinkInfoSource::read_pinned_in`].
+    fn read_in(&self, _root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+        self.read(path)
+    }
 }
 
 /// The production source: parse the real file with goblin.
@@ -714,9 +733,22 @@ impl LinkInfoSource for GoblinSource {
     }
 
     fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+        self.read_pinned_in(Path::new("/"), path, false)
+    }
+
+    fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+        Ok(self.read_pinned_in(root, path, false)?.0)
+    }
+
+    fn read_pinned_in(
+        &self,
+        root: &Path,
+        path: &Path,
+        regular_only: bool,
+    ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
-        let (bytes, file) = read_bounded_open(path, DEVICE_READ_CAP)?;
+        let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
         let info = match parse_elf_info(&bytes) {
             Ok(info) => Some(info),
             Err(e) if e.is::<CopyLimit>() => return Err(over_copy_limit(path, e)),
@@ -776,15 +808,24 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // when its writer closes, so an operator can still pipe a real library into `graph`
 // (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one: `resolve_with` refuses a FIFO that
 // a name out of an ELF resolves to, and PT_INTERP must be a regular file.
-// Returns the file too, still open, when it is a regular file.
-fn read_bounded_open(path: &Path, device_cap: u64) -> Result<(Vec<u8>, Option<std::fs::File>)> {
+// Returns the file too, still open, when it is a regular file. With `regular_only`, any other
+// file reads as no bytes, and a FIFO is opened without waiting for a writer.
+fn read_bounded_open(
+    root: &Path,
+    path: &Path,
+    regular_only: bool,
+    device_cap: u64,
+) -> Result<(Vec<u8>, Option<std::fs::File>)> {
     use std::io::Read;
 
     let reading = || format!("reading {}", printable(path));
-    // A blocking open, as before: a FIFO's open waits for a writer that starts late.
-    let file = std::fs::File::open(path).with_context(reading)?;
+    // A blocking open otherwise, as before: a FIFO's open waits for a writer that starts late.
+    let file = open_in(root, path, regular_only).with_context(reading)?;
     let meta = file.metadata().with_context(reading)?;
     let mut bytes = Vec::new();
+    if regular_only && !meta.is_file() {
+        return Ok((bytes, None));
+    }
     if meta.is_file() {
         let len = meta.len();
         bytes
@@ -820,9 +861,46 @@ fn read_bounded_open(path: &Path, device_cap: u64) -> Result<(Vec<u8>, Option<st
     Ok((bytes, None))
 }
 
+// The open for a read. Under a `--sysroot` root other than `/`, a path in it opens through
+// openat2 with RESOLVE_IN_ROOT, so a link swapped in after the in-root walk (`canonical_in`)
+// still resolves inside the root, never to a host file (TASK-558). A kernel without openat2
+// (before Linux 5.6) fails the read: a host open would reopen that window.
+// `nonblock` opens a FIFO without waiting for a writer, for a caller that refuses one.
+fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC;
+    flags.set(OFlags::NONBLOCK, nonblock);
+    let rel = path
+        .strip_prefix(root)
+        .ok()
+        .filter(|_| root.is_absolute() && root != Path::new("/"));
+    let Some(rel) = rel else {
+        return match nonblock {
+            false => std::fs::File::open(path),
+            true => Ok(rustix::fs::open(path, flags, Mode::empty())?.into()),
+        };
+    };
+    let dir = rustix::fs::open(
+        root,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    // NO_MAGICLINKS: a /proc mounted in the root has links that jump out of any root.
+    let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+    match rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve) {
+        Ok(fd) => Ok(fd.into()),
+        Err(rustix::io::Errno::NOSYS) => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this kernel has no openat2 (Linux 5.6 or later), which a read under --sysroot \
+             needs to keep every link inside the root",
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
-    Ok(read_bounded_open(path, device_cap)?.0)
+    Ok(read_bounded_open(Path::new("/"), path, false, device_cap)?.0)
 }
 
 /// Resolve a binary's transitive dependencies against a sysroot, using goblin.
@@ -1134,7 +1212,7 @@ pub fn resolve_with(
             // When every copy is of another arch, the first stays the pick, as before, and a
             // warning says the image cannot load it: refusing would fail a pack that passes.
             let mut skipped = Vec::new();
-            let fits = |path: &Path| arch_fits(source, path, &root_info);
+            let fits = |path: &Path| arch_fits(source, &sysroot.root, path, &root_info);
             let found = already
                 .or_else(|| {
                     find_fitting(soname, &search, obj_dir, &sysroot.root, &fits, &mut skipped)
@@ -1193,7 +1271,7 @@ pub fn resolve_with(
                          path.",
                         soname.escape_debug(),
                         printable(path),
-                        arch_of(source, real),
+                        arch_of(source, &sysroot.root, real),
                         printable(&root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
@@ -1321,7 +1399,7 @@ pub fn resolve_with(
                 );
             }
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
-            let (read, pin) = source.read_pinned(&real)?;
+            let (read, pin) = source.read_pinned_in(&sysroot.root, &real, false)?;
             resolution.pins.insert(real.clone(), pin);
             match read {
                 // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at
@@ -1633,7 +1711,7 @@ pub fn resolve_musl_library_with(
     let read = |path: &Path| -> Result<(PathBuf, ElfInfo)> {
         let real = locate(&sysroot.root, path)?;
         let info = source
-            .read(&real)?
+            .read_in(&sysroot.root, &real)?
             .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&real)))?;
         Ok((real, info))
     };
@@ -1891,7 +1969,7 @@ fn resolve_musl(
                     printable(&real)
                 );
             }
-            let (child, pin) = source.read_pinned(&real)?;
+            let (child, pin) = source.read_pinned_in(&sysroot.root, &real, false)?;
             resolution.pins.insert(real.clone(), pin);
             match child.as_ref().and_then(|c| c.libc) {
                 // musl loads its own libc in place of any file that looks like a libc (rule 8),
@@ -1933,7 +2011,7 @@ fn resolve_musl(
                 }
                 _ => {}
             }
-            if !arch_fits(source, &real, root_info) {
+            if !arch_fits(source, &sysroot.root, &real, root_info) {
                 let effect = if i < declared {
                     "the image cannot start"
                 } else {
@@ -1947,7 +2025,7 @@ fn resolve_musl(
                          Put a {4} copy first on the search path.",
                         name.escape_debug(),
                         printable(&found),
-                        arch_of(source, &real),
+                        arch_of(source, &sysroot.root, &real),
                         printable(root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
@@ -2001,18 +2079,29 @@ fn find_loader(
     root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<FoundLoader>> {
-    // One path for the checks, the read, the messages and the return, with no host re-walk
-    // after the in-root walk (TASK-503). The opens below still follow links, so this narrows,
-    // and does not close, the window for a swapped link (TASK-558).
+    // One path for the read, the messages and the return, with no host re-walk after the
+    // in-root walk (TASK-503). The read opens it inside the root, so a link swapped in after
+    // the walk cannot lead it to a host file (TASK-558).
     let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
         return Ok(None);
     };
     // PT_INTERP is a string out of the packed binary and can name any host file, which
-    // would then ship in the image. Stage only a regular file that starts like an ELF.
-    // `is_file` goes first, so a FIFO is never opened and cannot block the read.
-    if !loader.is_file() || !has_elf_magic(&loader) {
+    // would then ship in the image. Stage only a regular file that is an ELF. One open decides
+    // both from the bytes it read, so a file swapped in after a check cannot pass it. It does
+    // not wait on a FIFO, which reads as no ELF.
+    // A corrupt loader fails here, before the walk, so the error is the same whether or
+    // not a library lists it as DT_NEEDED.
+    let (parsed, pin) = source
+        .read_pinned_in(&sysroot.root, &loader, true)
+        .with_context(|| {
+            format!(
+                "the program interpreter (PT_INTERP) `{}`",
+                escape_for_display(interp)
+            )
+        })?;
+    let Some(info) = &parsed else {
         bail!(
             "the program interpreter (PT_INTERP) `{}` is not an ELF file: {}. Refusing \
                  it, because that path can name any host file. Rebuild the binary with a \
@@ -2020,29 +2109,18 @@ fn find_loader(
             escape_for_display(interp),
             printable(&loader)
         );
-    }
+    };
     // The kernel loads an ET_DYN or an ET_EXEC interpreter. An ELF of another type (a
     // core dump holds a process's memory) is a host file the binary picked.
-    // A corrupt loader fails here, before the walk, so the error is the same whether or
-    // not a library lists it as DT_NEEDED.
-    let (parsed, pin) = source.read_pinned(&loader).with_context(|| {
-        format!(
-            "the program interpreter (PT_INTERP) `{}`",
-            escape_for_display(interp)
-        )
-    })?;
-    if let Some(info) = &parsed {
-        if info.e_type != goblin::elf::header::ET_DYN && info.e_type != goblin::elf::header::ET_EXEC
-        {
-            bail!(
-                "the program interpreter (PT_INTERP) `{}` is {}, which the kernel cannot \
-                     load as an interpreter: {}. Refusing it, because that path can name \
-                     any host file. Rebuild the binary with a real loader path.",
-                escape_for_display(interp),
-                elf_type_name(info.e_type),
-                printable(&loader)
-            );
-        }
+    if info.e_type != goblin::elf::header::ET_DYN && info.e_type != goblin::elf::header::ET_EXEC {
+        bail!(
+            "the program interpreter (PT_INTERP) `{}` is {}, which the kernel cannot \
+                 load as an interpreter: {}. Refusing it, because that path can name \
+                 any host file. Rebuild the binary with a real loader path.",
+            escape_for_display(interp),
+            elf_type_name(info.e_type),
+            printable(&loader)
+        );
     }
     crate::verbose::line(|| {
         format!(
@@ -2424,7 +2502,7 @@ fn hwcaps_copies(dir: &Path, soname: &str, at: &HwcapsAt) -> Vec<(PathBuf, PathB
         .filter_map(Result::ok)
         .map(|level| hwcaps.join(level.file_name()).join(soname))
         .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
-        .filter(|(real, _)| real.is_file() && arch_fits(at.source, real, at.root_info))
+        .filter(|(real, _)| real.is_file() && arch_fits(at.source, at.root, real, at.root_info))
         .map(|(real, copy)| (copy, real))
         .collect();
     copies.sort();
@@ -2550,7 +2628,7 @@ fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSourc
         .default_dirs
         .iter()
         .filter_map(|dir| canonical_in(&root, &dir.join("libc.so.6")))
-        .find(|libc| libc.is_file() && arch_fits(source, libc, root_info))
+        .find(|libc| libc.is_file() && arch_fits(source, &root, libc, root_info))
         .and_then(|libc| {
             let dir = libc.parent()?.strip_prefix(&root).ok()?.to_path_buf();
             let dir = dir.strip_prefix("usr").unwrap_or(&dir);
@@ -2672,7 +2750,7 @@ fn cache_miss(
     // Read through the walk inside the root, so a link out of a sysroot reads no host file.
     let read = canonical_in(root, candidate)
         .filter(|real| real.is_file())
-        .map(|real| source.read(&real));
+        .map(|real| source.read_in(root, &real));
     match read {
         Some(Ok(Some(ElfInfo {
             soname: Some(own), ..
@@ -2792,19 +2870,19 @@ fn find_fitting(
 // True unless `path` is an ELF of another class or machine than `binary`. A file that is not
 // an ELF, or cannot be read, fits here, and the checks after the pick report it as before. A
 // path that is not a regular file is never opened: a FIFO with no writer blocks the open.
-fn arch_fits(source: &dyn LinkInfoSource, path: &Path, binary: &ElfInfo) -> bool {
+fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return true;
     }
-    match source.read(path) {
+    match source.read_in(root, path) {
         Ok(Some(info)) => info.is_64 == binary.is_64 && info.machine == binary.machine,
         _ => true,
     }
 }
 
 // Only called on a path that `arch_fits` read and refused, so it is a regular file.
-fn arch_of(source: &dyn LinkInfoSource, path: &Path) -> String {
-    match source.read(path) {
+fn arch_of(source: &dyn LinkInfoSource, root: &Path, path: &Path) -> String {
+    match source.read_in(root, path) {
         Ok(Some(info)) => arch_label(info.is_64, info.machine),
         _ => "different".into(),
     }
@@ -2886,21 +2964,6 @@ pub(crate) fn elf_type_name(e_type: u16) -> String {
         ET_REL => "an object file (ET_REL)".into(),
         other => format!("an ELF of type {other}"),
     }
-}
-
-// True when the file opens and begins with the ELF magic. Any IO failure reads as "no",
-// which fails closed where a missing magic is an error. A rejection of a file that HAS the
-// magic must not gate on this: it would fail open.
-// Only a regular file is opened: a FIFO was already read to EOF, so a second open waits
-// forever for a writer that is gone.
-fn has_elf_magic(path: &Path) -> bool {
-    use std::io::Read;
-    let mut magic = [0u8; 4];
-    path.is_file()
-        && std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut magic))
-            .is_ok()
-        && magic == *b"\x7fELF"
 }
 
 // Best-effort real path; falls back to the input if canonicalization fails so a
@@ -4307,7 +4370,10 @@ pub(crate) mod tests {
         let loader = root.join("lib64/ld-linux-x86-64.so.2");
         touch(&loader);
         let resolve_interp = |interp: &str| {
-            let infos = HashMap::from([(canonical(&exe), elf(&[], &[], &[], Some(interp)))]);
+            let infos = HashMap::from([
+                (canonical(&exe), elf(&[], &[], &[], Some(interp))),
+                (canonical(&loader), elf(&[], &[], &[], None)),
+            ]);
             resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos })
         };
 
@@ -4411,6 +4477,122 @@ pub(crate) mod tests {
         assert!(found.starts_with(&root), "{}", found.display());
     }
 
+    // TASK-558: a source that swaps `dir` in the root for a link to `link` right before it
+    // reads `target`, after the in-root walk found it there.
+    struct SwapBeforeRead {
+        exe: PathBuf,
+        info: ElfInfo,
+        target: PathBuf,
+        dir: PathBuf,
+        link: PathBuf,
+    }
+
+    impl LinkInfoSource for SwapBeforeRead {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            match path == self.exe {
+                true => Ok(Some(self.info.clone())),
+                false => GoblinSource.read(path),
+            }
+        }
+
+        fn read_pinned_in(
+            &self,
+            root: &Path,
+            path: &Path,
+            regular_only: bool,
+        ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+            if path == self.target && !self.dir.is_symlink() {
+                fs::rename(&self.dir, self.dir.with_extension("walked")).unwrap();
+                std::os::unix::fs::symlink(&self.link, &self.dir).unwrap();
+            }
+            GoblinSource.read_pinned_in(root, path, regular_only)
+        }
+    }
+
+    // The swapped read must fail to open: no byte of the host file is read.
+    fn assert_not_found(err: &anyhow::Error) {
+        let io = err.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(
+            io.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_loader_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, host) = (base.join("root"), base.join("host"));
+        let exe = root.join("app/exe");
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        for p in [&exe, &loader] {
+            touch(p);
+        }
+        fs::create_dir_all(&host).unwrap();
+        fs::write(host.join("ld-linux-x86-64.so.2"), b"HOST SECRET").unwrap();
+        let src = SwapBeforeRead {
+            exe: exe.clone(),
+            info: elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2")),
+            target: loader,
+            dir: root.join("lib64"),
+            link: host,
+        };
+        let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src)
+            .expect_err("a loader swapped for a host file is refused");
+        assert_not_found(&err);
+    }
+
+    #[test]
+    fn a_library_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, host) = (base.join("root"), base.join("host"));
+        let exe = root.join("app/exe");
+        let lib = root.join("app/libs/libswap.so");
+        for p in [&exe, &lib] {
+            touch(p);
+        }
+        // A real shared object on the host side (the test binary is a PIE, so ET_DYN), which
+        // every check after the read accepts.
+        fs::create_dir_all(&host).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), host.join("libswap.so")).unwrap();
+        let src = SwapBeforeRead {
+            exe: exe.clone(),
+            info: elf(&["libswap.so"], &["$ORIGIN/libs"], &[], None),
+            target: lib,
+            dir: root.join("app/libs"),
+            link: host,
+        };
+        let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src)
+            .expect_err("a library swapped for a host file is refused");
+        assert_not_found(&err);
+    }
+
+    #[test]
+    fn a_loader_swapped_for_a_data_file_in_the_root_is_refused_by_its_one_read() {
+        // The file the walk found starts like an ELF. The swap leads to a data file that stays
+        // in the root, so only the bytes of the read can refuse it.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let exe = root.join("app/exe");
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        for p in [&exe, &loader] {
+            touch(p);
+        }
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::write(root.join("data/ld-linux-x86-64.so.2"), b"just data").unwrap();
+        let src = SwapBeforeRead {
+            exe: exe.clone(),
+            info: elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2")),
+            target: loader,
+            dir: root.join("lib64"),
+            link: PathBuf::from("data"),
+        };
+        let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap_err();
+        assert!(format!("{err:#}").contains("not an ELF"), "{err:#}");
+    }
+
     #[test]
     fn a_rejected_name_is_escaped_in_the_error() {
         // Both strings come out of the packed binary; neither may forge a line of output.
@@ -4438,22 +4620,13 @@ pub(crate) mod tests {
         fs::write(&junk, b"\x7fELF then nothing an ELF parser accepts").unwrap();
         let err = GoblinSource.read(&junk).unwrap_err();
         assert!(err.is::<UnparsableElf>(), "{err:#}");
-        assert!(has_elf_magic(&junk));
 
         let data = tmp.path().join("plugin.conf");
         fs::write(&data, b"key = value").unwrap();
         assert_eq!(GoblinSource.read(&data).unwrap(), None);
 
-        let short = tmp.path().join("short");
-        fs::write(&short, b"\x7fE").unwrap();
-        assert!(
-            !has_elf_magic(&short),
-            "fewer than four bytes is not the magic"
-        );
-
         let absent = tmp.path().join("absent.so");
         assert!(GoblinSource.read(&absent).is_err());
-        assert!(!has_elf_magic(&absent));
     }
 
     #[test]
@@ -4557,14 +4730,29 @@ pub(crate) mod tests {
         assert!(err.is::<UnparsableElf>(), "{err:#}");
     }
 
+    // The one read of the loader opens a FIFO without waiting for a writer, inside a sysroot
+    // and at `/`, and refuses it.
     #[test]
-    fn the_magic_check_does_not_reopen_a_fifo() {
-        // An --include'd FIFO was already read to its end, so its writer is gone, and a second
-        // open would wait for a new one forever.
+    fn a_fifo_loader_is_refused_by_its_one_read_without_blocking() {
         let tmp = tempfile::tempdir().unwrap();
-        let fifo = tmp.path().join("plugin.conf");
+        let root = canonical(tmp.path());
+        let fifo = root.join("lib64/ld-fifo.so.2");
+        fs::create_dir_all(fifo.parent().unwrap()).unwrap();
         mkfifo(&fifo);
-        assert!(!returns(move || has_elf_magic(&fifo)));
+        let host = fifo.display().to_string();
+        for (at, interp) in [
+            (root.clone(), "/lib64/ld-fifo.so.2".to_string()),
+            ("/".into(), host),
+        ] {
+            let exe = at.join("app/exe");
+            let err = returns(move || {
+                find_loader(&Sysroot::new(&at), &interp, &exe, &GoblinSource)
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"))
+            })
+            .unwrap_err();
+            assert!(err.contains("not an ELF"), "{err}");
+        }
     }
 
     #[test]
@@ -4853,6 +5041,7 @@ pub(crate) mod tests {
         );
         infos.insert(canonical(&mid), elf(&["libleaf.so"], &[], &[], None));
         infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &sysroot, &[], &MapSource { infos }).unwrap();
         assert!(res.missing.is_empty(), "rpath variant: {:?}", res.missing);
         assert!(has(&res, "libleaf.so"));
@@ -4872,6 +5061,7 @@ pub(crate) mod tests {
         );
         infos.insert(canonical(&mid), elf(&["libleaf.so"], &[], &[], None));
         infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &sysroot, &[], &MapSource { infos }).unwrap();
         assert!(has(&res, "libmid.so"), "runpath resolves the direct dep");
         assert!(
@@ -6294,6 +6484,7 @@ pub(crate) mod tests {
             }
             infos.insert(canonical(&lib), info);
         }
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &Sysroot::new(root), includes, &MapSource { infos }).unwrap();
         (exe, res)
     }
@@ -6435,6 +6626,7 @@ pub(crate) mod tests {
             elf(&["libleaf.so"], &["$ORIGIN/deep"], &[], None),
         );
         infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         assert!(
             res.missing.is_empty(),
@@ -6468,6 +6660,7 @@ pub(crate) mod tests {
             ),
         );
         infos.insert(canonical(&stray), elf(&[], &[], &[], None));
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
 
         std::env::set_var("LD_LIBRARY_PATH", &stray_dir);
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
@@ -6508,6 +6701,7 @@ pub(crate) mod tests {
         infos.insert(canonical(&a), elf(&["libc_shared.so"], &[], &[], None));
         infos.insert(canonical(&b), elf(&["libc_shared.so"], &[], &[], None));
         infos.insert(canonical(&c), elf(&[], &[], &[], None));
+        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         assert!(res.missing.is_empty(), "{:?}", res.missing);
         let count = res
@@ -6717,7 +6911,6 @@ pub(crate) mod tests {
         }
         (exe, bar, foo)
     }
-
     #[test]
     fn a_soname_already_loaded_resolves_without_a_search() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6735,6 +6928,10 @@ pub(crate) mod tests {
         );
         infos.insert(canonical(&bar), elf(&["libfoo.so.1"], &[], &[], None));
         infos.insert(canonical(&foo), elf(&[], &[], &[], None));
+        infos.insert(
+            canonical(&root.join("lib64/ld-linux-x86-64.so.2")),
+            elf(&[], &[], &[], None),
+        );
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         assert!(res.missing.is_empty(), "{:?}", res.missing);
         let count = res
@@ -6769,6 +6966,10 @@ pub(crate) mod tests {
         );
         infos.insert(canonical(&bar), elf(&["libfoo.so.1"], &[], &[""], None));
         infos.insert(canonical(&foo), elf(&[], &[], &[], None));
+        infos.insert(
+            canonical(&root.join("lib64/ld-linux-x86-64.so.2")),
+            elf(&[], &[], &[], None),
+        );
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         assert!(res.missing.is_empty(), "{:?}", res.missing);
         assert!(res.notes.is_empty(), "{:?}", res.notes);
@@ -7686,7 +7887,8 @@ pub(crate) mod tests {
             ]);
             let err = format!(
                 "{:#}",
-                resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap_err()
+                resolve_with(&exe, &Sysroot::new(root), &[], &with_leaves(root, infos))
+                    .unwrap_err()
             );
             assert_eq!(
                 err,
@@ -7814,7 +8016,7 @@ pub(crate) mod tests {
                 canonical(&exe),
                 bin(&["/home/user/.docker/config.json"], &[], &[]),
             )]);
-            let err = resolve_err(&exe, root, &[], &MapSource { infos });
+            let err = resolve_err(&exe, root, &[], &with_leaves(root, infos));
             assert!(
                 err.contains("that file is not an ELF")
                     && err.contains(&canonical(&secret).display().to_string()),
@@ -7826,7 +8028,7 @@ pub(crate) mod tests {
                 &exe,
                 &Sysroot::new(root),
                 &["/home/user/.docker/config.json".to_string()],
-                &MapSource { infos },
+                &with_leaves(root, infos),
             )
             .unwrap();
             assert_eq!(res.libs.len(), 1);
