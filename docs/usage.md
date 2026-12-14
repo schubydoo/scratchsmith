@@ -227,13 +227,15 @@ every process in its process group. They get 2 seconds to clean up and end. Then
 kills what is left with SIGKILL and ends by the signal it got. `cosign sign` and
 `cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C or Ctrl-\
 reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
-SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A signal that
+SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
+seconds. A signal that
 scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
 ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
 a process that the tool started runs on until it finishes. scratchsmith can be PID 1 in a
-container, as in the toolbox image without `--init`. There the kernel does not let it end by
-its own signal. It exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for
-SIGTERM.
+container, as in the toolbox image started by `docker run` without `--init`. There the kernel
+does not let it end by its own signal. Once a tool or hook has started, it exits with 128 plus
+the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 

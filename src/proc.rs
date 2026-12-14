@@ -104,8 +104,8 @@ fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<
 
 /// Wait for `child` to exit, or for `limit` to pass. Past it, kill the child's process group and
 /// the child, and return `None`. While it waits, a SIGINT, SIGTERM, SIGHUP or SIGQUIT to
-/// scratchsmith reaches the child's group too. A child that leads no group gets only a SIGTERM or
-/// SIGHUP (`end_by`).
+/// scratchsmith reaches the child's group too, then SIGKILL after the grace. A child that leads
+/// no group gets only a SIGTERM or SIGHUP (`end_by`).
 pub(crate) fn wait_within(
     child: &mut std::process::Child,
     what: &str,
@@ -290,7 +290,7 @@ fn end_by(signal: i32) -> ! {
     while Instant::now() < until && signalled.iter().any(|&pid| alive(pid)) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    for &pid in &signalled {
+    for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
     // SAFETY: plain system calls on a local signal set: restore the default action, unblock the
@@ -726,10 +726,22 @@ pub(crate) mod tests {
         reap
     }
 
+    // The stand-in's exit, or a panic if it runs on: a regression fails rather than hangs.
+    fn exit_of(child: &mut std::process::Child) -> ExitStatus {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < until, "the stand-in still runs");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn end(mut reap: Reap, signal: rustix::process::Signal) -> Ended {
         let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
         rustix::process::kill_process(pid, signal).unwrap();
-        let status = reap.0.wait().unwrap();
+        let status = exit_of(&mut reap.0);
         Ended { reap, status }
     }
 
@@ -830,7 +842,7 @@ pub(crate) mod tests {
             .expect("no child of unshare");
         reap.1 = Some(stand_in);
         rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
-        let status = reap.0.wait().unwrap();
+        let status = exit_of(&mut reap.0);
         assert_eq!(status.code(), Some(143), "{status}");
     }
 

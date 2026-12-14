@@ -917,6 +917,16 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupt_is_not_passed_on_to_a_terminal_tool() {
+        // TASK-556. A terminal tool shares scratchsmith's group, so a terminal already sent it
+        // the Ctrl-C. A second one can read as a force-quit.
+        assert!(
+            !stand_in_ends_by(Io::Terminal, rustix::process::Signal::INT).interrupted(),
+            "the tool got a second SIGINT"
+        );
+    }
+
+    #[test]
     fn a_terminal_tool_ends_with_scratchsmith() {
         // TASK-467. A terminal tool keeps scratchsmith's group, so only the parent-death signal
         // stops it when scratchsmith is killed.

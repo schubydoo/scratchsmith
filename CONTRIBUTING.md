@@ -38,7 +38,8 @@ and `cargo test` still passes:
 - `upx`: the compression tests
 - `tini`: the `--init` test. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
-- unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests
+- unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, and with a
+  pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
 
 **In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
@@ -47,8 +48,8 @@ that loses a tool then reports a green suite having run nothing.
 These are strict in CI:
 
 - `cc`, `go`, `musl-gcc` and musl's loader at `/lib`
-- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft` and
-  `unshare -r`
+- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft`,
+  `unshare -r` and `unshare -Urpf --mount-proc`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`
