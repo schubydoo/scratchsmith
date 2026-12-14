@@ -21,29 +21,37 @@ impl Platform {
     /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides
     /// are read through [`normalized`], so `x86_64` and `amd64` are one arch.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
-        let ours = normalized(&self.os, &self.architecture);
-        let (os, architecture) = normalized(os, architecture);
-        let variant = variant.or((architecture == "arm64").then_some("v8"));
-        ours == (os, architecture) && self.variant.as_deref().is_none_or(|v| Some(v) == variant)
+        let (our_os, our_arch, our_variant) =
+            normalized(&self.os, &self.architecture, self.variant.as_deref());
+        let (os, architecture, variant) = normalized(os, architecture, variant);
+        let variant = variant.or_else(|| (architecture == "arm64").then(|| "v8".to_owned()));
+        (our_os, our_arch) == (os, architecture) && our_variant.is_none_or(|v| Some(v) == variant)
     }
 }
 
-/// An OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker compares
-/// them: the OS in lower case (`macos` is darwin), and the arch's other names (`x86_64`,
-/// `aarch64`, `armhf` and more) mapped to Go's. Variant aliases (`armhf` as `v7`) are not read.
-pub(crate) fn normalized(os: &str, architecture: &str) -> (String, String) {
+/// An OS, arch and variant as containerd's `platforms.Normalize` reads them, which is how Docker
+/// compares them: the OS in lower case (`macos` is darwin), and the arch's other names
+/// (`x86_64`, `aarch64` and more) mapped to Go's. `armhf` and `armel` are the only variant
+/// aliases: they read as `arm/v7` and `arm/v6` when no variant is given.
+pub(crate) fn normalized(
+    os: &str,
+    architecture: &str,
+    variant: Option<&str>,
+) -> (String, String, Option<String>) {
     let os = match os.to_ascii_lowercase().as_str() {
         "macos" => "darwin".to_owned(),
         os => os.to_owned(),
     };
-    let arch = match architecture.to_ascii_lowercase().as_str() {
-        "i386" => "386".to_owned(),
-        "x86_64" | "x86-64" => "amd64".to_owned(),
-        "aarch64" => "arm64".to_owned(),
-        "armhf" | "armel" => "arm".to_owned(),
-        arch => arch.to_owned(),
+    let variant = variant.map(str::to_owned);
+    let (arch, variant) = match architecture.to_ascii_lowercase().as_str() {
+        "i386" => ("386".to_owned(), variant),
+        "x86_64" | "x86-64" => ("amd64".to_owned(), variant),
+        "aarch64" => ("arm64".to_owned(), variant),
+        "armhf" => ("arm".to_owned(), variant.or(Some("v7".to_owned()))),
+        "armel" => ("arm".to_owned(), variant.or(Some("v6".to_owned()))),
+        arch => (arch.to_owned(), variant),
     };
-    (os, arch)
+    (os, arch, variant)
 }
 
 impl FromStr for Platform {
@@ -143,12 +151,15 @@ mod tests {
             ("linux/x86-64", "linux/amd64"),
             ("linux/aarch64", "linux/arm64"),
             ("linux/i386", "linux/386"),
-            ("linux/armhf", "linux/arm"),
-            ("linux/armel", "linux/arm"),
+            ("linux/armhf", "linux/arm/v7"),
+            ("linux/armel", "linux/arm/v6"),
             ("macos/arm64", "darwin/arm64"),
         ] {
             let (a, g): (Platform, Platform) = (alias.parse().unwrap(), go.parse().unwrap());
-            assert!(a.matches(&g.os, &g.architecture, None), "{alias} vs {go}");
+            assert!(
+                a.matches(&g.os, &g.architecture, g.variant.as_deref()),
+                "{alias} vs {go}"
+            );
             assert!(g.matches(&a.os, &a.architecture, None), "{go} vs {alias}");
         }
         let amd64: Platform = "linux/amd64".parse().unwrap();
@@ -157,6 +168,28 @@ mod tests {
         let aarch64_v8: Platform = "linux/aarch64/v8".parse().unwrap();
         assert!(aarch64_v8.matches("linux", "arm64", None));
         assert!(aarch64_v8.matches("linux", "AArch64", None));
+    }
+
+    // TASK-469: like containerd, `armhf` is `arm/v7` and `armel` is `arm/v6`, on either side.
+    #[test]
+    fn armhf_and_armel_read_as_arm_v7_and_v6() {
+        let armhf: Platform = "linux/armhf".parse().unwrap();
+        assert!(armhf.matches("linux", "armhf", None));
+        assert!(armhf.matches("linux", "arm", Some("v7")));
+        assert!(!armhf.matches("linux", "armel", None));
+        assert!(!armhf.matches("linux", "arm", Some("v6")));
+        let armel: Platform = "linux/armel".parse().unwrap();
+        assert!(armel.matches("linux", "ARMEL", None));
+        assert!(armel.matches("linux", "arm", Some("v6")));
+        assert!(!armel.matches("linux", "armhf", None));
+        let v7: Platform = "linux/arm/v7".parse().unwrap();
+        assert!(v7.matches("linux", "armhf", None));
+        assert!(!v7.matches("linux", "armel", None));
+        let v6: Platform = "linux/arm/v6".parse().unwrap();
+        assert!(v6.matches("linux", "armel", None));
+        assert!(!v6.matches("linux", "armhf", None));
+        let arm: Platform = "linux/arm".parse().unwrap();
+        assert!(arm.matches("linux", "armhf", None) && arm.matches("linux", "armel", None));
     }
 
     // scratchsmith's own arm64 images name no variant; Docker's `linux/arm64/v8` still finds them.

@@ -227,7 +227,8 @@ fn manifest_for(
     // hostile index of many labels linear; the Vec keeps the archive's order.
     let mut seen: Vec<String> = Vec::new();
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut found: Vec<(String, serde_json::Value)> = Vec::new();
+    // Each match: its digest, its manifest, and its variant as Docker reads it.
+    let mut found: Vec<(String, serde_json::Value, Option<String>)> = Vec::new();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for depth in 0..2 {
@@ -279,7 +280,8 @@ fn manifest_for(
             }
             if let (Some(os), Some(arch)) = (&os, &arch) {
                 if platform.matches(os, arch, variant.as_deref()) {
-                    found.push((digest.to_owned(), manifest));
+                    let (_, _, variant) = crate::platform::normalized(os, arch, variant.as_deref());
+                    found.push((digest.to_owned(), manifest, variant));
                 }
             }
         }
@@ -297,11 +299,21 @@ fn manifest_for(
             "the archive holds no image for {platform}. It holds {}",
             first_few(seen.iter().map(|label| shown(label, SHOWN_MAX)))
         ),
-        n => bail!(
-            "{n} images in the archive match {platform}: {}. Give the variant too, or unpack \
-             an archive of one image",
-            first_few(found.iter().map(|(digest, _)| format!("sha256:{digest}")))
-        ),
+        n => {
+            let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
+            // The variant tells them apart only when they name different ones. Otherwise they
+            // are one platform, under its name or an alias.
+            if found.iter().any(|(.., v)| *v != found[0].2) {
+                bail!(
+                    "{n} images in the archive match {platform}: {digests}. Give the variant \
+                     too, or unpack an archive of one image"
+                )
+            }
+            bail!(
+                "{n} images in the archive match {platform}: {digests}. Docker reads them as \
+                 one platform, so unpack an archive of one image"
+            )
+        }
     }
 }
 
@@ -424,7 +436,8 @@ impl ConfigPlatform {
         } else {
             &self.os
         };
-        crate::platform::normalized(os, &self.architecture)
+        let (os, arch, _) = crate::platform::normalized(os, &self.architecture, None);
+        (os, arch)
     }
 
     // Whether one host could run both this and `other`, as Docker reads them. containerd's
@@ -4931,44 +4944,95 @@ mod tests {
         );
     }
 
-    // TASK-469: an image's arch and OS aliases read as Docker reads them, in the config and on
-    // the descriptor alike.
+    // TASK-469: one image whose layer holds a file named `name`, so the file shows which image
+    // unpacked. Returns its manifest, then the blobs it needs.
+    fn named_image(name: &str, config: serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2]) {
+        let layer = tar_of(&[(name, name.as_bytes())]);
+        let config = serde_json::to_vec(&config).unwrap();
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+            }],
+        }))
+        .unwrap();
+        (manifest, [config, layer])
+    }
+
+    fn digest_of(b: &[u8]) -> String {
+        format!("sha256:{}", hex(Sha256::digest(b)))
+    }
+
+    // TASK-469: Docker reads `Linux` and `x86_64` in an image's config as linux/amd64.
     #[test]
-    fn a_platform_alias_in_the_archive_matches_its_docker_name() {
+    fn a_config_only_x86_64_image_matches_linux_amd64() {
         let tmp = tempfile::tempdir().unwrap();
         let amd64: Platform = "linux/amd64".parse().unwrap();
-        let image = |config: serde_json::Value| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-            let layer = tar_of(&[("who", b"x86_64")]);
-            let config = serde_json::to_vec(&config).unwrap();
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
-                "layers": [{
-                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                    "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-                }],
-            }))
-            .unwrap();
-            (manifest, config, layer)
-        };
-        let digest = |b: &[u8]| format!("sha256:{}", hex(Sha256::digest(b)));
-
-        // Config only, as an archive from 2.3.0 or earlier holds it.
-        let (manifest, config, layer) =
-            image(serde_json::json!({ "os": "Linux", "architecture": "x86_64" }));
-        let index = serde_json::json!({ "manifests": [{ "digest": digest(&manifest) }] });
+        let (manifest, [config, layer]) = named_image(
+            "who",
+            serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
+        );
+        let index = serde_json::json!({ "manifests": [{ "digest": digest_of(&manifest) }] });
         let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
-        run_for(&archive, &tmp.path().join("config"), Some(&amd64)).unwrap();
-        assert!(tmp.path().join("config/who").exists());
+        run_for(&archive, &tmp.path().join("out"), Some(&amd64)).unwrap();
+        assert!(tmp.path().join("out/who").exists());
+    }
 
-        // The descriptor names the platform with the alias.
-        let (manifest, config, layer) = image(serde_json::json!({}));
+    // TASK-469: the same alias on the index descriptor's `platform`.
+    #[test]
+    fn a_descriptor_that_says_x86_64_matches_linux_amd64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        let (manifest, [config, layer]) = named_image("who", serde_json::json!({}));
         let index = serde_json::json!({ "manifests": [{
-            "digest": digest(&manifest),
+            "digest": digest_of(&manifest),
             "platform": { "os": "linux", "architecture": "x86_64" },
         }]});
         let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
-        run_for(&archive, &tmp.path().join("descriptor"), Some(&amd64)).unwrap();
-        assert!(tmp.path().join("descriptor/who").exists());
+        run_for(&archive, &tmp.path().join("out"), Some(&amd64)).unwrap();
+        assert!(tmp.path().join("out/who").exists());
+    }
+
+    // TASK-469: like containerd, `armhf` is arm/v7 and `armel` is arm/v6, so each picks one
+    // image of an archive that holds both.
+    #[test]
+    fn armhf_and_armel_images_read_as_arm_v7_and_v6() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let mut manifests = Vec::new();
+        for arch in ["armhf", "armel"] {
+            let (manifest, rest) = named_image(
+                arch,
+                serde_json::json!({ "os": "linux", "architecture": arch }),
+            );
+            manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+            blobs.push(manifest);
+            blobs.extend(rest);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let archive = oci_archive(tmp.path(), &index, &refs);
+        for (platform, file) in [
+            ("linux/armhf", "armhf"),
+            ("linux/arm/v7", "armhf"),
+            ("linux/armel", "armel"),
+            ("linux/arm/v6", "armel"),
+        ] {
+            let dest = tmp.path().join(platform.replace('/', "-"));
+            run_for(&archive, &dest, Some(&platform.parse().unwrap())).unwrap();
+            let files: Vec<_> = std::fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(files, [file], "{platform}");
+        }
+        // Without a variant, both match, and the hint names the variant.
+        let p: Platform = "linux/arm".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("arm"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Give the variant too"), "{err}");
     }
 
     // TASK-469: `amd64` and `x86_64` are one platform to Docker, so an archive with both is
@@ -5005,6 +5069,10 @@ mod tests {
             .to_string();
         assert!(
             err.starts_with("2 images in the archive match linux/amd64: sha256:"),
+            "{err}"
+        );
+        assert!(
+            err.ends_with("Docker reads them as one platform, so unpack an archive of one image"),
             "{err}"
         );
     }
