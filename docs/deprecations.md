@@ -494,6 +494,11 @@ registry keeps working, so no working push depends on the refused realm. The err
 realm that the registry sent. If it is your own registry, configure its token service to
 advertise an `https` realm, or run a local test registry at `localhost`.
 
+Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
+one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
+registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
+the same rules, so an `http` realm there fails the command with exit `1`.
+
 ### A `--sysroot` path that leads out of the root
 
 `--sysroot` reads the libraries and the loader as a chroot of the root sees them. Through
