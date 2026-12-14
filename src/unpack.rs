@@ -310,11 +310,12 @@ fn manifest_for(
             let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
             // The variant tells them apart only when they name different ones. Otherwise they
             // are one platform, under its name or an alias.
-            let (_, _, first) = &found[0].2;
-            if found.iter().any(|(.., (_, _, v))| v != first) {
+            let first = &found[0].2.variant;
+            if found.iter().any(|(.., image)| image.variant != *first) {
                 // Each match as Docker reads it, so they see which variant to give.
-                let read_as = first_few(found.iter().map(|(.., (os, arch, variant))| {
-                    let label = match variant {
+                let read_as = first_few(found.iter().map(|(.., image)| {
+                    let (os, arch) = (&image.os, &image.architecture);
+                    let label = match &image.variant {
                         Some(v) => format!("{os}/{arch}/{v}"),
                         None => format!("{os}/{arch}"),
                     };
@@ -447,8 +448,8 @@ impl ConfigPlatform {
     // The OS and arch as Docker compares them (`platform::normalized`, which reads no OS as
     // the host's, linux, as `docker load` and `manifest_for` do).
     fn normalized(&self) -> (String, String) {
-        let (os, arch, _) = crate::platform::normalized(&self.os, &self.architecture, None);
-        (os, arch)
+        let p = crate::platform::normalized(&self.os, &self.architecture, None);
+        (p.os, p.architecture)
     }
 
     // Whether one host could run both this and `other`, as Docker reads them. containerd's

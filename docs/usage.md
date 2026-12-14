@@ -1231,9 +1231,12 @@ the OS, arch and variant does not matter. These names are the same:
 - `i386` and `386`, and an `i386` image keeps no variant
 - `armhf` and `arm/v7`, whatever variant the image gives
 - `armel` and `arm/v6`, whatever variant the image gives
-- `arm/v7` and `arm/7`, and the same for other numeric variants, such as `arm/6` and `arm64/9`
+- `arm/5`, `arm/6`, `arm/7` and `arm/8`, and `arm/v5` to `arm/v8`
+- `arm64/8`, `arm64/v8.0` and `arm64/v8`
+- `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`
 - `macos` and `darwin`
 
+Other variants match only as written, in any case. So `amd64/2` and `amd64/v2` differ.
 An image in the archive with no variant has its arch's default: `amd64/v1`, `arm64/v8` and
 `arm/v7`. An image with an empty or missing OS reads as `linux`. The flag refuses an empty
 part.

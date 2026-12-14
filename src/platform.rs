@@ -28,38 +28,45 @@ impl Platform {
 
     /// This platform read through `normalized` once, to compare with many images.
     pub(crate) fn wanted(&self) -> Wanted {
-        let (os, architecture, variant) =
-            normalized(&self.os, &self.architecture, self.variant.as_deref());
         Wanted {
-            os,
-            architecture,
-            variant,
+            platform: normalized(&self.os, &self.architecture, self.variant.as_deref()),
             // `linux/arm64` matches every arm64 variant, so an implied default must not narrow it.
             any_variant: self.variant.is_none()
-                && !matches!(self.architecture.as_str(), "armhf" | "armel"),
+                && !matches!(fold(&self.architecture).as_str(), "armhf" | "armel"),
         }
     }
 }
 
 /// A `Platform` as `normalized` reads it, from `Platform::wanted`.
 pub(crate) struct Wanted {
-    os: String,
-    architecture: String,
-    variant: Option<String>,
+    platform: Normalized,
     any_variant: bool,
 }
 
 impl Wanted {
-    /// Whether an image triple that `normalized` read is this platform.
+    /// Whether an image that `normalized` read is this platform.
     pub(crate) fn matches(&self, image: &Normalized) -> bool {
-        let (os, architecture, variant) = image;
-        (&self.os, &self.architecture) == (os, architecture)
-            && (self.any_variant || self.variant == *variant)
+        let ours = &self.platform;
+        (&ours.os, &ours.architecture) == (&image.os, &image.architecture)
+            && (self.any_variant || ours.variant == image.variant)
     }
 }
 
 /// An image's `os`, `architecture` and `variant` as `normalized` reads them.
-pub(crate) type Normalized = (String, String, Option<String>);
+#[derive(Debug, PartialEq)]
+pub(crate) struct Normalized {
+    pub(crate) os: String,
+    pub(crate) architecture: String,
+    pub(crate) variant: Option<String>,
+}
+
+// Go's `strings.ToLower` maps one character to one, so U+0130 is `i`; Rust's first char of
+// each mapping gives the same.
+fn fold(s: &str) -> String {
+    s.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
 
 /// The platform as containerd's `platforms.Normalize` reads it, which is how Docker compares
 /// them: the OS in lower case (`macos` is darwin, an empty one the host's, linux), the arch's
@@ -67,20 +74,13 @@ pub(crate) type Normalized = (String, String, Option<String>);
 /// with its defaults filled in. An amd64 image with no variant is `v1` here and an arm64 one
 /// `v8`, where containerd clears those instead: the two give the same classes.
 pub(crate) fn normalized(os: &str, architecture: &str, variant: Option<&str>) -> Normalized {
-    // Go's `strings.ToLower` maps one character to one, so U+0130 is `i`; Rust's first char
-    // of each mapping gives the same.
-    let fold = |s: &str| -> String {
-        s.chars()
-            .map(|c| c.to_lowercase().next().unwrap_or(c))
-            .collect()
-    };
     let os = match fold(os).as_str() {
         "" => "linux".to_owned(),
         "macos" => "darwin".to_owned(),
         os => os.to_owned(),
     };
     let variant = variant.map(fold).filter(|v| !v.is_empty());
-    let (arch, variant) = match (fold(architecture).as_str(), variant.as_deref()) {
+    let (architecture, variant) = match (fold(architecture).as_str(), variant.as_deref()) {
         ("i386", _) => ("386".to_owned(), None),
         ("x86_64" | "x86-64" | "amd64", None | Some("v1")) => {
             ("amd64".to_owned(), Some("v1".to_owned()))
@@ -99,7 +99,11 @@ pub(crate) fn normalized(os: &str, architecture: &str, variant: Option<&str>) ->
         ("arm", Some(v @ ("5" | "6" | "8"))) => ("arm".to_owned(), Some(format!("v{v}"))),
         (arch, _) => (arch.to_owned(), variant),
     };
-    (os, arch, variant)
+    Normalized {
+        os,
+        architecture,
+        variant,
+    }
 }
 
 impl FromStr for Platform {
@@ -310,7 +314,7 @@ mod tests {
             let p: Platform = flag.parse().unwrap();
             assert!(p.matches("linux", arch, Some("")), "{flag}");
         }
-        assert_eq!(normalized("linux", "ppc64le", Some("")).2, None);
+        assert_eq!(normalized("linux", "ppc64le", Some("")).variant, None);
     }
 
     // TASK-557: like containerd, plain `arm` is arm/v7, and `armhf`/`armel` set their variant over
@@ -320,7 +324,9 @@ mod tests {
         let v7: Platform = "linux/arm/v7".parse().unwrap();
         assert!(v7.matches("linux", "arm", None));
         assert!(v7.matches("linux", "armhf", Some("v6")));
+        assert!(!v7.matches("linux", "armel", Some("v7")));
         let v6: Platform = "linux/arm/v6".parse().unwrap();
+        assert!(v6.matches("linux", "armel", Some("v7")));
         assert!(!v6.matches("linux", "arm", None));
         assert!(!v6.matches("linux", "armhf", Some("v6")));
         let arm: Platform = "linux/arm".parse().unwrap();
@@ -338,6 +344,6 @@ mod tests {
             .unwrap()
             .matches("", "amd64", None));
         assert!(amd64.matches("L\u{130}NUX", "AMD64", None));
-        assert_eq!(normalized("l\u{130}nux", "x86_64", None).0, "linux");
+        assert_eq!(normalized("l\u{130}nux", "x86_64", None).os, "linux");
     }
 }
