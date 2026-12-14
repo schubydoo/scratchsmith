@@ -186,7 +186,7 @@ mod tests {
             .output()
             .is_err()
         {
-            crate::test_support::skip_optional("musl-gcc is not installed");
+            crate::test_support::skip_required("musl-gcc is not installed");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();

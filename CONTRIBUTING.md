@@ -36,7 +36,7 @@ and `cargo test` still passes:
 - Docker: the end-to-end pack/run tests
 - `strip` (binutils): the `--strip` test
 - `upx`: the compression tests
-- `tini`: the `--init` test. With `tini` absent, a companion test instead checks that
+- `tini`: the `--init` tests. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
@@ -64,9 +64,9 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, the `registry:2` pull, the host locale sources, the host's `os-release`, the host
-timezone (`/etc/localtime`) stay optional everywhere. The
-x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
+`tini`, the `registry:2` pull, the host locale sources, the host's `os-release` and the host
+timezone (`/etc/localtime`) stay optional everywhere. The x86_64-only `$PLATFORM` CPU-name
+test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value

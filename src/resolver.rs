@@ -7833,7 +7833,7 @@ pub(crate) mod tests {
             assert_eq!(read_elf_info(Path::new("/usr/bin/id")).unwrap().libc, None);
             let musl = Path::new("/usr/lib/x86_64-linux-musl/libc.so");
             if !musl.is_file() {
-                crate::test_support::skip_optional("musl-tools is not installed");
+                crate::test_support::skip_required("musl-tools is not installed");
                 return;
             }
             assert_eq!(read_elf_info(musl).unwrap().libc, Some(Libc::Musl));

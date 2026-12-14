@@ -693,7 +693,7 @@ pub(crate) mod tests {
                     .is_ok()
             });
         let Some(ldconfig) = ldconfig else {
-            crate::test_support::skip_optional("ldconfig is not installed");
+            crate::test_support::skip_required("ldconfig is not installed");
             return;
         };
         let theirs = tempfile::tempdir().unwrap();
