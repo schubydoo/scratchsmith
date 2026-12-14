@@ -275,15 +275,12 @@ fn pack_warns_about_dlopen_and_include_stages_extra_libs() {
     )
     .unwrap();
     let dl = tmp.path().join("dluser");
-    Command::new("cc")
-        .args([
-            tmp.path().join("dl.c").to_str().unwrap(),
-            "-o",
-            dl.to_str().unwrap(),
-            "-ldl",
-        ])
-        .output()
-        .unwrap();
+    cc(&[
+        tmp.path().join("dl.c").to_str().unwrap(),
+        "-o",
+        dl.to_str().unwrap(),
+        "-ldl",
+    ]);
 
     // The report warns about dlopen, and --include force-stages an extra library.
     let out = tmp.path().join("rootfs");
