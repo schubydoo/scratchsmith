@@ -117,9 +117,12 @@ pub(crate) fn wait_within(
             return Ok(Some(status));
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // A child without its own group has no group of that id, so only the direct kill
-            // reaches it.
-            kill_group(child);
+            // After `own_group` the group id is the child's pid. A child without its own group
+            // has no group of that id, so only the direct kill reaches it. A group already gone
+            // is fine.
+            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Ok(None);
@@ -128,8 +131,9 @@ pub(crate) fn wait_within(
     }
 }
 
-/// Kill the process group that `own_group` gave `child`: its id is the child's pid. A group
-/// already gone is fine.
+/// Kill the process group that `own_group` gave `child`: its id is the child's pid. Call it
+/// only while `child` is unreaped, a zombie included. After the reap that pid is free, and the
+/// kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
     if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);

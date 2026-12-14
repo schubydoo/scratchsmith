@@ -597,7 +597,8 @@ fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
 fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
     use std::os::unix::fs::PermissionsExt;
     // syft hangs. grype answers and exits, but leaves a background child holding stdout, so
-    // the pipe stays open. cosign answers, and its row must not change.
+    // the pipe stays open. rpm answers and `rpmdb --help` hangs. cosign answers, and its row
+    // must not change.
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("grype-child.pid");
     for (name, body) in [
@@ -610,6 +611,8 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
             ),
         ),
         ("cosign", "echo 'GitVersion:    v2.4.1'".to_string()),
+        ("rpm", "echo 'RPM version 4.11.3'".to_string()),
+        ("rpmdb", "sleep 30".to_string()),
     ] {
         let path = tmp.path().join(name);
         std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
@@ -624,9 +627,9 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
     let elapsed = started.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "doctor always exits 0: {stdout}");
-    // Two stuck tools at the 5 s limit each, far below the 30 s they would take.
+    // Three stuck commands at the 5 s limit each, far below the 90 s they would take.
     assert!(
-        elapsed < std::time::Duration::from_secs(20),
+        elapsed < std::time::Duration::from_secs(25),
         "doctor took {elapsed:?}: {stdout}"
     );
     let names: Vec<_> = stdout
@@ -664,6 +667,14 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
             "{row}"
         );
     }
+    let rpm = stdout
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("rpm"))
+        .unwrap();
+    assert!(
+        rpm.starts_with("  warn  ") && rpm.contains("`rpmdb --help` did not answer within 5"),
+        "{rpm}"
+    );
     assert!(
         stdout.lines().any(|line| line
             == "  ok    cosign     v2.4.1  (--sign (sign the pushed image or index, attest any \

@@ -2,6 +2,7 @@
 //! is for, so a user can see what will and won't work before packing.
 
 use anyhow::Result;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 // the report. `NO_ANSWER` names this limit.
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
 const NO_ANSWER: &str = "did not answer within 5 seconds, so doctor stopped it";
+const RPMDB_NO_ANSWER: &str = "`rpmdb --help` did not answer within 5 seconds, so doctor stopped \
+     it and cannot tell whether `--packages image` works";
 
 /// A probe that did not end within its limit.
 struct TimedOut;
@@ -181,11 +184,11 @@ fn probe_tool(tool: &Tool) -> ToolStatus {
         .then(|| {
             let mut rpmdb = Command::new("rpmdb");
             rpmdb.arg("--help").env("LC_ALL", "C");
-            let help = run_limited(rpmdb, PROBE_LIMIT)
-                .ok()
-                .flatten()
-                // Either stream: the same fallback as `run_version`.
-                .map(|out| [out.stdout, out.stderr].concat());
+            let Ok(out) = run_limited(rpmdb, PROBE_LIMIT) else {
+                return Some(RPMDB_NO_ANSWER);
+            };
+            // Either stream: the same fallback as `run_version`.
+            let help = out.map(|out| [out.stdout, out.stderr].concat());
             rpm_records_limit(help.as_ref().map(|text| String::from_utf8_lossy(text)))
         })
         .flatten();
@@ -287,9 +290,9 @@ fn run_version(path: &std::path::Path, args: &[&str]) -> Result<Option<String>, 
     Ok(Some(text))
 }
 
-// Run `command` to its end and capture its output, or kill its whole process group at `limit`.
-// The output must also reach EOF in time: a background child of the tool can hold the pipe
-// open after the tool exits. `None`: the command did not start.
+// Run `command` to its end and capture the head of its output, or kill its whole process group
+// at `limit`. Both pipes must reach EOF in time too: a background child of the tool can hold
+// one open after the tool exits. `None`: the command did not start.
 fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, TimedOut> {
     command
         .stdin(Stdio::null())
@@ -299,39 +302,62 @@ fn run_limited(mut command: Command, limit: Duration) -> Result<Option<Output>, 
     let Ok(mut child) = command.spawn() else {
         return Ok(None);
     };
-    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        pipe.map(|pipe| {
-            std::thread::spawn(move || crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT))
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
     let deadline = Instant::now() + limit;
-    let status = match crate::proc::wait_within(&mut child, "a version command", limit) {
-        Ok(Some(status)) => status,
-        Ok(None) => return Err(TimedOut),
-        Err(_) => return Ok(None),
-    };
-    // The drain threads are not joined until they end: a process outside the group can hold
-    // a pipe open for good.
-    while ![&stdout, &stderr]
-        .iter()
-        .all(|t| t.as_ref().is_none_or(|t| t.is_finished()))
-    {
-        if Instant::now() >= deadline {
-            crate::proc::kill_group(&child);
-            return Err(TimedOut);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|p| Box::new(p) as _),
+        child.stderr.take().map(|p| Box::new(p) as _),
+    ];
+    let mut open = 0;
+    for (i, pipe) in pipes.into_iter().enumerate() {
+        let Some(pipe) = pipe else { continue };
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((i, read_head(pipe, crate::proc::STDERR_KEPT)));
+        });
+        open += 1;
     }
-    let join = |t: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        t.and_then(|t| t.join().ok()).unwrap_or_default()
-    };
-    Ok(Some(Output {
-        status,
-        stdout: join(stdout),
-        stderr: join(stderr),
-    }))
+    // A drain thread whose pipe a process outside the group holds open is left behind.
+    let mut out = [Vec::new(), Vec::new()];
+    for _ in 0..open {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((i, bytes)) => out[i] = bytes,
+            Err(_) => return Err(stop(&mut child)),
+        }
+    }
+    // Both pipes are at EOF, so the tool has exited or is about to, unless it closed them itself.
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let [stdout, stderr] = out;
+                return Ok(Some(Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            _ => return Err(stop(&mut child)),
+        }
+    }
+}
+
+// Kill `child`'s group and reap it. The only caller of `kill_group` here, and only ever reached
+// with `child` unreaped: the one reap that returns a status above returns at once.
+fn stop(child: &mut std::process::Child) -> TimedOut {
+    crate::proc::kill_group(child);
+    let _ = child.kill();
+    let _ = child.wait();
+    TimedOut
+}
+
+// The first `max` bytes of `pipe`: `version_text` reads the head. The rest is read and dropped,
+// so the tool never blocks on a full pipe, and EOF still marks its end.
+fn read_head(mut pipe: impl Read, max: usize) -> Vec<u8> {
+    let mut head = Vec::new();
+    let _ = (&mut pipe).take(max as u64).read_to_end(&mut head);
+    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    head
 }
 
 // The version to show. syft and grype open with `Application: syft` and cosign with an ASCII
@@ -416,6 +442,7 @@ mod tests {
     fn the_limit_text_matches_the_limit() {
         let within = format!("within {},", crate::proc::limit_text(PROBE_LIMIT));
         assert!(NO_ANSWER.contains(&within), "{NO_ANSWER}");
+        assert!(RPMDB_NO_ANSWER.contains(&within), "{RPMDB_NO_ANSWER}");
     }
 
     #[test]
@@ -439,6 +466,13 @@ mod tests {
             run_limited(Command::new("/nonexistent/tool"), limit),
             Ok(None)
         ));
+    }
+
+    #[test]
+    fn read_head_keeps_the_first_bytes_and_reads_to_the_end() {
+        let mut pipe: &[u8] = b"abcdef";
+        assert_eq!(read_head(&mut pipe, 3), b"abc");
+        assert!(pipe.is_empty());
     }
 
     #[test]
