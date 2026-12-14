@@ -1647,7 +1647,8 @@ registry. A loopback address, such as <code>localhost</code>, points back to you
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
 local test registry at <code>localhost</code>.</p>
-<p>A registry that asks for Basic auth, or for none, gets the username and password directly.</p>
+<p>A registry that asks for Basic auth, or for none, gets the username and password directly. A
+registry that offers both Basic and Bearer gets the token exchange.</p>
 <p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
 way.</p>

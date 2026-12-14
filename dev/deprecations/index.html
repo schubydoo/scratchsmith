@@ -1946,6 +1946,10 @@ still gets the login directly. Hosted registries name an <code>https</code> real
 registry keeps working, so no working push depends on the refused realm. The error names the
 realm that the registry sent. If it is your own registry, configure its token service to
 advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>.</p>
+<p>Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
+one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
+registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
+the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
 <p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
 2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
