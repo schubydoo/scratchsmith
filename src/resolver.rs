@@ -2001,8 +2001,9 @@ fn find_loader(
     root_path: &Path,
     source: &dyn LinkInfoSource,
 ) -> Result<Option<FoundLoader>> {
-    // Checked, read and returned as this one path: a host walk of it again could follow a link
-    // swapped in since, out of the root (TASK-503).
+    // One path for the checks, the read, the messages and the return, with no host re-walk
+    // after the in-root walk (TASK-503). The opens below still follow links, so this narrows,
+    // and does not close, the window for a swapped link (TASK-558).
     let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
@@ -4380,8 +4381,9 @@ pub(crate) mod tests {
         assert!(res.missing.is_empty());
     }
 
-    // TASK-503: the loader is read, and returned, at the path the in-root walk found. A host
-    // re-walk of it would leave the root here, where the root is reached through a link.
+    // TASK-503: the loader is read, and returned, at the path the in-root walk found. Here the
+    // root is reached through a link, so a host re-walk would return the real/ path, not a
+    // path under the given root.
     #[test]
     fn the_loader_is_read_at_the_path_the_in_root_walk_found() {
         struct Recording(std::cell::RefCell<Vec<PathBuf>>);
