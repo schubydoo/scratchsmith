@@ -1230,8 +1230,8 @@ the OS, arch and variant does not matter. These names are the same:
 - `x86_64`, `x86-64` and `amd64`
 - `aarch64` and `arm64`
 - `i386` and `386`, and an `i386` image keeps no variant
-- `armhf` and `arm/v7`, whatever variant the image gives
-- `armel` and `arm/v6`, whatever variant the image gives
+- `armhf` and `arm/v7`, whatever variant the flag or the image gives
+- `armel` and `arm/v6`, whatever variant the flag or the image gives
 - `arm/5`, `arm/6`, `arm/7` and `arm/8`, and `arm/v5` to `arm/v8`
 - `arm64/8`, `arm64/v8.0` and `arm64/v8`
 - `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`

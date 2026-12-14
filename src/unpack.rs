@@ -5202,6 +5202,37 @@ mod tests {
         );
     }
 
+    // TASK-557: a variant or an OS that Docker reads another way shows its reading too.
+    #[test]
+    fn the_no_match_error_shows_docker_s_variant_and_os() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (i, (config, held)) in [
+            (
+                serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "8" }),
+                r#""linux/arm64/8" (read as "linux/arm64/v8")"#,
+            ),
+            (
+                serde_json::json!({ "architecture": "amd64" }),
+                r#""amd64" (read as "linux/amd64/v1")"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = tmp.path().join(i.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let archive = config_only_archive(&dir, &[("only", config)]);
+            let p: Platform = "linux/s390x".parse().unwrap();
+            let err = run_for(&archive, &dir.join("x"), Some(&p))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                err,
+                format!("the archive holds no image for linux/s390x. It holds {held}")
+            );
+        }
+    }
+
     // TASK-557: like containerd, an `arm` image with no variant is arm/v7, the same as `armhf`.
     #[test]
     fn an_arm_and_an_armhf_image_are_two_matches_for_arm_v7() {

@@ -313,6 +313,17 @@ mod tests {
         }
     }
 
+    // TASK-557: the flag's alias sets its variant too, over the one it gives.
+    #[test]
+    fn an_armhf_or_armel_flag_reads_as_its_arm_variant() {
+        let armhf_v6: Platform = "linux/armhf/v6".parse().unwrap();
+        assert!(armhf_v6.matches("linux", "arm", Some("v7")));
+        assert!(!armhf_v6.matches("linux", "arm", Some("v6")));
+        let armel_v7: Platform = "linux/armel/v7".parse().unwrap();
+        assert!(armel_v7.matches("linux", "arm", Some("v6")));
+        assert!(!armel_v7.matches("linux", "arm", Some("v7")));
+    }
+
     // TASK-557: an empty variant is no variant, so it takes the arch's default.
     #[test]
     fn an_empty_variant_is_no_variant() {
