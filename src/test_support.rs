@@ -3,7 +3,7 @@
 //! `src/lib.rs` declares this module under `cfg(test)`, and `tests/common` includes the same
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
-//! ways to skip.
+//! ways to skip (or the `required!`/`optional!` macros that call them).
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -35,6 +35,7 @@
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
 ///   `libnss_files.so.2` beside its libc.
 /// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
+/// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///

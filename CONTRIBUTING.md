@@ -46,7 +46,7 @@ that loses a tool then reports a green suite having run nothing.
 
 These are strict in CI:
 
-- `cc`, `go`, `musl-gcc`, musl's loader at `/lib` and its `libc.so` (all from `musl-tools`)
+- `cc`, `go`, `musl-gcc`, musl's loader at `/lib` and its `libc.so` (installed with `musl-tools`)
 - `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
@@ -57,6 +57,7 @@ These are strict in CI:
 - the CA bundle at `/etc/ssl/certs/ca-certificates.crt`
 - `libnss_files.so.2` beside the host libc
 - the `docker buildx` plugin
+- `/etc/debian_version` (from `base-files`)
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
