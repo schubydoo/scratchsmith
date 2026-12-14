@@ -2022,7 +2022,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
         let s = String::from_utf8_lossy(&out.stdout);
         assert!(s.contains("linux/"), "index should list a platform: {s}");
     } else {
-        skip_required("no docker buildx to read the index back");
+        skip_required("no docker buildx, so the read-back half does not run");
     }
 
     // Drive the same thing through the CLI `index` subcommand (covers the dispatch arm,
