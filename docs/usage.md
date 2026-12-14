@@ -224,7 +224,8 @@ the cosign checks of `verify` run in a process group of their own, so a terminal
 not reach them. When scratchsmith ends, every tool gets SIGKILL, so it cannot clean up. A process
 that such a tool started runs on until it finishes. `cosign sign` and `cosign attest` share the
 process group of scratchsmith, so a terminal's Ctrl-C still reaches them and the processes they
-started. A kill of scratchsmith alone stops only cosign itself.
+started. The kernel kills cosign as scratchsmith ends, often before cosign handles the Ctrl-C.
+A kill of scratchsmith alone stops only cosign itself.
 
 These tools quote their messages in the error when they fail:
 

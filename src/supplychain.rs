@@ -424,8 +424,8 @@ fn run_tool_within(
             crate::proc::limit_text(limit)
         );
         // What the tool printed before it stalled is the best clue to why. The group kill closes
-        // the pipe, but a process that left the group (`setsid`) or a terminal tool's child may
-        // still hold it, so wait only briefly for the drain.
+        // the pipe, but a process that left the group (`setsid`) may still hold it, so wait only
+        // briefly for the drain.
         let give_up = Instant::now() + Duration::from_secs(1);
         while !stderr.is_finished() && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(10));

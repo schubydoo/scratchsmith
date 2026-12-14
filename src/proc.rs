@@ -68,9 +68,9 @@ pub(crate) fn own_group(command: &mut Command) {
 
 /// Have the kernel kill `command`'s child when scratchsmith ends, however it ends.
 pub(crate) fn dies_with_scratchsmith(command: &mut Command) {
-    // The signal is sent when the thread that spawned the child exits, so this must run on a
-    // thread that waits for the child, as `wait_within` does. It reaches the direct child only:
-    // what that child started runs on.
+    // The signal is sent when the thread that spawned the child exits, so the thread that
+    // spawns the child must also wait for it, for example with `wait_within`. It reaches the
+    // direct child only: what that child started runs on.
     let parent = rustix::process::getpid();
     // SAFETY: the closure runs in the child between fork and exec, and makes only two raw
     // system calls (prctl and getppid), which allocate nothing and take no lock.
