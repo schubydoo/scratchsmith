@@ -219,13 +219,24 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
-If scratchsmith ends early, by Ctrl-C or a kill, the running tool is killed too. syft, grype and
-the cosign checks of `verify` run in a process group of their own, so a terminal's Ctrl-C does
-not reach them. When scratchsmith ends, every tool gets SIGKILL, so it cannot clean up. A process
-that such a tool started runs on until it finishes. `cosign sign` and `cosign attest` share the
-process group of scratchsmith, so a terminal's Ctrl-C still reaches them and the processes they
-started. The kernel kills cosign as scratchsmith ends, often before cosign handles the Ctrl-C.
-A kill of scratchsmith alone stops only cosign itself.
+If scratchsmith ends early, the running tool ends too. syft, grype and the cosign checks of
+`verify` run in a process group of their own, so a terminal's Ctrl-C does not reach them
+directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
+terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
+every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
+kills what is left with SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in
+those 2 seconds does nothing more: scratchsmith still waits up to 2 seconds, then sends SIGKILL.
+`cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's
+Ctrl-C or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
+SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
+seconds. A signal that
+scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
+ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
+a process that the tool started runs on until it finishes. scratchsmith can be PID 1 in a
+container, as in the toolbox image started by `docker run` without `--init`. There the kernel
+does not let it end by its own signal. Once a tool or hook has started, it exits with 128 plus
+the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
@@ -933,9 +944,11 @@ before a source exits `2`. To pack a file, pass only its path.
   standard output.
 - **Time limit.** If a build runs longer than 30 minutes, it is killed with every process it
   started, and the pack exits `1`.
-- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C or a kill, the `go` command
-  is killed too. It gets SIGKILL, so it cannot clean up. A process that it started, such as a
-  compiler or `git`, runs on until it finishes. The temporary directory it built into,
+- **If scratchsmith ends early.** If you stop scratchsmith by Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the `go` command and every process in its
+  process group. They get 2 seconds to end, then scratchsmith kills what is left. If
+  scratchsmith gets SIGKILL, the kernel kills the `go` command. A process that it started,
+  such as a compiler or `git`, runs on until it finishes. The temporary directory it built into,
   `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an end, during the
   build or the pack after it. Cancelling a GitHub Actions run stops the shell of the step, not
   scratchsmith. scratchsmith and the build go on until they finish, unless the end-of-job cleanup
@@ -1459,8 +1472,9 @@ is the same on two looks in a row. That keeps most half-written binaries out. If
 stalls for longer, the pack of the half-written file fails, and the finished file packs next.
 If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.
 
-Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith does not catch the
-interrupt, so the exit status is the one your shell gives a process that Ctrl-C ended.
+Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
+running tool or hook, then ends by it. So the exit status is the one your shell gives a process
+that Ctrl-C ended.
 
 Only the binary is watched. A change to a library or to an `--add-file` source does not start a
 pack. The next pack that the binary starts picks it up. A change to the configuration file is
@@ -1529,10 +1543,12 @@ post-pack = [["./scripts/notify.sh"]]
   prints the command before the hook can mask anything.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
-  kill, the running command is killed too (with SIGKILL, so it cannot clean up), but a process
-  that it started runs on. Cancelling a GitHub Actions run stops the step's shell, not
-  scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
+  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
+  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
+  started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
+  scratchsmith and the hook go on until they finish, unless the runner's
   end-of-job cleanup stops them first.
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.
