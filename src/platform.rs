@@ -17,9 +17,10 @@ pub struct Platform {
 
 impl Platform {
     /// Whether an image of `os`, `architecture` and `variant` is this platform. A platform
-    /// with no variant matches every variant of its arch, as `docker pull --platform` does.
-    /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides
-    /// are read through [`normalized`], so `x86_64` and `amd64` are one arch.
+    /// with no variant matches every variant of its arch, as `docker pull --platform` does,
+    /// but an alias that implies one (`armhf`, `armel`) matches only that variant. Like
+    /// containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides are
+    /// read through `normalized`, so `x86_64` and `amd64` are one arch.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
         let (our_os, our_arch, mut our_variant) =
             normalized(&self.os, &self.architecture, self.variant.as_deref());
