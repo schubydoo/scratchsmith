@@ -423,9 +423,9 @@ fn run_tool_within(
             "{tool} did not finish within {}, so scratchsmith stopped it",
             crate::proc::limit_text(limit)
         );
-        // What the tool printed before it stalled is the best clue to why. The group kill closed
-        // the pipe, but a process that left the group may still hold it, so wait only briefly
-        // for the drain.
+        // What the tool printed before it stalled is the best clue to why. The group kill closes
+        // the pipe, but a process that left the group (`setsid`) or a terminal tool's child may
+        // still hold it, so wait only briefly for the drain.
         let give_up = Instant::now() + Duration::from_secs(1);
         while !stderr.is_finished() && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(10));
@@ -708,20 +708,42 @@ mod tests {
 
     #[test]
     fn a_child_holding_the_pipe_does_not_hold_up_the_error() {
-        // Without `exec`, `sleep` is a child of the killed shell and keeps stderr open.
+        // `setsid` moves `sleep` out of the tool's group, so the group kill misses it and it
+        // keeps stderr open. The error comes back after a brief wait, without the tail.
+        struct Kill(std::path::PathBuf);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let pid = std::fs::read_to_string(&self.0).unwrap_or_default();
+                if let Some(pid) = pid
+                    .trim()
+                    .parse()
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let _leftover = Kill(dir.path().join("pid"));
         let started = Instant::now();
         let err = run_tool_within(
             "sh",
-            &["-c".into(), "echo early >&2; sleep 30; true".into()],
+            &[
+                "-c".into(),
+                r#"echo early >&2; setsid sleep 30 & echo $! > "$1"; wait"#.into(),
+                "sh".into(),
+                dir.path().join("pid").into(),
+            ],
             "hint",
             Io::Captured,
-            Duration::from_secs(1),
+            Duration::from_secs(3),
         )
         .unwrap_err()
         .to_string();
-        assert!(
-            err.starts_with("sh did not finish within 1 second"),
-            "{err}"
+        assert_eq!(
+            err,
+            "sh did not finish within 3 seconds, so scratchsmith stopped it"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
@@ -732,13 +754,15 @@ mod tests {
         // and that holds the stderr pipe open. It writes its pid first.
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("pid");
-        let script = format!(
-            "echo early >&2; sleep 30 & echo $! > {}; wait",
-            pidfile.display()
-        );
+        let script = r#"echo early >&2; sleep 30 & echo $! > "$1"; wait"#;
         let err = run_tool_within(
             "sh",
-            &["-c".into(), script.into()],
+            &[
+                "-c".into(),
+                script.into(),
+                "sh".into(),
+                pidfile.clone().into(),
+            ],
             "hint",
             Io::Captured,
             Duration::from_secs(3),
@@ -769,13 +793,13 @@ mod tests {
             &["-c".into(), "echo early >&2; sleep 30 & wait".into()],
             "hint",
             Io::Captured,
-            Duration::from_secs(1),
+            Duration::from_secs(3),
         )
         .unwrap_err()
         .to_string();
         assert_eq!(
             err,
-            "sh did not finish within 1 second, so scratchsmith stopped it; its last messages: \
+            "sh did not finish within 3 seconds, so scratchsmith stopped it; its last messages: \
              early"
         );
     }
@@ -834,14 +858,16 @@ mod tests {
             None => Io::Captured,
         };
         let dir = std::path::PathBuf::from(dir);
-        let script = format!(
-            "sleep 30 & echo $! > {}; echo $$ > {}; wait",
-            dir.join("grandchild").display(),
-            dir.join("tool").display()
-        );
+        let script = r#"sleep 30 & echo $! > "$1"; echo $$ > "$2"; wait"#;
         let _ = run_tool_within(
             "sh",
-            &["-c".into(), script.into()],
+            &[
+                "-c".into(),
+                script.into(),
+                "sh".into(),
+                dir.join("grandchild").into(),
+                dir.join("tool").into(),
+            ],
             "hint",
             io,
             Duration::from_secs(60),
