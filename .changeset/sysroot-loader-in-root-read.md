@@ -2,7 +2,7 @@
 default: security
 ---
 
-#### Under `--sysroot`, the loader is not walked again by the host's rules
+#### Under `--sysroot`, the loader path is resolved once, inside the root
 
 With `--sysroot`, scratchsmith finds the program interpreter (`PT_INTERP`) inside the root.
 Before, it then walked that path again by the host's rules for the read, the messages and the
