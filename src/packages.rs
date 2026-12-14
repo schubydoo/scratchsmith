@@ -1030,7 +1030,7 @@ mod tests {
             .output()
             .is_err()
         {
-            crate::test_support::skip_optional("dpkg-query is not installed");
+            crate::test_support::skip_required("dpkg-query is not installed");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -1081,7 +1081,7 @@ mod tests {
             .output()
             .is_err()
         {
-            crate::test_support::skip_optional("dpkg-query is not installed");
+            crate::test_support::skip_required("dpkg-query is not installed");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -1274,7 +1274,7 @@ mod tests {
             .output()
             .is_err()
         {
-            crate::test_support::skip_optional("dpkg-query is not installed");
+            crate::test_support::skip_required("dpkg-query is not installed");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -1716,18 +1716,22 @@ mod tests {
         // On a dpkg host `dpkg-query -S '/usr/bin/i?'` answers for id AND ip. Neither is
         // the file that was asked about, so the answer must be empty. With no dpkg the
         // query itself fails or is empty, which is the same answer.
-        let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]).unwrap_or_default();
-        assert_eq!(found, Vec::<(String, String)>::new());
-        if dpkg_available() && Path::new("/usr/bin/id").exists() {
-            // Guard the premise: the literal path IS owned, so an empty answer above is the
-            // filter at work and not a host that knows nothing.
-            let literal = search(Path::new("/"), &[PathBuf::from("/usr/bin/id")]).unwrap();
-            assert!(
-                literal.iter().all(|(_, p)| p == "/usr/bin/id"),
-                "{literal:?}"
+        let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]);
+        if !(dpkg_available() && Path::new("/usr/bin/id").exists()) {
+            assert_eq!(found.unwrap_or_default(), Vec::<(String, String)>::new());
+            return crate::test_support::skip_required(
+                "no dpkg or no /usr/bin/id, so the empty answer is not proven to be the filter",
             );
-            assert!(!literal.is_empty(), "dpkg owns /usr/bin/id on this host");
         }
+        assert_eq!(found.unwrap(), Vec::<(String, String)>::new());
+        // Guard the premise: the literal path IS owned, so an empty answer above is the
+        // filter at work and not a host that knows nothing.
+        let literal = search(Path::new("/"), &[PathBuf::from("/usr/bin/id")]).unwrap();
+        assert!(
+            literal.iter().all(|(_, p)| p == "/usr/bin/id"),
+            "{literal:?}"
+        );
+        assert!(!literal.is_empty(), "dpkg owns /usr/bin/id on this host");
     }
 
     #[test]

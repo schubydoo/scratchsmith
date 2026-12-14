@@ -2008,15 +2008,21 @@ fn index_assembles_a_pushed_image_into_an_index() {
         "the registry should report the pushed index digest"
     );
 
-    // The target is a real, readable multi-arch index (best-effort: only if buildx is present).
-    if let Ok(out) = Command::new("docker")
-        .args(["buildx", "imagetools", "inspect", target])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            assert!(s.contains("linux/"), "index should list a platform: {s}");
-        }
+    // The target is a real, readable multi-arch index, read back by a second client.
+    let buildx = Command::new("docker").args(["buildx", "version"]).output();
+    if buildx.is_ok_and(|out| out.status.success()) {
+        let out = Command::new("docker")
+            .args(["buildx", "imagetools", "inspect", target])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "buildx could not read the index: {out:?}"
+        );
+        let s = String::from_utf8_lossy(&out.stdout);
+        assert!(s.contains("linux/"), "index should list a platform: {s}");
+    } else {
+        skip_required("no docker buildx to read the index back");
     }
 
     // Drive the same thing through the CLI `index` subcommand (covers the dispatch arm,
@@ -2249,6 +2255,8 @@ fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
             "{:?}",
             report.warnings
         );
+    } else {
+        skip_required("no libnss_files.so.2 beside libc, so the NSS module half does not run");
     }
     let lib = resolution
         .libs

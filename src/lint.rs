@@ -325,7 +325,7 @@ mod tests {
         // A second PT_GNU_STACK with PF_X: the kernel honours the last one, so reading only
         // the first would report NX for a binary that runs with an executable stack.
         let Ok(mut bytes) = std::fs::read("/usr/bin/id") else {
-            return crate::test_support::skip_optional("no /usr/bin/id to build the ELF from");
+            return crate::test_support::skip_required("no /usr/bin/id to build the ELF from");
         };
         assert!(
             hardening_from_bytes(&bytes).is_some_and(|h| h.nx),
@@ -369,9 +369,10 @@ mod tests {
         // Junk bytes never panic; they return None (this is the fuzzed entry point).
         assert!(hardening_from_bytes(b"definitely not an ELF").is_none());
         // A real dynamic ELF from the host exercises the Some path.
-        if let Ok(bytes) = std::fs::read("/bin/sh") {
-            assert!(hardening_from_bytes(&bytes).is_some());
-        }
+        let Ok(bytes) = std::fs::read("/usr/bin/id") else {
+            return crate::test_support::skip_required("no /usr/bin/id to parse");
+        };
+        assert!(hardening_from_bytes(&bytes).is_some());
     }
 
     #[test]

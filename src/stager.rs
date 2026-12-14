@@ -2194,19 +2194,23 @@ mod tests {
         );
     }
 
-    // A foreign-arch image cannot start this host's tini, so a root without one is a usage
-    // error. A same-arch image or a CA bundle takes the host's file and says so.
-    #[test]
-    fn a_sysroot_without_tini_refuses_a_foreign_init_and_notes_host_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let foreign = match crate::resolver::host_machine() {
+    // An image of the other common architecture than this host's.
+    fn foreign_machine() -> u16 {
+        match crate::resolver::host_machine() {
             goblin::elf::header::EM_AARCH64 => goblin::elf::header::EM_X86_64,
             _ => goblin::elf::header::EM_AARCH64,
-        };
+        }
+    }
+
+    // A foreign-arch image cannot start this host's tini, so a root without one is a usage
+    // error.
+    #[test]
+    fn a_sysroot_without_tini_refuses_a_foreign_init() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
         let from = ExtrasFrom {
             root: &root,
-            machine: Some(foreign),
+            machine: Some(foreign_machine()),
         };
         let init = RuntimeExtras {
             init: true,
@@ -2218,32 +2222,56 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("has no tini"), "{err}");
-        // A same-arch image can run this host's tini, so it is staged, and the note says so.
-        if find_tini().is_ok() {
-            let native = ExtrasFrom {
-                root: &root,
-                machine: Some(crate::resolver::host_machine()),
-            };
-            let result = stage_runtime_extras_from(&tmp.path().join("c"), &init, native).unwrap();
-            assert!(
-                result.warnings[0].starts_with("--init: --sysroot"),
-                "{:?}",
-                result.warnings
-            );
+    }
+
+    // A same-arch image can run this host's tini, so it is staged, and the note says so.
+    #[test]
+    fn a_sysroot_without_tini_stages_the_host_s_for_a_same_arch_image() {
+        if find_tini().is_err() {
+            // CI installs tini in the coverage job only, so the test job has none.
+            return crate::test_support::skip_optional("tini is not installed");
         }
-        if Path::new(CA_BUNDLE).is_file() {
-            let ca = RuntimeExtras {
-                ca_certs: true,
-                ..Default::default()
-            };
-            let result = stage_runtime_extras_from(&tmp.path().join("b"), &ca, from).unwrap();
-            assert_eq!(result.ca_source, Some(PathBuf::from(CA_BUNDLE)));
-            assert!(
-                result.warnings[0].contains("so this host's is staged"),
-                "{:?}",
-                result.warnings
-            );
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let native = ExtrasFrom {
+            root: &root,
+            machine: Some(crate::resolver::host_machine()),
+        };
+        let init = RuntimeExtras {
+            init: true,
+            ..Default::default()
+        };
+        let result = stage_runtime_extras_from(&tmp.path().join("c"), &init, native).unwrap();
+        assert!(
+            result.warnings[0].starts_with("--init: --sysroot"),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    // A root without a CA bundle takes the host's, and the note says so.
+    #[test]
+    fn a_sysroot_without_a_ca_bundle_stages_the_host_s_and_says_so() {
+        if !Path::new(CA_BUNDLE).is_file() {
+            return crate::test_support::skip_required(&format!("no CA bundle at {CA_BUNDLE}"));
         }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let from = ExtrasFrom {
+            root: &root,
+            machine: Some(foreign_machine()),
+        };
+        let ca = RuntimeExtras {
+            ca_certs: true,
+            ..Default::default()
+        };
+        let result = stage_runtime_extras_from(&tmp.path().join("b"), &ca, from).unwrap();
+        assert_eq!(result.ca_source, Some(PathBuf::from(CA_BUNDLE)));
+        assert!(
+            result.warnings[0].contains("so this host's is staged"),
+            "{:?}",
+            result.warnings
+        );
     }
 
     // A compiled locale under --sysroot is copied from there, with no warning.
@@ -3529,7 +3557,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.join("passwd"), etc.join("passwd")).unwrap();
 
         stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
-        generate_ld_cache(&dest, &res).ok();
+        generate_ld_cache(&dest, &res).unwrap();
 
         assert!(etc.join("nsswitch.conf").is_file());
         assert!(etc.join("ld.so.conf").is_file());

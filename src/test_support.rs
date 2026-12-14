@@ -31,6 +31,10 @@
 /// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
+/// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
+/// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
+///   `libnss_files.so.2` beside its libc.
+/// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///

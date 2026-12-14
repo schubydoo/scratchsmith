@@ -478,7 +478,10 @@ mod tests {
         let result = scan(tmp.path());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         if readable {
-            return; // root reads it anyway, so there is no error to inspect
+            // Root reads it anyway, so there is no error to inspect.
+            return crate::test_support::skip_required(
+                "cannot make a directory unreadable (running as root?)",
+            );
         }
         let Err(err) = result else {
             panic!("an unreadable directory must fail the walk");
