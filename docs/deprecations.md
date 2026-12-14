@@ -537,8 +537,10 @@ root swapped for a link to a host directory between the two steps made that read
 file. Now the resolver's read stays inside the root. When the path is not there, the read fails
 with exit `1`. The read uses the kernel's `openat2` call. Where the kernel lacks `openat2`, or a
 seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, the stager copies
-the file that read held open. Past 256 held files it copies by path, and it refuses a copy whose
-SHA-256 differs from the read. Such a swap needs someone else who can write the root while
+the file that read held open. Past 256 held files it opens the path again inside the root, and it
+refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
+inside it too: the NSS modules, the locale files, the loader's check of its machine and each
+`--add-file` source. Such a swap needs someone else who can write the root while
 `pack` runs, so no working pack depends on it.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed

@@ -121,7 +121,30 @@ impl ElfInfo {
 /// Read an ELF file and extract its dynamic-linking facts.
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
-    match parse_elf_info(&bytes) {
+    elf_info_of(path, &bytes)
+}
+
+/// [`read_elf_info`] with the open confined to `root`, as [`read_in_root`] opens it.
+pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
+    elf_info_of(path, &read_in_root(root, path)?)
+}
+
+/// The whole regular file at `path`. Under a `--sysroot` root other than `/`, a path in it
+/// opens inside the root, as the resolver's reads do, so a link swapped in after the walk
+/// cannot lead to a host file (TASK-562). There, anything but a regular file is refused
+/// unread. At `/` this is `std::fs::read`.
+pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    if root == Path::new("/") {
+        return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
+    }
+    match read_bounded_open(root, path, true, DEVICE_READ_CAP)? {
+        (bytes, Some(_)) => Ok(bytes),
+        (_, None) => bail!("{} is not a regular file", printable(path)),
+    }
+}
+
+fn elf_info_of(path: &Path, bytes: &[u8]) -> Result<ElfInfo> {
+    match parse_elf_info(bytes) {
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
         Err(e) if bytes.starts_with(b"\x7fELF") => Err(damaged_binary(path, &format!("{e:#}"))),
         parsed => parsed.with_context(|| format!("parsing {} as ELF", printable(path))),
@@ -626,6 +649,14 @@ impl PartialEq for Pins {
 impl Eq for Pins {}
 
 impl Resolution {
+    /// The root its files are read under: the `--sysroot` root, or `/`.
+    pub fn root(&self) -> &Path {
+        match self.sysroot.as_os_str().is_empty() {
+            true => Path::new("/"),
+            false => &self.sysroot,
+        }
+    }
+
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
     /// `host` itself when there is no sysroot or the file is outside it (a binary or an
     /// `--include` the user named on the host).
@@ -722,6 +753,12 @@ pub trait LinkInfoSource {
     fn read_in(&self, _root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.read(path)
     }
+
+    /// [`LinkInfoSource::read_in`] of a path a stat found regular: a FIFO swapped in since reads
+    /// as `Ok(None)`, and is not waited on.
+    fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+        self.read_in(root, path)
+    }
 }
 
 /// The production source: parse the real file with goblin.
@@ -749,19 +786,31 @@ impl LinkInfoSource for GoblinSource {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
         let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
-        let info = match parse_elf_info(&bytes) {
-            Ok(info) => Some(info),
-            Err(e) if e.is::<CopyLimit>() => return Err(over_copy_limit(path, e)),
-            // Keep goblin's cause in the chain for the top-level binary's message.
-            Err(e) if bytes.starts_with(b"\x7fELF") => {
-                return Err(e.context(UnparsableElf(path.to_path_buf())));
-            }
-            Err(_) => None,
-        };
+        let info = link_info_of(path, &bytes)?;
         // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
         // under the cap, else by the digest of what was read (TASK-410).
         let pin = file.map(|file| keep(file, &bytes, MAX_PINS));
         Ok((info, pin))
+    }
+
+    fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+        link_info_of(
+            path,
+            &read_bounded_open(root, path, true, DEVICE_READ_CAP)?.0,
+        )
+    }
+}
+
+// What a read makes of the bytes: `None` for a file that is no ELF at all.
+fn link_info_of(path: &Path, bytes: &[u8]) -> Result<Option<ElfInfo>> {
+    match parse_elf_info(bytes) {
+        Ok(info) => Ok(Some(info)),
+        Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
+        // Keep goblin's cause in the chain for the top-level binary's message.
+        Err(e) if bytes.starts_with(b"\x7fELF") => {
+            Err(e.context(UnparsableElf(path.to_path_buf())))
+        }
+        Err(_) => Ok(None),
     }
 }
 
@@ -866,7 +915,7 @@ fn read_bounded_open(
 // still resolves inside the root, never to a host file (TASK-558). Without openat2, the
 // same walk runs in userspace (`walk_in_root`), never a host open.
 // `nonblock` opens a FIFO without waiting for a writer, for a caller that refuses one.
-fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, ResolveFlags};
     // NOCTTY: a terminal opened here never becomes scratchsmith's controlling one.
     let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY;
@@ -898,9 +947,9 @@ fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs:
     )?;
     // NO_MAGICLINKS: a /proc mounted in the root has links that jump out of any root.
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
-    let opened = match force_walk() {
-        true => Err(rustix::io::Errno::NOSYS),
-        false => rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve),
+    let opened = match openat2_fails() {
+        Some(errno) => Err(errno),
+        None => rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve),
     };
     match opened {
         // No openat2 before Linux 5.6, and an older seccomp profile (Docker's) answers EPERM.
@@ -914,13 +963,21 @@ fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs:
 
 // Set by a test to take `walk_in_root` where openat2 works.
 #[cfg(test)]
-thread_local!(static FORCE_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local!(pub(crate) static FORCE_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
-fn force_walk() -> bool {
+// Set by a test to have openat2 fail with this errno.
+#[cfg(test)]
+thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
+    const { std::cell::Cell::new(None) });
+
+fn openat2_fails() -> Option<rustix::io::Errno> {
     #[cfg(test)]
-    return FORCE_WALK.with(std::cell::Cell::get);
+    return match FORCE_WALK.with(std::cell::Cell::get) {
+        true => Some(rustix::io::Errno::NOSYS),
+        false => OPENAT2_ERRNO.with(std::cell::Cell::get),
+    };
     #[cfg(not(test))]
-    false
+    None
 }
 
 // RESOLVE_IN_ROOT done in userspace, for a kernel without openat2. Each part opens by name from
@@ -1496,7 +1553,8 @@ pub fn resolve_with(
                 );
             }
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
-            let (read, pin) = source.read_pinned_in(&sysroot.root, &real, false)?;
+            // A FIFO swapped in after that stat is not waited on (TASK-562).
+            let (read, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
             match read {
                 // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at
@@ -1635,7 +1693,10 @@ fn musl_path_file(interp: &str, arch: &str) -> PathBuf {
 // here, so it is left out.
 fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
     let host = reroot(root, path_file);
-    let entries = match std::fs::metadata(&host) {
+    // Opened inside the root, without waiting on a FIFO, and checked on the open file
+    // (TASK-562).
+    let opened = open_in(root, &host, true).and_then(|file| Ok((file.metadata()?, file)));
+    let entries = match opened {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             crate::verbose::line(|| {
                 format!(
@@ -1646,10 +1707,13 @@ fn musl_system_dirs(root: &Path, path_file: &Path) -> Vec<PathBuf> {
             });
             return MUSL_DEFAULT_DIRS.iter().map(PathBuf::from).collect();
         }
-        Ok(meta) if meta.is_file() => match std::fs::read(&host) {
-            Ok(bytes) => parse_musl_path_file(&bytes),
-            Err(_) => Vec::new(),
-        },
+        Ok((meta, mut file)) if meta.is_file() => {
+            let mut bytes = Vec::new();
+            match std::io::Read::read_to_end(&mut file, &mut bytes) {
+                Ok(_) => parse_musl_path_file(&bytes),
+                Err(_) => Vec::new(),
+            }
+        }
         _ => Vec::new(),
     };
     let dirs: Vec<PathBuf> = entries.into_iter().filter(|d| d.is_absolute()).collect();
@@ -2064,7 +2128,7 @@ fn resolve_musl(
                     printable(&real)
                 );
             }
-            let (child, pin) = source.read_pinned_in(&sysroot.root, &real, false)?;
+            let (child, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
             match child.as_ref().and_then(|c| c.libc) {
                 // musl loads its own libc in place of any file that looks like a libc (rule 8),
@@ -2852,7 +2916,7 @@ fn cache_miss(
     // Read through the walk inside the root, so a link out of a sysroot reads no host file.
     let read = canonical_in(root, candidate)
         .filter(|real| real.is_file())
-        .map(|real| source.read_in(root, &real));
+        .map(|real| source.read_regular_in(root, &real));
     match read {
         Some(Ok(Some(ElfInfo {
             soname: Some(own), ..
@@ -2976,7 +3040,7 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return true;
     }
-    match source.read_in(root, path) {
+    match source.read_regular_in(root, path) {
         Ok(Some(info)) => info.is_64 == binary.is_64 && info.machine == binary.machine,
         _ => true,
     }
@@ -2984,7 +3048,7 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
 
 // Only called on a path that `arch_fits` read and refused, so it is a regular file.
 fn arch_of(source: &dyn LinkInfoSource, root: &Path, path: &Path) -> String {
-    match source.read_in(root, path) {
+    match source.read_regular_in(root, path) {
         Ok(Some(info)) => arch_label(info.is_64, info.machine),
         _ => "different".into(),
     }
@@ -4766,6 +4830,44 @@ pub(crate) mod tests {
         let [walked, kernel] = read_both_ways(&root, "a/host");
         assert_eq!(walked, Err(rustix::io::Errno::NOENT));
         assert_eq!(walked, kernel);
+    }
+
+    // openat2 fails with EAGAIN when a rename races a `..` step, and with ENOSYS or EPERM where
+    // it is missing or blocked: each takes the walk. Any other error is the answer.
+    #[test]
+    fn an_openat2_that_fails_to_try_takes_the_walk_and_any_other_failure_stands() {
+        use rustix::io::Errno;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        fs::write(root.join("f"), b"IN ROOT").unwrap();
+        let read = |errno| {
+            OPENAT2_ERRNO.with(|e| e.set(Some(errno)));
+            let read = open_in(&root, &root.join("f"), false).map(|mut file| {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+                bytes
+            });
+            OPENAT2_ERRNO.with(|e| e.set(None));
+            read
+        };
+        for errno in [Errno::AGAIN, Errno::NOSYS, Errno::PERM] {
+            assert_eq!(read(errno).unwrap(), b"IN ROOT", "{errno:?}");
+        }
+        assert_eq!(
+            read(Errno::ACCESS).unwrap_err().raw_os_error(),
+            Some(Errno::ACCESS.raw_os_error())
+        );
+    }
+
+    // With `regular_only`, a device is never read: `/dev/zero` would fill the cap and fail.
+    #[test]
+    fn a_regular_only_read_of_a_device_reads_no_byte() {
+        let (bytes, file) =
+            read_bounded_open(Path::new("/"), Path::new("/dev/zero"), true, TEST_CAP).unwrap();
+        assert!(bytes.is_empty() && file.is_none());
+        assert!(
+            read_bounded_open(Path::new("/"), Path::new("/dev/zero"), false, TEST_CAP).is_err()
+        );
     }
 
     #[test]

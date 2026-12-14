@@ -144,7 +144,7 @@ pub fn stage_runtime_extras_from(
         if !src.exists() {
             bail!("--ca-certs: CA bundle not found at {CA_BUNDLE}");
         }
-        copy_into(&src, dest, Path::new(CA_BUNDLE))?;
+        copy_into(&src, from.root, dest, Path::new(CA_BUNDLE))?;
         result.ca_source = Some(src);
     }
 
@@ -161,14 +161,14 @@ pub fn stage_runtime_extras_from(
                 std::fs::canonicalize(localtime).context("resolving /etc/localtime")?
             }
         };
-        copy_into(&real, dest, localtime)?;
+        copy_into(&real, from.root, dest, localtime)?;
         result.copied.push((real, localtime.to_path_buf()));
     }
 
     if extras.init {
         let (tini, warning) = find_tini_from(from)?;
         result.warnings.extend(warning);
-        copy_into(&tini, dest, Path::new("/tini"))?;
+        copy_into(&tini, from.root, dest, Path::new("/tini"))?;
         result.tini_image_path = Some("/tini".to_string());
         result.copied.push((tini, PathBuf::from("/tini")));
     }
@@ -237,7 +237,7 @@ const TINI_CANDIDATES: &[&str] = &[
 /// The tini `--init` would stage, and its warning when it is dynamic. `doctor` asks this too,
 /// so the two never disagree about which tini a pack gets.
 pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
-    pick_tini(TINI_CANDIDATES.iter().map(PathBuf::from))
+    pick_tini(Path::new("/"), TINI_CANDIDATES.iter().map(PathBuf::from))
 }
 
 // The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
@@ -247,7 +247,7 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
     let not_found = "--init: tini not found; install tini";
     if from.sysroot() {
         let in_root = TINI_CANDIDATES.iter().filter_map(|c| from.file(c));
-        if let Ok(found) = pick_tini(in_root) {
+        if let Ok(found) = pick_tini(from.root, in_root) {
             return Ok(found);
         }
         if let Some(machine) = from.foreign() {
@@ -285,15 +285,19 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
 
 // Pick a tini to stage: the first static one, else the first one found, with a warning.
 // A static tini needs nothing from the image. A dynamic one starts only if the image
-// happens to hold its loader and libraries, and nothing stages them for it.
-fn pick_tini(candidates: impl IntoIterator<Item = PathBuf>) -> Result<(PathBuf, Option<String>)> {
+// happens to hold its loader and libraries, and nothing stages them for it. Each candidate is
+// read inside `root`.
+fn pick_tini(
+    root: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Result<(PathBuf, Option<String>)> {
     let mut dynamic = None;
     // A regular file only: reading a FIFO at a candidate path would block the pack.
     for path in candidates
         .into_iter()
         .filter(|p| p.metadata().is_ok_and(|m| m.is_file()))
     {
-        if is_static_elf(&path) {
+        if is_static_elf(root, &path) {
             return Ok((path, None));
         }
         dynamic.get_or_insert(path);
@@ -310,8 +314,8 @@ fn pick_tini(candidates: impl IntoIterator<Item = PathBuf>) -> Result<(PathBuf, 
 }
 
 // Static means no PT_INTERP and no DT_NEEDED. A file that does not parse is not static.
-fn is_static_elf(path: &Path) -> bool {
-    crate::resolver::read_elf_info(path)
+fn is_static_elf(root: &Path, path: &Path) -> bool {
+    crate::resolver::read_elf_info_in(root, path)
         .is_ok_and(|info| info.interpreter.is_none() && info.needed.is_empty())
 }
 
@@ -504,7 +508,7 @@ pub fn stage_added_files_in(
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
-        copy_into(&src, dest, &file.dst).with_context(|| {
+        copy_into(&src, root, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
                 printable(&file.src),
@@ -643,7 +647,7 @@ fn stage_locales_with_host(
         if root != Path::new("/") {
             let at = root.join(image.strip_prefix("/").unwrap_or(&image));
             if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
-                copy_dir_into(&dir, &target).with_context(|| {
+                copy_dir_into(root, &dir, &target).with_context(|| {
                     format!("--locale: staging {name} from {}", printable(&dir))
                 })?;
                 continue;
@@ -657,7 +661,7 @@ fn stage_locales_with_host(
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
         if host_dir.is_dir() {
-            copy_dir_into(&host_dir, &target).with_context(|| {
+            copy_dir_into(Path::new("/"), &host_dir, &target).with_context(|| {
                 format!("--locale: staging {name} from {}", printable(&host_dir))
             })?;
             continue;
@@ -754,26 +758,66 @@ fn localedef_input(name: &str) -> Result<(String, String)> {
     Ok((input, charmap.to_string()))
 }
 
-// Copy a host locale directory into the image, subdirectories and all: glibc keeps
-// LC_MESSAGES as a directory beside the plain LC_* files.
-fn copy_dir_into(src: &Path, target: &Path) -> Result<()> {
+// Copy a locale directory into the image, subdirectories and all: glibc keeps LC_MESSAGES as
+// a directory beside the plain LC_* files. `src` opens inside `root`, the `--sysroot` root or
+// `/`, and each entry by name from its directory's fd, so a link swapped in after the walk
+// cannot lead to a host file (TASK-562).
+fn copy_dir_into(root: &Path, src: &Path, target: &Path) -> Result<()> {
+    let dir = crate::resolver::open_in(root, src, true)?;
+    copy_dir_from(&dir, src, target)
+}
+
+fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    use std::os::unix::ffi::OsStrExt;
     std::fs::create_dir_all(target)?;
-    for entry in std::fs::read_dir(src)? {
+    let neither = |from: &Path| {
+        anyhow::anyhow!(
+            "--locale: {} is neither a file nor a directory",
+            printable(from)
+        )
+    };
+    for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
-        let from = entry.path();
-        let to = target.join(entry.file_name());
-        // file_type() describes the entry itself, so a symlink is never followed into a copy.
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_into(&from, &to)?;
-        } else if ty.is_file() {
-            std::fs::copy(&from, &to)
-                .with_context(|| format!("copying {} -> {}", printable(&from), printable(&to)))?;
+        let name = entry.file_name();
+        if [&b"."[..], b".."].contains(&name.to_bytes()) {
+            continue;
+        }
+        let from = src.join(OsStr::from_bytes(name.to_bytes()));
+        let to = target.join(OsStr::from_bytes(name.to_bytes()));
+        // The entry's own type, so a link or a device is never opened.
+        let ty = entry.file_type();
+        if ![
+            FileType::Directory,
+            FileType::RegularFile,
+            FileType::Unknown,
+        ]
+        .contains(&ty)
+        {
+            return Err(neither(&from));
+        }
+        // NOFOLLOW: a link swapped in since fails the open (ELOOP) and is never followed.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let file: std::fs::File =
+            match rustix::fs::openat(dir, name, flags | OFlags::CLOEXEC, Mode::empty()) {
+                Ok(fd) => fd.into(),
+                Err(rustix::io::Errno::LOOP) => return Err(neither(&from)),
+                Err(e) => {
+                    return Err(std::io::Error::from(e))
+                        .with_context(|| format!("reading {}", printable(&from)))
+                }
+            };
+        let meta = file.metadata()?;
+        if meta.is_dir() {
+            copy_dir_from(&file, &from, &to)?;
+        } else if meta.is_file() {
+            let copying = || format!("copying {} -> {}", printable(&from), printable(&to));
+            let mut out = std::fs::File::create(&to).with_context(copying)?;
+            std::io::copy(&mut &file, &mut out).with_context(copying)?;
+            out.set_permissions(meta.permissions())
+                .with_context(copying)?;
         } else {
-            bail!(
-                "--locale: {} is neither a file nor a directory",
-                printable(&from)
-            );
+            return Err(neither(&from));
         }
     }
     Ok(())
@@ -983,7 +1027,8 @@ pub fn stage_default_includes(
         match glibc(resolution) {
             Some(libc) => {
                 let dir = libc.path.parent().unwrap_or(Path::new("/"));
-                let libc_info = crate::resolver::read_elf_info(&libc.path)?;
+                let root = resolution.root();
+                let libc_info = crate::resolver::read_elf_info_in(root, &libc.path)?;
                 for name in modules {
                     let src = dir.join(name);
                     // Under --sysroot a module's links are walked inside the root: the host's
@@ -992,38 +1037,58 @@ pub fn stage_default_includes(
                         true => std::fs::canonicalize(&src).ok(),
                         false => crate::resolver::canonical_in(&resolution.sysroot, &src),
                     };
-                    if let Some(real) = real.filter(|real| real.exists()) {
-                        let read = check_nss_module(name, &real, &libc_info)?;
-                        #[cfg(test)]
-                        if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
-                            swap(&real);
-                        }
-                        // A module that is also a library of the binary (libresolv, or a
-                        // libnss_* in its DT_NEEDED) lands on the same image path as that
-                        // library, so it copies from the same pin, or this copy would replace
-                        // the pinned one (TASK-405).
-                        let staged = copy_pinned(
-                            &real,
-                            resolution.pins.get(&real),
-                            dest,
-                            &resolution.image_path(&src),
-                        )?;
-                        // A module the resolver did not hold open is copied by path, so its copy
-                        // must be the bytes just checked (TASK-410).
-                        if resolution.pins.get(&real).is_none() {
-                            let digest = resolution.pins.digest(&real).unwrap_or(&read);
-                            check_staged_digest(&real, &staged, Some(digest))?;
-                        }
-                        // The same check on the copy, so a link swapped in after the first
-                        // read does not ship (TASK-370).
-                        check_staged_nss(name, &real, &staged, &libc_info)?;
-                        crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
-                        report.staged.push(src);
-                    } else {
-                        report
-                            .warnings
-                            .push(format!("NSS module not found: {name}"));
+                    #[cfg(test)]
+                    if let (Some(real), Some(swap)) =
+                        (&real, tests::AFTER_NSS_WALK.with(std::cell::Cell::get))
+                    {
+                        swap(real);
                     }
+                    // The open stays in the root too, so a link swapped in after the walk cannot
+                    // lead to a host file (TASK-562). It does not wait on a FIFO.
+                    let opened =
+                        real.map(|real| (crate::resolver::open_in(root, &real, true), real));
+                    let (file, real) = match opened {
+                        Some((Ok(file), real)) => (file, real),
+                        Some((Err(e), real)) if e.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(e)
+                                .with_context(|| format!("cannot read {}", printable(&real)));
+                        }
+                        _ => {
+                            report
+                                .warnings
+                                .push(format!("NSS module not found: {name}"));
+                            continue;
+                        }
+                    };
+                    let read = check_nss_module(name, &real, &file, &libc_info)?;
+                    #[cfg(test)]
+                    if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
+                        swap(&real);
+                    }
+                    // A module that is also a library of the binary (libresolv, or a libnss_*
+                    // in its DT_NEEDED) lands on the same image path as that library, so it
+                    // copies from the same pin, or this copy would replace the pinned one
+                    // (TASK-405). Any other copies from the file just checked, never opened
+                    // again by name.
+                    let pin = resolution.pins.get(&real);
+                    let staged = copy_pinned(
+                        &real,
+                        Some(pin.unwrap_or(&file)),
+                        root,
+                        dest,
+                        &resolution.image_path(&src),
+                    )?;
+                    // A write in place can still change the file after its check, so the copy
+                    // must be the bytes just checked (TASK-410).
+                    if pin.is_none() {
+                        let digest = resolution.pins.digest(&real).unwrap_or(&read);
+                        check_staged_digest(&real, &staged, Some(digest))?;
+                    }
+                    // The same check on the copy, so a link swapped in after the first
+                    // read does not ship (TASK-370).
+                    check_staged_nss(name, &real, &staged, &libc_info)?;
+                    crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
+                    report.staged.push(src);
                 }
             }
             // Said plainly, not as a fault: a default `pack go` program is static.
@@ -1272,7 +1337,10 @@ fn check_staged_nss(
     staged: &Path,
     libc: &crate::resolver::ElfInfo,
 ) -> Result<()> {
-    let Err(e) = check_nss_module(name, staged, libc) else {
+    let checked = crate::resolver::open_in(Path::new("/"), staged, true)
+        .with_context(|| format!("cannot read {}", printable(staged)))
+        .and_then(|file| check_nss_module(name, staged, &file, libc));
+    let Err(e) = checked else {
         return Ok(());
     };
     std::fs::remove_file(staged)
@@ -1285,7 +1353,13 @@ fn check_staged_nss(
 
 // Returns the SHA-256 of the bytes it checked, which the copy must match when the resolver did
 // not hold the module open.
-fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) -> Result<[u8; 32]> {
+// `file` is `real`, open. Nothing here opens a path.
+fn check_nss_module(
+    name: &str,
+    real: &Path,
+    file: &std::fs::File,
+    libc: &crate::resolver::ElfInfo,
+) -> Result<[u8; 32]> {
     use std::io::Read;
     let refuse = |what: &str| {
         anyhow::anyhow!(
@@ -1295,15 +1369,15 @@ fn check_nss_module(name: &str, real: &Path, libc: &crate::resolver::ElfInfo) ->
             crate::resolver::printable(real)
         )
     };
-    // Stat before the open: the open of a FIFO with no writer never returns.
-    let meta =
-        std::fs::metadata(real).with_context(|| format!("cannot read {}", printable(real)))?;
+    // fstat on the open file: the open did not wait on a FIFO.
+    let meta = file
+        .metadata()
+        .with_context(|| format!("cannot read {}", printable(real)))?;
     if !meta.is_file() {
         return Err(refuse("that is not a regular file"));
     }
     // The magic first, so a large host file is refused after four bytes, not read whole.
-    let mut file =
-        std::fs::File::open(real).with_context(|| format!("cannot read {}", printable(real)))?;
+    let mut file = file;
     let mut magic = [0u8; 4];
     if file.read_exact(&mut magic).is_err() || magic != *b"\x7fELF" {
         return Err(refuse("that file is not an ELF"));
@@ -1356,14 +1430,21 @@ fn stage_files_at(
 
     // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
     // that same absolute path is the default entrypoint.
-    let binary_host =
-        std::fs::canonicalize(binary).with_context(|| format!("locating {}", printable(binary)))?;
+    // Under `--sysroot` the binary is already its real path in the root (TASK-339), and the
+    // host's walk could leave the root through a link swapped in since.
+    let in_root =
+        !resolution.sysroot.as_os_str().is_empty() && binary.starts_with(&resolution.sysroot);
+    let binary_host = match in_root {
+        true => binary.to_path_buf(),
+        false => std::fs::canonicalize(binary)
+            .with_context(|| format!("locating {}", printable(binary)))?,
+    };
     // A binary under `--sysroot` sits in the image without the prefix, as its libraries do.
     let binary_real = match at {
         Some(at) => at.to_path_buf(),
         None => resolution.image_path(&binary_host),
     };
-    copy_into(&binary_host, dest, &binary_real)?;
+    copy_into(&binary_host, resolution.root(), dest, &binary_real)?;
     crate::verbose::line(|| {
         format!(
             "staged the binary {} at {}",
@@ -1402,7 +1483,7 @@ fn stage_files_at(
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
             let pin = resolution.pins.get(&interp.source);
-            let staged = copy_pinned(&interp.source, pin, dest, &target)?;
+            let staged = copy_pinned(&interp.source, pin, resolution.root(), dest, &target)?;
             check_staged_digest(
                 &interp.source,
                 &staged,
@@ -1437,7 +1518,7 @@ fn stage_files_at(
             }
             None => {
                 let pin = resolution.pins.get(&lib.path);
-                let staged = copy_pinned(&lib.path, pin, dest, &image)?;
+                let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
                 check_staged_digest(&lib.path, &staged, resolution.pins.digest(&lib.path))?;
                 let e_type = resolution.elf_types.get(&lib.path).copied();
                 check_staged_copy(&lib.path, &staged, e_type)?;
@@ -1685,7 +1766,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
 // architecture: every library it loads is of its machine.
 fn foreign_loader(resolution: &Resolution) -> Option<u16> {
     let interp = resolution.interpreter.as_ref()?;
-    let bytes = std::fs::read(&interp.source).ok()?;
+    let bytes = crate::resolver::read_in_root(resolution.root(), &interp.source).ok()?;
     let machine = crate::resolver::parse_elf_info(&bytes).ok()?.machine;
     (machine != crate::resolver::host_machine()).then_some(machine)
 }
@@ -1767,9 +1848,10 @@ fn link_to_loader(dest: &Path, image_path: &Path, loader: &Path) -> Result<()> {
         .with_context(|| format!("linking {} -> {}", printable(&at), printable(&value)))
 }
 
-// Returns the staged copy's path on the host.
-fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
-    copy_pinned(src, None, root, abs_target)
+// Returns the staged copy's path on the host. `src` opens inside `from`, the `--sysroot` root
+// or `/`, as `copy_pinned` opens it.
+fn copy_into(src: &Path, from: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
+    copy_pinned(src, None, from, root, abs_target)
 }
 
 // `copy_into`, from `pin` when the resolver held the file it read open. The path is then never
@@ -1777,42 +1859,31 @@ fn copy_into(src: &Path, root: &Path, abs_target: &Path) -> Result<PathBuf> {
 fn copy_pinned(
     src: &Path,
     pin: Option<&std::fs::File>,
+    from: &Path,
     root: &Path,
     abs_target: &Path,
 ) -> Result<PathBuf> {
     if let Some(pin) = pin {
         return copy_from_handle(src, pin, root, abs_target);
     }
-    // `fs::copy` refuses anything but a regular file only after it opens it, and the open of
-    // a FIFO with no writer never returns. The resolver already read an --include'd FIFO to
-    // its end, so its writer is gone. `metadata` does not open the file.
-    let md = std::fs::metadata(src).with_context(|| format!("cannot read {}", printable(src)))?;
-    if !md.is_file() {
+    // Opened inside a `--sysroot` root as the resolver's reads are, so a link swapped in after
+    // the walk cannot lead to a host file (TASK-562). The open does not wait on a FIFO with no
+    // writer, and fstat on the open file refuses anything but a regular file.
+    let reading = || format!("cannot read {}", printable(src));
+    let file = crate::resolver::open_in(from, src, true).with_context(reading)?;
+    if !file.metadata().with_context(reading)?.is_file() {
         bail!(
             "{} is not a regular file, so it cannot be staged",
             printable(src)
         );
     }
-    let target = staged_path(root, abs_target, true)?;
-    // Copy to a sibling and rename it over the name. A file already at the name is replaced,
-    // never written into:
-    // `fs::copy` opens its target for writing, so a read-only copy (a 0444 CA bundle) fails
-    // for anyone but root, and a hard link or a symlink would carry the write elsewhere.
-    let dir = target.parent().context("a staged file has no directory")?;
-    let tmp = tempfile::Builder::new()
-        .prefix(".scratchsmith-")
-        .tempfile_in(dir)
-        .with_context(|| format!("creating a file in {}", printable(dir)))?;
-    // `fs::copy` gives the sibling the mode of the source, which the rename keeps.
-    std::fs::copy(src, tmp.path())
-        .with_context(|| format!("copying {} -> {}", printable(src), printable(&target)))?;
-    tmp.persist(&target)
-        .with_context(|| format!("replacing {}", printable(&target)))?;
-    Ok(target)
+    copy_from_handle(src, &file, root, abs_target)
 }
 
-// The pinned half of `copy_pinned`: the same sibling and rename, with the bytes and the mode
-// read from the open file.
+// The copy of an open file: to a sibling, renamed over the name, with the bytes and the mode
+// read from the file. A file already at the name is replaced, never written into: a read-only
+// copy (a 0444 CA bundle) would refuse the write for anyone but root, and a hard link or a
+// symlink would carry it elsewhere.
 fn copy_from_handle(
     src: &Path,
     file: &std::fs::File,
@@ -2054,6 +2125,12 @@ mod tests {
             const { std::cell::Cell::new(None) };
     }
 
+    // Runs between an NSS module's walk in the root and its open (TASK-562).
+    thread_local! {
+        pub(super) static AFTER_NSS_WALK: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     // Build a fake source file with known bytes and return its canonical path.
     fn make_file(path: &Path, bytes: &[u8]) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2111,7 +2188,7 @@ mod tests {
         let dynamic = make_file(&tmp.path().join("tini"), &tiny_elf(Some("/lib64/ld.so")));
         let fixed = make_file(&tmp.path().join("tini-static"), &tiny_elf(None));
         // Dynamic listed first: the ELF check, not the order, decides.
-        let (path, warning) = pick_tini([dynamic, fixed.clone()]).unwrap();
+        let (path, warning) = pick_tini(Path::new("/"), [dynamic, fixed.clone()]).unwrap();
         assert_eq!(path, fixed);
         assert_eq!(warning, None);
     }
@@ -2121,7 +2198,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let fixed = make_file(&tmp.path().join("tini-static"), &tiny_elf(None));
         let missing = tmp.path().join("absent/tini");
-        assert_eq!(pick_tini([missing, fixed.clone()]).unwrap(), (fixed, None));
+        assert_eq!(
+            pick_tini(Path::new("/"), [missing, fixed.clone()]).unwrap(),
+            (fixed, None)
+        );
     }
 
     #[test]
@@ -2130,7 +2210,7 @@ mod tests {
         let dynamic = make_file(&tmp.path().join("tini"), &tiny_elf(Some("/lib64/ld.so")));
         // Not an ELF at all: not static either, and the first dynamic candidate still wins.
         let junk = make_file(&tmp.path().join("tini-junk"), b"#!/bin/sh\n");
-        let (path, warning) = pick_tini([dynamic.clone(), junk]).unwrap();
+        let (path, warning) = pick_tini(Path::new("/"), [dynamic.clone(), junk]).unwrap();
         assert_eq!(path, dynamic);
         let warning = warning.expect("a dynamic tini warns");
         assert!(warning.contains("not a static binary"), "{warning}");
@@ -2146,7 +2226,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("tini");
         fs::create_dir(&dir).unwrap();
-        let err = pick_tini([dir, tmp.path().join("absent")]).unwrap_err();
+        let err = pick_tini(Path::new("/"), [dir, tmp.path().join("absent")]).unwrap_err();
         assert!(err.to_string().contains("no tini binary found"), "{err}");
     }
 
@@ -2434,7 +2514,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(
-                copy_into(&fifo, &root, Path::new("/etc/plugin.conf")).map_err(|e| e.to_string()),
+                copy_into(&fifo, Path::new("/"), &root, Path::new("/etc/plugin.conf"))
+                    .map_err(|e| e.to_string()),
             );
         });
         let err = rx
@@ -2758,7 +2839,7 @@ mod tests {
         let loader = make_file(&tmp.path().join("lib64/ld.so"), b"LOADER");
         // PT_INTERP is the real path, so both names are one image path: no link is made.
         let image = PathBuf::from(&loader);
-        copy_into(&loader, &dest, &image).unwrap();
+        copy_into(&loader, Path::new("/"), &dest, &image).unwrap();
         link_to_loader(&dest, &image, &image).unwrap();
         assert!(under(&dest, &image).symlink_metadata().unwrap().is_file());
     }
@@ -3198,6 +3279,34 @@ mod tests {
             "{msg}"
         );
         assert!(!out.join("lib/ld.so").exists());
+    }
+
+    // TASK-562. Under --sysroot, a file past MAX_PINS is opened again for its copy, inside the
+    // root: its directory swapped for a link to a host one holding the same bytes is not read,
+    // through openat2 and its fallback walk.
+    #[test]
+    fn a_sysroot_file_past_the_pin_cap_is_opened_again_inside_the_root() {
+        use crate::resolver::{sha256, Pin};
+        let original = tiny_so(62);
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            let bin = make_file(&root.join("bin/app"), b"binary");
+            let lib = make_file(&root.join("lib/libx.so.1"), &original);
+            make_file(&base.join("host/libx.so.1"), &original);
+            let mut res = with_lib("libx.so.1", &lib);
+            res.sysroot = root.clone();
+            res.pins
+                .insert(lib.clone(), Some(Pin::Digest(sha256(&original))));
+            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
+            std::os::unix::fs::symlink(base.join("host"), root.join("lib")).unwrap();
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            let result = stage_files(&bin, &res, &base.join("out"), SymlinkMode::CopyAll);
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            let msg = format!("{:#}", result.expect_err("a host file is not copied"));
+            assert!(msg.contains("cannot read"), "walk: {walk}: {msg}");
+        }
     }
 
     #[test]
@@ -3844,10 +3953,10 @@ mod tests {
         );
     }
 
-    // TASK-410. An NSS module the binary does not link is never held open, so its copy must be
-    // the bytes its check read: a same-type file swapped in between is refused and removed.
+    // TASK-410, TASK-562. An NSS module the binary does not link copies from the file its check
+    // read, never from its path again: a same-type file swapped in between does not ship.
     #[test]
-    fn an_unlinked_nss_module_swapped_after_its_check_is_refused() {
+    fn an_unlinked_nss_module_swapped_after_its_check_stages_what_it_checked() {
         fn swap(real: &Path) {
             let mut bytes = fs::read(real).unwrap();
             bytes.push(0);
@@ -3858,6 +3967,27 @@ mod tests {
         AFTER_NSS_CHECK.with(|hook| hook.set(Some(swap)));
         let result = stage_default_includes(&res, &dest, &NssSelection::default());
         AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        result.unwrap();
+        let dir = res.libs[0].path.parent().unwrap();
+        assert_eq!(
+            fs::read(under(&dest, &dir.join("libnss_files.so.2"))).unwrap(),
+            tiny_so(62)
+        );
+    }
+
+    // A module changed in place after its check reaches the copy through the same open file,
+    // so the copy is still compared with the bytes checked, and refused (TASK-410).
+    #[test]
+    fn an_unlinked_nss_module_written_in_place_after_its_check_is_refused() {
+        fn write_in_place(real: &Path) {
+            let mut bytes = fs::read(real).unwrap();
+            bytes.push(0);
+            fs::write(real, bytes).unwrap();
+        }
+        let (_tmp, res, dest) = nss_fixture();
+        AFTER_NSS_CHECK.with(|hook| hook.set(Some(write_in_place)));
+        let result = stage_default_includes(&res, &dest, &NssSelection::default());
+        AFTER_NSS_CHECK.with(|hook| hook.set(None));
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed while scratchsmith packed it"),
@@ -3865,6 +3995,63 @@ mod tests {
         );
         let dir = res.libs[0].path.parent().unwrap();
         assert!(!under(&dest, &dir.join("libnss_files.so.2")).exists());
+    }
+
+    // TASK-562. Under --sysroot, the modules' directory swapped for a link to a host directory
+    // after the walk in the root: the open stays in the root, through openat2 and its fallback
+    // walk, so no host module is read or shipped.
+    #[test]
+    fn an_nss_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
+        // `<base>/root/usr/lib/x86_64-linux-gnu` becomes a link to `<base>/host`, once.
+        fn swap(real: &Path) {
+            let dir = real.parent().unwrap();
+            if dir.symlink_metadata().unwrap().is_symlink() {
+                return;
+            }
+            let base = dir.ancestors().nth(4).unwrap();
+            fs::rename(dir, dir.with_extension("walked")).unwrap();
+            std::os::unix::fs::symlink(base.join("host"), dir).unwrap();
+        }
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let libdir = base.join("root/usr/lib/x86_64-linux-gnu");
+            let mut secret = tiny_so(62);
+            secret.extend(b"HOST SECRET");
+            for m in ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"] {
+                make_file(&libdir.join(m), &tiny_so(62));
+                make_file(&base.join("host").join(m), &secret);
+            }
+            let res = Resolution {
+                sysroot: base.join("root"),
+                libs: vec![ResolvedLib {
+                    soname: "libc.so.6".into(),
+                    path: make_file(&libdir.join("libc.so.6"), &tiny_so(62)),
+                }],
+                ..Default::default()
+            };
+            let dest = base.join("dest");
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            AFTER_NSS_WALK.with(|hook| hook.set(Some(swap)));
+            let result = stage_default_includes(&res, &dest, &NssSelection::default());
+            AFTER_NSS_WALK.with(|hook| hook.set(None));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            assert!(
+                walk_files(&dest)
+                    .iter()
+                    .all(|f| fs::read(f).unwrap() != secret),
+                "walk: {walk}: a host module shipped: {result:?}"
+            );
+            let report = result.unwrap();
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w == "NSS module not found: libnss_files.so.2"),
+                "walk: {walk}: {:?}",
+                report.warnings
+            );
+        }
     }
 
     // A module that is a link to glibc's own module elsewhere still stages, from its real path.
@@ -4301,7 +4488,10 @@ mod tests {
         let odd = tmp.path().join("odd\ndir");
         fs::create_dir_all(&odd).unwrap();
         for src in [odd.clone(), odd.join("gone\x1b")] {
-            let err = format!("{:#}", copy_into(&src, &dest, Path::new("/x")).unwrap_err());
+            let err = format!(
+                "{:#}",
+                copy_into(&src, Path::new("/"), &dest, Path::new("/x")).unwrap_err()
+            );
             assert!(err.contains("odd\\ndir"), "{err}");
             assert!(!err.chars().any(char::is_control), "{err}");
         }
@@ -4318,7 +4508,10 @@ mod tests {
         make_file(&src.join("LC_\x1b[2JCTYPE"), b"ctype");
         let target = tmp.path().join("dest\ny/C.utf8");
         fs::create_dir_all(target.join("LC_\x1b[2JCTYPE")).unwrap();
-        let err = format!("{:#}", copy_dir_into(&src, &target).unwrap_err());
+        let err = format!(
+            "{:#}",
+            copy_dir_into(Path::new("/"), &src, &target).unwrap_err()
+        );
         assert!(err.starts_with("copying "), "{err}");
         assert!(err.contains("root\\nx/C.utf8/LC_\\u{1b}[2JCTYPE"), "{err}");
         assert!(err.contains("dest\\ny/C.utf8/LC_\\u{1b}[2JCTYPE"), "{err}");
@@ -4338,7 +4531,12 @@ mod tests {
             &tmp.path().join("bin\ntini"),
             &tiny_elf(Some("/lib64/ld.so")),
         );
-        clean(&pick_tini([tini]).unwrap().1.expect("a dynamic tini warns"));
+        clean(
+            &pick_tini(Path::new("/"), [tini])
+                .unwrap()
+                .1
+                .expect("a dynamic tini warns"),
+        );
         // F22 and F48: a locale directory in the root holds an entry that is not a file.
         let root = tmp.path().join("root\nx");
         let locale = root.join("usr/lib/locale/C.utf8");
@@ -4528,7 +4726,7 @@ mod tests {
         fs::hard_link(&staged, &other_name).unwrap();
         fs::set_permissions(&staged, fs::Permissions::from_mode(0o444)).unwrap();
 
-        copy_into(&src, &dest, Path::new("/etc/ca.pem")).unwrap();
+        copy_into(&src, Path::new("/"), &dest, Path::new("/etc/ca.pem")).unwrap();
 
         assert_eq!(fs::read(&staged).unwrap(), b"new");
         assert_eq!(fs::read(&other_name).unwrap(), b"old");
@@ -4679,7 +4877,12 @@ mod tests {
         make_file(&src.join("LC_MESSAGES/SYS_LC_MESSAGES"), b"messages");
         let dest = tmp.path().join("dest");
 
-        copy_dir_into(&src, &dest.join("usr/lib/locale/xx_XX.UTF-8")).unwrap();
+        copy_dir_into(
+            Path::new("/"),
+            &src,
+            &dest.join("usr/lib/locale/xx_XX.UTF-8"),
+        )
+        .unwrap();
 
         let staged = dest.join("usr/lib/locale/xx_XX.UTF-8");
         assert_eq!(fs::read(staged.join("LC_CTYPE")).unwrap(), b"ctype");
@@ -4743,7 +4946,7 @@ mod tests {
         let src = tmp.path().join("xx_XX.UTF-8");
         make_file(&src.join("LC_CTYPE"), b"ctype");
         std::os::unix::fs::symlink("/etc/passwd", src.join("LC_TIME")).unwrap();
-        let err = copy_dir_into(&src, &tmp.path().join("dest"))
+        let err = copy_dir_into(Path::new("/"), &src, &tmp.path().join("dest"))
             .unwrap_err()
             .to_string();
         assert!(err.contains("neither a file nor a directory"), "{err}");
