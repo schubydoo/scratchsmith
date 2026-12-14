@@ -227,7 +227,8 @@ fn manifest_for(
     // hostile index of many labels linear; the Vec keeps the archive's order.
     let mut seen: Vec<String> = Vec::new();
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Each match: its digest, its manifest, and its variant as Docker reads it.
+    // Each match: its digest, its manifest, and its variant as Docker reads it, so an arm64
+    // image with no variant counts as v8 (`platform::normalized`).
     let mut found: Vec<(String, serde_json::Value, Option<String>)> = Vec::new();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -5033,6 +5034,41 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Give the variant too"), "{err}");
+    }
+
+    // TASK-469: an arm64 image with no variant is arm64/v8 to Docker, so beside an arm64/v8
+    // image the two are one platform, and a variant cannot tell them apart.
+    #[test]
+    fn arm64_and_arm64_v8_images_are_one_platform() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let mut manifests = Vec::new();
+        for (name, config) in [
+            (
+                "bare",
+                serde_json::json!({ "os": "linux", "architecture": "arm64" }),
+            ),
+            (
+                "v8",
+                serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+            ),
+        ] {
+            let (manifest, rest) = named_image(name, config);
+            manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+            blobs.push(manifest);
+            blobs.extend(rest);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        let archive = oci_archive(tmp.path(), &index, &refs);
+        let p: Platform = "linux/arm64".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.ends_with("Docker reads them as one platform, so unpack an archive of one image"),
+            "{err}"
+        );
     }
 
     // TASK-469: `amd64` and `x86_64` are one platform to Docker, so an archive with both is

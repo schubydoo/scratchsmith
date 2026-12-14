@@ -1223,7 +1223,8 @@ index (as `pack --oci-archive` writes), or from the image's config when the inde
 index (as skopeo writes). Without a variant it matches
 any variant, and an arm64 image that names no variant counts as `arm64/v8`, as in Docker.
 `--platform` reads arch and OS aliases as Docker does, in the flag and in the archive. The
-flag takes lower case. In the archive, case does not matter. These names are the same:
+flag takes lower case. In the archive, the case of the OS and arch does not matter. These
+names are the same:
 
 - `x86_64`, `x86-64` and `amd64`
 - `aarch64` and `arm64`

@@ -21,18 +21,21 @@ impl Platform {
     /// Like containerd, an arm64 image that names no variant counts as `arm64/v8`. Both sides
     /// are read through [`normalized`], so `x86_64` and `amd64` are one arch.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
-        let (our_os, our_arch, our_variant) =
+        let (our_os, our_arch, mut our_variant) =
             normalized(&self.os, &self.architecture, self.variant.as_deref());
+        // `linux/arm64` matches every arm64 variant, so its implied v8 must not narrow it.
+        if self.variant.is_none() && our_arch == "arm64" {
+            our_variant = None;
+        }
         let (os, architecture, variant) = normalized(os, architecture, variant);
-        let variant = variant.or_else(|| (architecture == "arm64").then(|| "v8".to_owned()));
         (our_os, our_arch) == (os, architecture) && our_variant.is_none_or(|v| Some(v) == variant)
     }
 }
 
-/// An OS, arch and variant as containerd's `platforms.Normalize` reads them, which is how Docker
-/// compares them: the OS in lower case (`macos` is darwin), and the arch's other names
-/// (`x86_64`, `aarch64` and more) mapped to Go's. `armhf` and `armel` are the only variant
-/// aliases: they read as `arm/v7` and `arm/v6` when no variant is given.
+/// The OS and arch as containerd's `platforms.Normalize` reads them, which is how Docker compares
+/// them: the OS in lower case (`macos` is darwin), and the arch's other names (`x86_64`,
+/// `aarch64` and more) mapped to Go's. Of its variant rules, only these, when no variant is
+/// given: arm64 is `v8`, `armhf` is `arm/v7` and `armel` is `arm/v6` (TASK-557 has the rest).
 pub(crate) fn normalized(
     os: &str,
     architecture: &str,
@@ -51,6 +54,7 @@ pub(crate) fn normalized(
         "armel" => ("arm".to_owned(), variant.or(Some("v6".to_owned()))),
         arch => (arch.to_owned(), variant),
     };
+    let variant = variant.or_else(|| (arch == "arm64").then(|| "v8".to_owned()));
     (os, arch, variant)
 }
 
