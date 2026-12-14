@@ -287,13 +287,15 @@ fn manifest_for(
                 )
             });
             if !label.is_empty() && seen_set.insert(label.clone()) {
-                // A default variant filled in is no news; a changed name or variant is.
                 let read_as = image.as_ref().filter(|i| {
                     os.as_ref() != Some(&i.os)
                         || arch.as_ref() != Some(&i.architecture)
-                        || variant
-                            .as_ref()
-                            .is_some_and(|v| Some(v) != i.variant.as_ref())
+                        || match &variant {
+                            Some(v) => Some(v) != i.variant.as_ref(),
+                            // A default filled in decides a match only when the flag names a
+                            // variant.
+                            None => wanted.names_variant() && i.variant.is_some(),
+                        }
                 });
                 seen.push((label, read_as.map(ToString::to_string)));
             }
@@ -314,7 +316,11 @@ fn manifest_for(
             bail!("the archive holds no image for {platform}: none of its images names a platform")
         }
         0 => bail!(
-            "the archive holds no image for {platform}. It holds {}",
+            "the archive holds no image for {platform}{}. It holds {}",
+            wanted
+                .read_as(platform)
+                .map(|ours| format!(" (read as {})", shown(ours, SHOWN_MAX)))
+                .unwrap_or_default(),
             first_few(seen.iter().map(|(label, read_as)| match read_as {
                 Some(read_as) => format!(
                     "{} (read as {})",
@@ -5200,7 +5206,47 @@ mod tests {
         assert_eq!(
             err,
             "the archive holds no image for linux/arm/v6. It holds \"linux/armhf/v6\" (read as \
-             \"linux/arm/v7\"), \"linux/arm\""
+             \"linux/arm/v7\"), \"linux/arm\" (read as \"linux/arm/v7\")"
+        );
+        // Without a variant in the flag, a filled-in default decides nothing, so it is not shown.
+        let p: Platform = "linux/s390x".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("y"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.ends_with(r#"(read as "linux/arm/v7"), "linux/arm""#),
+            "{err}"
+        );
+    }
+
+    // TASK-557: the no-match error shows the flag's reading when it differs from the flag.
+    #[test]
+    fn the_no_match_error_shows_how_docker_reads_the_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = config_only_archive(
+            tmp.path(),
+            &[(
+                "v6",
+                serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v6" }),
+            )],
+        );
+        let p: Platform = "linux/armhf/v6".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "the archive holds no image for linux/armhf/v6 (read as \"linux/arm/v7\"). It holds \
+             \"linux/arm/v6\""
+        );
+        // A flag that Docker reads as written shows no reading.
+        let p: Platform = "linux/arm/v7".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("y"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("the archive holds no image for linux/arm/v7. It holds"),
+            "{err}"
         );
     }
 

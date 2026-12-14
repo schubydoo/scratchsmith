@@ -1240,10 +1240,10 @@ the OS, arch and variant does not matter. These names are the same:
 
 - `x86_64`, `x86-64` and `amd64`
 - `aarch64` and `arm64`
-- `i386` and `386`, and an `i386` image keeps no variant
+- `i386` and `386`, and `i386` keeps no variant, in the flag or the image
 - `armhf` and `arm/v7`, whatever variant the flag or the image gives
 - `armel` and `arm/v6`, whatever variant the flag or the image gives
-- `arm/5`, `arm/6`, `arm/7` and `arm/8`, and `arm/v5` to `arm/v8`
+- `arm/5` and `arm/v5`, and the same for `6`, `7` and `8`
 - `arm64/8`, `arm64/v8.0` and `arm64/v8`
 - `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`
 - `macos` and `darwin`
@@ -1256,7 +1256,9 @@ part.
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
 than one does. Beside a name that Docker reads another way, the error shows that reading,
-such as `"linux/armhf/v6" (read as "linux/arm/v7")`. When more than one image matches and
+such as `"linux/armhf/v6" (read as "linux/arm/v7")`. It shows the flag's reading the same way,
+such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a variant, an image's
+default variant counts as a reading, such as `"linux/arm" (read as "linux/arm/v7")`. When more than one image matches and
 their variants differ, the error also names how Docker reads each one, such as
 `"linux/arm/v7", "linux/arm/v6"`.
 

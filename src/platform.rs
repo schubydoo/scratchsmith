@@ -44,6 +44,21 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
+    /// Whether the flag names a variant to match, itself or through `armhf`/`armel`.
+    pub(crate) fn names_variant(&self) -> bool {
+        !self.any_variant
+    }
+
+    /// The flag as Docker reads it, when that differs from `flag` as written in a way that
+    /// decides a match.
+    pub(crate) fn read_as(&self, flag: &Platform) -> Option<&Normalized> {
+        let ours = &self.platform;
+        let changed = ours.os != flag.os
+            || ours.architecture != flag.architecture
+            || (self.names_variant() && ours.variant != flag.variant);
+        changed.then_some(ours)
+    }
+
     /// Whether an image that `normalized` read is this platform.
     pub(crate) fn matches(&self, image: &Normalized) -> bool {
         let ours = &self.platform;
