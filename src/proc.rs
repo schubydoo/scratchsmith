@@ -131,6 +131,15 @@ pub(crate) fn wait_within(
     }
 }
 
+/// Kill the process group that `own_group` gave `child`: its id is the child's pid. Call it
+/// only while `child` is unreaped, a zombie included. After the reap that pid is free, and the
+/// kernel can give it to another process group. A group already gone is fine.
+pub(crate) fn kill_group(child: &std::process::Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
 pub(crate) fn limit_text(limit: Duration) -> String {
     let secs = limit.as_secs();
     match (secs / 60, secs % 60) {
