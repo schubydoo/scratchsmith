@@ -125,7 +125,9 @@ names another compiler, `pack go --cgo` runs that one instead, but `doctor` chec
 
 `doctor` always exits `0`, so it cannot gate a CI job. Each row starts with `ok`, `warn` or
 `MISS`. `warn` means that the tool is present but cannot do all of its job on this host. `MISS`
-means that the tool was not found.
+means that the tool was not found. `doctor` gives each tool 5 seconds to print its version. A tool
+that does not answer in time is stopped, with every process it started, and gets a `warn` row that
+says so. The report then goes on to the next tool.
 
 ## Shell completions
 

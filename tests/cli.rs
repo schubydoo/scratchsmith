@@ -594,6 +594,91 @@ fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
 }
 
 #[test]
+fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    // syft hangs. grype answers and exits, but leaves a background child holding stdout, so
+    // the pipe stays open. cosign answers, and its row must not change.
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("grype-child.pid");
+    for (name, body) in [
+        ("syft", "sleep 30".to_string()),
+        (
+            "grype",
+            format!(
+                "sleep 30 &\necho $! > '{}'\necho 'Version: 0.1'",
+                pid_file.display()
+            ),
+        ),
+        ("cosign", "echo 'GitVersion:    v2.4.1'".to_string()),
+    ] {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env("PATH", tmp.path())
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "doctor always exits 0: {stdout}");
+    // Two stuck tools at the 5 s limit each, far below the 30 s they would take.
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "doctor took {elapsed:?}: {stdout}"
+    );
+    let names: Vec<_> = stdout
+        .lines()
+        .map(|line| line.split_whitespace().nth(1).unwrap_or(""))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ldconfig",
+            "docker",
+            "podman",
+            "nerdctl",
+            "strip",
+            "syft",
+            "grype",
+            "cosign",
+            "upx",
+            "tini",
+            "localedef",
+            "dpkg-query",
+            "go",
+            "gcc",
+            "rpm",
+        ],
+        "one row per tool, in the TOOLS order: {stdout}"
+    );
+    for name in ["syft", "grype"] {
+        let row = stdout
+            .lines()
+            .find(|line| line.split_whitespace().nth(1) == Some(name))
+            .unwrap();
+        assert!(
+            row.starts_with("  warn  ") && row.contains("did not answer within 5 seconds"),
+            "{row}"
+        );
+    }
+    assert!(
+        stdout.lines().any(|line| line
+            == "  ok    cosign     v2.4.1  (--sign (sign the pushed image or index, attest any \
+                SBOM) and verify)"),
+        "an answering tool's row is unchanged: {stdout}"
+    );
+    // The limit killed grype's whole process group, its background child too.
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(
+        common::ended(pid.trim().parse().unwrap()),
+        "grype's background child {pid} still runs"
+    );
+}
+
+#[test]
 fn pack_of_a_missing_binary_fails_cleanly() {
     // A nonexistent path fails at resolution with a non-zero exit and a real message,
     // without touching Docker.

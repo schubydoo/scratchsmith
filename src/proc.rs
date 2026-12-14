@@ -117,17 +117,22 @@ pub(crate) fn wait_within(
             return Ok(Some(status));
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // After `own_group` the group id is the child's pid. A child without its own group
-            // has no group of that id, so only the direct kill reaches it. A group already gone
-            // is fine.
-            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
+            // A child without its own group has no group of that id, so only the direct kill
+            // reaches it.
+            kill_group(child);
             let _ = child.kill();
             let _ = child.wait();
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Kill the process group that `own_group` gave `child`: its id is the child's pid. A group
+/// already gone is fine.
+pub(crate) fn kill_group(child: &std::process::Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
 }
 
