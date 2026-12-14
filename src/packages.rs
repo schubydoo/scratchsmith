@@ -972,6 +972,7 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     // A dpkg database under a root, as an arm64 Debian root keeps it: a multiarch database
     // (`info/format` 1), so a `Multi-Arch: same` package's file list is arch-qualified.
@@ -1025,14 +1026,8 @@ mod tests {
     // outside the root names no package, and the records carry the root's os-release.
     #[test]
     fn a_dpkg_database_under_a_root_names_the_root_s_packages() {
-        if Command::new("dpkg-query")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            crate::test_support::skip_required("dpkg-query is not installed");
-            return;
-        }
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
@@ -1076,14 +1071,8 @@ mod tests {
     fn an_empty_status_file_is_no_dpkg_database() {
         // Only the tool is needed: the database is built under the tempdir, so a host
         // with dpkg-query and no database of its own (an rpm host) still runs this.
-        if Command::new("dpkg-query")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            crate::test_support::skip_required("dpkg-query is not installed");
-            return;
-        }
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let status = admin_dir(&root).join("status");
@@ -1269,14 +1258,8 @@ mod tests {
     fn a_report_only_dpkg_lookup_reads_no_records() {
         // TASK-383 (F101). `dpkg-query -s` runs only for the SBOM or the image, as rpm's half
         // already does.
-        if Command::new("dpkg-query")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            crate::test_support::skip_required("dpkg-query is not installed");
-            return;
-        }
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
@@ -1717,13 +1700,11 @@ mod tests {
         // the file that was asked about, so the answer must be empty. With no dpkg the
         // query itself fails or is empty, which is the same answer.
         let found = search(Path::new("/"), &[PathBuf::from("/usr/bin/i?")]);
-        if !(dpkg_available() && Path::new("/usr/bin/id").exists()) {
-            assert_eq!(found.unwrap_or_default(), Vec::<(String, String)>::new());
-            return crate::test_support::skip_required(
-                "no dpkg or no /usr/bin/id, so the empty answer is not proven to be the filter",
-            );
-        }
-        assert_eq!(found.unwrap(), Vec::<(String, String)>::new());
+        assert!(found.as_ref().map_or(true, Vec::is_empty), "{found:?}");
+        let premise = (dpkg_available() && Path::new("/usr/bin/id").exists()).then_some(());
+        required!(premise, "no dpkg database that owns /usr/bin/id");
+        // On a dpkg host the query itself succeeds.
+        assert!(found.is_ok(), "{found:?}");
         // Guard the premise: the literal path IS owned, so an empty answer above is the
         // filter at work and not a host that knows nothing.
         let literal = search(Path::new("/"), &[PathBuf::from("/usr/bin/id")]).unwrap();

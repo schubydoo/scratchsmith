@@ -2037,6 +2037,7 @@ fn run_ldconfig(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::resolver::{ResolvedInterp, ResolvedLib};
+    use crate::test_support::{optional, required};
     use std::fs;
 
     // TASK-427: a failed create of /tmp, other than one that finds it there, names the create.
@@ -2196,10 +2197,10 @@ mod tests {
 
     // A machine this host cannot run: x86_64 on aarch64, and aarch64 anywhere else.
     fn foreign_machine() -> u16 {
-        match crate::resolver::host_machine() {
-            goblin::elf::header::EM_AARCH64 => goblin::elf::header::EM_X86_64,
-            _ => goblin::elf::header::EM_AARCH64,
-        }
+        use goblin::elf::header::{EM_AARCH64 as ARM, EM_X86_64 as X86};
+        let host = crate::resolver::host_machine();
+        // The first of the two that is not the host, as one expression with no branch.
+        [ARM, X86].into_iter().find(|&m| m != host).unwrap()
     }
 
     // A foreign-arch image cannot start this host's tini, so a root without one is a usage
@@ -2227,10 +2228,8 @@ mod tests {
     // A same-arch image can run this host's tini, so it is staged, and the note says so.
     #[test]
     fn a_sysroot_without_tini_stages_the_host_s_for_a_same_arch_image() {
-        if find_tini().is_err() {
-            // CI installs tini in the coverage job only, so the test job has none.
-            return crate::test_support::skip_optional("tini is not installed");
-        }
+        // CI installs tini in the coverage job only, so the test job has none.
+        optional!(find_tini().ok(), "tini is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let native = ExtrasFrom {
@@ -2252,9 +2251,8 @@ mod tests {
     // A root without a CA bundle takes the host's, and the note says so.
     #[test]
     fn a_sysroot_without_a_ca_bundle_stages_the_host_s_and_says_so() {
-        if !Path::new(CA_BUNDLE).is_file() {
-            return crate::test_support::skip_required(&format!("no CA bundle at {CA_BUNDLE}"));
-        }
+        let bundle = Path::new(CA_BUNDLE).is_file().then_some(());
+        required!(bundle, &format!("no CA bundle at {CA_BUNDLE}"));
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let from = ExtrasFrom {

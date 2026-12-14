@@ -3055,6 +3055,7 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::required;
 
     // TASK-427 (criterion 1): each copy limit takes exactly its limit and refuses one more.
     #[test]
@@ -3346,9 +3347,7 @@ pub(crate) mod tests {
 
     #[test]
     fn symbol_versions_read_what_a_real_binary_needs_and_its_libc_defines() {
-        let Ok(id) = std::fs::read("/usr/bin/id") else {
-            return crate::test_support::skip_required("no /usr/bin/id to read");
-        };
+        let id = required!(std::fs::read("/usr/bin/id").ok(), "no /usr/bin/id to read");
         let needed = symbol_versions(&id).unwrap().needed;
         assert!(
             needed
@@ -3551,9 +3550,8 @@ pub(crate) mod tests {
     fn symbol_versions_stops_at_the_copy_budget() {
         // TASK-368 (F72): every version-need entry can point at one shared chain of aux
         // entries, so pairs grow with needs x aux, and each pair copied the file name again.
-        let Ok(mut bytes) = fs::read("/usr/bin/id") else {
-            return crate::test_support::skip_required("no /usr/bin/id to build the ELF from");
-        };
+        let id = fs::read("/usr/bin/id").ok();
+        let mut bytes = required!(id, "no /usr/bin/id to build the ELF from");
         let elf = goblin::elf::Elf::parse(&bytes).unwrap();
         let verneed = goblin::elf::section_header::SHT_GNU_VERNEED;
         let at = elf
@@ -4716,15 +4714,11 @@ pub(crate) mod tests {
     fn a_regular_file_too_big_to_hold_fails_as_a_plain_read_does() {
         // Sparse, and bigger than any 64-bit address space maps, so the reserve always fails.
         // tmpfs holds that length, while ext4 caps a file far below it, so skip without tmpfs.
-        let Ok(tmp) = tempfile::tempdir_in("/dev/shm") else {
-            return crate::test_support::skip_required("no writable /dev/shm");
-        };
+        let shm = tempfile::tempdir_in("/dev/shm").ok();
+        let tmp = required!(shm, "no writable /dev/shm");
         let huge = tmp.path().join("huge");
-        if fs::File::create(&huge).unwrap().set_len(1 << 62).is_err() {
-            return crate::test_support::skip_required(
-                "/dev/shm is not tmpfs, so it cannot hold a 2^62-byte file",
-            );
-        }
+        let held = fs::File::create(&huge).unwrap().set_len(1 << 62).ok();
+        required!(held, "/dev/shm is not tmpfs");
         let err = read_bounded(&huge, 0).unwrap_err();
         assert_eq!(
             format!("{err:#}"),
@@ -7832,10 +7826,7 @@ pub(crate) mod tests {
             );
             assert_eq!(read_elf_info(Path::new("/usr/bin/id")).unwrap().libc, None);
             let musl = Path::new("/usr/lib/x86_64-linux-musl/libc.so");
-            if !musl.is_file() {
-                crate::test_support::skip_required("musl-tools is not installed");
-                return;
-            }
+            required!(musl.is_file().then_some(()), "musl-tools is not installed");
             assert_eq!(read_elf_info(musl).unwrap().libc, Some(Libc::Musl));
         }
     }

@@ -231,6 +231,7 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
     use std::fs;
 
     #[test]
@@ -477,12 +478,9 @@ mod tests {
         let readable = fs::read_dir(&dir).is_ok();
         let result = scan(tmp.path());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        if readable {
-            // Root reads it anyway, so there is no error to inspect.
-            return crate::test_support::skip_required(
-                "cannot make a directory unreadable (running as root?)",
-            );
-        }
+        // Root reads it anyway, so there is no error to inspect.
+        let unreadable = (!readable).then_some(());
+        required!(unreadable, "cannot make it unreadable (running as root?)");
         let Err(err) = result else {
             panic!("an unreadable directory must fail the walk");
         };

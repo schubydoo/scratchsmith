@@ -239,6 +239,7 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     fn strong() -> Hardening {
         Hardening {
@@ -324,9 +325,8 @@ mod tests {
     fn nx_needs_every_gnu_stack_entry_to_lack_pf_x() {
         // A second PT_GNU_STACK with PF_X: the kernel honours the last one, so reading only
         // the first would report NX for a binary that runs with an executable stack.
-        let Ok(mut bytes) = std::fs::read("/usr/bin/id") else {
-            return crate::test_support::skip_required("no /usr/bin/id to build the ELF from");
-        };
+        let id = std::fs::read("/usr/bin/id").ok();
+        let mut bytes = required!(id, "no /usr/bin/id to build the ELF from");
         assert!(
             hardening_from_bytes(&bytes).is_some_and(|h| h.nx),
             "/usr/bin/id has NX"
@@ -369,9 +369,7 @@ mod tests {
         // Junk bytes never panic; they return None (this is the fuzzed entry point).
         assert!(hardening_from_bytes(b"definitely not an ELF").is_none());
         // A real dynamic ELF from the host exercises the Some path.
-        let Ok(bytes) = std::fs::read("/usr/bin/id") else {
-            return crate::test_support::skip_required("no /usr/bin/id to parse");
-        };
+        let bytes = required!(std::fs::read("/usr/bin/id").ok(), "no /usr/bin/id to parse");
         assert!(hardening_from_bytes(&bytes).is_some());
     }
 

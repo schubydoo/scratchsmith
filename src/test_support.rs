@@ -66,6 +66,37 @@ pub fn skip_optional(reason: &str) {
     eprintln!("skipping: {reason}");
 }
 
+/// The value inside a probe's `Option`, or a [`skip_required`] report and a `return` from the
+/// test. `reason` is evaluated only on a skip.
+///
+/// One expression, so the skip arm, which never runs in CI by design, is no line of its own
+/// that the patch coverage counts as missed. The unit tests only: the path below does not
+/// resolve in `tests/common`.
+#[allow(unused_macros)]
+macro_rules! required {
+    ($probe:expr, $reason:expr) => {
+        match $probe {
+            Some(value) => value,
+            None => return crate::test_support::skip_required($reason),
+        }
+    };
+}
+
+/// [`required!`] for a thing CI does not guarantee: the skip goes through [`skip_optional`].
+#[allow(unused_macros)]
+macro_rules! optional {
+    ($probe:expr, $reason:expr) => {
+        match $probe {
+            Some(value) => value,
+            None => return crate::test_support::skip_optional($reason),
+        }
+    };
+}
+
+// The macros and this re-export go unused in `tests/common`, which includes this file too.
+#[allow(unused_imports)]
+pub(crate) use {optional, required};
+
 // GitHub Actions sets CI=true. `SCRATCHSMITH_NO_CI_GATE` is the documented escape hatch
 // (`CONTRIBUTING.md`), for a machine that has CI set for an unrelated reason.
 //
