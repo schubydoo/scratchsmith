@@ -4958,8 +4958,8 @@ pub(crate) mod tests {
         assert!(err.is::<UnparsableElf>(), "{err:#}");
     }
 
-    // The one read of the loader opens a FIFO without waiting for a writer, inside a sysroot
-    // and at `/`, and refuses it.
+    // A FIFO loader is refused by the stat before its open, so it cannot block, inside a sysroot
+    // and at `/`.
     #[test]
     fn a_fifo_loader_is_refused_by_its_one_read_without_blocking() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4980,6 +4980,28 @@ pub(crate) mod tests {
             })
             .unwrap_err();
             assert!(err.contains("not an ELF"), "{err}");
+        }
+    }
+
+    // A FIFO swapped in after that stat reaches the one read: the open does not wait for a
+    // writer, and the read is no ELF and keeps no pin. Through openat2, the walk, and at `/`.
+    #[test]
+    fn the_loaders_read_opens_a_fifo_without_blocking_and_reads_no_elf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let fifo = root.join("lib64/ld-fifo.so.2");
+        fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+        mkfifo(&fifo);
+        for (at, walk) in [(root.clone(), false), (root, true), ("/".into(), false)] {
+            let fifo = fifo.clone();
+            let read = returns(move || {
+                FORCE_WALK.with(|force| force.set(walk));
+                GoblinSource
+                    .read_pinned_in(&at, &fifo, true)
+                    .map(|(info, pin)| (info.is_none(), pin.is_none()))
+                    .map_err(|e| format!("{e:#}"))
+            });
+            assert_eq!(read, Ok((true, true)), "walk: {walk}");
         }
     }
 
@@ -7139,6 +7161,7 @@ pub(crate) mod tests {
         }
         (exe, bar, foo)
     }
+
     #[test]
     fn a_soname_already_loaded_resolves_without_a_search() {
         let tmp = tempfile::tempdir().unwrap();
