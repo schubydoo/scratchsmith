@@ -227,9 +227,10 @@ fn manifest_for(
     // hostile index of many labels linear; the Vec keeps the archive's order.
     let mut seen: Vec<String> = Vec::new();
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Each match: its digest, its manifest, and its variant as Docker reads it, so an arm64
+    // Each match: its digest, its manifest, and its platform as Docker reads it, so an arm64
     // image with no variant counts as v8 (`platform::normalized`).
-    let mut found: Vec<(String, serde_json::Value, Option<String>)> = Vec::new();
+    let mut found: Vec<(String, serde_json::Value, crate::platform::Normalized)> = Vec::new();
+    let wanted = platform.wanted();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for depth in 0..2 {
@@ -286,8 +287,8 @@ fn manifest_for(
                     arch,
                     variant.as_deref(),
                 );
-                if platform.matches_normalized(&image) {
-                    found.push((digest.to_owned(), manifest, image.2));
+                if wanted.matches(&image) {
+                    found.push((digest.to_owned(), manifest, image));
                 }
             }
         }
@@ -309,10 +310,19 @@ fn manifest_for(
             let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
             // The variant tells them apart only when they name different ones. Otherwise they
             // are one platform, under its name or an alias.
-            if found.iter().any(|(.., v)| *v != found[0].2) {
+            let (_, _, first) = &found[0].2;
+            if found.iter().any(|(.., (_, _, v))| v != first) {
+                // Each match as Docker reads it, so they see which variant to give.
+                let read_as = first_few(found.iter().map(|(.., (os, arch, variant))| {
+                    let label = match variant {
+                        Some(v) => format!("{os}/{arch}/{v}"),
+                        None => format!("{os}/{arch}"),
+                    };
+                    shown(label, SHOWN_MAX)
+                }));
                 bail!(
-                    "{n} images in the archive match {platform}: {digests}. Give the variant \
-                     too, or unpack an archive of one image"
+                    "{n} images in the archive match {platform}: {digests}, read as {read_as}. \
+                     Give the variant too, or unpack an archive of one image"
                 )
             }
             bail!(
@@ -5034,6 +5044,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Give the variant too"), "{err}");
+        assert!(
+            err.contains(r#"read as "linux/arm/v7", "linux/arm/v6". Give"#),
+            "{err}"
+        );
     }
 
     // TASK-469: an arm64 image with no variant is arm64/v8 to Docker, so beside an arm64/v8
@@ -5101,6 +5115,37 @@ mod tests {
                 (
                     "eight",
                     serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "8" }),
+                ),
+            ],
+        );
+        let p: Platform = "linux/arm64/v8".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("2 images in the archive match linux/arm64/v8: sha256:")
+                && err.ends_with(
+                    "Docker reads them as one platform, so unpack an archive of one image"
+                ),
+            "{err}"
+        );
+    }
+
+    // TASK-557: an empty variant is no variant, so beside a bare arm64 image the two are one
+    // platform for linux/arm64/v8.
+    #[test]
+    fn an_arm64_and_an_empty_variant_arm64_image_are_two_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = config_only_archive(
+            tmp.path(),
+            &[
+                (
+                    "bare",
+                    serde_json::json!({ "os": "linux", "architecture": "arm64" }),
+                ),
+                (
+                    "empty",
+                    serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "" }),
                 ),
             ],
         );

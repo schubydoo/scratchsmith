@@ -1221,19 +1221,22 @@ scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 `--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
 index (as `pack --oci-archive` writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
-index (as skopeo writes). Without a variant it matches
-any variant. `--platform` reads arch, variant and OS aliases as Docker does, in the flag and
-in the archive. The flag takes lower case. In the archive, the case of the OS, arch and
-variant does not matter. These names are the same:
+index (as skopeo writes). A `--platform` without a
+variant matches every variant. `--platform` reads arch, variant and OS aliases as Docker
+does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
+the OS, arch and variant does not matter. These names are the same:
 
-- `x86_64`, `x86-64` and `amd64`, and `amd64` with no variant and `amd64/v1`
-- `aarch64` and `arm64`, and `arm64` with no variant, `arm64/8` and `arm64/v8`
-- `i386` and `386`
-- `arm` with no variant, `arm/7` and `arm/v7`
+- `x86_64`, `x86-64` and `amd64`
+- `aarch64` and `arm64`
+- `i386` and `386`, and an `i386` image keeps no variant
 - `armhf` and `arm/v7`, whatever variant the image gives
 - `armel` and `arm/v6`, whatever variant the image gives
+- `arm/v7` and `arm/7`, and the same for other numeric variants, such as `arm/6` and `arm64/9`
 - `macos` and `darwin`
-- an empty or missing OS and `linux`
+
+An image in the archive with no variant has its arch's default: `amd64/v1`, `arm64/v8` and
+`arm/v7`. An image with an empty or missing OS reads as `linux`. The flag refuses an empty
+part.
 
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more

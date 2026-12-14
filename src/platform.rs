@@ -22,31 +22,51 @@ impl Platform {
     /// are read through `normalized`, so `x86_64` and `amd64` are one arch, and an arm64
     /// image that names no variant counts as `arm64/v8`.
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
-        self.matches_normalized(&normalized(os, architecture, variant))
+        self.wanted()
+            .matches(&normalized(os, architecture, variant))
     }
 
-    /// `matches` for an image triple that `normalized` already read.
-    pub(crate) fn matches_normalized(&self, image: &(String, String, Option<String>)) -> bool {
-        let (our_os, our_arch, our_variant) =
+    /// This platform read through `normalized` once, to compare with many images.
+    pub(crate) fn wanted(&self) -> Wanted {
+        let (os, architecture, variant) =
             normalized(&self.os, &self.architecture, self.variant.as_deref());
-        // `linux/arm64` matches every arm64 variant, so an implied default must not narrow it.
-        let any_variant =
-            self.variant.is_none() && !matches!(self.architecture.as_str(), "armhf" | "armel");
-        let (os, architecture, variant) = image;
-        (&our_os, &our_arch) == (os, architecture) && (any_variant || our_variant == *variant)
+        Wanted {
+            os,
+            architecture,
+            variant,
+            // `linux/arm64` matches every arm64 variant, so an implied default must not narrow it.
+            any_variant: self.variant.is_none()
+                && !matches!(self.architecture.as_str(), "armhf" | "armel"),
+        }
     }
 }
+
+/// A `Platform` as `normalized` reads it, from `Platform::wanted`.
+pub(crate) struct Wanted {
+    os: String,
+    architecture: String,
+    variant: Option<String>,
+    any_variant: bool,
+}
+
+impl Wanted {
+    /// Whether an image triple that `normalized` read is this platform.
+    pub(crate) fn matches(&self, image: &Normalized) -> bool {
+        let (os, architecture, variant) = image;
+        (&self.os, &self.architecture) == (os, architecture)
+            && (self.any_variant || self.variant == *variant)
+    }
+}
+
+/// An image's `os`, `architecture` and `variant` as `normalized` reads them.
+pub(crate) type Normalized = (String, String, Option<String>);
 
 /// The platform as containerd's `platforms.Normalize` reads it, which is how Docker compares
 /// them: the OS in lower case (`macos` is darwin, an empty one the host's, linux), the arch's
 /// other names (`x86_64`, `aarch64` and more) mapped to Go's, and the variant in lower case
 /// with its defaults filled in. An amd64 image with no variant is `v1` here and an arm64 one
 /// `v8`, where containerd clears those instead: the two give the same classes.
-pub(crate) fn normalized(
-    os: &str,
-    architecture: &str,
-    variant: Option<&str>,
-) -> (String, String, Option<String>) {
+pub(crate) fn normalized(os: &str, architecture: &str, variant: Option<&str>) -> Normalized {
     // Go's `strings.ToLower` maps one character to one, so U+0130 is `i`; Rust's first char
     // of each mapping gives the same.
     let fold = |s: &str| -> String {
@@ -263,6 +283,34 @@ mod tests {
         let v2: Platform = "linux/amd64/v2".parse().unwrap();
         assert!(!v2.matches("linux", "amd64", None));
         assert!(!v2.matches("linux", "amd64", Some("2")));
+        // An alias keeps a variant that is not its default.
+        assert!(v2.matches("linux", "x86_64", Some("v2")));
+        assert!(v2.matches("linux", "x86-64", Some("V2")));
+        let v8_2: Platform = "linux/arm64/v8.2".parse().unwrap();
+        assert!(v8_2.matches("linux", "aarch64", Some("v8.2")));
+        assert!(!v8_2.matches("linux", "aarch64", None));
+        for (a, b) in [
+            ("linux/arm64/v9", "linux/arm64/9.0"),
+            ("linux/arm64/v9", "linux/arm64/v9.0"),
+            ("linux/arm/v5", "linux/arm/5"),
+            ("linux/arm/v8", "linux/arm/8"),
+        ] {
+            assert!(both(a, b) && both(b, a), "{a} vs {b}");
+        }
+    }
+
+    // TASK-557: an empty variant is no variant, so it takes the arch's default.
+    #[test]
+    fn an_empty_variant_is_no_variant() {
+        for (flag, arch) in [
+            ("linux/arm64/v8", "arm64"),
+            ("linux/amd64/v1", "x86_64"),
+            ("linux/arm/v7", "arm"),
+        ] {
+            let p: Platform = flag.parse().unwrap();
+            assert!(p.matches("linux", arch, Some("")), "{flag}");
+        }
+        assert_eq!(normalized("linux", "ppc64le", Some("")).2, None);
     }
 
     // TASK-557: like containerd, plain `arm` is arm/v7, and `armhf`/`armel` set their variant over
