@@ -484,6 +484,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::required;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -692,10 +693,7 @@ pub(crate) mod tests {
                     .output()
                     .is_ok()
             });
-        let Some(ldconfig) = ldconfig else {
-            crate::test_support::skip_optional("ldconfig is not installed");
-            return;
-        };
+        let ldconfig = required!(ldconfig, "ldconfig is not installed");
         let theirs = tempfile::tempdir().unwrap();
         let ours = tempfile::tempdir().unwrap();
         tree(theirs.path(), EM_X86_64);
