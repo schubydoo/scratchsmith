@@ -223,14 +223,17 @@ If scratchsmith ends early, the running tool ends too. syft, grype and the cosig
 `verify` run in a process group of their own, so a terminal's Ctrl-C does not reach them
 directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
 terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
-every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith kills what is left with
-SIGKILL and ends by the signal it got. `cosign sign` and `cosign attest` share the process
-group of scratchsmith, so a terminal's Ctrl-C reaches them and the processes they started
-directly. They also get the signal that scratchsmith passes on, and the same 2 seconds. That
-signal reaches only cosign itself, not the processes it started. A signal that scratchsmith
-starts with as ignored, as a background job of a shell does with SIGINT, stays ignored. If
-scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
-that the tool started runs on until it finishes.
+every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
+kills what is left with SIGKILL and ends by the signal it got. `cosign sign` and
+`cosign attest` share the process group of scratchsmith, so a terminal's Ctrl-C or Ctrl-\
+reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
+SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A signal that
+scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
+ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
+a process that the tool started runs on until it finishes. scratchsmith can be PID 1 in a
+container, as in the toolbox image without `--init`. There the kernel does not let it end by
+its own signal. It exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for
+SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
@@ -1525,10 +1528,10 @@ post-pack = [["./scripts/notify.sh"]]
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
   SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
-  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left. If scratchsmith gets
-  SIGKILL, the kernel kills the running command, but a process that it started runs on.
-  Cancelling a GitHub Actions run stops the step's shell, not
-  scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
+  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
+  started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
+  scratchsmith and the hook go on until they finish, unless the runner's
   end-of-job cleanup stops them first.
 - **Failures.** A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits `1`. A failed `pre-pack` hook stops the pack before it starts.

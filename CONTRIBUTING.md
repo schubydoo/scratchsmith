@@ -47,7 +47,8 @@ that loses a tool then reports a green suite having run nothing.
 These are strict in CI:
 
 - `cc`, `go`, `musl-gcc` and musl's loader at `/lib`
-- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `sleep`, `syft` and `unshare -r`
+- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft` and
+  `unshare -r`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
 - the arm64 cross compiler `aarch64-linux-gnu-gcc` (`gcc-aarch64-linux-gnu`) and `qemu-aarch64`

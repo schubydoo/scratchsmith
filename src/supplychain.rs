@@ -908,6 +908,15 @@ mod tests {
     }
 
     #[test]
+    fn a_sigterm_reaches_a_terminal_tool_s_handler() {
+        // TASK-556. A terminal tool leads no group, so the SIGTERM goes to the tool alone.
+        assert!(
+            stand_in_ends_by(Io::Terminal, rustix::process::Signal::TERM).trapped(),
+            "the tool did not run its SIGTERM handler"
+        );
+    }
+
+    #[test]
     fn a_terminal_tool_ends_with_scratchsmith() {
         // TASK-467. A terminal tool keeps scratchsmith's group, so only the parent-death signal
         // stops it when scratchsmith is killed.

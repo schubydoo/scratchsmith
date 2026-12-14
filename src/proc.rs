@@ -63,8 +63,8 @@ pub fn run_streaming(
 /// process in that group.
 pub(crate) fn own_group(command: &mut Command) {
     command.process_group(0);
-    // Its own group keeps a terminal's Ctrl-C from reaching the child, so `wait_within` passes
-    // the signal on, and the kernel stops it if scratchsmith ends another way.
+    // Its own group keeps a terminal's Ctrl-C from reaching the child, so `end_by` passes the
+    // signal on, and the kernel stops it if scratchsmith ends another way.
     dies_with_scratchsmith(command);
 }
 
@@ -104,7 +104,8 @@ fn wait(child: &mut std::process::Child, what: &str, limit: Duration) -> Result<
 
 /// Wait for `child` to exit, or for `limit` to pass. Past it, kill the child's process group and
 /// the child, and return `None`. While it waits, a SIGINT, SIGTERM, SIGHUP or SIGQUIT to
-/// scratchsmith reaches the child's group too, or the child alone when it leads none (`end_by`).
+/// scratchsmith reaches the child's group too. A child that leads no group gets only a SIGTERM or
+/// SIGHUP (`end_by`).
 pub(crate) fn wait_within(
     child: &mut std::process::Child,
     what: &str,
@@ -202,13 +203,6 @@ fn watch(pid: rustix::process::Pid) {
         return;
     }
     watched.push(pid);
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        // Started after `end_by` took its list.
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        drop(watched);
-        park();
-    }
 }
 
 // Catch `FORWARDED` from the first child on, so until then each keeps its default action.
@@ -226,16 +220,24 @@ fn install_handler() {
         let (ready, installed) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("signals".into())
-            .spawn(move || {
-                let signals = signal_hook::iterator::Signals::new(caught);
-                let _ = ready.send(());
-                if let Some(signal) = signals.ok().and_then(|mut s| s.forever().next()) {
-                    end_by(signal);
+            .spawn(move || match signal_hook::iterator::Signals::new(caught) {
+                Ok(mut signals) => {
+                    let _ = ready.send(());
+                    if let Some(signal) = signals.forever().next() {
+                        end_by(signal);
+                    }
+                }
+                Err(e) => {
+                    no_handler(&e);
+                    let _ = ready.send(());
                 }
             });
         // A child spawned after this returns is covered.
-        if spawned.is_ok() {
-            let _ = installed.recv();
+        match spawned {
+            Ok(_) => {
+                let _ = installed.recv();
+            }
+            Err(e) => no_handler(&e),
         }
     });
 }
@@ -248,6 +250,14 @@ const FORWARDED: [i32; 4] = [
     signal_hook::consts::SIGHUP,
     signal_hook::consts::SIGQUIT,
 ];
+
+// Without the handler, a signal ends scratchsmith as in 2.6.0, and the parent-death signal ends
+// the child alone.
+fn no_handler(e: &std::io::Error) {
+    eprintln!(
+        "warning: scratchsmith cannot pass a Ctrl-C or SIGTERM on to its tools and hooks: {e}"
+    );
+}
 
 fn ignored(signal: i32) -> bool {
     let mut old = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
@@ -267,24 +277,41 @@ fn end_by(signal: i32) -> ! {
     };
     let forward =
         rustix::process::Signal::from_named_raw(signal).unwrap_or(rustix::process::Signal::TERM);
+    // A child that leads no group shares scratchsmith's, so a terminal already sent it its
+    // Ctrl-C or Ctrl-\. A second one can read as a force-quit.
+    let alone = matches!(
+        forward,
+        rustix::process::Signal::TERM | rustix::process::Signal::HUP
+    );
     for &pid in &signalled {
-        send(pid, forward);
+        send(pid, forward, alone);
     }
     let until = Instant::now() + GRACE;
     while Instant::now() < until && signalled.iter().any(|&pid| alive(pid)) {
         std::thread::sleep(Duration::from_millis(20));
     }
     for &pid in &signalled {
-        send(pid, rustix::process::Signal::KILL);
+        send(pid, rustix::process::Signal::KILL, true);
     }
-    let _ = signal_hook::low_level::emulate_default_handler(signal);
-    std::process::abort()
+    // SAFETY: plain system calls on a local signal set: restore the default action, unblock the
+    // signal and send it to this thread.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(signal);
+    }
+    // Still here: as PID 1 of a pid namespace (a container with no init) the kernel drops a
+    // signal left to its default action, so exit with the code a shell gives that signal.
+    std::process::exit(128 + signal)
 }
 
-// To the child's group, or to the child alone when it leads none (a terminal tool). The child
-// alone is signalled only while still watched, that is not yet reaped.
-fn send(pid: rustix::process::Pid, signal: rustix::process::Signal) {
-    if rustix::process::kill_process_group(pid, signal).is_err() {
+// To the child's group, or with `alone` to the child alone when it leads none (a terminal tool).
+// The child alone is signalled only while still watched, that is not yet reaped.
+fn send(pid: rustix::process::Pid, signal: rustix::process::Signal, alone: bool) {
+    if rustix::process::kill_process_group(pid, signal).is_err() && alone {
         let watched = watched();
         if watched.contains(&pid) {
             let _ = rustix::process::kill_process(pid, signal);
@@ -742,6 +769,69 @@ pub(crate) mod tests {
             ended.status.signal(),
             Some(rustix::process::Signal::INT.as_raw())
         );
+    }
+
+    #[test]
+    fn as_pid_1_a_sigterm_exits_143() {
+        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
+        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
+        let usable = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+            return;
+        }
+        // Kills the stand-in, and with it every process of its namespace, and `unshare`.
+        struct Reap(std::process::Child, Option<Pid>);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                if let Some(pid) = self.1 {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let unshare = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["proc::tests::runs_a_hook", "--exact"])
+            .env(STAND_IN, dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut reap = Reap(unshare, None);
+        let until = Instant::now() + Duration::from_secs(20);
+        while read_pid(dir.path(), "tool").is_none() {
+            assert!(
+                Instant::now() < until,
+                "the stand-in never started its tool"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The pids in the files are the namespace's own. Outside it, the stand-in is the one
+        // child of `unshare`.
+        let parent = reap.0.id().to_string();
+        let stand_in = std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .find(|pid| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                stat.rsplit(") ").next().and_then(|f| f.split(' ').nth(1)) == Some(&parent)
+            })
+            .and_then(Pid::from_raw)
+            .expect("no child of unshare");
+        reap.1 = Some(stand_in);
+        rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
+        let status = reap.0.wait().unwrap();
+        assert_eq!(status.code(), Some(143), "{status}");
     }
 
     #[test]
