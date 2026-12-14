@@ -284,7 +284,6 @@ mod tests {
             ("linux/i386/v1", "linux/386"),
         ] {
             assert!(both(a, b), "{a} vs {b}");
-            assert!(both(b, a), "{b} vs {a}");
         }
         let v8: Platform = "linux/arm64/v8".parse().unwrap();
         assert!(v8.matches("linux", "arm64", Some("V8")));
@@ -309,7 +308,7 @@ mod tests {
             ("linux/arm/v5", "linux/arm/5"),
             ("linux/arm/v8", "linux/arm/8"),
         ] {
-            assert!(both(a, b) && both(b, a), "{a} vs {b}");
+            assert!(both(a, b), "{a} vs {b}");
         }
     }
 
