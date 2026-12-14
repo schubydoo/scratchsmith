@@ -1934,6 +1934,21 @@ two.</p>
 <p>Now <code>unpack</code> reads the aliases as Docker does. It refuses such an archive for that platform and
 exits <code>1</code>. The error names the images' digests. A build tool writes one image per platform, so
 no working archive holds two that differ only by an alias.</p>
+<p>The same holds for variants and the OS. Through 2.6.0, <code>unpack --platform</code> compared variants
+as written, filled in only the <code>arm64/v8</code> default, and found no image with no OS. Now it exits
+<code>1</code> on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
+of them silently. Docker's reading follows the alias rules in <a href="../usage/#unpack-an-image">Usage</a>.
+The rules cover the variant defaults <code>amd64/v1</code>, <code>arm64/v8</code> and <code>arm/v7</code>. They also cover
+numeric variants, variant case, <code>armhf</code> and <code>armel</code>, and no OS as <code>linux</code>. For example,
+<code>unpack</code> refuses these archives:</p>
+<ul>
+<li>a plain <code>arm</code> image beside an <code>arm/v7</code> image, for <code>--platform linux/arm/v7</code></li>
+<li>an <code>amd64</code> image beside an <code>amd64/v1</code> image, for <code>--platform linux/amd64/v1</code></li>
+<li>an image with no OS beside a <code>linux</code> image of the same arch</li>
+</ul>
+<p>The flag reads the same way. <code>--platform linux/armhf/v6</code> now reads as <code>arm/v7</code>, so it also
+matches <code>arm/v7</code> images. Through 2.6.0 it matched only an image labeled <code>armhf/v6</code>. In the same
+way, <code>--platform linux/armel/v7</code> now reads as <code>arm/v6</code>.</p>
 <p>An image that <code>unpack</code> now reads by its alias can also make a <code>--platform</code> with no variant
 match two images. An example is an <code>armhf</code> image beside an <code>arm/v6</code> image, for
 <code>--platform linux/arm</code>. Give the variant, such as <code>linux/arm/v7</code>, to pick one.</p>

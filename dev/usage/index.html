@@ -2639,22 +2639,34 @@ one. When that first entry is itself an image index, <code>unpack</code> exits <
 <p><code>--platform</code> takes <code>os/arch</code> or <code>os/arch/variant</code>. It reads each image's platform from the
 index (as <code>pack --oci-archive</code> writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
-index (as skopeo writes). Without a variant it matches
-any variant, and an arm64 image that names no variant counts as <code>arm64/v8</code>, as in Docker.
-<code>--platform</code> reads arch and OS aliases as Docker does, in the flag and in the archive. The
-flag takes lower case. In the archive, the case of the OS and arch does not matter. These
-names are the same:</p>
+index (as skopeo writes). A <code>--platform</code> without a
+variant matches every variant. The exceptions are <code>linux/armhf</code> and <code>linux/armel</code>, which match
+only <code>arm/v7</code> and <code>arm/v6</code>. <code>--platform</code> reads arch, variant and OS aliases as Docker
+does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
+the OS, arch and variant does not matter. These names are the same:</p>
 <ul>
 <li><code>x86_64</code>, <code>x86-64</code> and <code>amd64</code></li>
 <li><code>aarch64</code> and <code>arm64</code></li>
-<li><code>i386</code> and <code>386</code></li>
-<li><code>armhf</code> with no variant, and <code>arm/v7</code></li>
-<li><code>armel</code> with no variant, and <code>arm/v6</code></li>
+<li><code>i386</code> and <code>386</code>, and <code>i386</code> keeps no variant, in the flag or the image</li>
+<li><code>armhf</code> and <code>arm/v7</code>, whatever variant the flag or the image gives</li>
+<li><code>armel</code> and <code>arm/v6</code>, whatever variant the flag or the image gives</li>
+<li><code>arm/5</code> and <code>arm/v5</code>, and the same for <code>6</code>, <code>7</code> and <code>8</code></li>
+<li><code>arm64/8</code>, <code>arm64/v8.0</code> and <code>arm64/v8</code></li>
+<li><code>arm64/9</code>, <code>arm64/9.0</code>, <code>arm64/v9.0</code> and <code>arm64/v9</code></li>
 <li><code>macos</code> and <code>darwin</code></li>
 </ul>
+<p>Other variants match only as written, in any case. So <code>amd64/2</code> and <code>amd64/v2</code> differ.
+An image in the archive with no variant has its arch's default: <code>amd64/v1</code>, <code>arm64/v8</code> and
+<code>arm/v7</code>. An image with an empty or missing OS reads as <code>linux</code>. The flag refuses an empty
+part.</p>
 <p>So two images that differ only by an alias both match, and <code>unpack</code> refuses the archive.
 <code>unpack</code> exits <code>1</code> when no image matches, naming the platforms the archive holds, or when more
-than one does.</p>
+than one does. Beside a name that Docker reads another way, the error shows that reading,
+such as <code>"linux/armhf/v6" (read as "linux/arm/v7")</code>. It shows the flag's reading the same way,
+such as <code>linux/armhf/v6 (read as "linux/arm/v7")</code>. When the flag names a variant, an image's
+default variant counts as a reading, such as <code>"linux/arm" (read as "linux/arm/v7")</code>. When more than one image matches and
+their variants differ, the error also names how Docker reads each one, such as
+<code>"linux/arm/v7", "linux/arm/v6"</code>.</p>
 <p><code>unpack</code> reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.</p>
 <p><code>unpack</code> refuses a layer that holds any of these, and exits <code>1</code> before that layer writes or
