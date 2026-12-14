@@ -863,8 +863,8 @@ fn read_bounded_open(
 
 // The open for a read. Under a `--sysroot` root other than `/`, a path in it opens through
 // openat2 with RESOLVE_IN_ROOT, so a link swapped in after the in-root walk (`canonical_in`)
-// still resolves inside the root, never to a host file (TASK-558). A kernel without openat2
-// (before Linux 5.6) fails the read: a host open would reopen that window.
+// still resolves inside the root, never to a host file (TASK-558). Without openat2, the
+// same walk runs in userspace (`walk_in_root`), never a host open.
 // `nonblock` opens a FIFO without waiting for a writer, for a caller that refuses one.
 fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, ResolveFlags};
@@ -887,15 +887,102 @@ fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs:
     )?;
     // NO_MAGICLINKS: a /proc mounted in the root has links that jump out of any root.
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
-    match rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve) {
-        Ok(fd) => Ok(fd.into()),
-        Err(rustix::io::Errno::NOSYS) => Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "this kernel has no openat2 (Linux 5.6 or later), which a read under --sysroot \
-             needs to keep every link inside the root",
-        )),
-        Err(e) => Err(e.into()),
+    let opened = match force_walk() {
+        true => Err(rustix::io::Errno::NOSYS),
+        false => rustix::fs::openat2(&dir, rel, flags, Mode::empty(), resolve),
+    };
+    match opened {
+        // No openat2 before Linux 5.6, and an older seccomp profile (Docker's) answers EPERM.
+        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => {
+            Ok(walk_in_root(dir, rel, flags)?.into())
+        }
+        other => Ok(other?.into()),
     }
+}
+
+// Set by a test to take `walk_in_root` where openat2 works.
+#[cfg(test)]
+thread_local!(static FORCE_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+fn force_walk() -> bool {
+    #[cfg(test)]
+    return FORCE_WALK.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+// RESOLVE_IN_ROOT done in userspace, for a kernel without openat2. Each part opens by name from
+// its parent's fd with O_NOFOLLOW, and a link's value is walked again from the root's fd
+// (absolute) or the parent's (relative), so no host path is opened by name. `..` never climbs
+// above the root, and past 40 links the walk fails with ELOOP, as the kernel's does.
+fn walk_in_root(
+    root: rustix::fd::OwnedFd,
+    rel: &Path,
+    flags: rustix::fs::OFlags,
+) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::os::unix::ffi::OsStrExt;
+    const MAX_LINKS: usize = 40;
+    // The parts of `path`, last first, so `pop` takes them in order.
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .rev()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_os_string()),
+                std::path::Component::ParentDir => Some("..".into()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut todo = parts(rel);
+    if todo.is_empty() {
+        return Err(Errno::NOENT);
+    }
+    let mut dirs = vec![root];
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            if dirs.len() > 1 {
+                dirs.pop();
+            }
+            continue;
+        }
+        let parent = dirs.last().expect("the root is never popped");
+        if todo.is_empty() {
+            // ELOOP: the last part is a link, walked below. Anything else is the answer.
+            match rustix::fs::openat(parent, &part, flags | OFlags::NOFOLLOW, Mode::empty()) {
+                Err(Errno::LOOP) => {}
+                other => return other,
+            }
+        }
+        let at = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = rustix::fs::openat(parent, &part, at, Mode::empty())?;
+        match FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) {
+            FileType::Directory => dirs.push(fd),
+            FileType::Symlink => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(Errno::LOOP);
+                }
+                // The link the fd holds, not a second lookup by name.
+                let target = rustix::fs::readlinkat(&fd, "", Vec::new())?;
+                let target = Path::new(std::ffi::OsStr::from_bytes(target.as_bytes()));
+                if target.is_absolute() {
+                    dirs.truncate(1);
+                }
+                todo.extend(parts(target));
+            }
+            _ => return Err(Errno::NOTDIR),
+        }
+    }
+    // The path ended in `..`: the directory reached.
+    rustix::fs::openat(
+        dirs.last().expect("the root is never popped"),
+        ".",
+        flags,
+        Mode::empty(),
+    )
 }
 
 #[cfg(test)]
@@ -4519,54 +4606,144 @@ pub(crate) mod tests {
         );
     }
 
+    // Each swap test runs through openat2, then through `walk_in_root`, its fallback.
+    fn with_both_opens(test: impl Fn(&str)) {
+        for (walk, how) in [(false, "openat2"), (true, "walk_in_root")] {
+            FORCE_WALK.with(|force| force.set(walk));
+            test(how);
+        }
+        FORCE_WALK.with(|force| force.set(false));
+    }
+
     #[test]
     fn a_loader_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = canonical(tmp.path());
-        let (root, host) = (base.join("root"), base.join("host"));
-        let exe = root.join("app/exe");
-        let loader = root.join("lib64/ld-linux-x86-64.so.2");
-        for p in [&exe, &loader] {
-            touch(p);
-        }
-        fs::create_dir_all(&host).unwrap();
-        fs::write(host.join("ld-linux-x86-64.so.2"), b"HOST SECRET").unwrap();
-        let src = SwapBeforeRead {
-            exe: exe.clone(),
-            info: elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2")),
-            target: loader,
-            dir: root.join("lib64"),
-            link: host,
-        };
-        let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src)
-            .expect_err("a loader swapped for a host file is refused");
-        assert_not_found(&err);
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = root.join("app/exe");
+            let loader = root.join("lib64/ld-linux-x86-64.so.2");
+            for p in [&exe, &loader] {
+                touch(p);
+            }
+            fs::create_dir_all(&host).unwrap();
+            fs::write(host.join("ld-linux-x86-64.so.2"), b"HOST SECRET").unwrap();
+            let src = SwapBeforeRead {
+                exe: exe.clone(),
+                info: elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2")),
+                target: loader,
+                dir: root.join("lib64"),
+                link: host,
+            };
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
+            let err = res.expect_err(&format!(
+                "{how}: a loader swapped for a host file is refused"
+            ));
+            assert_not_found(&err);
+        });
     }
 
     #[test]
     fn a_library_dir_swapped_for_a_host_link_after_the_walk_reads_no_host_byte() {
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = root.join("app/exe");
+            let lib = root.join("app/libs/libswap.so");
+            for p in [&exe, &lib] {
+                touch(p);
+            }
+            // A real shared object on the host side (the test binary is a PIE, so ET_DYN),
+            // which every check after the read accepts.
+            fs::create_dir_all(&host).unwrap();
+            fs::copy(std::env::current_exe().unwrap(), host.join("libswap.so")).unwrap();
+            let src = SwapBeforeRead {
+                exe: exe.clone(),
+                info: elf(&["libswap.so"], &["$ORIGIN/libs"], &[], None),
+                target: lib,
+                dir: root.join("app/libs"),
+                link: host,
+            };
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
+            let err = res.expect_err(&format!(
+                "{how}: a library swapped for a host file is refused"
+            ));
+            assert_not_found(&err);
+        });
+    }
+
+    // What `walk_in_root` and openat2 read at `rel` under `root`, in that order.
+    fn read_both_ways(root: &Path, rel: &str) -> [rustix::io::Result<Vec<u8>>; 2] {
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        use std::io::Read;
+        let dir = || {
+            let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+            rustix::fs::open(root, at, Mode::empty()).unwrap()
+        };
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        let read = |fd: rustix::io::Result<rustix::fd::OwnedFd>| {
+            let mut bytes = Vec::new();
+            std::fs::File::from(fd?).read_to_end(&mut bytes).unwrap();
+            Ok(bytes)
+        };
+        let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+        [
+            read(walk_in_root(dir(), Path::new(rel), flags)),
+            read(rustix::fs::openat2(
+                dir(),
+                rel,
+                flags,
+                Mode::empty(),
+                resolve,
+            )),
+        ]
+    }
+
+    #[test]
+    fn the_walk_in_the_root_keeps_dotdot_and_absolute_links_inside_it() {
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
-        let (root, host) = (base.join("root"), base.join("host"));
-        let exe = root.join("app/exe");
-        let lib = root.join("app/libs/libswap.so");
-        for p in [&exe, &lib] {
-            touch(p);
+        let root = base.join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(base.join("f"), b"HOST").unwrap();
+        fs::write(root.join("f"), b"ROOT").unwrap();
+        let link = |at: &str, to: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link("a/up", "../../../../f");
+        link("a/abs", "/f");
+        link("a/b/dir", "../../..");
+        link("a/host", &base.join("f").display().to_string());
+        for rel in ["a/../../f", "a/up", "a/abs", "a/b/dir/f", "../f"] {
+            let [walked, kernel] = read_both_ways(&root, rel);
+            assert_eq!(walked.as_deref(), Ok(&b"ROOT"[..]), "{rel}");
+            assert_eq!(walked, kernel, "{rel}");
         }
-        // A real shared object on the host side (the test binary is a PIE, so ET_DYN), which
-        // every check after the read accepts.
-        fs::create_dir_all(&host).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), host.join("libswap.so")).unwrap();
-        let src = SwapBeforeRead {
-            exe: exe.clone(),
-            info: elf(&["libswap.so"], &["$ORIGIN/libs"], &[], None),
-            target: lib,
-            dir: root.join("app/libs"),
-            link: host,
-        };
-        let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src)
-            .expect_err("a library swapped for a host file is refused");
-        assert_not_found(&err);
+        // An absolute link to the host path names `root/<that path>`, which is not there.
+        let [walked, kernel] = read_both_ways(&root, "a/host");
+        assert_eq!(walked, Err(rustix::io::Errno::NOENT));
+        assert_eq!(walked, kernel);
+    }
+
+    #[test]
+    fn the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        fs::write(root.join("f"), b"END").unwrap();
+        // l0 -> l1 -> ... -> l40 -> f: from l(41-n), the read follows n links.
+        for i in 0..=40 {
+            let to = if i == 40 {
+                "f".to_string()
+            } else {
+                format!("l{}", i + 1)
+            };
+            std::os::unix::fs::symlink(to, root.join(format!("l{i}"))).unwrap();
+        }
+        let [walked, kernel] = read_both_ways(&root, "l1");
+        assert_eq!(walked.as_deref(), Ok(&b"END"[..]));
+        assert_eq!(walked, kernel);
+        let [walked, kernel] = read_both_ways(&root, "l0");
+        assert_eq!(walked, Err(rustix::io::Errno::LOOP));
+        assert_eq!(walked, kernel);
     }
 
     #[test]

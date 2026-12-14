@@ -519,10 +519,10 @@ that names a host file is broken anyway, so no working image depends on the old 
 A link swapped in after the walk: through 2.6.0, `pack` and `graph` found the loader and each
 library by that walk, and then opened the path through the host. A directory in the root swapped
 for a link to a host directory between the two steps made the open read a host file. Now each of
-those opens keeps every link inside the root too, through the kernel's `openat2` call. That call
-needs Linux 5.6 or later. On an older kernel, a read under `--sysroot` fails with exit `1`, and
-the error names `openat2`. Such a swap needs someone else who can write the root while `pack`
-runs, so no working pack depends on it.
+those opens keeps every link inside the root too, so the swap fails the read with exit `1`. The
+open uses the kernel's `openat2` call, or the same walk done by scratchsmith on a kernel older
+than Linux 5.6. Such a swap needs someone else who can write the root while `pack` runs, so no
+working pack depends on it.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed
 
