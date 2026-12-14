@@ -288,7 +288,8 @@ follows no redirect from the realm. The error names the realm that the registry 
 your own registry, configure its token service to advertise an `https` realm. You can also run a
 local test registry at `localhost`.
 
-A registry that asks for Basic auth, or for none, gets the username and password directly.
+A registry that asks for Basic auth, or for none, gets the username and password directly. A
+registry that offers both Basic and Bearer gets the token exchange.
 
 A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from `--push`, `index` or `verify`, shows it the same
