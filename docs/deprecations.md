@@ -517,12 +517,14 @@ directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.
 
 A link swapped in after the walk: through 2.6.0, `pack` and `graph` found the loader and each
-library by that walk, and then opened the path through the host. A directory in the root swapped
-for a link to a host directory between the two steps made the open read a host file. Now each of
-those opens keeps every link inside the root too, so the swap fails the read with exit `1`. The
-open uses the kernel's `openat2` call, or the same walk done by scratchsmith on a kernel older
-than Linux 5.6. Such a swap needs someone else who can write the root while `pack` runs, so no
-working pack depends on it.
+library by that walk, and then the resolver opened the path through the host. A directory in the
+root swapped for a link to a host directory between the two steps made that read take a host
+file. Now the resolver's read stays inside the root. When the path is not there, the read fails
+with exit `1`. The read uses the kernel's `openat2` call. Where the kernel lacks `openat2`, or a
+seccomp filter blocks it, scratchsmith does the same walk itself. The stager copies the file that read held
+open. Past 256 libraries it copies by path, and it refuses a copy whose SHA-256 differs from the
+read. Such a swap needs someone else who can write the root while `pack` runs, so no working
+pack depends on it.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed
 

@@ -868,12 +868,23 @@ fn read_bounded_open(
 // `nonblock` opens a FIFO without waiting for a writer, for a caller that refuses one.
 fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, ResolveFlags};
-    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC;
+    // NOCTTY: a terminal opened here never becomes scratchsmith's controlling one.
+    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY;
     flags.set(OFlags::NONBLOCK, nonblock);
+    // `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from
+    // the working directory.
+    if !root.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the root {} is not an absolute path", printable(root)),
+        ));
+    }
+    // A path outside the root is a host path by design: a binary outside `--sysroot`, and the
+    // `$ORIGIN` libraries beside it.
     let rel = path
         .strip_prefix(root)
         .ok()
-        .filter(|_| root.is_absolute() && root != Path::new("/"));
+        .filter(|_| root != Path::new("/"));
     let Some(rel) = rel else {
         return match nonblock {
             false => std::fs::File::open(path),
@@ -1015,7 +1026,7 @@ pub fn resolve_with(
 ) -> Result<Resolution> {
     let root_path = locate(&sysroot.root, binary)?;
     let mut root_info = source
-        .read(&root_path)
+        .read_in(&sysroot.root, &root_path)
         .map_err(|e| match e.is::<UnparsableElf>() {
             true => {
                 let cause: Vec<_> = e.chain().skip(1).map(ToString::to_string).collect();
@@ -2175,9 +2186,22 @@ fn find_loader(
         return Ok(None);
     };
     // PT_INTERP is a string out of the packed binary and can name any host file, which
-    // would then ship in the image. Stage only a regular file that is an ELF. One open decides
-    // both from the bytes it read, so a file swapped in after a check cannot pass it. It does
-    // not wait on a FIFO, which reads as no ELF.
+    // would then ship in the image. Stage only a regular file that is an ELF.
+    // The stat guards the open: opening a device can act (/dev/ptmx makes a pty, /dev/watchdog
+    // arms a reboot). It does not decide: the open's own fstat does, from the one read of the
+    // bytes, so a file swapped in after the stat cannot pass, and a FIFO does not block.
+    let not_elf = || {
+        anyhow::anyhow!(
+            "the program interpreter (PT_INTERP) `{}` is not an ELF file: {}. Refusing \
+                 it, because that path can name any host file. Rebuild the binary with a \
+                 real loader path.",
+            escape_for_display(interp),
+            printable(&loader)
+        )
+    };
+    if !std::fs::symlink_metadata(&loader).is_ok_and(|meta| meta.is_file()) {
+        return Err(not_elf());
+    }
     // A corrupt loader fails here, before the walk, so the error is the same whether or
     // not a library lists it as DT_NEEDED.
     let (parsed, pin) = source
@@ -2189,13 +2213,7 @@ fn find_loader(
             )
         })?;
     let Some(info) = &parsed else {
-        bail!(
-            "the program interpreter (PT_INTERP) `{}` is not an ELF file: {}. Refusing \
-                 it, because that path can name any host file. Rebuild the binary with a \
-                 real loader path.",
-            escape_for_display(interp),
-            printable(&loader)
-        );
+        return Err(not_elf());
     };
     // The kernel loads an ET_DYN or an ET_EXEC interpreter. An ELF of another type (a
     // core dump holds a process's memory) is a host file the binary picked.
@@ -4725,6 +4743,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_relative_root_is_refused_not_read_from_the_working_directory() {
+        let err = open_in(Path::new("root"), Path::new("root/lib/libc.so.6"), false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+    }
+
+    #[test]
     fn the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop() {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical(tmp.path());
@@ -4768,6 +4792,33 @@ pub(crate) mod tests {
         };
         let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap_err();
         assert!(format!("{err:#}").contains("not an ELF"), "{err:#}");
+    }
+
+    // PT_INTERP can name a device, whose open alone has effects: /dev/ptmx makes a pty, and
+    // /dev/watchdog arms a reboot timer. A stat refuses it before any open.
+    #[test]
+    fn a_device_pt_interp_is_refused_without_an_open() {
+        struct Recording(std::cell::RefCell<Vec<PathBuf>>);
+        impl LinkInfoSource for Recording {
+            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                self.0.borrow_mut().push(path.to_path_buf());
+                Ok(Some(elf(&[], &[], &[], None)))
+            }
+        }
+        let source = Recording(Default::default());
+        let res = find_loader(
+            &Sysroot::new("/"),
+            "/dev/null",
+            Path::new("/app/exe"),
+            &source,
+        );
+        let err = format!("{:#}", res.expect_err("a device is no loader"));
+        assert!(err.contains("not an ELF"), "{err}");
+        assert!(
+            source.0.borrow().is_empty(),
+            "opened {:?}",
+            source.0.borrow()
+        );
     }
 
     #[test]
