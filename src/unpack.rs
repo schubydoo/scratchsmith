@@ -5488,14 +5488,13 @@ mod tests {
         assert_eq!(shown("x".repeat(10), 4), "\"xxxx\"…(+6 bytes)");
     }
 
-    // TASK-470: a refusal in `read_archive` or `read_bounded` quotes the stored name bounded,
-    // so a GNU long name of 1 MiB yields a short line, and cannot forge words of ours.
     // What is wrong with the error's line, if anything, so a test can name every bad site.
     fn unbounded(err: &anyhow::Error) -> Option<String> {
         let msg = format!("{err:#}");
         let head: String = msg.chars().take(80).collect();
-        let ok =
-            msg.len() < 64 * 1024 && !msg.chars().any(char::is_control) && msg.contains("\"…(+");
+        let ok = msg.len() < 64 * 1024
+            && !msg.chars().any(char::is_control)
+            && msg.contains("\\u{1f}\"…(+");
         (!ok).then(|| format!("{} bytes: {head:?}", msg.len()))
     }
 
@@ -5514,6 +5513,8 @@ mod tests {
         ended(bytes)
     }
 
+    // TASK-470: a refusal in `read_archive` or `read_bounded` quotes the stored name bounded,
+    // so a GNU long name of 1 MiB yields a short line, and cannot forge words of ours.
     #[test]
     fn read_archive_bounds_a_huge_name_in_each_refusal() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5586,6 +5587,24 @@ mod tests {
         assert_eq!(
             format!("{err:#}"),
             format!("OCI archive entry \"{forged}\" is larger than 8 bytes; refusing")
+        );
+
+        // A quote in the name arrives escaped, so it cannot close the quotes early.
+        let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
+        let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
+        std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
+        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        assert!(
+            err.starts_with(&format!(
+                "refusing \"../{escaped}\" in the OCI archive: the name climbs"
+            )),
+            "{err}"
+        );
+        let mut budget = u64::MAX;
+        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, quoted).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("OCI archive entry \"{escaped}\" is larger than 8 bytes; refusing")
         );
     }
 
