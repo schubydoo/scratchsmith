@@ -1232,22 +1232,35 @@ scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 `--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
 index (as `pack --oci-archive` writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
-index (as skopeo writes). Without a variant it matches
-any variant, and an arm64 image that names no variant counts as `arm64/v8`, as in Docker.
-`--platform` reads arch and OS aliases as Docker does, in the flag and in the archive. The
-flag takes lower case. In the archive, the case of the OS and arch does not matter. These
-names are the same:
+index (as skopeo writes). A `--platform` without a
+variant matches every variant. The exceptions are `linux/armhf` and `linux/armel`, which match
+only `arm/v7` and `arm/v6`. `--platform` reads arch, variant and OS aliases as Docker
+does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
+the OS, arch and variant does not matter. These names are the same:
 
 - `x86_64`, `x86-64` and `amd64`
 - `aarch64` and `arm64`
-- `i386` and `386`
-- `armhf` with no variant, and `arm/v7`
-- `armel` with no variant, and `arm/v6`
+- `i386` and `386`, and `i386` keeps no variant, in the flag or the image
+- `armhf` and `arm/v7`, whatever variant the flag or the image gives
+- `armel` and `arm/v6`, whatever variant the flag or the image gives
+- `arm/5` and `arm/v5`, and the same for `6`, `7` and `8`
+- `arm64/8`, `arm64/v8.0` and `arm64/v8`
+- `arm64/9`, `arm64/9.0`, `arm64/v9.0` and `arm64/v9`
 - `macos` and `darwin`
+
+Other variants match only as written, in any case. So `amd64/2` and `amd64/v2` differ.
+An image in the archive with no variant has its arch's default: `amd64/v1`, `arm64/v8` and
+`arm/v7`. An image with an empty or missing OS reads as `linux`. The flag refuses an empty
+part.
 
 So two images that differ only by an alias both match, and `unpack` refuses the archive.
 `unpack` exits `1` when no image matches, naming the platforms the archive holds, or when more
-than one does.
+than one does. Beside a name that Docker reads another way, the error shows that reading,
+such as `"linux/armhf/v6" (read as "linux/arm/v7")`. It shows the flag's reading the same way,
+such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a variant, an image's
+default variant counts as a reading, such as `"linux/arm" (read as "linux/arm/v7")`. When more than one image matches and
+their variants differ, the error also names how Docker reads each one, such as
+`"linux/arm/v7", "linux/arm/v6"`.
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.

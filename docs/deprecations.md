@@ -451,6 +451,22 @@ Now `unpack` reads the aliases as Docker does. It refuses such an archive for th
 exits `1`. The error names the images' digests. A build tool writes one image per platform, so
 no working archive holds two that differ only by an alias.
 
+The same holds for variants and the OS. Through 2.6.0, `unpack --platform` compared variants
+as written, filled in only the `arm64/v8` default, and found no image with no OS. Now it exits
+`1` on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
+of them silently. Docker's reading follows the alias rules in [Usage](usage.md#unpack-an-image).
+The rules cover the variant defaults `amd64/v1`, `arm64/v8` and `arm/v7`. They also cover
+numeric variants, variant case, `armhf` and `armel`, and no OS as `linux`. For example,
+`unpack` refuses these archives:
+
+- a plain `arm` image beside an `arm/v7` image, for `--platform linux/arm/v7`
+- an `amd64` image beside an `amd64/v1` image, for `--platform linux/amd64/v1`
+- an image with no OS beside a `linux` image of the same arch
+
+The flag reads the same way. `--platform linux/armhf/v6` now reads as `arm/v7`, so it also
+matches `arm/v7` images. Through 2.6.0 it matched only an image labeled `armhf/v6`. In the same
+way, `--platform linux/armel/v7` now reads as `arm/v6`.
+
 An image that `unpack` now reads by its alias can also make a `--platform` with no variant
 match two images. An example is an `armhf` image beside an `arm/v6` image, for
 `--platform linux/arm`. Give the variant, such as `linux/arm/v7`, to pick one.
