@@ -2192,68 +2192,74 @@ root you keep pinned for your builds:</p>
 <a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
 </code></pre></div>
 <ul>
-<li><strong>Paths.</strong> A chroot is a view in which <code>DIR</code> acts as <code>/</code>. Scratchsmith reads the paths under
-  <code>DIR</code> that way:<ul>
+<li>
+<p><strong>Paths.</strong> A chroot is a view in which <code>DIR</code> acts as <code>/</code>. Scratchsmith reads the paths under
+  <code>DIR</code> that way:</p>
+<ul>
 <li>Search paths, <code>RPATH</code>, <code>RUNPATH</code> and the loader's <code>PT_INTERP</code> (the loader path that the ELF
   names) are read under <code>DIR</code>. So is every link value, so an absolute link inside <code>DIR</code> stays
-  inside it. The resolver's read of the loader and of each library walks its links the same
-  way, so a link swapped into <code>DIR</code> during the pack does not lead that read out of it.</li>
-<li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
+  inside it. These reads of files under <code>DIR</code> walk their links the same way:<ul>
+<li>the resolver's read of the loader and of each library</li>
+<li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
+<li>the os-release that <code>--packages</code> copies</li>
+</ul>
+</li>
+</ul>
+<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.
+  <code>dpkg-query</code> and <code>rpm</code> open their database files under <code>DIR</code> by name, as before.
+- An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
-  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>.</li>
-<li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
-  it as an unresolved dependency.</li>
-<li>A file read under <code>DIR</code> sits in the image at its path without the prefix.</li>
-<li>The binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. Under <code>DIR</code>
+  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>.
+- A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
+  it as an unresolved dependency.
+- A file read under <code>DIR</code> sits in the image at its path without the prefix.
+- The binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. Under <code>DIR</code>
   they lose the prefix too, and outside it they keep their own path. A link at such a path under
   <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>,
   and <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a
-  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.</li>
-<li>Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
+  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.
+- Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
   directory, a copy for another arch, or one in a directory whose name holds <code>:</code>. The notes,
   hints and warnings about such copies follow links the same way. So a link under <code>DIR</code> that
-  leads out of it names and reads no host file.</li>
-</ul>
-</li>
-<li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
-  <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
-<li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
-  there names the distribution.<ul>
-<li>The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
-  message names the one to install.</li>
-<li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
-  <code>sbom</code> or <code>image</code> fails the pack.</li>
-<li>The host tool follows links the host's way. So a link in the database that leads out of
+  leads out of it names and reads no host file.
+- <strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
+  <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.
+- <strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
+  there names the distribution.
+- The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
+  message names the one to install.
+- A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
+  <code>sbom</code> or <code>image</code> fails the pack.
+- The host tool follows links the host's way. So a link in the database that leads out of
   <code>DIR</code>, or an absolute one, reads a host file. Scratchsmith refuses such a database before the
   tool runs, and the error names the link. An explicit <code>sbom</code> or <code>image</code> fails the pack with
   exit <code>1</code>. Otherwise the report warns and names no packages. Replace the link in <code>DIR</code> with
-  the file it names, or pack with <code>--packages none</code>.</li>
-<li>A relative link that stays in <code>DIR</code> is fine.</li>
-<li>A database directory that scratchsmith cannot list, or a directory one level down in it, is
+  the file it names, or pack with <code>--packages none</code>.
+- A relative link that stays in <code>DIR</code> is fine.
+- A database directory that scratchsmith cannot list, or a directory one level down in it, is
   refused the same way. The check cannot see the links in it, but the tool still opens its
-  files by name. Make the directory readable, or pack with <code>--packages none</code>.</li>
-</ul>
-</li>
-<li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code> and <code>--init</code> take their files from
+  files by name. Make the directory readable, or pack with <code>--packages none</code>.
+- <strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code> and <code>--init</code> take their files from
   the root first. If the root lacks one, the host's file is staged with a warning. For another
-  architecture, <code>--init</code> needs the root's tini, as the next bullet says.</li>
-<li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
+  architecture, <code>--init</code> needs the root's tini, as the next bullet says.
+- <strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.
-  The other steps that run a program take it from the root or name what to install:</li>
-<li><code>--strip</code> runs <code>&lt;triplet&gt;-strip</code>, such as <code>aarch64-linux-gnu-strip</code>, then <code>llvm-strip</code>,
-    and exits <code>2</code> when neither is installed.</li>
-<li><code>--init</code> takes <code>tini</code> from the root, and exits <code>2</code> when the root has none.</li>
-<li><code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
-    lacks one, the host's is staged with a warning. A locale the root lacks comes from this
-    host, as its compiled copy or built by its <code>localedef</code>, and may not match the root's libc.</li>
-<li><code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>, so the runtime needs a static
-    qemu-user emulator registered for that architecture with binfmt_misc, such as the
-    <code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
-    sets up. A <code>FROM scratch</code> image holds no emulator, so a dynamic one (as some
-    <code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
-    with exit code <code>1</code> and names the platform.</li>
+  The other steps that run a program take it from the root or name what to install:
+  - <code>--strip</code> runs <code>&lt;triplet&gt;-strip</code>, such as <code>aarch64-linux-gnu-strip</code>, then <code>llvm-strip</code>,
+and exits <code>2</code> when neither is installed.
+  - <code>--init</code> takes <code>tini</code> from the root, and exits <code>2</code> when the root has none.
+  - <code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
+lacks one, the host's is staged with a warning. A locale the root lacks comes from this
+host, as its compiled copy or built by its <code>localedef</code>, and may not match the root's libc.
+  - <code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>, so the runtime needs a static
+qemu-user emulator registered for that architecture with binfmt_misc, such as the
+<code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
+sets up. A <code>FROM scratch</code> image holds no emulator, so a dynamic one (as some
+<code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
+with exit code <code>1</code> and names the platform.</p>
+</li>
 </ul>
 <p>On Debian or Ubuntu, the <code>gcc-aarch64-linux-gnu</code> package installs an arm64 root at
   <code>/usr/aarch64-linux-gnu</code>, which is enough for a program built with that compiler:</p>
