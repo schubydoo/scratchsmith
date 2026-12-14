@@ -119,40 +119,15 @@ pub(crate) fn wait_within(
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
     let deadline = Instant::now().checked_add(limit);
     loop {
-        // Reaped under the lock, so `send` never signals the child alone by a pid the kernel has
-        // handed on. A group outlives its leader, so the group path needs no such guard.
-        let exited = {
-            let mut watched = watched();
-            let exited = child
-                .try_wait()
-                .with_context(|| format!("waiting for {what}"))?;
-            if exited.is_some() {
-                watched.retain(|&p| p != pid);
-                if INTERRUPTED.load(Ordering::SeqCst) {
-                    // The status would let scratchsmith go on and exit by a code of its own.
-                    drop(watched);
-                    park();
-                }
-            }
-            exited
-        };
-        if let Some(status) = exited {
+        if let Some(status) = try_reap(child).with_context(|| format!("waiting for {what}"))? {
             return Ok(Some(status));
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // After `own_group` the group id is the child's pid. A child without its own group
-            // has no group of that id, so only the direct kill reaches it. A group already gone
-            // is fine.
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            // A child without its own group has no group of its pid, so only the direct kill
+            // reaches it.
+            kill_group(child);
             let _ = child.kill();
-            let mut watched = watched();
-            let _ = child.wait();
-            watched.retain(|&p| p != pid);
-            if INTERRUPTED.load(Ordering::SeqCst) {
-                // As above: the signal, not the limit, ends scratchsmith.
-                drop(watched);
-                park();
-            }
+            reap(child);
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -194,6 +169,38 @@ pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::proce
         watched.push(pid);
     }
     Ok(child)
+}
+
+/// `child.try_wait()` for a watched child. The reap runs under the lock, so `send` never
+/// signals the child alone by a pid the kernel has handed on. A group outlives its leader, so
+/// the group path needs no such guard. Once scratchsmith is ending by a
+/// signal it does not return: the status would let scratchsmith go on and exit by a code of its
+/// own.
+pub(crate) fn try_reap(child: &mut std::process::Child) -> std::io::Result<Option<ExitStatus>> {
+    let watched = watched();
+    let exited = child.try_wait()?;
+    if exited.is_some() {
+        unwatch_reaped(watched, child);
+    }
+    Ok(exited)
+}
+
+/// `child.wait()` for a watched child that is being killed, as `try_reap` does.
+pub(crate) fn reap(child: &mut std::process::Child) {
+    let watched = watched();
+    let _ = child.wait();
+    unwatch_reaped(watched, child);
+}
+
+fn unwatch_reaped(
+    mut watched: MutexGuard<'static, Vec<rustix::process::Pid>>,
+    child: &std::process::Child,
+) {
+    watched.retain(|p| p.as_raw_nonzero().get() as u32 != child.id());
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        drop(watched);
+        park();
+    }
 }
 
 fn watch(pid: rustix::process::Pid) {
