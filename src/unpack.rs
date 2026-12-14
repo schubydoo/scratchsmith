@@ -279,10 +279,15 @@ fn manifest_for(
             if !label.is_empty() && seen_set.insert(label.clone()) {
                 seen.push(label);
             }
-            if let (Some(os), Some(arch)) = (&os, &arch) {
-                if platform.matches(os, arch, variant.as_deref()) {
-                    let (_, _, variant) = crate::platform::normalized(os, arch, variant.as_deref());
-                    found.push((digest.to_owned(), manifest, variant));
+            if let Some(arch) = &arch {
+                // No OS reads as an empty one, which Docker reads as linux, as `ConfigPlatform` does.
+                let image = crate::platform::normalized(
+                    os.as_deref().unwrap_or_default(),
+                    arch,
+                    variant.as_deref(),
+                );
+                if platform.matches_normalized(&image) {
+                    found.push((digest.to_owned(), manifest, image.2));
                 }
             }
         }
@@ -429,15 +434,10 @@ struct ConfigPlatform {
 }
 
 impl ConfigPlatform {
-    // The OS and arch as Docker compares them (`platform::normalized`). `docker load` reads no
-    // OS as the host's, linux. `manifest_for` keeps a missing OS as no match instead.
+    // The OS and arch as Docker compares them (`platform::normalized`, which reads no OS as
+    // the host's, linux, as `docker load` and `manifest_for` do).
     fn normalized(&self) -> (String, String) {
-        let os = if self.os.is_empty() {
-            "linux"
-        } else {
-            &self.os
-        };
-        let (os, arch, _) = crate::platform::normalized(os, &self.architecture, None);
+        let (os, arch, _) = crate::platform::normalized(&self.os, &self.architecture, None);
         (os, arch)
     }
 
@@ -5071,34 +5071,135 @@ mod tests {
         );
     }
 
+    // An OCI archive of `named_image`s whose index names no platform, so each config decides.
+    fn config_only_archive(dir: &Path, images: &[(&str, serde_json::Value)]) -> PathBuf {
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        let mut manifests = Vec::new();
+        for (name, config) in images {
+            let (manifest, rest) = named_image(name, config.clone());
+            manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
+            blobs.push(manifest);
+            blobs.extend(rest);
+        }
+        let index = serde_json::json!({ "manifests": manifests });
+        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+        oci_archive(dir, &index, &refs)
+    }
+
+    // TASK-557: Docker reads variant `8` as `v8`, so beside an arm64 image the two are one
+    // platform for linux/arm64/v8.
+    #[test]
+    fn an_arm64_and_an_arm64_variant_8_image_are_two_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = config_only_archive(
+            tmp.path(),
+            &[
+                (
+                    "bare",
+                    serde_json::json!({ "os": "linux", "architecture": "arm64" }),
+                ),
+                (
+                    "eight",
+                    serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "8" }),
+                ),
+            ],
+        );
+        let p: Platform = "linux/arm64/v8".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("2 images in the archive match linux/arm64/v8: sha256:")
+                && err.ends_with(
+                    "Docker reads them as one platform, so unpack an archive of one image"
+                ),
+            "{err}"
+        );
+    }
+
+    // TASK-557: like containerd, an `arm` image with no variant is arm/v7, the same as `armhf`.
+    #[test]
+    fn an_arm_and_an_armhf_image_are_two_matches_for_arm_v7() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = config_only_archive(
+            tmp.path(),
+            &[
+                (
+                    "arm",
+                    serde_json::json!({ "os": "linux", "architecture": "arm" }),
+                ),
+                (
+                    "armhf",
+                    serde_json::json!({ "os": "linux", "architecture": "armhf" }),
+                ),
+            ],
+        );
+        let p: Platform = "linux/arm/v7".parse().unwrap();
+        let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("2 images in the archive match linux/arm/v7: sha256:")
+                && err.ends_with(
+                    "Docker reads them as one platform, so unpack an archive of one image"
+                ),
+            "{err}"
+        );
+    }
+
+    // TASK-557: Docker reads an empty or missing OS as linux, as `docker_manifest_agrees` does,
+    // so an os-empty twin of a linux image is a second match, not a hidden image.
+    #[test]
+    fn an_os_empty_twin_of_a_linux_image_is_a_second_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (i, twin) in [
+            serde_json::json!({ "os": "", "architecture": "amd64" }),
+            serde_json::json!({ "architecture": "amd64" }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = tmp.path().join(i.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let archive = config_only_archive(
+                &dir,
+                &[
+                    (
+                        "linux",
+                        serde_json::json!({ "os": "linux", "architecture": "amd64" }),
+                    ),
+                    ("twin", twin),
+                ],
+            );
+            let p: Platform = "linux/amd64".parse().unwrap();
+            let err = run_for(&archive, &dir.join("x"), Some(&p))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.starts_with("2 images in the archive match linux/amd64: sha256:"),
+                "{i}: {err}"
+            );
+        }
+    }
+
     // TASK-469: `amd64` and `x86_64` are one platform to Docker, so an archive with both is
     // two images for linux/amd64, not one.
     #[test]
     fn an_amd64_and_an_x86_64_image_are_two_matches() {
         let tmp = tempfile::tempdir().unwrap();
-        let layer = tar_of(&[("a", b"a")]);
-        let digest = |b: &[u8]| format!("sha256:{}", hex(Sha256::digest(b)));
-        let mut blobs: Vec<Vec<u8>> = vec![layer.clone()];
-        let mut manifests = Vec::new();
-        for arch in ["amd64", "x86_64"] {
-            let config = serde_json::to_vec(&serde_json::json!({
-                "os": "linux", "architecture": arch,
-            }))
-            .unwrap();
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "config": { "digest": digest(&config) },
-                "layers": [{
-                    "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                    "digest": digest(&layer),
-                }],
-            }))
-            .unwrap();
-            manifests.push(serde_json::json!({ "digest": digest(&manifest) }));
-            blobs.extend([manifest, config]);
-        }
-        let index = serde_json::json!({ "manifests": manifests });
-        let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-        let archive = oci_archive(tmp.path(), &index, &refs);
+        let archive = config_only_archive(
+            tmp.path(),
+            &[
+                (
+                    "amd64",
+                    serde_json::json!({ "os": "linux", "architecture": "amd64" }),
+                ),
+                (
+                    "x86_64",
+                    serde_json::json!({ "os": "linux", "architecture": "x86_64" }),
+                ),
+            ],
+        );
         let p: Platform = "linux/amd64".parse().unwrap();
         let err = run_for(&archive, &tmp.path().join("x"), Some(&p))
             .unwrap_err()

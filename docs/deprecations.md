@@ -451,6 +451,11 @@ Now `unpack` reads the aliases as Docker does. It refuses such an archive for th
 exits `1`. The error names the images' digests. A build tool writes one image per platform, so
 no working archive holds two that differ only by an alias.
 
+The same holds for variants and the OS. Docker reads variant `8` as `v8` and an `arm` image
+with no variant as `arm/v7`. It reads an image with no OS as `linux`. So an `arm` image beside
+an `armhf` image is two images for `--platform linux/arm/v7`, and `unpack` refuses that
+archive too.
+
 An image that `unpack` now reads by its alias can also make a `--platform` with no variant
 match two images. An example is an `armhf` image beside an `arm/v6` image, for
 `--platform linux/arm`. Give the variant, such as `linux/arm/v7`, to pick one.
