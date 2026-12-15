@@ -9,20 +9,11 @@ fuzz_target!(|data: &[u8]| {
     // TASK-554: the staged tree is read in blocks, and must find exactly the names a whole
     // read finds, at any block size.
     for block in [3, 64, 4096] {
-        let blocks = scratchsmith::ldcache::BlockBytes::new(
-            data.len() as u64,
-            block,
-            |buf: &mut [u8], at| {
-                buf.copy_from_slice(&data[at as usize..][..buf.len()]);
-                Ok(())
-            },
-        );
-        assert_eq!(
-            scratchsmith::ldcache::raw_sonames_in(&blocks),
-            whole,
-            "block {block}"
-        );
-        assert!(blocks.error().is_none());
+        let blocks = scratchsmith::ldcache::raw_sonames_read(data.len() as u64, block, |buf, at| {
+            buf.copy_from_slice(&data[at as usize..][..buf.len()]);
+            Ok(())
+        });
+        assert_eq!(blocks.unwrap(), whole, "block {block}");
     }
     // TASK-401: the Go build info search, which reads the same untrusted ELF.
     let _ = scratchsmith::resolver::has_go_build_info(data);

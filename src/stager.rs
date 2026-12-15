@@ -2093,7 +2093,7 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
 // the listed directories (its own system and hwcaps directories), and a library link can
 // lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
 // (`ldcache`) makes no link for a name with `/`.
-// Each ELF is read in 4 KiB blocks, only where the names are, not whole (TASK-554).
+// Each ELF is read in 4 KiB blocks, only the blocks that ldconfig's read touches (TASK-554).
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
     for entry in walkdir::WalkDir::new(root).follow_links(false) {
@@ -2110,14 +2110,13 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             continue;
         }
         let reading = || format!("reading {}", printable(path));
+        // The size is read once: bytes appended later are not read, and a file cut short
+        // fails the read.
         let size = file.metadata().with_context(reading)?.len();
-        let bytes = crate::ldcache::BlockBytes::new(size, 4096, |buf: &mut [u8], at| {
+        let sonames = crate::ldcache::raw_sonames_read(size, 4096, |buf: &mut [u8], at| {
             file.read_exact_at(buf, at)
-        });
-        let sonames = crate::ldcache::raw_sonames_in(&bytes);
-        if let Some(err) = bytes.error() {
-            return Err(err).with_context(reading);
-        }
+        })
+        .with_context(reading)?;
         for soname in sonames {
             if !soname.split(|&b| b == b'/').any(|part| part == b"..") {
                 continue;

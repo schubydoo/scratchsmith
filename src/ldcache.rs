@@ -217,11 +217,35 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
 
-/// Bytes that `raw_sonames_in` reads one at a time: a slice, or a file read in blocks.
-pub trait SonameBytes {
-    /// The length every read is bounded by.
+/// `raw_sonames` over a file of `size` bytes, read in blocks of `block` bytes, and only the
+/// blocks that ldconfig's read touches. `read` fills its buffer from the offset, as
+/// `FileExt::read_exact_at` does. The same function reads the bytes, so the names are those
+/// `raw_sonames` finds in the whole file. A failed read fails the call: the names are never
+/// read with a block missing. A `block` of 0 counts as 1.
+pub fn raw_sonames_read(
+    size: u64,
+    block: usize,
+    read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
+) -> std::io::Result<Vec<Vec<u8>>> {
+    let bytes = BlockBytes {
+        read,
+        size,
+        block: block.max(1) as u64,
+        blocks: Default::default(),
+        error: Default::default(),
+    };
+    let names = raw_sonames_in(&bytes);
+    match bytes.error.into_inner() {
+        Some(err) => Err(err),
+        None => Ok(names),
+    }
+}
+
+// Bytes that `raw_sonames_in` reads one at a time: a slice, or a file read in blocks.
+trait SonameBytes {
+    // The length every read is bounded by.
     fn size(&self) -> u64;
-    /// The byte at `at`, or `None` past the end.
+    // The byte at `at`, or `None` past the end.
     fn at(&self, at: u64) -> Option<u8>;
 }
 
@@ -237,37 +261,14 @@ impl SonameBytes for [u8] {
     }
 }
 
-/// A file read in blocks of `block` bytes, only where `raw_sonames_in` looks. The same function
-/// reads it, so it gives the same names as `raw_sonames` over the whole file. A failed read does
-/// not count as zeros, which could hide a name: the caller takes it from `error`.
-pub struct BlockBytes<F> {
+// The blocks read so far, keyed by block number, so the cost follows the blocks touched. After a
+// failed read every byte reads as missing, and `raw_sonames_read` returns the error.
+struct BlockBytes<F> {
     read: F,
     size: u64,
     block: u64,
-    // Indexed by block number, grown only to the highest block read.
-    blocks: std::cell::RefCell<Vec<Option<Vec<u8>>>>,
+    blocks: std::cell::RefCell<std::collections::BTreeMap<u64, Vec<u8>>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
-    failed: std::cell::Cell<bool>,
-}
-
-impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> BlockBytes<F> {
-    /// `read` fills its buffer from the offset, as `FileExt::read_exact_at` does. `block` is
-    /// at least 1.
-    pub fn new(size: u64, block: u64, read: F) -> Self {
-        BlockBytes {
-            read,
-            size,
-            block: block.max(1),
-            blocks: Default::default(),
-            error: Default::default(),
-            failed: Default::default(),
-        }
-    }
-
-    /// The first read that failed, if any.
-    pub fn error(&self) -> Option<std::io::Error> {
-        self.error.borrow_mut().take()
-    }
 }
 
 impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F> {
@@ -275,33 +276,28 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
         self.size
     }
     fn at(&self, at: u64) -> Option<u8> {
-        if at >= self.size || self.failed.get() {
+        if at >= self.size || self.error.borrow().is_some() {
             return None;
         }
-        let slot = usize::try_from(at / self.block).ok()?;
-        let offset = (at % self.block) as usize;
-        if let Some(Some(block)) = self.blocks.borrow().get(slot) {
-            return block.get(offset).copied();
+        let (index, offset) = (at / self.block, at % self.block);
+        if let Some(block) = self.blocks.borrow().get(&index) {
+            return block.get(offset as usize).copied();
         }
-        let start = at - at % self.block;
+        let start = at - offset;
+        // At most `block`, which came from a `usize`.
         let mut buf = vec![0; self.block.min(self.size - start) as usize];
         if let Err(err) = (self.read)(&mut buf, start) {
-            self.failed.set(true);
             *self.error.borrow_mut() = Some(err);
             return None;
         }
-        let byte = buf.get(offset).copied();
-        let mut blocks = self.blocks.borrow_mut();
-        if blocks.len() <= slot {
-            blocks.resize(slot + 1, None);
-        }
-        blocks[slot] = Some(buf);
+        let byte = buf.get(offset as usize).copied();
+        self.blocks.borrow_mut().insert(index, buf);
         byte
     }
 }
 
-/// `raw_sonames` over any `SonameBytes`.
-pub fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
+// `raw_sonames` over any `SonameBytes`.
+fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
     if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
         return names;
@@ -1100,15 +1096,14 @@ pub(crate) mod tests {
             let want = raw_sonames(bytes);
             for block in [1, 3, 7, 64, 4096] {
                 let reads = std::cell::Cell::new(0);
-                let blocks = BlockBytes::new(bytes.len() as u64, block, |buf: &mut [u8], at| {
+                let got = raw_sonames_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
                     buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
                     Ok(())
                 });
-                assert_eq!(raw_sonames_in(&blocks), want, "block {block}");
-                assert!(blocks.error().is_none());
+                assert_eq!(got.unwrap(), want, "block {block}");
                 // Each block is read once, however often a field in it is.
-                assert!(reads.get() as u64 <= (bytes.len() as u64).div_ceil(block));
+                assert!(reads.get() <= bytes.len().div_ceil(block));
             }
         }
         assert_eq!(raw_sonames(&whole), vec![b"../x.so".to_vec()]);
@@ -1117,16 +1112,15 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_block_read_is_an_error_not_zeros() {
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
-        // Every read past the first block fails: the names cannot be read, and that shows.
-        let blocks = BlockBytes::new(whole.len() as u64, 16, |buf: &mut [u8], at| {
+        // Every read past the first block fails: the call fails, and no names come back.
+        let got = raw_sonames_read(whole.len() as u64, 16, |buf: &mut [u8], at| {
             if at > 0 {
                 return Err(std::io::Error::other("bad disk"));
             }
             buf.copy_from_slice(&whole[..buf.len()]);
             Ok(())
         });
-        assert!(!raw_sonames_in(&blocks).contains(&b"../x.so".to_vec()));
-        assert_eq!(blocks.error().unwrap().to_string(), "bad disk");
+        assert_eq!(got.unwrap_err().to_string(), "bad disk");
     }
 
     #[test]
