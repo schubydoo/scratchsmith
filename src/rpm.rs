@@ -46,7 +46,7 @@ pub fn available_at(root: &Path) -> bool {
 
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
 /// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
-/// is no working rpm.
+/// is no working rpm, or when rpm answers a path that is not absolute.
 pub fn db_dir_under(root: &Path) -> Option<PathBuf> {
     let db = db_path()?;
     Some(root.join(db.strip_prefix("/").unwrap_or(&db)))
@@ -74,8 +74,8 @@ fn cached(cache: &OnceLock<PathBuf>, probe: impl FnOnce() -> Option<PathBuf>) ->
     Some(cache.get_or_init(|| path).clone())
 }
 
-// Every rpm and rpmdb spawn in this module starts here. Under LC_ALL=C rpm prints the sentences that
-// `said_no` reads, in every locale the user runs.
+// Every rpm and rpmdb spawn in this module starts here. Under LC_ALL=C rpm prints the
+// sentences that `said_no` reads, in every locale the user runs.
 fn rpm_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("LC_ALL", "C");

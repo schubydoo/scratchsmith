@@ -2111,27 +2111,31 @@ fn an_rpm_pack_asks_for_the_database_path_once_and_keeps_every_argv() {
     assert_eq!(report["packages"][0]["name"], "a", "report: {stdout}");
 
     let calls = rpm.calls();
-    let count = |want: &str| calls.iter().filter(|c| c.as_str() == want).count();
-    assert_eq!(count("LC_ALL=C rpm --eval %{_dbpath}"), 1, "{calls:#?}");
-    // The argv of every spawn, as it was before: a host pack passes `--root` only to the
-    // import, which names its private directory.
+    let eval = ["C", "rpm", "--eval", "%{_dbpath}"];
+    let count = calls.iter().filter(|c| c[..] == eval).count();
+    assert_eq!(count, 1, "{calls:#?}");
+    // The argv of every spawn, argument by argument, as it was before: a host pack passes
+    // `--root` only to the import, which names its private directory.
     let mut seen = std::collections::BTreeSet::new();
     for call in &calls {
-        let argv = call
-            .strip_prefix("LC_ALL=C ")
-            .unwrap_or_else(|| panic!("not in the C locale: {call}"));
+        let call: Vec<&str> = call.iter().map(String::as_str).collect();
+        let ["C", argv @ ..] = &call[..] else {
+            panic!("not in the C locale: {call:?}");
+        };
         let kind = match argv {
-            "rpm --eval %{_dbpath}" => "eval",
-            r"rpm -q --qf %{NAME}\n --whatprovides rpm" => "whatprovides",
-            "rpmdb --exportdb" => "exportdb",
-            _ if argv.starts_with(&format!("rpm -qf --qf {RPM_ROW} -- /")) => "qf",
-            _ if argv == format!("rpm -q --qf {RPM_ROW} -- ca-certificates") => "q",
-            _ if argv.starts_with("rpmdb --importdb --root /") => "importdb",
-            _ => panic!("an argv that changed: {call}"),
+            ["rpm", "--eval", "%{_dbpath}"] => "eval",
+            ["rpm", "-q", "--qf", r"%{NAME}\n", "--whatprovides", "rpm"] => "whatprovides",
+            ["rpmdb", "--exportdb"] => "exportdb",
+            ["rpm", "-qf", "--qf", row, "--", path] if *row == RPM_ROW && path.starts_with('/') => {
+                "qf"
+            }
+            ["rpm", "-q", "--qf", row, "--", "ca-certificates"] if *row == RPM_ROW => "q",
+            ["rpmdb", "--importdb", "--root", dir] if dir.starts_with('/') => "importdb",
+            _ => panic!("an argv that changed: {call:?}"),
         };
         assert!(
-            !argv.contains("--root") || kind == "importdb",
-            "a host pack passed --root: {call}"
+            !argv.contains(&"--root") || kind == "importdb",
+            "a host pack passed --root: {call:?}"
         );
         seen.insert(kind);
     }

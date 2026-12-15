@@ -108,7 +108,9 @@ pub struct FakeRpm {
 }
 
 pub fn fake_rpm(dir: &Path) -> FakeRpm {
-    const LOG: &str = r#"printf 'LC_ALL=%s %s %s\n' "$LC_ALL" "${0##*/}" "$*" >> "$FAKE_LOG""#;
+    // One `<field>` per value, so a merged or split argument logs a different line.
+    const LOG: &str = r#"printf '<%s>' "$LC_ALL" "${0##*/}" "$@" >> "$FAKE_LOG"
+printf '\n' >> "$FAKE_LOG""#;
     fake_tools(
         dir,
         &[
@@ -168,12 +170,16 @@ impl FakeRpm {
         cmd
     }
 
-    /// Every rpm and rpmdb call so far, one `LC_ALL=<value> <program> <args>` line each.
-    pub fn calls(&self) -> Vec<String> {
+    /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.
+    pub fn calls(&self) -> Vec<Vec<String>> {
         std::fs::read_to_string(&self.log)
             .unwrap()
             .lines()
-            .map(str::to_string)
+            .map(|line| {
+                let inner = line.strip_prefix('<').and_then(|l| l.strip_suffix('>'));
+                let inner = inner.unwrap_or_else(|| panic!("not a logged call: {line}"));
+                inner.split("><").map(str::to_string).collect()
+            })
             .collect()
     }
 }
