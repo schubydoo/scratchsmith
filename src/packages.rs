@@ -289,14 +289,40 @@ pub fn owners_at(
                 // rpm takes a literal path, so no path is left unasked.
                 crate::rpm::owners(root, files, conventions, want_records)
             })?;
-            Ok(Owners {
+            let owners = |headers| Owners {
                 packages,
                 unasked: Vec::new(),
                 records: Records::Rpm(headers),
-            })
+            };
+            match headers {
+                Ok(headers) => Ok(owners(headers)),
+                Err(cause) => Err(RecordsFailed {
+                    owners: owners(Vec::new()),
+                    cause,
+                }
+                .into()),
+            }
         }
     }
 }
+
+/// A lookup that found the owners and failed only on their records (rpm 4.11 has no
+/// `rpmdb --exportdb`). It reads as the cause alone, so the error text is the one a failed
+/// lookup always gave. A caller that can do without the records takes `owners` from it, with
+/// no records, rather than asking the database again.
+#[derive(Debug)]
+pub struct RecordsFailed {
+    pub owners: Owners,
+    cause: anyhow::Error,
+}
+
+impl std::fmt::Display for RecordsFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.cause)
+    }
+}
+
+impl std::error::Error for RecordsFailed {}
 
 // Run `lookup` only once the rpm database under `root` has passed `database_in_root`. A
 // database path rpm did not give is an error, never a skipped check (TASK-358).
