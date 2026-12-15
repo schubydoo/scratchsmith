@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+// walkdir 3 returns its own `Permissions`, with `mode()` from its own trait.
+use walkdir::os::unix::PermissionsExt as _;
 
 // One file's identity for comparison: its size and a content fingerprint (sha256 for a
 // regular file, the link target's raw bytes for a symlink), and its permission bits. A
@@ -233,6 +234,7 @@ mod tests {
     use super::*;
     use crate::test_support::required;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn only_an_argument_that_is_not_a_directory_is_deprecated() {
