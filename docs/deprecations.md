@@ -223,8 +223,9 @@ soname. Rebuild the library with a plain soname, or leave the file out of the im
 
 ### An archive entry or a piped archive with no size limit
 
-`unpack` holds every blob of an image archive in memory. Through 1.7.2, a large or sparse
-archive file let one entry fill memory, and an archive read from a pipe had no total limit.
+Through 2.6.1, `unpack` held every blob of an image archive in memory. Through 1.7.2, a large
+or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
+limit.
 
 Now `unpack` refuses an entry larger than 2 GiB plus 2 MiB, and a pipe that yields more than
 16 GiB in all, and exits `1`. A gzip layer that decompresses past 2 GiB was already refused, so
