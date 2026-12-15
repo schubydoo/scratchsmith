@@ -2878,6 +2878,15 @@ tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it 
 is the default entrypoint. A program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>
 instead. So an <code>--entrypoint</code> or <code>--healthcheck</code> that runs the binary must name its path in the
 image. Scratchsmith does not check either one.</p>
+<p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils.
+On Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that
+runs <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another
+name. Then, with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. A versioned name, such as
+<code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
+<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps
+the link in the image and runs the program by that name. The warning also comes for a link to a
+program that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the
+warning, set <code>--entrypoint</code> to it.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
