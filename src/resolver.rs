@@ -1352,7 +1352,7 @@ pub fn open_both_ways(
     flags.set(OFlags::DIRECTORY, directory);
     let id = |fd: rustix::fd::OwnedFd| rustix::fs::fstat(&fd).map(|st| (st.st_dev, st.st_ino));
     let both = both_ways(root, rel, flags, id)?;
-    Ok(both.map(|ends| ends.map(|end| end.and_then(|id| id).map_err(|e| e.raw_os_error()))))
+    Ok(both.map(|ends| ends.map(|end| end.flatten().map_err(|e| e.raw_os_error()))))
 }
 
 #[cfg(test)]

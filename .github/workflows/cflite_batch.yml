@@ -9,7 +9,7 @@
 # allows main only (TASK-437). A dispatch from another branch fails before the job starts, so that
 # branch's build.sh, fuzz targets and workflow never get the token. On main, if the secret is
 # unset the job still runs (fuzzes from seed); it just does not accumulate. fuzz-seconds is the
-# budget for the WHOLE run, split evenly across the targets: 3600 over 12 targets is 300 s each.
+# budget for the WHOLE run, split evenly across the targets: 3900 over 13 targets is 300 s each.
 # ci.yml's `fuzz harness check` fails when the share drops under 300 s, so a PR that adds a
 # target also raises this.
 # Docs: https://google.github.io/clusterfuzzlite/
@@ -27,8 +27,8 @@ jobs:
     name: batch fuzzing
     runs-on: ubuntu-latest
     environment: fuzz-corpus
-    # 50 min of fuzzing, plus the build, the corpus pull and push, and the SARIF upload.
-    timeout-minutes: 75
+    # 65 min of fuzzing, plus the build, the corpus pull and push, and the SARIF upload.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
@@ -51,7 +51,7 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 3600
+          fuzz-seconds: 3900
           mode: batch
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: true

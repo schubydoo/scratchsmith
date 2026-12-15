@@ -3,7 +3,9 @@
 //! (`resolver::walk_in_root`, for a kernel without openat2 or with it blocked). A crafted root
 //! of directories, files and links must open the same file both ways, or fail with the same
 //! errno. Links may point at the host tree beside the root, so a walk that leaves the root
-//! opens a host file the kernel does not.
+//! opens a host file the kernel does not. The 40-link limit is left to the unit test
+//! `the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop`: a fuzzed root rarely
+//! chains that many links.
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use std::path::{Path, PathBuf};
