@@ -565,7 +565,7 @@ pub struct Object {
 pub struct ObjectRead {
     /// As [`LinkInfoSource::read`] gives it.
     pub info: Option<ElfInfo>,
-    /// As [`LinkInfoSource::read_pinned`] keeps it.
+    /// As [`LinkInfoSource::read_pinned_in`] keeps it.
     pub pin: Option<Pin>,
     /// The symbol versions, empty for a source that reads none.
     pub versions: SymbolVersions,
@@ -1190,7 +1190,7 @@ pub fn resolve_with(
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
     let mut resolution = walk(binary, sysroot, includes, &once)?;
-    once.keep_objects(&sysroot.root, &mut resolution);
+    once.keep_objects(&mut resolution);
     Ok(resolution)
 }
 
@@ -1200,7 +1200,9 @@ pub fn resolve_with(
 // as a copy of another arch it skipped, close when the walk ends.
 struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
-    reads: std::cell::RefCell<HashMap<PathBuf, ObjectRead>>,
+    // Each read under its real path and under the path it was asked by, with whether it was
+    // regular-only.
+    reads: std::cell::RefCell<HashMap<PathBuf, (bool, ObjectRead)>>,
 }
 
 impl<'a> OnceSource<'a> {
@@ -1215,14 +1217,16 @@ impl<'a> OnceSource<'a> {
         canonical_in(root, path).unwrap_or_else(|| path.to_path_buf())
     }
 
-    // What the walk read of each library and the loader that is an ELF.
-    fn keep_objects(&self, root: &Path, resolution: &mut Resolution) {
+    // What the walk read of each library and the loader that is an ELF. Looked up by the very
+    // path the walk read and kept, with no walk of it again: a link swapped in since cannot
+    // make a library miss its entry.
+    fn keep_objects(&self, resolution: &mut Resolution) {
         let reads = self.reads.borrow();
         let paths = resolution.libs.iter().map(|lib| &lib.path);
         let paths = paths.chain(resolution.interpreter.iter().map(|i| &i.source));
         let objects: Vec<_> = paths
             .filter_map(|path| {
-                let read = reads.get(&Self::key(root, path))?;
+                let (_, read) = reads.get(path)?;
                 let object = Object {
                     info: read.info.clone()?,
                     versions: read.versions.clone(),
@@ -1264,11 +1268,16 @@ impl LinkInfoSource for OnceSource<'_> {
 
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
         let key = Self::key(root, path);
-        if let Some(read) = self.reads.borrow().get(&key) {
-            return Ok(read.clone());
+        // A read that took any file does not answer one that must refuse all but a regular
+        // file: that one reads again.
+        let hit = self.reads.borrow().get(&key).cloned();
+        if let Some((_, read)) = hit.filter(|(strict, _)| *strict || !regular_only) {
+            return Ok(read);
         }
         let read = self.inner.read_object_in(root, path, regular_only)?;
-        self.reads.borrow_mut().insert(key, read.clone());
+        let mut reads = self.reads.borrow_mut();
+        reads.insert(path.to_path_buf(), (regular_only, read.clone()));
+        reads.insert(key, (regular_only, read.clone()));
         Ok(read)
     }
 }
@@ -2068,7 +2077,7 @@ pub fn resolve_musl_library_with(
 ) -> Result<Resolution> {
     let once = OnceSource::new(source);
     let mut resolution = walk_musl_library(library, program, sysroot, &once)?;
-    once.keep_objects(&sysroot.root, &mut resolution);
+    once.keep_objects(&mut resolution);
     Ok(resolution)
 }
 
@@ -7235,6 +7244,49 @@ pub(crate) mod tests {
             *self.reads.borrow_mut().entry(canonical(path)).or_default() += 1;
             self.inner.read(path)
         }
+    }
+
+    #[test]
+    fn a_read_that_took_any_file_does_not_answer_a_regular_only_read() {
+        // An --include reads any file. A later read of the same path that must refuse all but a
+        // regular file reads again. The other way round, the stricter read answers both.
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = canonical(tmp.path()).join("libx.so.1");
+        touch(&lib);
+        let infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
+        let root = Path::new("/");
+        for (first, then, reads) in [(false, true, 2), (true, false, 1), (false, false, 1)] {
+            let counting = Counting::new(MapSource {
+                infos: infos.clone(),
+            });
+            let once = OnceSource::new(&counting);
+            once.read_object_in(root, &lib, first).unwrap();
+            once.read_object_in(root, &lib, then).unwrap();
+            assert_eq!(counting.reads.borrow()[&lib], reads, "{first} then {then}");
+        }
+    }
+
+    #[test]
+    fn a_link_swapped_after_the_walk_does_not_lose_a_librarys_entry() {
+        // The entry is found by the path the walk read, not by a walk of it after the walk.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let lib = root.join("a/lib/libx.so.1");
+        touch(&lib);
+        touch(&root.join("b/lib/libx.so.1"));
+        let infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
+        let source = MapSource { infos };
+        let once = OnceSource::new(&source);
+        once.read_object_in(&root, &lib, true).unwrap();
+        fs::rename(root.join("a"), root.join("a.walked")).unwrap();
+        std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+        let mut res = Resolution::default();
+        res.libs.push(ResolvedLib {
+            soname: "libx.so.1".into(),
+            path: lib.clone(),
+        });
+        once.keep_objects(&mut res);
+        assert!(res.objects.contains_key(&lib), "{:?}", res.objects);
     }
 
     #[test]

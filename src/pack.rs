@@ -586,6 +586,10 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     for (path, e_type) in theirs.elf_types {
         into.elf_types.entry(path).or_insert(e_type);
     }
+    // The gates judge an added program's libraries by what its walk read, as the packed one's.
+    for (path, object) in theirs.objects {
+        into.objects.entry(path).or_insert(object);
+    }
     into.pins.merge(theirs.pins);
     // One loader, so one path file: the added program's system dirs join the packed one's.
     // Its found-path links join too, or musl cannot open those libraries in the image.
@@ -765,8 +769,8 @@ fn glibc_version_warnings(
 // One warning for each object that needs a `GLIBC_` version its named object does not
 // define, naming the highest such version. An object it names that is not staged is skipped:
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
-// is one that defines no versions (no DT_VERDEF, or not read again): ld.so accepts any version
-// from it.
+// is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
+// accepts any version from it.
 fn glibc_gaps(
     objects: &[(PathBuf, resolver::SymbolVersions)],
     provided: &HashMap<String, Vec<String>>,
@@ -3013,6 +3017,41 @@ mod tests {
         assert!(
             deny("libm.so.6").is_ok(),
             "the swapped-in file is not judged"
+        );
+    }
+
+    #[test]
+    fn an_added_programs_library_keeps_its_dt_soname_for_the_gate() {
+        // An --add-binary walk's libraries join the packed one's with what their walk read, so
+        // a library named by another link is still denied by its DT_SONAME.
+        let mut into = resolution(&[]);
+        let lib = PathBuf::from("/opt/added/lib/libsecret.so.9.1");
+        let mut theirs = resolver::Resolution::default();
+        theirs.libs.push(resolver::ResolvedLib {
+            soname: "libsecret-dev.so".into(),
+            path: lib.clone(),
+        });
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: Some("libsecret.so.9".into()),
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc: None,
+        };
+        let versions = Default::default();
+        theirs
+            .objects
+            .insert(lib, resolver::Object { info, versions });
+        merge_resolution(&mut into, theirs);
+        let denied = check_lib_policy(&into, &[], &[], &[], &["libsecret.so.9".into()]);
+        assert!(
+            denied.is_err(),
+            "the added library's DT_SONAME was not seen"
         );
     }
 
