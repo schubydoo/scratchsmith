@@ -1675,8 +1675,9 @@ mod tests {
             loader: None,
             machine: None,
         };
-        // (HEAD status, blobs expected to upload). 401 and 403 are what a push-only
-        // credential gets for a pull; 405 is a registry with no HEAD; 500 is any error.
+        // (HEAD status, blobs expected to upload). 401 and 403 stand in for a push-only
+        // credential, which is refused a pull; 405 is a registry with no HEAD; 500 is any
+        // error.
         let mut digests = Vec::new();
         for (status, uploads) in [(200, 0), (404, 2), (401, 2), (403, 2), (405, 2), (500, 2)] {
             let head = Mock::given(method("HEAD"))
@@ -1708,6 +1709,36 @@ mod tests {
             if uploads == 0 {
                 assert_eq!(count("PATCH", "/upload"), 0, "HEAD {status}");
             }
+            // Each blob is checked, and uploaded, under its own digest from the manifest.
+            let put = requests
+                .iter()
+                .find(|r| {
+                    r.method.as_str() == "PUT" && r.url.path().starts_with("/v2/app/manifests/")
+                })
+                .expect("a manifest PUT");
+            let manifest: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
+            let blobs = [
+                manifest["layers"][0]["digest"].as_str().unwrap(),
+                manifest["config"]["digest"].as_str().unwrap(),
+            ];
+            let heads: Vec<String> = requests
+                .iter()
+                .filter(|r| r.method.as_str() == "HEAD")
+                .map(|r| r.url.path().to_string())
+                .collect();
+            assert_eq!(
+                heads,
+                blobs.map(|d| format!("/v2/app/blobs/{d}")),
+                "HEAD {status}"
+            );
+            let uploaded: Vec<String> = requests
+                .iter()
+                .filter(|r| r.method.as_str() == "PUT" && r.url.path() == "/upload")
+                .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "digest"))
+                .map(|(_, v)| v.into_owned())
+                .collect();
+            let expected: &[&str] = if uploads == 0 { &[] } else { &blobs };
+            assert_eq!(uploaded, expected, "HEAD {status}");
             digests.push(received_manifest_digest(&server));
         }
         digests.dedup();
