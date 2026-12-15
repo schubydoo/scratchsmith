@@ -213,20 +213,34 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 /// ldconfig reads the fields in the host's byte order, so the names are read in that order and
 /// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
 /// name that ldconfig would not read costs nothing.
+///
+/// Each name is copied, so the cost grows with the number of names times their length: many
+/// DT_SONAME entries into one long NUL-free tail cost the square of the file size. `pack` runs
+/// [`climbing_soname_read`], whose cost is linear in the file size. This list is for tests and
+/// fuzzing.
+#[doc(hidden)]
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
 
-/// `raw_sonames` over a file of `size` bytes, read in blocks of `block` bytes, and only the
+/// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
+/// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
+/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
+/// read a small, fixed number of times, and only the name it returns is copied (TASK-579).
+pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
+    climbing_soname_in(bytes)
+}
+
+/// [`climbing_soname`] over a file of `size` bytes, read in blocks of `block` bytes, and only the
 /// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
-/// `FileExt::read_exact_at` does. The same function reads the bytes, so the names are those
-/// `raw_sonames` finds in the whole file. A failed read fails the call: the names are never
-/// read with a block missing. A `block` of 0 counts as 1.
-pub fn raw_sonames_read(
+/// `FileExt::read_exact_at` does. The same function reads the bytes, so the answer is the one
+/// `climbing_soname` gives for the whole file. A failed read fails the call: no name is judged
+/// with a block missing. A `block` of 0 counts as 1.
+pub fn climbing_soname_read(
     size: u64,
     block: usize,
     read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
-) -> std::io::Result<Vec<Vec<u8>>> {
+) -> std::io::Result<Option<Vec<u8>>> {
     let bytes = BlockBytes {
         read,
         size,
@@ -235,14 +249,14 @@ pub fn raw_sonames_read(
         last: Default::default(),
         error: Default::default(),
     };
-    let names = raw_sonames_in(&bytes);
+    let name = climbing_soname_in(&bytes);
     match bytes.error.into_inner() {
         Some(err) => Err(err),
-        None => Ok(names),
+        None => Ok(name),
     }
 }
 
-// Bytes that `raw_sonames_in` reads one at a time: a slice, or a file read in blocks.
+// Bytes that `name_starts` reads one at a time: a slice, or a file read in blocks.
 trait SonameBytes {
     // The length every read is bounded by.
     fn size(&self) -> u64;
@@ -263,7 +277,7 @@ impl SonameBytes for [u8] {
 }
 
 // The blocks read so far, keyed by block number, so the cost follows the blocks touched. After a
-// failed read every byte reads as missing, and `raw_sonames_read` returns the error.
+// failed read every byte reads as missing, and `climbing_soname_read` returns the error.
 struct BlockBytes<F> {
     read: F,
     size: u64,
@@ -310,11 +324,11 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
     }
 }
 
-// `raw_sonames` over any `SonameBytes`.
-fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
-    let mut names = Vec::new();
+// Where each name that `raw_sonames` reads starts, once each, in the order they are found.
+fn name_starts<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<u64> {
+    let mut starts = Vec::new();
     if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
-        return names;
+        return starts;
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
     // read both ways.
@@ -324,20 +338,97 @@ fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
         _ => &[false, true],
     };
     let file_le = bytes.at(5) != Some(2);
+    let mut seen = std::collections::HashSet::new();
     for &wide in widths {
         for le in [file_le, cfg!(target_endian = "little")] {
-            for name in sonames_read(bytes, wide, le) {
-                if !names.contains(&name) {
-                    names.push(name);
+            for start in soname_starts(bytes, wide, le) {
+                if seen.insert(start) {
+                    starts.push(start);
                 }
             }
+        }
+    }
+    starts
+}
+
+// The name at `start`: its bytes to the first NUL, or to the end of the file.
+fn name_at<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> Vec<u8> {
+    let mut name = Vec::new();
+    let mut at = start;
+    while let Some(b) = bytes.at(at).filter(|&b| b != 0) {
+        name.push(b);
+        at += 1;
+    }
+    name
+}
+
+// `raw_sonames` over any `SonameBytes`.
+fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
+    let mut names = Vec::new();
+    for start in name_starts(bytes) {
+        let name = name_at(bytes, start);
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     names
 }
 
-// `raw_sonames` in one byte order. A field past the end of the file reads as zeros.
-fn sonames_read<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec<Vec<u8>> {
+// `climbing_soname` over any `SonameBytes`. A name runs from its start to the end of its run of
+// non-NUL bytes, so the names that start in one run share its tail. A `..` part that follows a
+// `/` belongs to every name that starts before that `/`, so each run is scanned once, from the
+// first start in it, for the last such part. A `..` part at the very start of a name is checked
+// on its own, in three bytes.
+fn climbing_soname_in<B: SonameBytes + ?Sized>(bytes: &B) -> Option<Vec<u8>> {
+    let mut starts = name_starts(bytes);
+    starts.sort_unstable();
+    // The run scanned last: where it ends, and the `/` before its last `..` part.
+    let mut run: Option<(u64, Option<u64>)> = None;
+    for start in starts {
+        let (end, slash) = match run {
+            Some((end, slash)) if start < end => (end, slash),
+            _ => {
+                let scanned = scan_run(bytes, start);
+                run = Some(scanned);
+                scanned
+            }
+        };
+        let byte = |at: u64| (at < end).then(|| bytes.at(at)).flatten();
+        let leading = byte(start) == Some(b'.')
+            && byte(start + 1) == Some(b'.')
+            && matches!(byte(start + 2), None | Some(b'/'));
+        if leading || slash.is_some_and(|slash| slash >= start) {
+            return Some(name_at(bytes, start));
+        }
+    }
+    None
+}
+
+// From `start` to the first NUL or the end of the file: where the run ends, and the `/` before
+// the last `..` part in it, a part that the next `/` or the end of the run closes.
+fn scan_run<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> (u64, Option<u64>) {
+    let mut last = [0u8; 3];
+    let mut slash = None;
+    let mut at = start;
+    // `last` starts as zeros and a run holds no NUL, so a match took three bytes of the run.
+    let mut closes = |last: &[u8; 3], at: u64| {
+        if *last == *b"/.." {
+            slash = Some(at - 3);
+        }
+    };
+    while let Some(b) = bytes.at(at).filter(|&b| b != 0) {
+        if b == b'/' {
+            closes(&last, at);
+        }
+        last = [last[1], last[2], b];
+        at += 1;
+    }
+    closes(&last, at);
+    (at, slash)
+}
+
+// Where the names start in one byte order. A field past the end of the file reads as zeros.
+fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec<u64> {
     let len = bytes.size();
     let field = |at: u64, size: u64| -> u64 {
         // Every byte of a field that starts past the end reads as zero.
@@ -415,7 +506,7 @@ fn sonames_read<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec
     }) else {
         return Vec::new();
     };
-    let mut names = Vec::new();
+    let mut starts = Vec::new();
     for &(tag, val) in &entries {
         if tag != 1 && tag != 14 {
             continue;
@@ -428,16 +519,10 @@ fn sonames_read<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec
             continue;
         }
         if tag == 14 {
-            let mut name = Vec::new();
-            let mut at = start;
-            while let Some(b) = bytes.at(at).filter(|&b| b != 0) {
-                name.push(b);
-                at += 1;
-            }
-            names.push(name);
+            starts.push(start);
         }
     }
-    names
+    starts
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
@@ -939,6 +1024,128 @@ pub(crate) mod tests {
         assert_eq!(raw_sonames(&classless), vec![b"../c.so".to_vec()]);
     }
 
+    // TASK-579: an ELF64 whose dynamic section holds `starts.len()` DT_SONAME entries, one at
+    // each of `starts` into the string table `strings`, which runs to the end of the file.
+    fn sonames_into(strings: &[u8], starts: impl IntoIterator<Item = u64>) -> Vec<u8> {
+        let starts: Vec<u64> = starts.into_iter().collect();
+        let entries = starts.len() + 2;
+        let dyn_off = 64 + 2 * 56;
+        let str_off = dyn_off + entries * 16;
+        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+        b.resize(64, 0);
+        b[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        b[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
+        let header = |b: &mut Vec<u8>, kind: u32, offset: u64, size: u64| {
+            let at = b.len();
+            b.resize(at + 56, 0);
+            b[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            b[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+            b[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
+        };
+        header(&mut b, 1, 0, 0); // PT_LOAD at address 0
+        header(&mut b, 2, dyn_off as u64, entries as u64 * 16); // PT_DYNAMIC
+        let entry = |b: &mut Vec<u8>, tag: u64, val: u64| {
+            b.extend(tag.to_le_bytes());
+            b.extend(val.to_le_bytes());
+        };
+        entry(&mut b, 5, str_off as u64); // DT_STRTAB
+        for start in starts {
+            entry(&mut b, 14, start);
+        }
+        entry(&mut b, 0, 0);
+        assert_eq!(b.len(), str_off);
+        b.extend_from_slice(strings);
+        b
+    }
+
+    fn climbs(name: &[u8]) -> bool {
+        name.split(|&b| b == b'/').any(|part| part == b"..")
+    }
+
+    // Counts each byte read, so a test can bound the cost.
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        reads: std::cell::Cell<u64>,
+    }
+
+    impl SonameBytes for Counted<'_> {
+        fn size(&self) -> u64 {
+            self.bytes.size()
+        }
+        fn at(&self, at: u64) -> Option<u8> {
+            self.reads.set(self.reads.get() + 1);
+            self.bytes.at(at)
+        }
+    }
+
+    // The review of PR 827: one DT_SONAME entry at each offset of a long string with no NUL
+    // made the copy of every name cost the square of the file size. Each byte is now read a
+    // small, fixed number of times.
+    #[test]
+    fn many_sonames_into_one_long_string_cost_linear_time() {
+        for strings in [
+            vec![b'a'; 1 << 16],
+            [vec![b'a'; 1 << 16], b"/..".to_vec()].concat(),
+        ] {
+            let file = sonames_into(&strings, 0..4096);
+            let counted = Counted {
+                bytes: &file,
+                reads: Default::default(),
+            };
+            let found = climbing_soname_in(&counted);
+            assert_eq!(found.is_some(), strings.ends_with(b"/.."));
+            let reads = counted.reads.get();
+            assert!(
+                reads <= 4 * file.len() as u64,
+                "{reads} byte reads for a file of {} bytes",
+                file.len()
+            );
+        }
+    }
+
+    // `climbing_soname` returns the first name, by offset, that `raw_sonames` reads with a `..`
+    // part: every string of up to 6 bytes over `.`, `/`, `a` and NUL, with a name at each offset.
+    #[test]
+    fn climbing_soname_agrees_with_every_name_raw_sonames_reads() {
+        let alphabet = [b'.', b'/', b'a', 0];
+        let mut strings = vec![vec![]];
+        for _ in 0..6 {
+            let longer: Vec<Vec<u8>> = strings
+                .iter()
+                .filter(|s| s.len() == strings.last().unwrap().len())
+                .flat_map(|s| alphabet.iter().map(move |&c| [s.clone(), vec![c]].concat()))
+                .collect();
+            strings.extend(longer);
+        }
+        assert_eq!(strings.len(), 1 + 4 + 16 + 64 + 256 + 1024 + 4096);
+        for s in &strings {
+            let file = sonames_into(s, 0..s.len() as u64 + 1);
+            let expected = raw_sonames(&file).into_iter().find(|n| climbs(n));
+            assert_eq!(climbing_soname(&file), expected, "{s:?}");
+        }
+        let first = |s: &[u8]| climbing_soname(&sonames_into(s, 0..s.len() as u64));
+        assert_eq!(first(b"x../y"), Some(b"../y".to_vec()));
+        // The dynamic section lists names in any order, and one offset more than once. The scan
+        // reuses a run only for a later offset in it, so the offsets are sorted first.
+        let unsorted =
+            |s: &[u8], starts: &[u64]| climbing_soname(&sonames_into(s, starts.iter().copied()));
+        assert_eq!(unsorted(b"a/..", &[4, 3, 6, 1, 3]), Some(b"/..".to_vec()));
+        assert_eq!(unsorted(b"a/..", &[4, 3, 1]), Some(b"/..".to_vec()));
+        assert_eq!(unsorted(b"x/..\0lib", &[5, 0]), Some(b"x/..".to_vec()));
+        assert_eq!(unsorted(b"lib\0x/..", &[4, 0, 4]), Some(b"x/..".to_vec()));
+        assert_eq!(first(b"aaaa/../x"), Some(b"aaaa/../x".to_vec()));
+        assert_eq!(first(b"a..b/x"), None);
+        // The names read in blocks are those of the whole file.
+        let file = sonames_into(b"lib\0x/..\0", 0..10);
+        for block in [1, 3, 4096] {
+            let read = climbing_soname_read(file.len() as u64, block, |buf, at| {
+                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                Ok(())
+            });
+            assert_eq!(read.unwrap(), climbing_soname(&file), "block {block}");
+        }
+    }
+
     // TASK-423: one file that holds an ELF32 and an ELF64 reading side by side. The two read
     // their header fields at offsets that do not overlap (e_phoff 28 against 32, e_phnum 44
     // against 56), so each layout can point at its own program headers, dynamic entries and
@@ -1096,7 +1303,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn block_reads_find_the_names_a_whole_read_finds() {
+    fn block_reads_find_the_name_a_whole_read_finds() {
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
         let mut inputs = vec![
             whole.clone(),
@@ -1107,10 +1314,10 @@ pub(crate) mod tests {
         ];
         inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
         for bytes in &inputs {
-            let want = raw_sonames(bytes);
+            let want = climbing_soname(bytes);
             for block in [1, 3, 7, 64, 4096] {
                 let reads = std::cell::Cell::new(0);
-                let got = raw_sonames_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
+                let got = climbing_soname_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
                     buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
                     Ok(())
@@ -1120,14 +1327,14 @@ pub(crate) mod tests {
                 assert!(reads.get() <= bytes.len().div_ceil(block));
             }
         }
-        assert_eq!(raw_sonames(&whole), vec![b"../x.so".to_vec()]);
+        assert_eq!(climbing_soname(&whole), Some(b"../x.so".to_vec()));
     }
 
     #[test]
     fn a_failed_block_read_is_an_error_not_zeros() {
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
-        // Every read past the first block fails: the call fails, and no names come back.
-        let got = raw_sonames_read(whole.len() as u64, 16, |buf: &mut [u8], at| {
+        // Every read past the first block fails: the call fails, and no name comes back.
+        let got = climbing_soname_read(whole.len() as u64, 16, |buf: &mut [u8], at| {
             if at > 0 {
                 return Err(std::io::Error::other("bad disk"));
             }
