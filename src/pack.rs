@@ -404,14 +404,15 @@ fn added_libs_fit(
             .ok()
             .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
             .unwrap_or_default();
+        let none = resolver::SymbolVersions::default();
         let libs = theirs.libs.iter().map(|lib| {
-            let versions = theirs.objects.get(&lib.path).map(|o| o.versions.clone());
-            (lib.path.as_path(), versions.unwrap_or_default())
+            let versions = theirs.objects.get(&lib.path).map_or(&none, |o| &o.versions);
+            (lib.path.as_path(), versions)
         });
-        for (object, versions) in std::iter::once((added, own)).chain(libs) {
+        for (object, versions) in std::iter::once((added, &own)).chain(libs) {
             let Some((file, version)) = versions
                 .needed
-                .into_iter()
+                .iter()
                 .find(|(_, v)| v.starts_with("GLIBC_"))
             else {
                 continue;
@@ -424,8 +425,8 @@ fn added_libs_fit(
             bail!(
                 "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
                  uses musl. Pack programs and libraries of one libc in one image.",
-                resolver::escape_for_display(&version),
-                resolver::escape_for_display(&file),
+                resolver::escape_for_display(version),
+                resolver::escape_for_display(file),
                 resolver::printable(binary)
             );
         }
@@ -587,8 +588,12 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
         into.elf_types.entry(path).or_insert(e_type);
     }
     // The gates judge an added program's libraries by what its walk read, as the packed one's.
+    // The record must describe the pin that ships: a path whose pin is ours keeps no record of
+    // theirs, as theirs read other bytes.
     for (path, object) in theirs.objects {
-        into.objects.entry(path).or_insert(object);
+        if !into.pins.holds(&path) {
+            into.objects.entry(path).or_insert(object);
+        }
     }
     into.pins.merge(theirs.pins);
     // One loader, so one path file: the added program's system dirs join the packed one's.
@@ -3052,6 +3057,38 @@ mod tests {
         assert!(
             denied.is_err(),
             "the added library's DT_SONAME was not seen"
+        );
+    }
+
+    #[test]
+    fn an_added_walks_record_of_a_path_whose_pin_is_ours_is_not_kept() {
+        // The packed binary's walk holds the pin of a file it took as no ELF. A later added
+        // walk that read an ELF there read other bytes: its record must not describe ours.
+        let mut into = resolution(&[]);
+        let path = PathBuf::from("/opt/shared/data.bin");
+        into.pins
+            .insert(path.clone(), Some(resolver::Pin::Digest([7; 32])));
+        let mut theirs = resolver::Resolution::default();
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: Some("libother.so.1".into()),
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc: None,
+        };
+        let versions = Default::default();
+        theirs
+            .objects
+            .insert(path.clone(), resolver::Object { info, versions });
+        merge_resolution(&mut into, theirs);
+        assert!(
+            !into.objects.contains_key(&path),
+            "a record of other bytes than the pinned ones was kept"
         );
     }
 

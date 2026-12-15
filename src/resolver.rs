@@ -555,8 +555,8 @@ pub struct Resolution {
 pub struct Object {
     /// The dynamic-linking facts.
     pub info: ElfInfo,
-    /// The symbol versions. Empty when the object has none, or when `symbol_versions` refuses
-    /// them.
+    /// The symbol versions. Empty when the object has none, when `symbol_versions` refuses
+    /// them, or when the source reads none.
     pub versions: SymbolVersions,
 }
 
@@ -662,6 +662,11 @@ impl Pins {
         if let Some(pin) = pin {
             self.0.entry(path).or_insert(pin);
         }
+    }
+
+    /// Whether a file read at `path` is kept, held open or fingerprinted.
+    pub fn holds(&self, path: &Path) -> bool {
+        self.0.contains_key(path)
     }
 
     /// Take every file `other` holds that this one does not.
@@ -875,6 +880,8 @@ impl LinkInfoSource for GoblinSource {
         })
     }
 
+    // A walk reads through `OnceSource`, whose `read_regular_in` calls `read_object_in`. This
+    // serves a direct caller only.
     fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         link_info_of(
             path,
@@ -4910,8 +4917,6 @@ pub(crate) mod tests {
         target: PathBuf,
         dir: PathBuf,
         link: PathBuf,
-        // Swap at the arch check's `read_in`, before the pinned read.
-        early: bool,
     }
 
     impl LinkInfoSource for SwapBeforeRead {
@@ -4935,9 +4940,6 @@ pub(crate) mod tests {
         fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
             if path == self.exe {
                 return Ok(Some(self.info.clone()));
-            }
-            if self.early {
-                self.swap(path);
             }
             GoblinSource.read_in(root, path)
         }
@@ -4991,7 +4993,6 @@ pub(crate) mod tests {
                 target: loader,
                 dir: root.join("lib64"),
                 link: host,
-                early: false,
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             let err = res.expect_err(&format!(
@@ -5024,7 +5025,6 @@ pub(crate) mod tests {
                 target: lib.clone(),
                 dir: root.join("app/libs"),
                 link: host,
-                early: false,
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             let err = res.expect_err(&format!(
@@ -5230,8 +5230,8 @@ pub(crate) mod tests {
         header
     }
 
-    // The arch check reads each candidate through `read_in`. A host read there would see the
-    // host's 32-bit copy and skip `lib` for `lib64`, so the resolution would pass.
+    // The arch check reads each candidate through the walk's one pinned read. A host read there
+    // would see the host's 32-bit copy and skip `lib` for `lib64`, so the resolution would pass.
     #[test]
     fn a_dir_swapped_before_the_arch_check_reads_no_host_byte() {
         let parsed = parse_elf_info(&elf32()).unwrap();
@@ -5255,7 +5255,6 @@ pub(crate) mod tests {
                 target: lib,
                 dir: root.join("a/lib"),
                 link: host,
-                early: true,
             };
             // The confined read of `lib` fails, so it fits, and the walk after the pick no
             // longer finds it: missing, with no host copy read and no `lib64` picked.
@@ -5286,7 +5285,6 @@ pub(crate) mod tests {
             target: loader,
             dir: root.join("lib64"),
             link: PathBuf::from("data"),
-            early: false,
         };
         let err = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap_err();
         assert!(format!("{err:#}").contains("not an ELF"), "{err:#}");
@@ -7406,6 +7404,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_later_read_whose_pin_is_held_is_judged_over_an_earlier_one() {
+        // Two walks share one cache (`resolve_musl_library_with`): the first read of a path is
+        // in the record, but the resolution holds only a later read's pin.
+        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let (Ok(first), Ok(second)) = (host("libz.so.1"), host("libm.so.6")) else {
+            return crate::test_support::skip_optional("no host libz and libm to copy");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        for (dir, from) in [("a", &first), ("b", &second)] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+            fs::copy(from, base.join(dir).join("l.so")).unwrap();
+        }
+        let path = base.join("a/l.so");
+        let once = OnceSource::new(&GoblinSource);
+        let mut res = Resolution::default();
+        drop(once.read_pinned_in(Path::new("/"), &path, true).unwrap());
+        fs::rename(base.join("a"), base.join("a.read")).unwrap();
+        std::os::unix::fs::symlink("b", base.join("a")).unwrap();
+        let (_, pin) = once.read_pinned_in(Path::new("/"), &path, true).unwrap();
+        res.pins.insert(path.clone(), pin);
+        res.libs.push(ResolvedLib {
+            soname: "l.so".into(),
+            path: path.clone(),
+        });
+        once.keep_objects(&mut res);
+        let soname = res.objects[&path].info.soname.as_deref();
+        assert_eq!(
+            soname,
+            Some("libm.so.6"),
+            "judged another read than the pinned one"
+        );
+    }
+
+    #[test]
     fn a_skipped_copy_of_another_arch_keeps_no_pin() {
         // The arch check's read of a copy it skips takes a pin in the cache. The resolution
         // never holds it, and it closes when the walk ends.
@@ -7455,7 +7488,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_link_swapped_after_the_walk_does_not_lose_a_librarys_entry() {
+    fn a_link_swapped_after_the_walk_does_not_lose_the_entry_of_a_library() {
         // The entry is found by the path the walk read, not by a walk of it after the walk.
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical(tmp.path());
