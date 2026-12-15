@@ -1198,6 +1198,11 @@ as zstd, stops the unpack with exit code `1`, and the message names the media ty
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
 
+`unpack` does not hold the archive in memory. It keeps the archive's blobs, and the layer it
+applies once decompressed, in temporary files with no name, on the file system of the target
+directory, not in `$TMPDIR`. That file system needs room for the archive and its largest
+decompressed layer, as well as the image. The files are gone when `unpack` ends, also on an error.
+
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. To pack against the root of a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
