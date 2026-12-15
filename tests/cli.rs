@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 mod common;
 use common::small_fixture_str as small_fixture;
-use common::{fake_tools, skip_required, FAKE_SYFT};
+use common::{fake_rpm, fake_tools, skip_required, FAKE_SYFT, RPM_ROW};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -2074,6 +2074,76 @@ esac
         .collect();
     names.sort();
     assert_eq!(names, ["Packages"], "only the data file is image content");
+}
+
+#[test]
+fn an_rpm_pack_asks_for_the_database_path_once_and_keeps_every_argv() {
+    // TASK-497. `report,image` reaches all four users of the database path: the probe, the
+    // guard before the lookup, the import and the staging. `--ca-certs` adds the `rpm -q` of
+    // the CA convention.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let out = rpm
+        .command()
+        .args(["pack", "--no-build", "--format", "json", "--ca-certs"])
+        .args(["--packages", "report,image", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .arg(bin)
+        // rpm must answer in the C locale whatever the user's is.
+        .env("LC_ALL", "de_DE.UTF-8")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "the pack: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["packages"][0]["name"], "a", "report: {stdout}");
+
+    let calls = rpm.calls();
+    let eval = ["C", "rpm", "--eval", "%{_dbpath}"];
+    let count = calls.iter().filter(|c| c[..] == eval).count();
+    assert_eq!(count, 1, "{calls:#?}");
+    // The argv of every spawn, argument by argument, as it was before: a host pack passes
+    // `--root` only to the import, which names its private directory.
+    let mut seen = std::collections::BTreeSet::new();
+    for call in &calls {
+        let call: Vec<&str> = call.iter().map(String::as_str).collect();
+        let ["C", argv @ ..] = &call[..] else {
+            panic!("not in the C locale: {call:?}");
+        };
+        let kind = match argv {
+            ["rpm", "--eval", "%{_dbpath}"] => "eval",
+            ["rpm", "-q", "--qf", r"%{NAME}\n", "--whatprovides", "rpm"] => "whatprovides",
+            ["rpmdb", "--exportdb"] => "exportdb",
+            ["rpm", "-qf", "--qf", row, "--", path] if *row == RPM_ROW && path.starts_with('/') => {
+                "qf"
+            }
+            ["rpm", "-q", "--qf", row, "--", "ca-certificates"] if *row == RPM_ROW => "q",
+            ["rpmdb", "--importdb", "--root", dir] if dir.starts_with('/') => "importdb",
+            _ => panic!("an argv that changed: {call:?}"),
+        };
+        assert!(
+            !argv.contains(&"--root") || kind == "importdb",
+            "a host pack passed --root: {call:?}"
+        );
+        seen.insert(kind);
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        ["eval", "exportdb", "importdb", "q", "qf", "whatprovides"],
+        "{calls:#?}"
+    );
 }
 
 #[test]
