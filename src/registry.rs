@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 /// Push the assembled image straight to a registry — **no Docker daemon**. The config and
-/// layer blobs and the manifest go up over HTTPS; oci-client 0.18 uploads every blob, with
-/// no HEAD check for one the registry already has. Credentials come from the local Docker config
+/// layer blobs and the manifest go up over HTTPS. A blob the registry already has, by a HEAD
+/// check, is not sent again. Credentials come from the local Docker config
 /// (`~/.docker/config.json`, incl. credential helpers); a localhost registry is treated as
 /// plain-HTTP (matching Docker's insecure-localhost default), which also lets CI test
 /// against a local `registry:2`. Returns what the registry said about the pushed manifest's
@@ -51,15 +51,10 @@ pub fn push_to_registry(
     } = registry_clients(&endpoint)?;
 
     let built = image::build_image(staged, cfg)?;
-    let layers = vec![ImageLayer::oci_v1_gzip(built.layer.gzip, None)];
+    let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
     let config = OciConfig::oci_v1(built.config_bytes, None);
-    // The manifest `push` builds itself when given `None`, built here so its digest is known.
-    let manifest = image_manifest(
-        &layers[0],
-        &built.layer.digest,
-        &config,
-        &built.config_digest,
-    );
+    // The manifest is built here from the known digests, so its digest is known before the push.
+    let manifest = image_manifest(&layer, &built.layer.digest, &config, &built.config_digest);
     let pushed_digest = manifest_digest(&OciManifest::Image(manifest.clone()))?;
     // An untagged push PUTs the manifest under its own digest, which names no tag. The digest
     // goes where the tag would, as `manifest_target` does for a digest reference.
@@ -89,16 +84,32 @@ pub fn push_to_registry(
         let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
         // The pack report is the single user-facing line (like the other sinks); don't
         // print here too.
-        let pushed = client
-            .push(&target, &layers, config, &auth, Some(manifest))
+        client
+            .store_auth_if_needed(target.resolve_registry(), &auth)
+            .await;
+        // Blobs before the manifest, as oci-client's `push` does, but a blob the registry
+        // already has is not sent again: a reproducible layer is the same bytes on every
+        // re-run or new tag. `blob_exists` asks as a pull, which a push-only credential may
+        // not be allowed, so any answer but "present" uploads.
+        let blobs = [
+            (layer.data, &manifest.layers[0].digest),
+            (config.data, &manifest.config.digest),
+        ];
+        for (data, digest) in blobs {
+            if !matches!(client.blob_exists(&target, digest).await, Ok(true)) {
+                client
+                    .push_blob(&target, data, digest)
+                    .await
+                    .map_err(registry_error)
+                    .with_context(|| format!("pushing to {reference}"))?;
+            }
+        }
+        let manifest_url = client
+            .push_manifest(&target, &OciManifest::Image(manifest))
             .await
             .map_err(registry_error)
             .with_context(|| format!("pushing to {reference}"))?;
-        Ok::<_, anyhow::Error>(digest_ref_from(
-            &reference,
-            &pushed.manifest_url,
-            &pushed_digest,
-        ))
+        Ok::<_, anyhow::Error>(digest_ref_from(&reference, &manifest_url, &pushed_digest))
     })?;
     Ok(Pushed {
         digest: digest_ref,
@@ -107,7 +118,7 @@ pub fn push_to_registry(
 }
 
 /// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
-/// hashes every blob again. `push` reuses the manifest's layer digest for the upload too.
+/// hashes every blob again. The blob check and the upload use the same digests.
 fn image_manifest(
     layer: &ImageLayer,
     layer_digest: &str,
@@ -1648,6 +1659,59 @@ mod tests {
             .collect();
         assert_eq!(puts.len(), 1, "one manifest PUT");
         sha256_of(&puts[0].body)
+    }
+
+    // TASK-454: a blob the registry has (HEAD 200) is not sent again; any other HEAD answer
+    // uploads it. The manifest PUT, and its digest, are the same either way.
+    #[test]
+    fn a_blob_the_registry_has_is_not_uploaded_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+        };
+        // (HEAD status, blobs expected to upload). 401 and 403 are what a push-only
+        // credential gets for a pull; 405 is a registry with no HEAD; 500 is any error.
+        let mut digests = Vec::new();
+        for (status, uploads) in [(200, 0), (404, 2), (401, 2), (403, 2), (405, 2), (500, 2)] {
+            let head = Mock::given(method("HEAD"))
+                .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
+                .respond_with(ResponseTemplate::new(status));
+            let server = mock_registry(ManifestAnswer::Honest, vec![head]);
+            let host = server.address().to_string();
+            push_to_registry(
+                &staged,
+                &format!("{host}/app:1"),
+                &ImageConfig::default(),
+                false,
+            )
+            .unwrap_or_else(|e| panic!("HEAD {status}: the push succeeds: {e:#}"));
+            let requests = block_on(server.received_requests()).unwrap();
+            let count = |verb: &str, prefix: &str| {
+                requests
+                    .iter()
+                    .filter(|r| r.method.as_str() == verb && r.url.path().starts_with(prefix))
+                    .count()
+            };
+            assert_eq!(count("HEAD", "/v2/app/blobs/"), 2, "HEAD {status}");
+            assert_eq!(
+                count("POST", "/v2/app/blobs/uploads/"),
+                uploads,
+                "HEAD {status}"
+            );
+            assert_eq!(count("PUT", "/upload"), uploads, "HEAD {status}");
+            if uploads == 0 {
+                assert_eq!(count("PATCH", "/upload"), 0, "HEAD {status}");
+            }
+            digests.push(received_manifest_digest(&server));
+        }
+        digests.dedup();
+        assert_eq!(digests.len(), 1, "one manifest digest: {digests:?}");
     }
 
     // TASK-462: the manifest built from `build_image`'s digests is the one `build` makes from
