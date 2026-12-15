@@ -803,6 +803,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
       inside it. These reads of files under `DIR` walk their links the same way:
         - the resolver's read of the loader and of each library
         - the stager's copies, NSS modules, locale files and `--add-file` sources
+        - the value of an `--add-file` link that `--symlinks` keeps
         - the os-release that `--packages` copies
 
       So a link swapped into `DIR` during the pack does not lead those reads out of it.

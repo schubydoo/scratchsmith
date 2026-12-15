@@ -439,18 +439,22 @@ pub fn stage_added_files_in(
             false => crate::resolver::named_in(root, &file.src),
         };
         let named = named.as_deref().unwrap_or(&file.src);
-        // symlink_metadata describes the link itself, so this runs BEFORE any decision to
-        // follow it. metadata() would error on a broken link that Preserve can still honor.
-        let link_md = std::fs::symlink_metadata(named)
+        #[cfg(test)]
+        if let Some(swap) = tests::AFTER_ADD_FILE_WALK.with(std::cell::Cell::get) {
+            swap(named);
+        }
+        // The lstat describes the link itself, so this runs BEFORE any decision to follow it.
+        // metadata() would error on a broken link that Preserve can still honor. Under a root
+        // it reads from the directory's fd there, so a directory swapped for a host link after
+        // the walk above cannot show a host link's value (TASK-563).
+        let (_, link) = crate::resolver::lstat_in(root, named)
             .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
 
-        if link_md.file_type().is_symlink() && mode != SymlinkMode::CopyAll {
+        if let Some(value) = link.filter(|_| mode != SymlinkMode::CopyAll) {
             // A link must not take the place of a staged file either. The copy path checks
             // this too, further down, where it also reports a bad SOURCE first: "you named a
             // directory" is more useful to the user than "the destination is taken".
             ensure_not_staged(dest, &file.dst, flag)?;
-            let value = std::fs::read_link(named)
-                .with_context(|| format!("{flag}: reading link {}", printable(&file.src)))?;
             let safe = link_target_in_image(dest, &file.dst, &value);
             match mode {
                 SymlinkMode::Preserve => {
@@ -501,10 +505,17 @@ pub fn stage_added_files_in(
                 )
             })?,
         };
-        let md = std::fs::metadata(&src)
-            .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
-        if !md.is_file() {
-            let kind = if md.is_dir() {
+        // `locate` walked every link under a root, so the entry itself is asked there, from
+        // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
+        let kind = match root == Path::new("/") {
+            true => std::fs::metadata(&src).map(|md| {
+                rustix::fs::FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md))
+            }),
+            false => crate::resolver::lstat_in(root, &src).map(|(kind, _)| kind),
+        }
+        .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
+        if kind != rustix::fs::FileType::RegularFile {
+            let kind = if kind == rustix::fs::FileType::Directory {
                 "a directory"
             } else {
                 "not a regular file"
@@ -2232,6 +2243,78 @@ mod tests {
     thread_local! {
         pub(super) static BEFORE_LOCALE_OPEN: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
+    }
+
+    // Runs between an --add-file source's walk in the root and its lstat (TASK-563).
+    thread_local! {
+        pub(super) static AFTER_ADD_FILE_WALK: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // TASK-563. An --add-file link in a --sysroot root, kept by Preserve: its directory swapped
+    // for a host link after the walk does not place the host link's value in the image, through
+    // openat2 and its fallback walk.
+    #[test]
+    fn an_add_file_dir_swapped_for_a_host_link_places_no_host_link() {
+        fn swap(named: &Path) {
+            let dir = named.parent().unwrap();
+            let host = dir.parent().unwrap().parent().unwrap().join("host");
+            fs::rename(dir, dir.with_file_name("walked")).unwrap();
+            std::os::unix::fs::symlink(host, dir).unwrap();
+        }
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            fs::create_dir_all(root.join("etc")).unwrap();
+            std::os::unix::fs::symlink("in-root", root.join("etc/app.conf")).unwrap();
+            fs::create_dir_all(base.join("host")).unwrap();
+            std::os::unix::fs::symlink("/HOST SECRET", base.join("host/app.conf")).unwrap();
+            let dest = base.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            let files = [AddFile {
+                src: root.join("etc/app.conf"),
+                dst: PathBuf::from("/etc/app.conf"),
+            }];
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            AFTER_ADD_FILE_WALK.with(|hook| hook.set(Some(swap)));
+            let result =
+                stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root);
+            AFTER_ADD_FILE_WALK.with(|hook| hook.set(None));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            let placed = fs::read_link(dest.join("etc/app.conf")).ok();
+            assert_ne!(placed, Some(PathBuf::from("/HOST SECRET")), "walk: {walk}");
+            assert!(result.is_err(), "walk: {walk}: {placed:?}");
+        }
+    }
+
+    // TASK-563. The same --add-file link with no swap is placed with its value in the root.
+    #[test]
+    fn an_add_file_link_in_a_sysroot_keeps_its_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(root.join("etc")).unwrap();
+        std::os::unix::fs::symlink("in-root", root.join("etc/app.conf")).unwrap();
+        std::os::unix::fs::symlink("top", root.join("top.conf")).unwrap();
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let files =
+            [("etc/app.conf", "/etc/app.conf"), ("top.conf", "/top.conf")].map(|(src, dst)| {
+                AddFile {
+                    src: root.join(src),
+                    dst: PathBuf::from(dst),
+                }
+            });
+        stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root).unwrap();
+        assert_eq!(
+            fs::read_link(dest.join("etc/app.conf")).unwrap(),
+            Path::new("in-root")
+        );
+        assert_eq!(
+            fs::read_link(dest.join("top.conf")).unwrap(),
+            Path::new("top")
+        );
     }
 
     // TASK-562. A --sysroot locale directory swapped for a host link after the walk is not
