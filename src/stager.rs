@@ -1272,19 +1272,25 @@ pub fn strip_and_measure_with(
         upx,
         ..Default::default()
     };
-    for (path, label) in targets {
-        let before = std::fs::metadata(&path)?.len();
+    // Measure everything before any strip, so one batched strip call serves all files.
+    let mut sizes_before = Vec::with_capacity(targets.len());
+    let mut elves = Vec::new();
+    for (path, _) in &targets {
+        sizes_before.push(std::fs::metadata(path)?.len());
         // A non-ELF `--include` (a plugin's data file) is in `libs` by design. strip rejects
         // it ("file format not recognized"), so it ships byte-identical instead.
-        if let Some(program) = strip {
-            if is_elf(&path)? {
-                run_in_place(program, "--strip-unneeded", &path, "install binutils?")?;
-            }
+        if strip.is_some() && is_elf(path)? {
+            elves.push(path.as_path());
         }
-        // Strip first (a smaller input compresses better), then UPX the executable.
-        if upx && path == binary {
-            run_upx(&path)?;
-        }
+    }
+    if let Some(program) = strip {
+        strip_all(program, &elves, STRIP_ARG_BYTES)?;
+    }
+    // Strip first (a smaller input compresses better), then UPX the executable.
+    if upx {
+        run_upx(&binary)?;
+    }
+    for ((path, label), before) in targets.into_iter().zip(sizes_before) {
         let after = std::fs::metadata(&path)?.len();
         report.total_before += before;
         report.total_after += after;
@@ -1295,6 +1301,57 @@ pub fn strip_and_measure_with(
         });
     }
     Ok(report)
+}
+
+// The argument bytes one strip call may carry: half of Linux's smallest ARG_MAX (128 KiB),
+// so a long target list is split instead of failing with E2BIG. The environment counts
+// against the same limit, so this leaves it the other 64 KiB.
+const STRIP_ARG_BYTES: usize = 64 * 1024;
+
+/// `strip --strip-unneeded` every path, in as few calls as `budget` argument bytes allow.
+///
+/// A call that exits non-zero is rerun one file at a time, in order, so the error names the
+/// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun. So is a
+/// call killed by a signal, which can leave strip's temp file beside a target.
+fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
+    let mut rest = paths;
+    while !rest.is_empty() {
+        // Each argument costs its bytes, its NUL and its pointer in argv.
+        let mut used = 0;
+        let fits = rest
+            .iter()
+            .position(|p| {
+                used += p.as_os_str().len() + 1 + std::mem::size_of::<usize>();
+                used > budget
+            })
+            .unwrap_or(rest.len())
+            .max(1);
+        let (chunk, tail) = rest.split_at(fits);
+        rest = tail;
+        let out = Command::new(program)
+            .arg("--strip-unneeded")
+            .args(chunk)
+            .output()
+            .with_context(|| format!("running {program} (install binutils?)"))?;
+        // A killed strip can leave its temp file beside a target: fail, never rerun.
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&out.status) {
+            let more = match chunk.len() - 1 {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            bail!(
+                "{program} was killed by signal {signal} on {}{more}:{}",
+                printable(chunk[0]),
+                crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+            );
+        }
+        if !out.status.success() {
+            for path in chunk {
+                run_in_place(program, "--strip-unneeded", path, "install binutils?")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 // Does the staged file start with the ELF magic? A file shorter than the magic is data; any
@@ -3781,6 +3838,200 @@ mod tests {
             .find(|e| e.path == conf.display().to_string())
             .expect("the data file is still measured");
         assert_eq!((entry.before, entry.after), (14, 14));
+    }
+
+    // A fake strip at `dir/strip`: it logs each call's file arguments as one line to
+    // `dir/calls`, runs `body`, then shrinks each file to the byte `s`.
+    fn fake_strip(dir: &Path, body: &str) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("calls");
+        let program = dir.join("strip");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --strip-unneeded ] || exit 9\nshift\n\
+             echo \"$*\" >> '{}'\n{body}\nfor f; do printf s > \"$f\"; done\n",
+            log.display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test thread's fork can still hold our write fd (ETXTBSY). Once one exec
+        // works, no writer is left. With no arguments the script exits before it logs.
+        while let Err(e) = Command::new(&program).status() {
+            assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        (program.display().to_string(), log)
+    }
+
+    fn calls(log: &Path) -> Vec<String> {
+        fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    // A binary, three ELF libraries (the middle one named `libbad`) and a data include, staged.
+    fn strip_fixture(tmp: &Path) -> (PathBuf, StagedTree, Resolution, Vec<PathBuf>) {
+        let dest = tmp.join("dest");
+        let binary = make_file(&tmp.join("src/app"), b"\x7fELF app");
+        let mut res = Resolution::default();
+        for (name, bytes) in [
+            ("liba.so.1", &b"\x7fELF a"[..]),
+            ("libbad.so.1", b"\x7fELF bad"),
+            ("libc.so.1", b"\x7fELF c"),
+            ("app.conf", b"listen = 8080\n"),
+        ] {
+            res.libs.push(ResolvedLib {
+                soname: name.into(),
+                path: make_file(&tmp.join("src/lib").join(name), bytes),
+            });
+        }
+        let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        let mut elves = vec![under(&dest, &binary)];
+        elves.extend(res.libs[..3].iter().map(|l| under(&dest, &l.path)));
+        (dest, tree, res, elves)
+    }
+
+    fn joined(paths: &[PathBuf]) -> String {
+        let shown: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+        shown.join(" ")
+    }
+
+    #[test]
+    fn strip_runs_once_for_every_elf_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        let (program, log) = fake_strip(tmp.path(), "");
+
+        let report =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap();
+
+        // One call, every ELF file in target order, and never the data include.
+        assert_eq!(calls(&log), [joined(&elves)]);
+        let conf = &res.libs[3].path;
+        assert_eq!(fs::read(under(&dest, conf)).unwrap(), b"listen = 8080\n");
+        // `before` is measured before the strip, `after` after it, in the same order.
+        let rows: Vec<_> = report
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.before, e.after))
+            .collect();
+        let label = |p: &Path| p.display().to_string();
+        let libs: Vec<_> = res.libs.iter().map(|l| label(&l.path)).collect();
+        assert_eq!(
+            rows,
+            [
+                (tree.entrypoint.to_str().unwrap(), 8, 1),
+                (libs[0].as_str(), 6, 1),
+                (libs[1].as_str(), 8, 1),
+                (libs[2].as_str(), 6, 1),
+                (libs[3].as_str(), 14, 14),
+            ]
+        );
+        assert_eq!((report.total_before, report.total_after), (42, 18));
+    }
+
+    #[test]
+    fn a_failed_batch_strip_names_the_first_bad_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        let body = "case \"$*\" in *libbad*) echo \"cannot read $*\" >&2; exit 1;; esac";
+        let (program, log) = fake_strip(tmp.path(), body);
+
+        let err =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap_err();
+
+        // The batch, then one call per file in order, stopping at the file that fails.
+        assert_eq!(
+            calls(&log),
+            [
+                joined(&elves),
+                joined(&elves[..1]),
+                joined(&elves[1..2]),
+                joined(&elves[2..3]),
+            ]
+        );
+        let bad = elves[2].display();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("{program} failed on {bad}: cannot read {bad}")
+        );
+    }
+
+    #[test]
+    fn a_batch_that_fails_only_as_a_batch_still_packs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        let (program, log) = fake_strip(tmp.path(), "[ $# -gt 1 ] && exit 1");
+
+        let report =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap();
+
+        let mut want = vec![joined(&elves)];
+        want.extend(elves.iter().map(|e| joined(std::slice::from_ref(e))));
+        assert_eq!(calls(&log), want);
+        assert_eq!(report.total_after, 4 + 14);
+    }
+
+    #[test]
+    fn a_batch_strip_killed_by_a_signal_fails_with_no_rerun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        // As a killed GNU strip does, leave a temp file beside the first target.
+        let body = "[ $# -gt 1 ] && { echo dying >&2; : > \"${1%/*}/stFAKEtmp\"; kill -9 $$; }";
+        let (program, log) = fake_strip(tmp.path(), body);
+
+        let err =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap_err();
+
+        assert!(elves[0].with_file_name("stFAKEtmp").exists());
+        assert_eq!(calls(&log), [joined(&elves)], "no per-file rerun");
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{program} was killed by signal 9 on {} and 3 more: dying",
+                elves[0].display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_missing_strip_is_reported_once_with_the_install_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, _) = strip_fixture(tmp.path());
+        let program = tmp.path().join("no-such-strip").display().to_string();
+
+        let err =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap_err();
+
+        let err = format!("{err:#}");
+        let hint = format!("running {program} (install binutils?)");
+        assert!(err.starts_with(&hint), "{err}");
+        assert_eq!(err.matches(&hint).count(), 1, "{err}");
+    }
+
+    #[test]
+    fn a_long_target_list_is_split_by_argument_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, _, _, elves) = strip_fixture(tmp.path());
+        let (program, log) = fake_strip(tmp.path(), "");
+        let paths: Vec<&Path> = elves.iter().map(PathBuf::as_path).collect();
+        let cost = |p: &PathBuf| p.as_os_str().len() + 1 + std::mem::size_of::<usize>();
+
+        // Room for two of these paths a call, never three. A path over the budget goes alone.
+        let budget = 2 * elves.iter().map(cost).max().unwrap();
+        assert!(elves.iter().map(cost).min().unwrap() * 3 > budget);
+        strip_all(&program, &paths, budget).unwrap();
+        strip_all(&program, &paths[..1], 1).unwrap();
+
+        assert_eq!(
+            calls(&log),
+            [
+                joined(&elves[..2]),
+                joined(&elves[2..]),
+                joined(&elves[..1])
+            ]
+        );
     }
 
     #[test]
