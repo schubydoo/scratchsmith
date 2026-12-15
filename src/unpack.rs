@@ -16,13 +16,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, Write as _};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
 // Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
-// compressible layer cannot exhaust memory (a "decompression bomb").
+// compressible layer cannot fill the disk it is spooled to (a "decompression bomb").
 const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // The most one archive entry may hold. A gzip layer can be a little larger than the layer it
@@ -56,7 +57,7 @@ const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
 // The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every
-// blob is held in memory.
+// blob is spooled to disk.
 const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 // The most archive text one error quotes. An honest path is at most PATH_MAX (4096) bytes,
@@ -84,11 +85,12 @@ fn run_within(
     platform: Option<&Platform>,
     total: u64,
 ) -> Result<UnpackReport> {
+    let spool = spool_dir(dest);
     let Layout {
         blobs,
         index,
         docker_manifest,
-    } = read_archive(archive)?;
+    } = read_archive(archive, &spool)?;
 
     let mut warnings = Vec::new();
     let manifest = match platform {
@@ -113,7 +115,7 @@ fn run_within(
                     platform_of(&index["manifests"][0])
                 ));
             }
-            checked_json(blob(&blobs, manifest_digest)?, Doc::Manifest)
+            checked_json(&blob(&blobs, manifest_digest)?, Doc::Manifest)
                 .context("parsing image manifest")?
         }
     };
@@ -152,10 +154,17 @@ fn run_within(
                 .context("layer descriptor has no digest")?,
         )?;
         let media = layer["mediaType"].as_str().unwrap_or_default();
-        let bytes = blob(&blobs, digest)?;
+        let mut stored = blobs.reader(digest)?;
+        let stored_len = stored.len;
+        let mut head = Vec::with_capacity(6);
+        (&mut stored)
+            .take(6)
+            .read_to_end(&mut head)
+            .context("reading the spool file")?;
+        stored.rewind().context("reading the spool file")?;
         // Docker and containerd decompress a layer by its first bytes, not its media type. A
         // blob that reads as a tar and as compressed data would show each a different tree.
-        if let Some(sniffed) = compression_of(bytes) {
+        if let Some(sniffed) = compression_of(&head) {
             if !media.ends_with(sniffed) {
                 bail!(
                     "layer sha256:{digest} is declared as {}, but its bytes start as {sniffed} \
@@ -173,22 +182,26 @@ fn run_within(
                 gib(total)
             )
         };
-        if bytes.len() as u64 > left {
+        if stored_len > left {
             bail!(over());
         }
+        // The inflated layer is spooled too, and read twice from there: scanned, then applied.
+        let inflated;
         let tar = if media.ends_with("gzip") {
-            std::borrow::Cow::Owned(gunzip(bytes, left)?)
+            inflated = spool_file(&spool)?;
+            let len = gunzip(stored, left, &inflated)?;
+            Region::new(&inflated, 0, len)
         } else if media.ends_with("tar") {
-            // Uncompressed: hand the blob straight through, no second copy.
-            std::borrow::Cow::Borrowed(bytes)
+            // Uncompressed: read the blob in place, no second copy.
+            stored
         } else {
             bail!("unsupported layer media type: {}", shown(media, SHOWN_MAX));
         };
         // An uncompressed layer counts too: listed again, it is written again.
         left = left
-            .checked_sub(tar.len().max(bytes.len()) as u64)
+            .checked_sub(tar.len.max(stored_len))
             .with_context(over)?;
-        files += apply_layer(&tar, dest, &mut applied)?;
+        files += apply_layer(BufReader::with_capacity(SPOOL_BUF, tar), dest, &mut applied)?;
     }
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
@@ -215,7 +228,7 @@ fn run_within(
 // `os`, `architecture` and `variant` otherwise, which is all an archive from 2.3.0 or earlier has.
 // Exactly one image must match.
 fn manifest_for(
-    blobs: &HashMap<String, Vec<u8>>,
+    blobs: &Blobs,
     index: &serde_json::Value,
     platform: &Platform,
 ) -> Result<serde_json::Value> {
@@ -245,7 +258,7 @@ fn manifest_for(
             if !handled.insert(digest.to_owned()) {
                 continue;
             }
-            let manifest = checked_json(blob(blobs, digest)?, Doc::Manifest)
+            let manifest = checked_json(&blob(blobs, digest)?, Doc::Manifest)
                 .context("parsing image manifest")?;
             if let Some(children) = manifest["manifests"].as_array() {
                 // One level of nesting is what a multi-arch archive holds. Deeper is no image.
@@ -266,7 +279,7 @@ fn manifest_for(
                             .as_str()
                             .context("image manifest has no config descriptor")?,
                     )?;
-                    let config = checked_json(blob(blobs, config_digest)?, Doc::Config)
+                    let config = checked_json(&blob(blobs, config_digest)?, Doc::Config)
                         .context("parsing image config")?;
                     let field = |key: &str| config[key].as_str().map(str::to_owned);
                     (field("os"), field("architecture"), field("variant"))
@@ -375,7 +388,7 @@ fn compression_of(bytes: &[u8]) -> Option<&'static str> {
 // for the platform `unpack` applies, so the audit and the load see one image. A multi-platform
 // archive may list fewer images than its index, and that is fine.
 fn docker_manifest_agrees(
-    blobs: &HashMap<String, Vec<u8>>,
+    blobs: &Blobs,
     index: &serde_json::Value,
     applied: &serde_json::Value,
     docker_manifest: &[u8],
@@ -390,10 +403,11 @@ fn docker_manifest_agrees(
     // The platform as `docker load` reads it: from the image's own config, never from an
     // index descriptor, which docker load does not read.
     let config_platform = |image: &Image| -> Result<Option<ConfigPlatform>> {
-        let Some(config) = blobs.get(&image.config) else {
+        if !blobs.contains_key(&image.config) {
             return Ok(None);
-        };
-        let config = checked_json(config, Doc::Config).context("parsing image config")?;
+        }
+        let config = checked_json(&blob(blobs, &image.config)?, Doc::Config)
+            .context("parsing image config")?;
         let part = |key: &str| config[key].as_str().unwrap_or_default().to_owned();
         Ok(Some(ConfigPlatform {
             os: part("os"),
@@ -511,7 +525,7 @@ fn image_in(manifest: &serde_json::Value) -> Result<Image> {
 
 // Each image the index names whose manifest is in the archive, directly or in a nested image
 // index. A multi-platform archive may hold only some of the manifests its index lists.
-fn images_in(blobs: &HashMap<String, Vec<u8>>, index: &serde_json::Value) -> Result<Vec<Image>> {
+fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
     let mut images = Vec::new();
     let mut level: Vec<serde_json::Value> =
         index["manifests"].as_array().cloned().unwrap_or_default();
@@ -523,13 +537,14 @@ fn images_in(blobs: &HashMap<String, Vec<u8>>, index: &serde_json::Value) -> Res
                 continue;
             };
             let digest = strip_sha256(digest)?;
-            let Some(bytes) = blobs.get(digest) else {
+            if !blobs.contains_key(digest) {
                 continue;
-            };
+            }
             if !handled.insert(digest.to_owned()) {
                 continue;
             }
-            let manifest = checked_json(bytes, Doc::Manifest).context("parsing image manifest")?;
+            let manifest = checked_json(&blob(blobs, digest)?, Doc::Manifest)
+                .context("parsing image manifest")?;
             if let Some(children) = manifest["manifests"].as_array() {
                 next.extend(children.iter().cloned());
                 continue;
@@ -582,8 +597,8 @@ fn platform_of(descriptor: &serde_json::Value) -> String {
 // What `read_archive` takes out of the OCI-layout tarball.
 #[derive(Debug)]
 struct Layout {
-    // Each blob's bytes, by its sha256 hex digest, verified.
-    blobs: HashMap<String, Vec<u8>>,
+    // Each blob, verified, in a spool file.
+    blobs: Blobs,
     // index.json, parsed.
     index: serde_json::Value,
     // A Docker-format manifest.json, as `docker save` writes beside the OCI layout, unparsed.
@@ -592,8 +607,9 @@ struct Layout {
 
 // Read every blob, index.json and manifest.json out of the OCI-layout tarball, verifying each
 // blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
-// extracting.
-fn read_archive(archive: &Path) -> Result<Layout> {
+// extracting. Each blob is hashed as it streams to a spool file in `spool`, so no layer is held
+// in memory.
+fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
     let file =
         std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
     let meta = file
@@ -602,7 +618,11 @@ fn read_archive(archive: &Path) -> Result<Layout> {
     let mut budget = archive_budget(&meta);
     let pipe = !meta.is_file();
     let mut ar = tar::Archive::new(TarGuard::new(file, budget, pipe));
-    let mut blobs = HashMap::new();
+    let mut blobs = Blobs {
+        spool: spool_file(spool)?,
+        at: HashMap::new(),
+    };
+    let mut end = 0u64;
     let mut index_bytes = None;
     let mut docker_manifest = None;
     for entry in ar.entries().context("reading OCI archive")? {
@@ -652,14 +672,47 @@ fn read_archive(archive: &Path) -> Result<Layout> {
                 shown(&stored, SHOWN_MAX)
             );
         }
-        let buf = read_bounded(&mut e, &mut budget, MAX_ENTRY_BYTES, pipe, &stored)?;
         if let Some(digest) = digest {
-            let actual = hex(Sha256::digest(&buf));
+            // A copy of a blob already spooled is hashed and charged, but not stored again, so
+            // a small archive cannot repeat one large blob to fill the target's file system.
+            let again = blobs.at.contains_key(digest);
+            let mut out = Hashing {
+                out: if again {
+                    Box::new(std::io::sink()) as Box<dyn std::io::Write>
+                } else {
+                    Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &blobs.spool))
+                },
+                hash: Sha256::new(),
+            };
+            let len = read_bounded(
+                &mut e,
+                &mut budget,
+                MAX_ENTRY_BYTES,
+                pipe,
+                &stored,
+                &mut out,
+            )?;
+            out.flush()?;
+            let actual = hex(out.hash.finalize());
             if actual != digest {
                 bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
             }
-            blobs.insert(digest.to_string(), buf);
-        } else if path == "index.json" {
+            if !again {
+                blobs.at.insert(digest.to_string(), (end, len));
+                end += len;
+            }
+            continue;
+        }
+        let mut buf = Vec::new();
+        read_bounded(
+            &mut e,
+            &mut budget,
+            MAX_ENTRY_BYTES,
+            pipe,
+            &stored,
+            &mut buf,
+        )?;
+        if path == "index.json" {
             index_bytes = Some(buf);
         } else {
             docker_manifest = Some(buf);
@@ -869,22 +922,32 @@ fn archive_budget(meta: &std::fs::Metadata) -> u64 {
     }
 }
 
-// Read one archive entry of at most `cap` bytes, charging it to `budget` (what the archive can
-// still hold). Bytes past the budget were never stored in the file, only synthesized by the
-// reader. The cap holds for a large or a sparse file on disk, whose budget is its length.
-// `pipe` says the budget is `MAX_PIPE_BYTES`, so the error names the limit that was hit.
+// Copy one archive entry of at most `cap` bytes to `out`, charging it to `budget` (what the
+// archive can still hold), and return its length. Bytes past the budget were never stored in the
+// file, only synthesized by the reader. The cap holds for a large or a sparse file on disk, whose
+// budget is its length. `pipe` says the budget is `MAX_PIPE_BYTES`, so the error names the limit
+// that was hit.
 fn read_bounded(
     entry: impl Read,
     budget: &mut u64,
     cap: u64,
     pipe: bool,
     name: &str,
-) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    entry
-        .take((*budget).min(cap).saturating_add(1))
-        .read_to_end(&mut buf)?;
-    let len = buf.len() as u64;
+    out: &mut impl std::io::Write,
+) -> Result<u64> {
+    let mut entry = entry.take((*budget).min(cap).saturating_add(1));
+    let mut chunk = vec![0u8; SPOOL_BUF];
+    let mut len = 0u64;
+    loop {
+        let n = match entry.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        out.write_all(&chunk[..n])?;
+        len += n as u64;
+    }
     if len > cap {
         bail!(
             "OCI archive entry {} is larger than {cap} bytes; refusing",
@@ -905,7 +968,7 @@ fn read_bounded(
         );
     }
     *budget -= len;
-    Ok(buf)
+    Ok(len)
 }
 
 // The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
@@ -1225,7 +1288,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
 
 // Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
 // then extract its real files. Both paths refuse anything that escapes `dest`.
-fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<usize> {
+fn apply_layer<R: Read + Seek>(mut tar: R, dest: &Path, applied: &mut Applied) -> Result<usize> {
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
 
@@ -1234,7 +1297,7 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
     // the directory.
     // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
     // was.
-    let scan = scan_layer(tar_bytes)?;
+    let scan = scan_layer(&mut tar)?;
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
     if applied.made + scan.entries.len() as u64 > MAX_IMAGE_ENTRIES {
@@ -1264,7 +1327,8 @@ fn apply_layer(tar_bytes: &[u8], dest: &Path, applied: &mut Applied) -> Result<u
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
-    let mut ar = tar::Archive::new(tar_bytes);
+    tar.rewind().context("reading the layer again")?;
+    let mut ar = tar::Archive::new(tar);
     ar.set_preserve_permissions(true);
     // Never apply setuid/setgid from the archive: extracted files belong to whoever runs
     // unpack, so a kept bit plants a setuid binary owned by that user (root, run as root).
@@ -1435,11 +1499,10 @@ fn is_marker(path: &Path) -> bool {
 // sparse entry fails here, before any file is written: tar expands its holes, so a few header
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
-fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
-    let mut cursor = std::io::Cursor::new(tar_bytes);
+fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
     let mut whiteouts = Vec::new();
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
-    for entry in tar::Archive::new(&mut cursor).entries()? {
+    for entry in tar::Archive::new(&mut tar).entries()? {
         let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
         if read_two_ways(&mut e, "a layer")? {
             continue;
@@ -1483,12 +1546,18 @@ fn scan_layer(tar_bytes: &[u8]) -> Result<LayerScan> {
                 });
         }
     }
-    let end = usize::try_from(cursor.position()).unwrap_or(usize::MAX);
-    if tar_bytes
-        .get(end..)
-        .is_some_and(|rest| rest.iter().any(|&b| b != 0))
-    {
-        bail!("layer has data after the end of its tar archive; refusing");
+    // `tar` now stands where tar stopped reading.
+    let mut rest = vec![0u8; SPOOL_BUF];
+    loop {
+        let n = match tar.read(&mut rest) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(anyhow::Error::from(e).context("reading layer")),
+        };
+        if rest[..n].iter().any(|&b| b != 0) {
+            bail!("layer has data after the end of its tar archive; refusing");
+        }
     }
     Ok(LayerScan {
         markers: whiteouts,
@@ -2480,13 +2549,142 @@ fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
     Ok(subdirs)
 }
 
-fn blob<'a>(blobs: &'a HashMap<String, Vec<u8>>, digest: &str) -> Result<&'a Vec<u8>> {
-    blobs.get(digest).with_context(|| {
-        format!(
-            "archive is missing blob sha256:{}",
-            shown(digest, SHOWN_MAX)
-        )
-    })
+// A JSON blob (index, manifest, config), read back into memory. `read_archive` capped each entry
+// at MAX_ENTRY_BYTES, as when every blob was held in memory.
+fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
+    let mut reader = blobs.reader(digest)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(reader.len).unwrap_or(0));
+    reader
+        .read_to_end(&mut bytes)
+        .context("reading the spool file")?;
+    Ok(bytes)
+}
+
+// The read size for spool files.
+const SPOOL_BUF: usize = 64 * 1024;
+
+// Where `unpack` spools blobs and inflated layers: the nearest directory at or above `dest`, so
+// the spool is on the file system that must hold the layers anyway, not on a `$TMPDIR` that may
+// be RAM or small. The path is the caller's, never archive text.
+fn spool_dir(dest: &Path) -> PathBuf {
+    dest.ancestors()
+        .map(|a| {
+            if a.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                a
+            }
+        })
+        .find(|a| a.is_dir())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
+// An unnamed file in `dir` (O_TMPFILE, or where the file system lacks it, a random name unlinked
+// at once), so no path reaches its hostile bytes and it is gone however unpack ends.
+fn spool_file(dir: &Path) -> Result<std::fs::File> {
+    tempfile::tempfile_in(dir).with_context(|| format!("making a spool file in {}", printable(dir)))
+}
+
+// Every verified blob: where each sits in one spool file, by its sha256 hex digest.
+#[derive(Debug)]
+struct Blobs {
+    spool: std::fs::File,
+    at: HashMap<String, (u64, u64)>,
+}
+
+impl Blobs {
+    fn contains_key(&self, digest: &str) -> bool {
+        self.at.contains_key(digest)
+    }
+
+    fn reader(&self, digest: &str) -> Result<Region<'_>> {
+        let &(start, len) = self.at.get(digest).with_context(|| {
+            format!(
+                "archive is missing blob sha256:{}",
+                shown(digest, SHOWN_MAX)
+            )
+        })?;
+        Ok(Region::new(&self.spool, start, len))
+    }
+}
+
+// `len` bytes of a spool file from `start`, read in place with positioned reads.
+struct Region<'a> {
+    file: &'a std::fs::File,
+    start: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl<'a> Region<'a> {
+    fn new(file: &'a std::fs::File, start: u64, len: u64) -> Self {
+        Region {
+            file,
+            start,
+            len,
+            pos: 0,
+        }
+    }
+}
+
+impl Read for Region<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.len.saturating_sub(self.pos);
+        let n = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+        if n == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read_at(&mut buf[..n], self.start + self.pos)?;
+        if n == 0 {
+            // The spool is shorter than the blob it holds: never a clean end.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the spool file ends before the blob it holds",
+            ));
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Region<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let pos = match to {
+            std::io::SeekFrom::Start(n) => Some(n),
+            std::io::SeekFrom::End(d) => self.len.checked_add_signed(d),
+            std::io::SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = pos.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before the start of a spooled blob",
+            )
+        })?;
+        Ok(self.pos)
+    }
+}
+
+// Writes on to the spool, hashing what it wrote.
+struct Hashing<W> {
+    out: W,
+    hash: Sha256,
+}
+
+impl<W: std::io::Write> std::io::Write for Hashing<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(buf).map_err(spool_err)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush().map_err(spool_err)
+    }
+}
+
+fn spool_err(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("writing the spool file: {err}"))
 }
 
 fn strip_sha256(digest: &str) -> Result<&str> {
@@ -2555,17 +2753,28 @@ impl std::fmt::Write for Head {
 // Every member is read, as Go's `gzip.Reader` (and so Docker) reads them: a first-member-only
 // read let a second member carry files the runtime installs and the audit never saw. Bytes
 // after the last member that are not another gzip header fail, as they do in Go. `left` is what
-// the total budget still allows: decoding stops one byte past it, and the caller refuses.
-fn gunzip(data: &[u8], left: u64) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::MultiGzDecoder::new(data)
-        .take(MAX_LAYER_BYTES.min(left) + 1)
-        .read_to_end(&mut out)
-        .context("decompressing layer")?;
-    if out.len() as u64 > MAX_LAYER_BYTES {
+// the total budget still allows: decoding stops one byte past it, and the caller refuses. The
+// layer goes to the spool file `out`, and its length comes back.
+fn gunzip(data: impl Read, left: u64, out: &std::fs::File) -> Result<u64> {
+    let mut gz = flate2::read::MultiGzDecoder::new(data).take(MAX_LAYER_BYTES.min(left) + 1);
+    let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, out);
+    let mut chunk = vec![0u8; SPOOL_BUF];
+    let mut len = 0u64;
+    loop {
+        let n = match gz.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(anyhow::Error::from(e).context("decompressing layer")),
+        };
+        out.write_all(&chunk[..n]).map_err(spool_err)?;
+        len += n as u64;
+    }
+    out.flush().map_err(spool_err)?;
+    if len > MAX_LAYER_BYTES {
         bail!("layer decompresses past {MAX_LAYER_BYTES} bytes; refusing (possible decompression bomb)");
     }
-    Ok(out)
+    Ok(len)
 }
 
 // A byte count as GiB, for an error that names a limit.
@@ -2576,6 +2785,7 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
     #[test]
@@ -2589,9 +2799,9 @@ mod tests {
     #[test]
     fn a_layer_entry_path_of_exactly_the_limit_passes_the_scan() {
         let at = "a".repeat(MAX_IMAGE_PATH);
-        scan_layer(&tar_of(&[(at.as_str(), b"x")])).unwrap();
+        scan_layer(Cursor::new(&tar_of(&[(at.as_str(), b"x")]))).unwrap();
         let past = "a".repeat(MAX_IMAGE_PATH + 1);
-        let Err(err) = scan_layer(&tar_of(&[(past.as_str(), b"x")])) else {
+        let Err(err) = scan_layer(Cursor::new(&tar_of(&[(past.as_str(), b"x")]))) else {
             panic!("a path past the limit passed the scan");
         };
         assert!(
@@ -2607,7 +2817,7 @@ mod tests {
         let mut layer = raw_entry(tar::EntryType::Directory, "d", 0, &[]);
         layer.extend_from_slice(&raw_entry(tar::EntryType::Directory, "e/", 0, &[]));
         layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "f", 0, &[]));
-        let scan = scan_layer(&ended(layer)).unwrap();
+        let scan = scan_layer(Cursor::new(&ended(layer))).unwrap();
         let dir = |p: &str| scan.entries[Path::new(p)].dir;
         assert!(dir("d") && dir("e") && !dir("f"));
     }
@@ -2782,7 +2992,7 @@ mod tests {
             ("bin/sgid", tar::EntryType::Regular, 0o2755),
             ("shared/", tar::EntryType::Directory, 0o6755),
         ]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert_eq!(mode_of(&dest.join("bin/suid")), 0o755);
         assert_eq!(mode_of(&dest.join("bin/sgid")), 0o755);
         assert_eq!(mode_of(&dest.join("shared")), 0o755);
@@ -2796,7 +3006,7 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 ("./usr/bin/su", tar::EntryType::Regular, 0o4755),
                 ("usr/bin/wall", tar::EntryType::Regular, 0o2755),
                 ("usr/bin/ls", tar::EntryType::Regular, 0o755),
@@ -2804,7 +3014,7 @@ mod tests {
                 ("opt/a/sgid", tar::EntryType::Regular, 0o2755),
                 // Sorts between `/opt/a/…` entries as a string, but after them by component.
                 ("opt/a-b/sgid", tar::EntryType::Regular, 0o2755),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -2827,11 +3037,11 @@ mod tests {
 
         // A later layer rewrites `su` without the bit, deletes `wall`, and clears `/opt/a`.
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 ("usr/bin/su", tar::EntryType::Regular, 0o755),
                 ("usr/bin/.wh.wall", tar::EntryType::Regular, 0o644),
                 ("opt/a/.wh..wh..opq", tar::EntryType::Regular, 0o644),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -2847,21 +3057,21 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 ("var/mail/", Directory, 0o2775),
                 ("var/mail/spool", Regular, 0o2755),
                 ("lib64/", Directory, 0o555),
                 ("lib64/sub/", Directory, 0o555),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
         .unwrap();
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 ("var/mail/.wh..wh..opq", Regular, 0o644),
                 ("lib64/.wh..wh..opq", Regular, 0o644),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -2890,10 +3100,10 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 ("etc/su", tar::EntryType::Regular, 0o4755),
                 ("bin/ping", tar::EntryType::Regular, 0o4755),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -2901,10 +3111,10 @@ mod tests {
         // A bare marker names the root, and an opaque marker on a missing directory has
         // nothing to clear: the extractor deletes nothing, so the record keeps both paths.
         apply_layer(
-            &tar_with_modes(&[
+            Cursor::new(&tar_with_modes(&[
                 (".wh.", tar::EntryType::Regular, 0o644),
                 ("gone/.wh..wh..opq", tar::EntryType::Regular, 0o644),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -2926,7 +3136,7 @@ mod tests {
             ("tmp/", tar::EntryType::Directory, 0o1777),
             ("etc/conf", tar::EntryType::Regular, 0o644),
         ]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert_eq!(mode_of(&dest.join("tmp")), 0o1777);
         assert_eq!(mode_of(&dest.join("etc/conf")), 0o644);
     }
@@ -2937,7 +3147,7 @@ mod tests {
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         let layer = tar_of(&[("bin/app", b"hi"), ("etc/conf", b"x")]);
-        let n = apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        let n = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert!(dest.join("bin/app").exists());
         assert_eq!(std::fs::read(dest.join("bin/app")).unwrap(), b"hi");
         assert!(dest.join("etc/conf").exists());
@@ -2977,7 +3187,7 @@ mod tests {
     fn refused(layer: &[u8]) -> String {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("keep"), b"k").unwrap();
-        let err = apply_layer(layer, tmp.path(), &mut Applied::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(layer), tmp.path(), &mut Applied::default()).unwrap_err();
         // Refused before anything is written.
         assert!(tmp.path().join("keep").is_file());
         assert!(!tmp.path().join("after").exists());
@@ -3061,7 +3271,7 @@ mod tests {
         let (h, body) = file("f", b"x");
         let tmp = tempfile::tempdir().unwrap();
         let layer = raw_layer(vec![pax(&[("path", "named"), ("size", "1")]), (h, body)]);
-        apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap();
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
         assert_eq!(std::fs::read(tmp.path().join("named")).unwrap(), b"x");
     }
 
@@ -3133,7 +3343,7 @@ mod tests {
         gnu.as_mut_bytes()[345..356].copy_from_slice(b"00000000001");
         let tmp = tempfile::tempdir().unwrap();
         apply_layer(
-            &raw_layer(vec![(gnu, b"x".to_vec())]),
+            Cursor::new(&raw_layer(vec![(gnu, b"x".to_vec())])),
             tmp.path(),
             &mut Applied::default(),
         )
@@ -3172,7 +3382,7 @@ mod tests {
             let layer = raw_layer(vec![file("first", b"x"), (d, Vec::new())]);
             let err = format!(
                 "{:#}",
-                apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err()
+                apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err()
             );
             assert!(err.contains("not a plain octal number"), "{err}");
             assert!(!err.chars().any(char::is_control), "{err:?}");
@@ -3181,7 +3391,7 @@ mod tests {
         let (mut f, body) = file("f", b"x");
         f.as_old_mut().mode = [0u8; 8];
         apply_layer(
-            &raw_layer(vec![(f, body)]),
+            Cursor::new(&raw_layer(vec![(f, body)])),
             tmp.path(),
             &mut Applied::default(),
         )
@@ -3204,7 +3414,7 @@ mod tests {
         ar.append_data(&mut h, OsStr::from_bytes(b".wh.f\xff"), &b""[..])
             .unwrap();
         let layer = ar.into_inner().unwrap();
-        let files = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap();
+        let files = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
         assert_eq!(files, 0);
         assert!(!tmp.path().join(name).exists());
         assert!(!tmp.path().join(OsStr::from_bytes(b".wh.f\xff")).exists());
@@ -3239,7 +3449,8 @@ mod tests {
             std::fs::write(tmp.path().join("q/x"), b"x").unwrap();
             std::fs::create_dir_all(tmp.path().join("elsewhere")).unwrap();
             std::fs::write(tmp.path().join("elsewhere/x"), b"keep").unwrap();
-            let err = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err();
+            let err =
+                apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
             assert!(
                 format!("{err:#}").contains("which the same layer adds"),
                 "{first:?}: {err:#}"
@@ -3279,7 +3490,8 @@ mod tests {
             std::fs::create_dir_all(tmp.path().join("b")).unwrap();
             std::fs::write(tmp.path().join("b/x"), b"keep").unwrap();
             std::fs::write(tmp.path().join("keep"), b"keep").unwrap();
-            let err = apply_layer(&layer, tmp.path(), &mut Applied::default()).unwrap_err();
+            let err =
+                apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
             assert!(format!("{err:#}").contains(want), "{want}: {err:#}");
             // Refused before anything changed.
             assert!(tmp.path().join("keep").is_file());
@@ -3378,9 +3590,13 @@ mod tests {
         for (what, layer) in shapes {
             let tmp = tempfile::tempdir().unwrap();
             let dest = tmp.path();
-            apply_layer(&lower, dest, &mut Applied::default()).unwrap();
-            let err =
-                apply_layer(&tar_shapes(layer), dest, &mut Applied::default()).expect_err(what);
+            apply_layer(Cursor::new(&lower), dest, &mut Applied::default()).unwrap();
+            let err = apply_layer(
+                Cursor::new(&tar_shapes(layer)),
+                dest,
+                &mut Applied::default(),
+            )
+            .expect_err(what);
             assert!(
                 format!("{err:#}").contains("a symlink from a lower layer"),
                 "{what}: {err:#}"
@@ -3392,13 +3608,13 @@ mod tests {
         // An own link to a lower directory, or to another own link, is still followed.
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path();
-        apply_layer(&lower, dest, &mut Applied::default()).unwrap();
+        apply_layer(Cursor::new(&lower), dest, &mut Applied::default()).unwrap();
         let layer = tar_shapes(&[
             ("y", Symlink, "elsewhere"),
             ("z", Symlink, "y"),
             ("z/app", Regular, "1"),
         ]);
-        apply_layer(&layer, dest, &mut Applied::default()).unwrap();
+        apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap();
         assert_eq!(std::fs::read(dest.join("elsewhere/app")).unwrap(), b"1");
     }
 
@@ -3409,14 +3625,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path();
         let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
-        apply_layer(&first, dest, &mut Applied::default()).unwrap();
+        apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
         std::fs::create_dir_all(dest.join("run")).unwrap();
         std::fs::write(dest.join("run/old.pid"), b"0").unwrap();
         for layer in [
             tar_of(&[("var/run/app.pid", b"1")]),
             tar_of(&[("var/run/.wh.old.pid", b"")]),
         ] {
-            let err = apply_layer(&layer, dest, &mut Applied::default()).unwrap_err();
+            let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
             assert!(
                 format!("{err:#}").contains("a symlink from a lower layer"),
                 "{err:#}"
@@ -3445,8 +3661,12 @@ mod tests {
                 own.set_link_name("elsewhere").unwrap();
             }
             ar.append_data(&mut own, "var/run", &b""[..]).unwrap();
-            let err =
-                apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+            let err = apply_layer(
+                Cursor::new(&ar.into_inner().unwrap()),
+                dest,
+                &mut Applied::default(),
+            )
+            .unwrap_err();
             assert!(
                 format!("{err:#}").contains("a symlink from a lower layer"),
                 "{kind:?}: {err:#}"
@@ -3471,8 +3691,12 @@ mod tests {
         file.set_mode(0o644);
         ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
             .unwrap();
-        let err =
-            apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap_err();
+        let err = apply_layer(
+            Cursor::new(&ar.into_inner().unwrap()),
+            dest,
+            &mut Applied::default(),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("a symlink from a lower layer"),
             "{err:#}"
@@ -3495,7 +3719,12 @@ mod tests {
         file.set_mode(0o644);
         ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
             .unwrap();
-        apply_layer(&ar.into_inner().unwrap(), dest, &mut Applied::default()).unwrap();
+        apply_layer(
+            Cursor::new(&ar.into_inner().unwrap()),
+            dest,
+            &mut Applied::default(),
+        )
+        .unwrap();
         assert!(dest.join("var/run").symlink_metadata().unwrap().is_dir());
         assert!(dest.join("var/run/app.pid").is_file());
         assert!(!dest.join("run/app.pid").exists());
@@ -3581,7 +3810,8 @@ mod tests {
         h.set_size(body.len() as u64);
         h.set_mode(0o644);
         let mut applied = Applied::default();
-        let count = apply_layer(&layer_with(h, body), tmp.path(), &mut applied).unwrap();
+        let count =
+            apply_layer(Cursor::new(&layer_with(h, body)), tmp.path(), &mut applied).unwrap();
         assert_eq!(count, 1, "only `after` counts");
         assert_eq!(std::fs::read(tmp.path().join("keep")).unwrap(), b"k");
         assert!(tmp.path().join("after").is_file());
@@ -3596,14 +3826,21 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_of_raw_names(&[("/etc/secret", b"s"), ("/etc/keep", b"k"), ("./x/y", b"y")]),
+            Cursor::new(&tar_of_raw_names(&[
+                ("/etc/secret", b"s"),
+                ("/etc/keep", b"k"),
+                ("./x/y", b"y"),
+            ])),
             &dest,
             &mut applied,
         )
         .unwrap();
         assert!(dest.join("etc/secret").is_file());
         apply_layer(
-            &tar_of_raw_names(&[("/etc/.wh.secret", b""), ("./x/.wh..wh..opq", b"")]),
+            Cursor::new(&tar_of_raw_names(&[
+                ("/etc/.wh.secret", b""),
+                ("./x/.wh..wh..opq", b""),
+            ])),
             &dest,
             &mut applied,
         )
@@ -3624,23 +3861,23 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_of_raw_names(&[
+            Cursor::new(&tar_of_raw_names(&[
                 ("etc/keep", b"k"),
                 ("etc/gone", b"g"),
                 ("etc/other", b"o"),
                 ("top", b"t"),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
         .unwrap();
         apply_layer(
-            &tar_of_raw_names(&[
+            Cursor::new(&tar_of_raw_names(&[
                 ("etc/../etc/.wh.keep", b""),
                 ("/a/b/../../.wh.top", b""),
                 // Rooted, so the `..` stops at `/`, as Go's `filepath.Clean` stops it.
                 ("/../etc/.wh.gone", b""),
-            ]),
+            ])),
             &dest,
             &mut applied,
         )
@@ -3667,7 +3904,7 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_of_raw_names(&[("etc/keep", b"k"), ("etc/gone", b"g")]),
+            Cursor::new(&tar_of_raw_names(&[("etc/keep", b"k"), ("etc/gone", b"g")])),
             &dest,
             &mut applied,
         )
@@ -3675,7 +3912,7 @@ mod tests {
         for marker in ["../.wh.x", "etc/../../.wh.keep", "./../etc/.wh.keep"] {
             // The earlier marker in the same layer is not applied either.
             let err = apply_layer(
-                &tar_of_raw_names(&[("etc/.wh.gone", b""), (marker, b"")]),
+                Cursor::new(&tar_of_raw_names(&[("etc/.wh.gone", b""), (marker, b"")])),
                 &dest,
                 &mut applied,
             )
@@ -3696,7 +3933,7 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_of_raw_names(&[("etc/keep", b"k"), ("etc/gone", b"g")]),
+            Cursor::new(&tar_of_raw_names(&[("etc/keep", b"k"), ("etc/gone", b"g")])),
             &dest,
             &mut applied,
         )
@@ -3704,7 +3941,11 @@ mod tests {
         for entry in ["../x", "etc/../../x", "etc/../y"] {
             // The whiteout and the plain file stored before the entry are not applied either.
             let err = apply_layer(
-                &tar_of_raw_names(&[("etc/.wh.gone", b""), ("new", b"n"), (entry, b"e")]),
+                Cursor::new(&tar_of_raw_names(&[
+                    ("etc/.wh.gone", b""),
+                    ("new", b"n"),
+                    (entry, b"e"),
+                ])),
                 &dest,
                 &mut applied,
             )
@@ -3773,7 +4014,7 @@ mod tests {
         ar.append_link(&mut header, format!("{deep}sub/l"), "f")
             .unwrap();
         let mut applied = Applied::default();
-        apply_layer(&ar.into_inner().unwrap(), &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap();
 
         // Read back the same way, one directory at a time, since the full path is too long
         // for the test to name.
@@ -3831,7 +4072,7 @@ mod tests {
         header.set_mode(0o644);
         ar.append_data(&mut header, format!("{deep}up/h"), &b""[..])
             .unwrap();
-        apply_layer(&ar.into_inner().unwrap(), &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap();
         assert!(dest.join(format!("{deep}f")).is_file());
         assert!(
             dest.join(format!("{deep}x/h")).is_file(),
@@ -3840,7 +4081,7 @@ mod tests {
 
         // A whiteout at the bottom, then an opaque one in the middle, then the whole tree.
         apply_layer(
-            &tar_of(&[(&format!("{deep}.wh.f"), b"")]),
+            Cursor::new(&tar_of(&[(&format!("{deep}.wh.f"), b"")])),
             &dest,
             &mut applied,
         )
@@ -3848,15 +4089,20 @@ mod tests {
         assert!(!dest.join(format!("{deep}f")).exists());
         let half = "d/".repeat(150);
         apply_layer(
-            &tar_of(&[(&format!("{half}.wh..wh..opq"), b"")]),
+            Cursor::new(&tar_of(&[(&format!("{half}.wh..wh..opq"), b"")])),
             &dest,
             &mut applied,
         )
         .unwrap();
         assert!(dest.join(&half).is_dir());
         assert_eq!(std::fs::read_dir(dest.join(&half)).unwrap().count(), 0);
-        apply_layer(&tar_of(&[("d/.wh.d", b"")]), &dest, &mut applied).unwrap();
-        apply_layer(&tar_of(&[(".wh.d", b"")]), &dest, &mut applied).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("d/.wh.d", b"")])),
+            &dest,
+            &mut applied,
+        )
+        .unwrap();
+        apply_layer(Cursor::new(&tar_of(&[(".wh.d", b"")])), &dest, &mut applied).unwrap();
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
     }
 
@@ -3884,7 +4130,7 @@ mod tests {
         std::fs::write(dest.join("etc/keep"), b"k").unwrap();
         std::fs::write(dest.join("etc/gone"), b"g").unwrap();
         let layer = tar_of(&[("etc/.wh.gone", b"")]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert!(dest.join("etc/keep").exists(), "unrelated file kept");
         assert!(!dest.join("etc/gone").exists(), "whiteout should delete");
         assert!(!dest.join("etc/.wh.gone").exists(), "marker not written");
@@ -3943,8 +4189,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        apply_layer(&file_and_hard_link(), &dest, &mut Default::default()).unwrap();
-        apply_layer(&file_and_hard_link(), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&file_and_hard_link()),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
+        apply_layer(
+            Cursor::new(&file_and_hard_link()),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         assert!(dest.join("a").is_file() && dest.join("b").is_file());
     }
 
@@ -3954,9 +4210,9 @@ mod tests {
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         let first = tar_of(&[("usr/bin/x", b"x"), ("bin/old", b"o")]);
-        apply_layer(&first, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&first), &dest, &mut Default::default()).unwrap();
         let second = tar_of_links(&[("bin", tar::EntryType::Symlink, "usr/bin")]);
-        apply_layer(&second, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
         let meta = std::fs::symlink_metadata(dest.join("bin")).unwrap();
         assert!(meta.file_type().is_symlink());
         assert!(!dest.join("bin/old").exists());
@@ -3972,7 +4228,7 @@ mod tests {
         std::fs::write(dest.join("usr/bin/x"), b"x").unwrap();
         std::os::unix::fs::symlink("usr/bin", dest.join("bin")).unwrap();
         let layer = tar_with_modes(&[("bin/", tar::EntryType::Directory, 0o755)]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert!(std::fs::symlink_metadata(dest.join("bin"))
             .unwrap()
             .is_dir());
@@ -3985,9 +4241,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        apply_layer(&tar_of(&[("d/f", b"f")]), &dest, &mut Default::default()).unwrap();
         apply_layer(
-            &tar_of(&[("d", b"now a file")]),
+            Cursor::new(&tar_of(&[("d/f", b"f")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("d", b"now a file")])),
             &dest,
             &mut Default::default(),
         )
@@ -4001,9 +4262,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        apply_layer(&tar_of(&[("p", b"p")]), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("p", b"p")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         let second = tar_with_modes(&[("p/", Directory, 0o755), ("p/q", Regular, 0o644)]);
-        apply_layer(&second, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
         assert!(dest.join("p/q").is_file());
     }
 
@@ -4012,9 +4278,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        apply_layer(&tar_of(&[("d/keep", b"k")]), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("d/keep", b"k")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         let second = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o750)]);
-        apply_layer(&second, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
         assert!(dest.join("d/keep").exists());
         assert_eq!(mode_of(&dest.join("d")), 0o750);
     }
@@ -4028,7 +4299,12 @@ mod tests {
         std::fs::create_dir_all(&victim).unwrap();
         std::fs::write(victim.join("keep"), b"k").unwrap();
         std::os::unix::fs::symlink("../victim", dest.join("out")).unwrap();
-        apply_layer(&tar_of(&[("out", b"file")]), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("out", b"file")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         assert!(std::fs::symlink_metadata(dest.join("out"))
             .unwrap()
             .is_file());
@@ -4043,9 +4319,9 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         let first = tar_with_modes(&[("d/su", Regular, 0o4755), ("d/ro/", Directory, 0o500)]);
-        apply_layer(&first, &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&first), &dest, &mut applied).unwrap();
         assert!(!applied.dir_modes.is_empty());
-        apply_layer(&tar_of(&[("d", b"file")]), &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&tar_of(&[("d", b"file")])), &dest, &mut applied).unwrap();
         assert!(applied.setid.is_empty(), "{:?}", applied.setid);
         assert!(applied.dir_modes.is_empty(), "{:?}", applied.dir_modes);
     }
@@ -4062,7 +4338,7 @@ mod tests {
             ("var/run", Symlink, "/run"),
             ("var/run/app.pid", Regular, "1"),
         ]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert_eq!(std::fs::read(dest.join("run/app.pid")).unwrap(), b"1");
         let link = std::fs::symlink_metadata(dest.join("var/run")).unwrap();
         assert!(link.file_type().is_symlink());
@@ -4079,7 +4355,7 @@ mod tests {
             ("etc", tar::EntryType::Symlink, outside.to_str().unwrap()),
             ("etc/planted", tar::EntryType::Regular, "p"),
         ]);
-        apply_layer(&layer, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
         assert!(!outside.join("planted").exists());
         let inside = dest
             .join(outside.strip_prefix("/").unwrap())
@@ -4114,7 +4390,7 @@ mod tests {
             ("etc/linked-dir", Symlink, "/usr"),
             ("etc/filed-dir", tar::EntryType::Regular, "f"),
         ]);
-        apply_layer(&layer, &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
 
         assert_eq!(std::fs::read(outside.join("hard")).unwrap(), b"old");
         assert!(outside.join("linked-dir/keep").is_file());
@@ -4133,7 +4409,7 @@ mod tests {
         std::fs::create_dir_all(dest.join("a")).unwrap();
         use tar::EntryType::{Regular, Symlink};
         let layer = tar_mixed(&[("a/up", Symlink, "../.."), ("a/up/x", Regular, "x")]);
-        let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("symlink that leaves the target"),
             "{err:#}"
@@ -4148,10 +4424,15 @@ mod tests {
         let dest = tmp.path().join("out");
         std::fs::create_dir_all(&dest).unwrap();
         let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
-        apply_layer(&first, &dest, &mut Default::default()).unwrap();
-        apply_layer(&tar_of(&[("run/a", b"a")]), &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&first), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[("run/a", b"a")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         let link = tar_of_links(&[("b", tar::EntryType::Link, "var/run/a")]);
-        apply_layer(&link, &dest, &mut Default::default()).unwrap();
+        apply_layer(Cursor::new(&link), &dest, &mut Default::default()).unwrap();
         let (a, b) = (
             std::fs::metadata(dest.join("run/a")).unwrap(),
             std::fs::metadata(dest.join("b")).unwrap(),
@@ -4167,7 +4448,7 @@ mod tests {
         std::fs::write(dest.join("secret"), b"s").unwrap();
         std::os::unix::fs::symlink("../..", dest.join("a/up")).unwrap();
         let link = tar_of_links(&[("b", tar::EntryType::Link, "a/up/secret")]);
-        let err = apply_layer(&link, &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&link), &dest, &mut Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("symlink that leaves the target"),
             "{err:#}"
@@ -4186,7 +4467,7 @@ mod tests {
             ("l2", Symlink, "l1"),
             ("l1/x", Regular, "x"),
         ]);
-        let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("too many levels of symlinks"),
             "{err:#}"
@@ -4211,7 +4492,7 @@ mod tests {
         let mut ar = tar::Builder::new(Vec::new());
         ar.append(&h, &b""[..]).unwrap();
         let layer = ar.into_inner().unwrap();
-        let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
         assert!(format!("{err:#}").contains("outside the target"), "{err:#}");
         assert!(!dest.join("b").exists());
     }
@@ -4223,7 +4504,7 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_of_raw_names(&[("etc/gone", b"g")]),
+            Cursor::new(&tar_of_raw_names(&[("etc/gone", b"g")])),
             &dest,
             &mut applied,
         )
@@ -4246,7 +4527,8 @@ mod tests {
             h.set_mode(0o644);
             h.set_cksum();
             ar.append(&h, &b""[..]).unwrap();
-            let err = apply_layer(&ar.into_inner().unwrap(), &dest, &mut applied).unwrap_err();
+            let err = apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied)
+                .unwrap_err();
             assert!(format!("{err:#}").contains(why), "{err:#}");
             assert!(dest.join("etc/gone").is_file(), "{err:#}");
         }
@@ -4260,7 +4542,7 @@ mod tests {
         std::fs::write(dest.join("usr/lib/keep"), b"k").unwrap();
         // `.wh.` with an empty name must not wipe `usr/lib`.
         apply_layer(
-            &tar_of(&[("usr/lib/.wh.", b"")]),
+            Cursor::new(&tar_of(&[("usr/lib/.wh.", b"")])),
             &dest,
             &mut Default::default(),
         )
@@ -4287,7 +4569,12 @@ mod tests {
             ("etc/.wh.secret", "secret"),
             ("etc/.wh..wh..opq", ".wh..opq"),
         ] {
-            apply_layer(&tar_of(&[(layer, b"")]), &dest, &mut Default::default()).unwrap_err();
+            apply_layer(
+                Cursor::new(&tar_of(&[(layer, b"")])),
+                &dest,
+                &mut Default::default(),
+            )
+            .unwrap_err();
             apply_whiteout(
                 &canon,
                 &dest,
@@ -4342,7 +4629,12 @@ mod tests {
         std::fs::write(outside.join("secret"), b"s").unwrap();
         std::os::unix::fs::symlink(&outside, dest.join("d/e/link")).unwrap();
 
-        apply_layer(&tar_of(&[(".wh.d", b"")]), &dest, &mut Default::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[(".wh.d", b"")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         assert!(!dest.join("d").exists());
         assert!(outside.join("secret").exists());
     }
@@ -4363,7 +4655,12 @@ mod tests {
             std::fs::write(dest.join("usr/lib").join(file), b"x").unwrap();
             // A layer refuses this marker (TASK-315); the walk still reads a link as the image
             // does, for a link swapped in after the check.
-            apply_layer(&tar_of(&[(marker, b"")]), &dest, &mut Default::default()).unwrap_err();
+            apply_layer(
+                Cursor::new(&tar_of(&[(marker, b"")])),
+                &dest,
+                &mut Default::default(),
+            )
+            .unwrap_err();
             let (dir, name) = marker.split_once("/.wh.").unwrap();
             let canon = std::fs::canonicalize(&dest).unwrap();
             apply_whiteout(
@@ -4385,7 +4682,11 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let mut applied = Applied::default();
         apply_layer(
-            &tar_with_modes(&[("usr/lib/su", tar::EntryType::Regular, 0o4755)]),
+            Cursor::new(&tar_with_modes(&[(
+                "usr/lib/su",
+                tar::EntryType::Regular,
+                0o4755,
+            )])),
             &dest,
             &mut applied,
         )
@@ -4415,7 +4716,7 @@ mod tests {
         std::fs::write(dest.join("a/b/f"), b"f").unwrap();
         std::fs::set_permissions(dest.join("a"), std::fs::Permissions::from_mode(0o311)).unwrap();
         let got = apply_layer(
-            &tar_of(&[("a/b/.wh.f", b"")]),
+            Cursor::new(&tar_of(&[("a/b/.wh.f", b"")])),
             &dest,
             &mut Default::default(),
         );
@@ -4433,7 +4734,7 @@ mod tests {
         // A layer refuses a marker beneath a lower layer's link (TASK-315); the walk itself,
         // which guards a link swapped in later, deletes nothing.
         apply_layer(
-            &tar_of(&[("loop/.wh.x", b"")]),
+            Cursor::new(&tar_of(&[("loop/.wh.x", b"")])),
             &dest,
             &mut Default::default(),
         )
@@ -4450,6 +4751,47 @@ mod tests {
         assert!(dest.join("loop").symlink_metadata().is_ok());
     }
 
+    // TASK-449: a blob stored many times is spooled once, so a small archive cannot fill the
+    // target's file system. Each copy is still hashed, and a tampered copy still refuses.
+    #[test]
+    fn a_blob_stored_many_times_is_spooled_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("dup.tar");
+        let body = vec![7u8; 4096];
+        let name = format!("blobs/sha256/{}", hex(Sha256::digest(&body)));
+        let entries: Vec<(&str, &[u8])> = vec![
+            (&name, &body),
+            (&name, &body),
+            (&name, &body),
+            ("index.json", b"{}"),
+        ];
+        std::fs::write(&path, tar_of(&entries)).unwrap();
+        let Layout { blobs, .. } = read_archive(&path, tmp.path()).unwrap();
+        assert_eq!(blobs.spool.metadata().unwrap().len(), body.len() as u64);
+        assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+
+        let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
+        std::fs::write(&path, tar_of(&entries)).unwrap();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("does not match its content"),
+            "{err}"
+        );
+    }
+
+    // TASK-449: a spool file shorter than a blob's region reads as an error, not a clean end.
+    #[test]
+    fn a_short_spool_region_is_an_unexpected_eof() {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(b"abc", 0).unwrap();
+        let mut bytes = Vec::new();
+        let err = Region::new(&file, 1, 8)
+            .read_to_end(&mut bytes)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
+        assert_eq!(bytes, b"bc");
+    }
+
     #[test]
     fn read_archive_rejects_a_tampered_blob() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4460,7 +4802,7 @@ mod tests {
             tar_of(&[("blobs/sha256/deadbeef", b"not-that-hash")]),
         )
         .unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         assert!(
             err.to_string().contains("does not match its content"),
             "{err}"
@@ -4471,7 +4813,7 @@ mod tests {
     fn an_archive_or_dir_you_typed_is_escaped_in_its_error() {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("John's\nimage.tar");
-        let err = format!("{:#}", read_archive(&missing).unwrap_err());
+        let err = format!("{:#}", read_archive(&missing, tmp.path()).unwrap_err());
         assert!(
             err.contains("opening ") && err.contains("John\\'s\\nimage.tar"),
             "{err}"
@@ -4483,7 +4825,12 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let err = format!(
             "{:#}",
-            apply_layer(&tar_of(&[]), &file.join("dir"), &mut Applied::default()).unwrap_err()
+            apply_layer(
+                Cursor::new(&tar_of(&[])),
+                &file.join("dir"),
+                &mut Applied::default()
+            )
+            .unwrap_err()
         );
         assert!(err.contains("John\\'s\\nfile"), "{err}");
         assert!(!err.contains('\n'), "{err}");
@@ -4522,7 +4869,7 @@ mod tests {
             blobs,
             index: _index,
             ..
-        } = read_archive(&path).expect("a directory entry must not fail the archive");
+        } = read_archive(&path, tmp.path()).expect("a directory entry must not fail the archive");
         assert!(blobs.contains_key(&digest), "the real blob is still read");
     }
 
@@ -4563,7 +4910,7 @@ mod tests {
         }
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
         let Layout { blobs, index, .. } =
-            read_archive(&path).expect("a ./ prefix names the same file");
+            read_archive(&path, tmp.path()).expect("a ./ prefix names the same file");
         assert!(blobs.contains_key(&digest));
         assert_eq!(index, serde_json::json!({}));
     }
@@ -4575,7 +4922,7 @@ mod tests {
         let mut ar = tar::Builder::new(Vec::new());
         append_sparse(&mut ar, "index.json", 64 << 30);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         assert!(
             err.to_string()
                 .contains("\"index.json\" in the OCI archive"),
@@ -4592,7 +4939,7 @@ mod tests {
             tar_of(&[("index.json", b"{}"), ("index.json", b"{\"a\":1}")]),
         )
         .unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         assert!(err.to_string().contains("second index.json"), "{err}");
     }
 
@@ -4605,7 +4952,7 @@ mod tests {
             tar_of_raw_names(&[("index.json", b"{}"), ("./index.json", b"{}")]),
         )
         .unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         // The error quotes the name as stored, so the reader can find the entry.
         assert!(
             err.to_string()
@@ -4619,7 +4966,7 @@ mod tests {
                 tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
             )
             .unwrap();
-            let err = read_archive(&path).unwrap_err();
+            let err = read_archive(&path, tmp.path()).unwrap_err();
             assert!(
                 err.to_string().contains("second index.json"),
                 "{twin}: {err}"
@@ -4647,26 +4994,28 @@ mod tests {
             blobs,
             index: _index,
             ..
-        } = read_archive(&path).expect("unused entries are skipped");
+        } = read_archive(&path, tmp.path()).expect("unused entries are skipped");
         assert!(blobs.contains_key(&digest));
 
         // At a blob's name it is refused, still unread: reading it expands 64 GiB.
         let mut ar = tar::Builder::new(Vec::new());
         append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         assert!(err.to_string().contains("is not one"), "{err}");
     }
 
     #[test]
     fn an_entry_reading_past_the_archive_size_fails() {
         let mut budget = 16;
-        let buf = read_bounded(
+        let mut buf = Vec::new();
+        read_bounded(
             &b"0123456789abcdef"[..],
             &mut budget,
             16,
             false,
             "index.json",
+            &mut buf,
         )
         .unwrap();
         assert_eq!(
@@ -4682,6 +5031,7 @@ mod tests {
             64,
             false,
             "index.json\u{1b}[2J",
+            &mut std::io::sink(),
         )
         .unwrap_err();
         let msg = err.to_string();
@@ -4693,9 +5043,16 @@ mod tests {
         );
 
         let mut budget = 16;
-        let err = read_bounded(std::io::repeat(0), &mut budget, 64, true, "index.json")
-            .unwrap_err()
-            .to_string();
+        let err = read_bounded(
+            std::io::repeat(0),
+            &mut budget,
+            64,
+            true,
+            "index.json",
+            &mut std::io::sink(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("takes the piped archive past"), "{err}");
     }
 
@@ -4704,7 +5061,16 @@ mod tests {
         // A sparse or huge file on disk reports a huge length, and a pipe gets a 16 GiB budget,
         // so the budget alone lets one entry fill memory.
         let mut budget = u64::MAX;
-        let buf = read_bounded(&b"01234567"[..], &mut budget, 8, true, "index.json").unwrap();
+        let mut buf = Vec::new();
+        read_bounded(
+            &b"01234567"[..],
+            &mut budget,
+            8,
+            true,
+            "index.json",
+            &mut buf,
+        )
+        .unwrap();
         assert_eq!(buf.len(), 8, "exactly the cap is fine");
 
         let mut budget = u64::MAX;
@@ -4714,6 +5080,7 @@ mod tests {
             8,
             true,
             "blobs/sha256/x\u{1b}[2J",
+            &mut std::io::sink(),
         )
         .unwrap_err()
         .to_string();
@@ -4754,7 +5121,8 @@ mod tests {
         // `metadata` does not open the FIFO, so the writer still meets the read below.
         let meta = std::fs::metadata(&fifo).unwrap();
         assert_eq!(archive_budget(&meta), MAX_PIPE_BYTES);
-        let Layout { blobs, .. } = read_archive(&fifo).expect("an honest pipe still unpacks");
+        let Layout { blobs, .. } =
+            read_archive(&fifo, tmp.path()).expect("an honest pipe still unpacks");
         assert!(blobs.contains_key(&digest));
     }
 
@@ -5704,7 +6072,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("bad.tar");
         std::fs::write(&path, tar_of(&[(&format!("blobs/sha256/{EVIL}"), b"x")])).unwrap();
-        assert_escaped(&read_archive(&path).unwrap_err());
+        assert_escaped(&read_archive(&path, tmp.path()).unwrap_err());
 
         // tar itself quotes a malformed header field, and the entry path, in its error.
         let mut h = tar::Header::new_gnu();
@@ -5713,7 +6081,7 @@ mod tests {
         let mut bytes = h.as_bytes().to_vec();
         bytes.resize(bytes.len() + 1024, 0);
         std::fs::write(&path, bytes).unwrap();
-        assert_escaped(&read_archive(&path).unwrap_err());
+        assert_escaped(&read_archive(&path, tmp.path()).unwrap_err());
     }
 
     #[test]
@@ -5738,7 +6106,9 @@ mod tests {
         let whiteout = tar_of(&[("f\x1b[2J/.wh.g\nforged", b"")]);
 
         for layer in [escaping, blocked, whiteout] {
-            assert_escaped(&apply_layer(&layer, &dest, &mut Default::default()).unwrap_err());
+            assert_escaped(
+                &apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err(),
+            );
         }
     }
 
@@ -5806,7 +6176,7 @@ mod tests {
             ),
         ] {
             std::fs::write(&path, archive_with_long_name(before, &name, kind)).unwrap();
-            let err = read_archive(&path).unwrap_err();
+            let err = read_archive(&path, tmp.path()).unwrap_err();
             assert!(err.to_string().contains(words), "{words}");
             bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
         }
@@ -5823,7 +6193,15 @@ mod tests {
             (16, 64, false, "more bytes than the archive itself"),
         ] {
             let mut budget = budget;
-            let err = read_bounded(std::io::repeat(0), &mut budget, cap, pipe, &huge).unwrap_err();
+            let err = read_bounded(
+                std::io::repeat(0),
+                &mut budget,
+                cap,
+                pipe,
+                &huge,
+                &mut std::io::sink(),
+            )
+            .unwrap_err();
             assert!(err.to_string().contains(words), "{words}");
             bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
         }
@@ -5837,7 +6215,7 @@ mod tests {
         let path = tmp.path().join("forged.tar");
         let climbs = format!("../{forged}");
         std::fs::write(&path, tar_of_raw_names(&[(&climbs, b"")])).unwrap();
-        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        let err = format!("{:#}", read_archive(&path, tmp.path()).unwrap_err());
         assert!(
             err.starts_with(&format!(
                 "refusing \"{climbs}\" in the OCI archive: the name climbs"
@@ -5846,7 +6224,15 @@ mod tests {
         );
 
         let mut budget = u64::MAX;
-        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, forged).unwrap_err();
+        let err = read_bounded(
+            std::io::repeat(0),
+            &mut budget,
+            8,
+            true,
+            forged,
+            &mut std::io::sink(),
+        )
+        .unwrap_err();
         assert_eq!(
             format!("{err:#}"),
             format!("OCI archive entry \"{forged}\" is larger than 8 bytes; refusing")
@@ -5856,7 +6242,7 @@ mod tests {
         let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
         let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
         std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
-        let err = format!("{:#}", read_archive(&path).unwrap_err());
+        let err = format!("{:#}", read_archive(&path, tmp.path()).unwrap_err());
         assert!(
             err.starts_with(&format!(
                 "refusing \"../{escaped}\" in the OCI archive: the name climbs"
@@ -5864,7 +6250,15 @@ mod tests {
             "{err}"
         );
         let mut budget = u64::MAX;
-        let err = read_bounded(std::io::repeat(0), &mut budget, 8, true, quoted).unwrap_err();
+        let err = read_bounded(
+            std::io::repeat(0),
+            &mut budget,
+            8,
+            true,
+            quoted,
+            &mut std::io::sink(),
+        )
+        .unwrap_err();
         assert_eq!(
             format!("{err:#}"),
             format!("OCI archive entry \"{escaped}\" is larger than 8 bytes; refusing")
@@ -5905,7 +6299,7 @@ mod tests {
         for layer in [symlink, escaping] {
             let shown = format!(
                 "{:#}",
-                apply_layer(&layer, &dest, &mut Default::default()).unwrap_err()
+                apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err()
             );
             assert!(shown.len() < 6 * TAR_ERR_MAX + 256, "{} bytes", shown.len());
             assert!(shown.contains(" bytes)"), "{shown}");
@@ -5932,6 +6326,51 @@ mod tests {
     }
 
     const GZIP_LAYER: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+    // TASK-449: an archive refused after its blobs or a layer were spooled leaves no file, with
+    // `dest` there before (the spool is in it) or not (the spool is in its parent).
+    #[test]
+    fn a_refused_archive_leaves_no_spool_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        // Refused once it is inflated: data after the end of its tar.
+        let mut layer = tar_of(&[("a", b"x")]);
+        layer.extend_from_slice(b"junk");
+        let late = one_layer_archive(&src, GZIP_LAYER, &gzip_of(&layer));
+        let tampered = src.join("tampered.tar");
+        std::fs::write(
+            &tampered,
+            tar_of(&[("blobs/sha256/deadbeef", b"not-that-hash")]),
+        )
+        .unwrap();
+        for (archive, refusal) in [
+            (&late, "data after the end of its tar archive"),
+            (&tampered, "does not match its content"),
+        ] {
+            for dest_exists in [true, false] {
+                let work = tmp.path().join("work");
+                let dest = work.join("out");
+                std::fs::create_dir(&work).unwrap();
+                if dest_exists {
+                    std::fs::create_dir(&dest).unwrap();
+                }
+                let err = format!("{:#}", run(archive, &dest).unwrap_err());
+                assert!(err.contains(refusal), "{err}");
+                let left: Vec<_> = walkdir::WalkDir::new(&work)
+                    .min_depth(1)
+                    .into_iter()
+                    .map(|e| e.unwrap().into_path())
+                    .filter(|p| p != &dest || !p.is_dir())
+                    .collect();
+                assert!(
+                    left.is_empty(),
+                    "{refusal}, dest_exists {dest_exists}: {left:?}"
+                );
+                std::fs::remove_dir_all(&work).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn a_gzip_layer_of_two_members_unpacks_both() {
@@ -6059,7 +6498,8 @@ mod tests {
         let tar = tar_of(&[(".wh.keep", b""), ("big", &[7; 2000])]);
         // Each cut ends inside `big`: in its header, its data, and its padding.
         for cut in [512 + 300, 1024 + 1000, 1024 + 2000 + 10] {
-            let err = apply_layer(&tar[..cut], &dest, &mut Default::default()).unwrap_err();
+            let err =
+                apply_layer(Cursor::new(&tar[..cut]), &dest, &mut Default::default()).unwrap_err();
             assert!(
                 format!("{err:#}").contains("reading layer"),
                 "{cut}: {err:#}"
@@ -6071,7 +6511,12 @@ mod tests {
             );
         }
         // Cut right after the last entry's padding: no end marker, which Go's reader accepts.
-        let n = apply_layer(&tar[..1024 + 2048], &dest, &mut Default::default()).unwrap();
+        let n = apply_layer(
+            Cursor::new(&tar[..1024 + 2048]),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap();
         assert_eq!(n, 1);
     }
 
@@ -6086,7 +6531,7 @@ mod tests {
         let mut padded = tar.clone();
         padded.resize(tar.len() + 10240, 0);
         assert_eq!(
-            apply_layer(&padded, &dest, &mut Default::default()).unwrap(),
+            apply_layer(Cursor::new(&padded), &dest, &mut Default::default()).unwrap(),
             1
         );
 
@@ -6096,7 +6541,7 @@ mod tests {
         let mut garbage = tar;
         garbage.push(1);
         for layer in [hidden, garbage] {
-            let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
+            let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
             assert!(err.to_string().contains("after the end"), "{err:#}");
         }
         assert!(!dest.join("hidden").exists());
@@ -6128,7 +6573,7 @@ mod tests {
         pax.get_mut().append(&mut entry);
 
         for layer in [gnu.into_inner().unwrap(), pax.into_inner().unwrap()] {
-            let err = apply_layer(&layer, &dest, &mut Default::default()).unwrap_err();
+            let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
             assert!(err.to_string().contains("refusing sparse entry"), "{err:#}");
             assert_escaped(&err);
             assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "{err:#}");
@@ -6151,8 +6596,12 @@ mod tests {
         ar.append(&x, &record[..]).unwrap();
         let mut entry = tar_of(&[("f\x1b[2J", b"x")]);
         ar.get_mut().append(&mut entry);
-        let err =
-            apply_layer(&ar.into_inner().unwrap(), &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(
+            Cursor::new(&ar.into_inner().unwrap()),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("malformed PAX record on entry"),
             "{err:#}"
@@ -6180,14 +6629,14 @@ mod tests {
                 tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
             )
             .unwrap();
-            let err = read_archive(&path).unwrap_err();
+            let err = read_archive(&path, tmp.path()).unwrap_err();
             assert!(
                 err.to_string().contains("second index.json"),
                 "{twin}: {err}"
             );
         }
         std::fs::write(&path, tar_of_raw_names(&[("../x", b"")])).unwrap();
-        let err = read_archive(&path).unwrap_err();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
         assert!(err.to_string().contains("climbs above"), "{err}");
     }
 
@@ -6205,7 +6654,7 @@ mod tests {
             ("blobs", tar::EntryType::Symlink),
         ] {
             std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
-            let err = read_archive(&path).unwrap_err();
+            let err = read_archive(&path, tmp.path()).unwrap_err();
             assert!(err.to_string().contains("is not one"), "{name}: {err}");
         }
     }
@@ -7127,7 +7576,8 @@ mod tests {
     // is a file that grew, not a pipe.
     #[test]
     fn read_archive_reads_a_file_past_its_length_as_one_that_grew() {
-        let err = read_archive(Path::new("/proc/self/status")).unwrap_err();
+        let tmp = tempfile::tempdir().unwrap();
+        let err = read_archive(Path::new("/proc/self/status"), tmp.path()).unwrap_err();
         assert!(
             format!("{err:#}").contains("the OCI archive grew while unpack read it"),
             "{err:#}"
@@ -7164,7 +7614,7 @@ mod tests {
                 .open(&writer)
                 .and_then(|mut w| w.write_all(&data));
         });
-        let err = read_archive(&fifo).unwrap_err();
+        let err = read_archive(&fifo, tmp.path()).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing a GNU long name"),
             "{err:#}"
@@ -7207,8 +7657,12 @@ mod tests {
         let dest = tmp.path().join("out");
         std::fs::create_dir(&dest).unwrap();
         let long = format!("{}/f", "d".repeat(MAX_IMAGE_PATH));
-        let err =
-            apply_layer(&tar_of(&[(&long, b"x")]), &dest, &mut Applied::default()).unwrap_err();
+        let err = apply_layer(
+            Cursor::new(&tar_of(&[(&long, b"x")])),
+            &dest,
+            &mut Applied::default(),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("its path runs past {MAX_IMAGE_PATH} bytes")),
             "{err:#}"
@@ -7216,15 +7670,24 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 
         let deep = format!("{}f", "d/".repeat(MAX_DIRS_PER_ENTRY + 1));
-        let err =
-            apply_layer(&tar_of(&[(&deep, b"x")]), &dest, &mut Applied::default()).unwrap_err();
+        let err = apply_layer(
+            Cursor::new(&tar_of(&[(&deep, b"x")])),
+            &dest,
+            &mut Applied::default(),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}")
                 .contains(&format!("makes more than {MAX_DIRS_PER_ENTRY} directories")),
             "{err:#}"
         );
         let ok = format!("{}f", "e/".repeat(MAX_DIRS_PER_ENTRY));
-        apply_layer(&tar_of(&[(&ok, b"x")]), &dest, &mut Applied::default()).unwrap();
+        apply_layer(
+            Cursor::new(&tar_of(&[(&ok, b"x")])),
+            &dest,
+            &mut Applied::default(),
+        )
+        .unwrap();
     }
 
     // TASK-352 (F56): files, directories and links count across layers, the parent
@@ -7240,23 +7703,23 @@ mod tests {
         };
         // Three entries with room for two: refused before the layer changes anything.
         let three = tar_of(&[("a", b"1"), ("b", b"2"), ("c", b"3")]);
-        let err = apply_layer(&three, &dest, &mut near(2)).unwrap_err();
+        let err = apply_layer(Cursor::new(&three), &dest, &mut near(2)).unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("more than {MAX_IMAGE_ENTRIES} files")),
             "{err:#}"
         );
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
         let mut applied = near(3);
-        apply_layer(&three, &dest, &mut applied).unwrap();
+        apply_layer(Cursor::new(&three), &dest, &mut applied).unwrap();
         assert_eq!(applied.made, MAX_IMAGE_ENTRIES);
 
         // One entry whose path makes three directories counts four.
         let nested = tar_of(&[("p/q/r/f", b"x")]);
-        let err = apply_layer(&nested, &dest, &mut near(3)).unwrap_err();
+        let err = apply_layer(Cursor::new(&nested), &dest, &mut near(3)).unwrap_err();
         assert!(format!("{err:#}").contains("files, directories"), "{err:#}");
         let fresh = tmp.path().join("fresh");
         std::fs::create_dir(&fresh).unwrap();
-        apply_layer(&nested, &fresh, &mut near(4)).unwrap();
+        apply_layer(Cursor::new(&nested), &fresh, &mut near(4)).unwrap();
     }
 
     // TASK-351 (F55): the setuid/setgid and directory-mode records hold at most
@@ -7271,18 +7734,18 @@ mod tests {
             ..Applied::default()
         };
         let setid = tar_with_modes(&[("bin", tar::EntryType::Regular, 0o4755)]);
-        let err = apply_layer(&setid, &dest, &mut near(3)).unwrap_err();
+        let err = apply_layer(Cursor::new(&setid), &dest, &mut near(3)).unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("run past {MAX_RECORD_BYTES} bytes")),
             "{err:#}"
         );
-        apply_layer(&setid, &dest, &mut near(4)).unwrap();
+        apply_layer(Cursor::new(&setid), &dest, &mut near(4)).unwrap();
         let held = tar_with_modes(&[("dir", tar::EntryType::Directory, 0o555)]);
-        let err = apply_layer(&held, &dest, &mut near(3)).unwrap_err();
+        let err = apply_layer(Cursor::new(&held), &dest, &mut near(3)).unwrap_err();
         assert!(
             format!("{err:#}").contains("restricted directory"),
             "{err:#}"
         );
-        apply_layer(&held, &dest, &mut near(4)).unwrap();
+        apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
     }
 }
