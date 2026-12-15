@@ -1499,7 +1499,7 @@ fn is_marker(path: &Path) -> bool {
 // sparse entry fails here, before any file is written: tar expands its holes, so a few header
 // bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
 // Docker and BuildKit use, cannot).
-fn scan_layer<R: Read + Seek>(mut tar: R) -> Result<LayerScan> {
+fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
     let mut whiteouts = Vec::new();
     let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
     for entry in tar::Archive::new(&mut tar).entries()? {

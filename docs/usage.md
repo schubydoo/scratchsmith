@@ -1203,7 +1203,8 @@ applies once decompressed, in temporary files with no name. These files are on t
 the target directory, not in `$TMPDIR`. When the target does not exist yet, they are on the file
 system of its nearest existing parent. That file system needs room for the archive and its
 largest decompressed layer, as well as the image. The files are gone when `unpack` ends, also on
-an error.
+an error. If the target directory exists and you cannot write to it, `unpack` stops with
+a "making a spool file" error.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. To pack against the root of a distro image, see
