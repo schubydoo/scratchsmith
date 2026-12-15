@@ -3280,7 +3280,7 @@ mod tests {
         let mut res = with_lib("libreal.so.1", &lib);
         res.elf_types.insert(lib.clone(), e_type);
         res.pins.insert(lib.clone(), pin);
-        // The same type, so the check after the copy would pass it: only the pin stops it.
+        // The same type, and a held copy is never type-checked: only the pin stops the swap.
         let mut swapped = original.clone();
         *swapped.last_mut().unwrap() ^= 0xff;
         fs::remove_file(&lib).unwrap();
