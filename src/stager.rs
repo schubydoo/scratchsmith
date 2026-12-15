@@ -2161,10 +2161,14 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             continue;
         }
         let path = entry.path();
-        // A regular file that cannot be opened fails the pack: skipping it would skip its
-        // check, for example when the walk has used up the file descriptors.
-        let file =
-            std::fs::File::open(path).with_context(|| format!("reading {}", printable(path)))?;
+        // A file this user may not read is skipped, as ldconfig, run as the same user, cannot
+        // read it either and makes no link for it. Any other failure to open fails the pack,
+        // so no file that ldconfig can read escapes the check.
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", printable(path))),
+        };
         let mut magic = [0u8; 4];
         if file.read_exact_at(&mut magic, 0).is_err() || magic != *b"\x7fELF" {
             continue;
@@ -4339,24 +4343,25 @@ mod tests {
         }
     }
 
-    // A file the check cannot open fails the pack, so no file escapes the check unread.
+    // A file this user may not read is skipped, as in 2.6.1: ldconfig, run as the same user,
+    // cannot read it either. Its soname would fail the check if the file were read.
     #[test]
-    fn a_staged_file_the_soname_check_cannot_open_fails_it() {
+    fn a_staged_file_this_user_may_not_read_is_skipped_as_ldconfig_skips_it() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("lib/libx.so");
         let bytes = crate::ldcache::tests::tiny_dso_bytes(62, Some(b"../../ESCAPED.so"));
         make_file(&file, &bytes);
+        assert!(
+            refuse_climbing_sonames(tmp.path()).is_err(),
+            "readable, it is refused"
+        );
         fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = fs::File::open(&file).is_err().then_some(());
         let result = refuse_climbing_sonames(tmp.path());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         required!(unreadable, "cannot make it unreadable (running as root?)");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("libx.so") && err.contains("Permission denied"),
-            "{err}"
-        );
+        result.unwrap();
     }
 
     // F65: a soname link that cannot be made names the link path, and that path comes from
