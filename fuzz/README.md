@@ -24,6 +24,7 @@ cargo +nightly fuzz run <target>
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a foreign-arch `--sysroot` pack writes: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
 | `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
+| `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from

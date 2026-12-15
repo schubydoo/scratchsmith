@@ -1232,21 +1232,25 @@ fn walk_in_root(
     use rustix::io::Errno;
     use std::os::unix::ffi::OsStrExt;
     const MAX_LINKS: usize = 40;
-    // The parts of `path`, last first, so `pop` takes them in order.
-    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
-        path.components()
-            .rev()
-            .filter_map(|c| match c {
-                std::path::Component::Normal(n) => Some(n.to_os_string()),
-                std::path::Component::ParentDir => Some("..".into()),
-                _ => None,
-            })
-            .collect()
+    // The parts of `path`, last first, so `pop` takes them in order. A `.` part and a trailing
+    // `/` (kept as a `.`) stay, as in the kernel: the part before one must be a directory.
+    let parts = |path: &[u8]| -> Vec<std::ffi::OsString> {
+        let mut parts: Vec<_> = path
+            .split(|&b| b == b'/')
+            .filter(|p| !p.is_empty())
+            .map(|p| std::ffi::OsStr::from_bytes(p).to_os_string())
+            .collect();
+        if path.ends_with(b"/") && !parts.is_empty() {
+            parts.push(".".into());
+        }
+        parts.reverse();
+        parts
     };
-    let mut todo = parts(rel);
-    if todo.is_empty() {
+    // As in the kernel, only an empty path fails here. `/` names the root.
+    if rel.as_os_str().is_empty() {
         return Err(Errno::NOENT);
     }
+    let mut todo = parts(rel.as_os_str().as_bytes());
     let mut dirs = vec![root];
     let mut links = 0;
     while let Some(part) = todo.pop() {
@@ -1254,6 +1258,9 @@ fn walk_in_root(
             if dirs.len() > 1 {
                 dirs.pop();
             }
+            continue;
+        }
+        if part == "." {
             continue;
         }
         let parent = dirs.last().expect("the root is never popped");
@@ -1277,8 +1284,8 @@ fn walk_in_root(
                 }
                 // The link the fd holds, not a second lookup by name.
                 let target = rustix::fs::readlinkat(&fd, "", Vec::new())?;
-                let target = Path::new(std::ffi::OsStr::from_bytes(target.as_bytes()));
-                if target.is_absolute() {
+                let target = target.as_bytes();
+                if target.starts_with(b"/") {
                     dirs.truncate(1);
                 }
                 todo.extend(parts(target));
@@ -1286,13 +1293,66 @@ fn walk_in_root(
             _ => return Err(Errno::NOTDIR),
         }
     }
-    // The path ended in `..`: the directory reached.
+    // The path ended in `..`, `.` or `/`: the directory reached.
     rustix::fs::openat(
         dirs.last().expect("the root is never popped"),
         ".",
         flags,
         Mode::empty(),
     )
+}
+
+// What `walk_in_root` and openat2 with RESOLVE_IN_ROOT give at `rel` under `root`, in that
+// order, each passed through `opened`. `None` where openat2 is missing or blocked.
+fn both_ways<T>(
+    root: &Path,
+    rel: &Path,
+    flags: rustix::fs::OFlags,
+    opened: impl Fn(rustix::fd::OwnedFd) -> T,
+) -> std::io::Result<Option<[rustix::io::Result<T>; 2]>> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    use rustix::io::Errno;
+    let dir = || {
+        let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        rustix::fs::open(root, at, Mode::empty())
+    };
+    let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+    if let Err(Errno::NOSYS | Errno::PERM) =
+        rustix::fs::openat2(dir()?, ".", flags, Mode::empty(), resolve)
+    {
+        return Ok(None);
+    }
+    let walked = walk_in_root(dir()?, rel, flags).map(&opened);
+    // The kernel's `..` step fails with EAGAIN when any rename races it: try again.
+    let kernel = loop {
+        match rustix::fs::openat2(dir()?, rel, flags, Mode::empty(), resolve) {
+            Err(Errno::AGAIN) => continue,
+            other => break other.map(&opened),
+        }
+    };
+    Ok(Some([walked, kernel]))
+}
+
+/// The device and inode of an opened file, or the errno of a failed open.
+#[doc(hidden)]
+pub type OpenedAt = Result<(u64, u64), i32>;
+
+/// For the `walk_in_root` fuzz target, not a stable API: the device and inode of what the
+/// userspace walk and openat2 with RESOLVE_IN_ROOT open read-only at `rel` under `root`, in
+/// that order, or the errno each fails with. `directory` adds O_DIRECTORY. `None` where
+/// openat2 is missing or blocked.
+#[doc(hidden)]
+pub fn open_both_ways(
+    root: &Path,
+    rel: &Path,
+    directory: bool,
+) -> std::io::Result<Option<[OpenedAt; 2]>> {
+    use rustix::fs::OFlags;
+    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    flags.set(OFlags::DIRECTORY, directory);
+    let id = |fd: rustix::fd::OwnedFd| rustix::fs::fstat(&fd).map(|st| (st.st_dev, st.st_ino));
+    let both = both_ways(root, rel, flags, id)?;
+    Ok(both.map(|ends| ends.map(|end| end.and_then(|id| id).map_err(|e| e.raw_os_error()))))
 }
 
 #[cfg(test)]
@@ -5255,37 +5315,31 @@ pub(crate) mod tests {
 
     // What `walk_in_root` and openat2 read at `rel` under `root`, in that order.
     fn read_both_ways(root: &Path, rel: &str) -> [rustix::io::Result<Vec<u8>>; 2] {
-        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        use rustix::fs::OFlags;
         use std::io::Read;
-        let dir = || {
-            let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-            rustix::fs::open(root, at, Mode::empty()).unwrap()
+        let read = |fd: rustix::fd::OwnedFd| {
+            let mut bytes = Vec::new();
+            std::fs::File::from(fd).read_to_end(&mut bytes).unwrap();
+            bytes
         };
         let flags = OFlags::RDONLY | OFlags::CLOEXEC;
-        let read = |fd: rustix::io::Result<rustix::fd::OwnedFd>| {
-            let mut bytes = Vec::new();
-            std::fs::File::from(fd?).read_to_end(&mut bytes).unwrap();
-            Ok(bytes)
-        };
-        let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
-        // The kernel's `..` step fails with EAGAIN when any rename races it: try again.
-        let kernel = || loop {
-            match rustix::fs::openat2(dir(), rel, flags, Mode::empty(), resolve) {
-                Err(rustix::io::Errno::AGAIN) => continue,
-                other => return other,
+        match both_ways(root, Path::new(rel), flags, read).unwrap() {
+            Some(both) => both,
+            // Without openat2 (before Linux 5.6, or blocked by seccomp), only the walk's own
+            // result is checked: it stands in for the kernel's, so the comparison is skipped.
+            None => {
+                crate::test_support::skip_optional(
+                    "openat2 is unavailable, so the walk is not compared with it",
+                );
+                let dir = rustix::fs::open(
+                    root,
+                    OFlags::PATH | OFlags::CLOEXEC,
+                    rustix::fs::Mode::empty(),
+                );
+                let walked = walk_in_root(dir.unwrap(), Path::new(rel), flags).map(read);
+                [walked.clone(), walked]
             }
-        };
-        let walked = read(walk_in_root(dir(), Path::new(rel), flags));
-        // Without openat2 (before Linux 5.6, or blocked by seccomp), only the walk's own
-        // result is checked: it stands in for the kernel's, so the comparison is skipped.
-        let probe = rustix::fs::openat2(dir(), ".", flags, Mode::empty(), resolve);
-        if let Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) = probe {
-            crate::test_support::skip_optional(
-                "openat2 is unavailable, so the walk is not compared with it",
-            );
-            return [walked.clone(), walked];
         }
-        [walked, read(kernel())]
     }
 
     #[test]
@@ -5309,6 +5363,44 @@ pub(crate) mod tests {
         // An absolute link to the host path names `root/<that path>`, which is not there.
         let [walked, kernel] = read_both_ways(&root, "a/host");
         assert_eq!(walked, Err(rustix::io::Errno::NOENT));
+        assert_eq!(walked, kernel);
+    }
+
+    // As in the kernel, a `.` part and a trailing `/` need a directory before them, and `/`
+    // names the root. Found by the `walk_in_root` fuzz target.
+    #[test]
+    fn the_walk_keeps_dot_parts_and_a_trailing_slash_as_the_kernel_does() {
+        use rustix::io::Errno;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        fs::create_dir_all(root.join("d")).unwrap();
+        fs::write(root.join("d/f"), b"ROOT").unwrap();
+        for (at, to) in [("slash", "d/f/"), ("dot", "d/f/."), ("dir", "d/.")] {
+            std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        }
+        for rel in ["d/f/", "d/f/.", "slash", "dot", "d/f/..", "dir/f/"] {
+            let [walked, kernel] = read_both_ways(&root, rel);
+            assert_eq!(walked, Err(Errno::NOTDIR), "{rel}");
+            assert_eq!(walked, kernel, "{rel}");
+        }
+        for rel in ["dir/f", "./d/./f", "d//f"] {
+            let [walked, kernel] = read_both_ways(&root, rel);
+            assert_eq!(walked.as_deref(), Ok(&b"ROOT"[..]), "{rel}");
+            assert_eq!(walked, kernel, "{rel}");
+        }
+        // The root itself, opened both ways.
+        let root_ino = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&root).unwrap());
+        for rel in [".", "/", "d/.."] {
+            match open_both_ways(&root, Path::new(rel), true).unwrap() {
+                Some([walked, kernel]) => {
+                    assert_eq!(walked.map(|(_, ino)| ino), Ok(root_ino), "{rel}");
+                    assert_eq!(walked, kernel, "{rel}");
+                }
+                None => crate::test_support::skip_optional("openat2 is unavailable"),
+            }
+        }
+        let [walked, kernel] = read_both_ways(&root, "");
+        assert_eq!(walked, Err(Errno::NOENT));
         assert_eq!(walked, kernel);
     }
 

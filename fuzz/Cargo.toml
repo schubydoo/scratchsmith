@@ -109,3 +109,10 @@ path = "fuzz_targets/workflow_commands.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "walk_in_root"
+path = "fuzz_targets/walk_in_root.rs"
+test = false
+doc = false
+bench = false
