@@ -217,7 +217,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     if stopped {
         if let Err(e) = kept {
             bail!(
-                "{e:#}. scratchsmith stopped rpmdb --exportdb there. Its messages:{}",
+                "{e:#}. scratchsmith stopped rpmdb --exportdb there ({status}). Its messages:{}",
                 crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
             );
         }
@@ -411,8 +411,9 @@ const MAX_HEADER_DATA: usize = 0x0fff_ffff;
 ///
 /// A header is the magic, an entry count, a data length, that many 16-byte index entries,
 /// and the data. The counts are checked against rpm's limits before the body is read, and the
-/// body grows only as its bytes arrive, so a damaged or hostile list cannot make a large
-/// allocation. A list that ends inside a header, or is not a header list, is an error.
+/// body grows only as its bytes arrive, so a damaged or hostile list cannot make an allocation
+/// larger than the bytes it sends, or than rpm's limits. A list that ends inside a header, or
+/// is not a header list, is an error.
 struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.

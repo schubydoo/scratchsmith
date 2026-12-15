@@ -4008,7 +4008,7 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
         .output()
         .unwrap();
     let took = started.elapsed();
-    // The pid file outlives the temporary directory only in `out`: read it now.
+    // The pid file is in `tmp`, which this function drops: read it now.
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
         let pid = pid.trim();
         let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
