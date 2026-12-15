@@ -1462,9 +1462,11 @@ image. Scratchsmith does not check either one.
 Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils.
 On Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that
 runs `/bin/busybox` and prints its help. When the path you name is a link to a file of another
-name, `pack` warns and names the fix. With the default `--symlinks copy-all`, that fix is
+name and you set no `--entrypoint`, `pack` warns and names the fix. A versioned name, such as
+`python3` for `python3.13`, gets no warning. With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
-program by that name. The default entrypoint changes in 3.0.
+program by that name. The warning also comes for a link to a program that ignores its name, such
+as `/bin/sh` to `dash`. To keep the real path and stop the warning, set `--entrypoint` to it.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command

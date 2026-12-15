@@ -1598,6 +1598,42 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
     assert!(stdout.starts_with("uid="), "{stdout}");
 }
 
+// TASK-564 without Docker or busybox: the warning's fix follows `--symlinks`, and a set
+// `--entrypoint` silences it.
+#[test]
+fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    std::os::unix::fs::symlink(bin, &app).unwrap();
+    let link_warnings = |opts: &PackOptions, out: &str| -> Vec<String> {
+        let sink = scratchsmith::pack::Sink::Rootfs(tmp.path().join(out));
+        let report = scratchsmith::pack::pack(&app, opts, sink).unwrap();
+        let warnings = report.warnings.into_iter();
+        warnings.filter(|w| w.contains("is a link to")).collect()
+    };
+    let shown = app.display();
+    let copied = link_warnings(&PackOptions::default(), "copy-all");
+    let fix = format!("add `--symlinks copy-unsafe --entrypoint {shown}`");
+    assert!(matches!(&copied[..], [w] if w.contains(&fix)), "{copied:?}");
+    let kept = PackOptions {
+        symlinks: scratchsmith::stager::SymlinkMode::CopyUnsafe,
+        ..Default::default()
+    };
+    let kept = link_warnings(&kept, "copy-unsafe");
+    let fix = format!("add `--entrypoint {shown}`");
+    assert!(matches!(&kept[..], [w] if w.contains(&fix)), "{kept:?}");
+    let set = PackOptions {
+        image: ImageConfig {
+            entrypoint: vec![bin.display().to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let set = link_warnings(&set, "entrypoint-set");
+    assert!(set.is_empty(), "{set:?}");
+}
+
 #[test]
 fn smoke_with_push_is_rejected() {
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));

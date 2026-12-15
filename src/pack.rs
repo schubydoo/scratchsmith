@@ -2020,7 +2020,7 @@ fn sign_pushed(
 // image runs the real path, so a program that acts on the name it runs as (busybox, toybox, a
 // single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
 // `python3.13`, starts the real name and is no such program. `keeps_link` says the image
-// keeps the named path as a link, which `--entrypoint` can then name. 3.0 changes the default.
+// keeps the named path as a link, which `--entrypoint` can then name.
 fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Option<String> {
     let (Some(name), Some(real)) = (named.file_name(), entrypoint.file_name()) else {
         return None;
@@ -2036,7 +2036,7 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
     Some(format!(
         "{shown} is a link to {real}, and the image runs {real}. A program that acts on the \
          name it runs as, such as busybox, runs as {real_name} there. To run it as {name}, add \
-         `{fix}`. The default changes in 3.0.",
+         `{fix}`.",
         real = resolver::printable(entrypoint),
         real_name = resolver::printable(Path::new(real)),
         name = resolver::printable(Path::new(name)),
