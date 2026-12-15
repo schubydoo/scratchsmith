@@ -214,18 +214,106 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 /// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
 /// name that ldconfig would not read costs nothing.
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    raw_sonames_in(bytes)
+}
+
+/// Bytes that `raw_sonames_in` reads one at a time: a slice, or a file read in blocks.
+pub trait SonameBytes {
+    /// The length every read is bounded by.
+    fn size(&self) -> u64;
+    /// The byte at `at`, or `None` past the end.
+    fn at(&self, at: u64) -> Option<u8>;
+}
+
+impl SonameBytes for [u8] {
+    fn size(&self) -> u64 {
+        self.len() as u64
+    }
+    fn at(&self, at: u64) -> Option<u8> {
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| self.get(at))
+            .copied()
+    }
+}
+
+/// A file read in blocks of `block` bytes, only where `raw_sonames_in` looks. The same function
+/// reads it, so it gives the same names as `raw_sonames` over the whole file. A failed read does
+/// not count as zeros, which could hide a name: the caller takes it from `error`.
+pub struct BlockBytes<F> {
+    read: F,
+    size: u64,
+    block: u64,
+    // Indexed by block number, grown only to the highest block read.
+    blocks: std::cell::RefCell<Vec<Option<Vec<u8>>>>,
+    error: std::cell::RefCell<Option<std::io::Error>>,
+    failed: std::cell::Cell<bool>,
+}
+
+impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> BlockBytes<F> {
+    /// `read` fills its buffer from the offset, as `FileExt::read_exact_at` does. `block` is
+    /// at least 1.
+    pub fn new(size: u64, block: u64, read: F) -> Self {
+        BlockBytes {
+            read,
+            size,
+            block: block.max(1),
+            blocks: Default::default(),
+            error: Default::default(),
+            failed: Default::default(),
+        }
+    }
+
+    /// The first read that failed, if any.
+    pub fn error(&self) -> Option<std::io::Error> {
+        self.error.borrow_mut().take()
+    }
+}
+
+impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn at(&self, at: u64) -> Option<u8> {
+        if at >= self.size || self.failed.get() {
+            return None;
+        }
+        let slot = usize::try_from(at / self.block).ok()?;
+        let offset = (at % self.block) as usize;
+        if let Some(Some(block)) = self.blocks.borrow().get(slot) {
+            return block.get(offset).copied();
+        }
+        let start = at - at % self.block;
+        let mut buf = vec![0; self.block.min(self.size - start) as usize];
+        if let Err(err) = (self.read)(&mut buf, start) {
+            self.failed.set(true);
+            *self.error.borrow_mut() = Some(err);
+            return None;
+        }
+        let byte = buf.get(offset).copied();
+        let mut blocks = self.blocks.borrow_mut();
+        if blocks.len() <= slot {
+            blocks.resize(slot + 1, None);
+        }
+        blocks[slot] = Some(buf);
+        byte
+    }
+}
+
+/// `raw_sonames` over any `SonameBytes`.
+pub fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
-    if bytes.len() < 16 || bytes[..4] != *b"\x7fELF" {
+    if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
         return names;
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
     // read both ways.
-    let widths: &[bool] = match bytes[4] {
-        1 => &[false],
-        2 => &[true],
+    let widths: &[bool] = match bytes.at(4) {
+        Some(1) => &[false],
+        Some(2) => &[true],
         _ => &[false, true],
     };
-    let file_le = bytes[5] != 2;
+    let file_le = bytes.at(5) != Some(2);
     for &wide in widths {
         for le in [file_le, cfg!(target_endian = "little")] {
             for name in sonames_read(bytes, wide, le) {
@@ -239,17 +327,16 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 // `raw_sonames` in one byte order. A field past the end of the file reads as zeros.
-fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
-    let len = bytes.len() as u64;
+fn sonames_read<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec<Vec<u8>> {
+    let len = bytes.size();
     let field = |at: u64, size: u64| -> u64 {
+        // Every byte of a field that starts past the end reads as zero.
+        if at >= len {
+            return 0;
+        }
         let mut v = [0u8; 8];
         for i in 0..size {
-            let b = at
-                .checked_add(i)
-                .and_then(|at| usize::try_from(at).ok())
-                .and_then(|at| bytes.get(at))
-                .copied()
-                .unwrap_or(0);
+            let b = at.checked_add(i).and_then(|at| bytes.at(at)).unwrap_or(0);
             let i = i as usize;
             v[if le { i } else { size as usize - 1 - i }] = b;
         }
@@ -331,9 +418,13 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
             continue;
         }
         if tag == 14 {
-            let tail = &bytes[start as usize..];
-            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-            names.push(tail[..end].to_vec());
+            let mut name = Vec::new();
+            let mut at = start;
+            while let Some(b) = bytes.at(at).filter(|&b| b != 0) {
+                name.push(b);
+                at += 1;
+            }
+            names.push(name);
         }
     }
     names
@@ -992,6 +1083,50 @@ pub(crate) mod tests {
                 "wide {wide}"
             );
         }
+    }
+
+    #[test]
+    fn block_reads_find_the_names_a_whole_read_finds() {
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
+        let mut inputs = vec![
+            whole.clone(),
+            whole[..whole.len() - 1].to_vec(),
+            elf(2, 1, &[plain(true, 0x100, b"libonly.so")]),
+            elf(3, 1, &[plain(false, 0x100, b"libc32.so")]),
+            b"not an ELF".to_vec(),
+        ];
+        inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
+        for bytes in &inputs {
+            let want = raw_sonames(bytes);
+            for block in [1, 3, 7, 64, 4096] {
+                let reads = std::cell::Cell::new(0);
+                let blocks = BlockBytes::new(bytes.len() as u64, block, |buf: &mut [u8], at| {
+                    reads.set(reads.get() + 1);
+                    buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
+                    Ok(())
+                });
+                assert_eq!(raw_sonames_in(&blocks), want, "block {block}");
+                assert!(blocks.error().is_none());
+                // Each block is read once, however often a field in it is.
+                assert!(reads.get() as u64 <= (bytes.len() as u64).div_ceil(block));
+            }
+        }
+        assert_eq!(raw_sonames(&whole), vec![b"../x.so".to_vec()]);
+    }
+
+    #[test]
+    fn a_failed_block_read_is_an_error_not_zeros() {
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
+        // Every read past the first block fails: the names cannot be read, and that shows.
+        let blocks = BlockBytes::new(whole.len() as u64, 16, |buf: &mut [u8], at| {
+            if at > 0 {
+                return Err(std::io::Error::other("bad disk"));
+            }
+            buf.copy_from_slice(&whole[..buf.len()]);
+            Ok(())
+        });
+        assert!(!raw_sonames_in(&blocks).contains(&b"../x.so".to_vec()));
+        assert_eq!(blocks.error().unwrap().to_string(), "bad disk");
     }
 
     #[test]
