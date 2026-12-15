@@ -239,7 +239,7 @@ pub enum Command {
         /// a `sha256-<hex>` tag.
         #[arg(long = "push-untagged")]
         push_untagged: bool,
-        /// Image entrypoint (defaults to the packed binary's path).
+        /// Image entrypoint (defaults to the packed binary's real path, after symlinks).
         #[arg(long, value_name = "PATH")]
         entrypoint: Option<String>,
         /// Default argument for the entrypoint; repeatable. Flag-like values are
