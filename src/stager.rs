@@ -2356,6 +2356,19 @@ mod tests {
         assert_eq!(placed, None, "a host link was placed");
         let msg = format!("{:#}", result.unwrap_err());
         assert!(msg.contains("a link in the root leads outside it"), "{msg}");
+        // No hint for a missing source on the host, or another error in the root.
+        fs::write(root.join("f"), b"").unwrap();
+        for src in [base.join("missing"), root.join("f/x")] {
+            let files = [AddFile {
+                src,
+                dst: PathBuf::from("/y"),
+            }];
+            let err =
+                stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root)
+                    .unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(!msg.contains("leads outside it"), "{msg}");
+        }
     }
 
     // TASK-563. The same --add-file link with no swap is placed with its value in the root.

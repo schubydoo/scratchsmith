@@ -1055,14 +1055,7 @@ fn open_flags_in(
     host: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
 ) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, ResolveFlags};
-    // `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from
-    // the working directory.
-    if !root.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("the root {} is not an absolute path", printable(root)),
-        ));
-    }
+    refuse_relative_root(root)?;
     // A path outside the root is a host path by design: a binary outside `--sysroot`, and the
     // `$ORIGIN` libraries beside it.
     let rel = path
@@ -1089,6 +1082,18 @@ fn open_flags_in(
     }
 }
 
+// `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from the
+// working directory.
+fn refuse_relative_root(root: &Path) -> std::io::Result<()> {
+    match root.is_absolute() {
+        true => Ok(()),
+        false => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the root {} is not an absolute path", printable(root)),
+        )),
+    }
+}
+
 /// What `path` itself is, not followed, and a link's value: read from its directory, opened
 /// inside `root` as [`open_in`] opens a file. So a directory swapped for a host link after the
 /// in-root walk cannot show a host entry (TASK-563). A path outside the root is the host's.
@@ -1098,10 +1103,7 @@ pub(crate) fn lstat_in(
 ) -> std::io::Result<(rustix::fs::FileType, Option<PathBuf>)> {
     use rustix::fs::{AtFlags, FileType, OFlags};
     use std::os::unix::ffi::OsStrExt;
-    // As in `open_in`: a relative root is a caller's bug, never read from the working directory.
-    if !root.is_absolute() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
+    refuse_relative_root(root)?;
     if !path.starts_with(root) || root == Path::new("/") {
         let md = std::fs::symlink_metadata(path)?;
         let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
@@ -5197,8 +5199,15 @@ pub(crate) mod tests {
             assert_eq!(lstat_in(&root, &root.join("etc/..")).unwrap(), dir, "{how}");
             let err = lstat_in(&root, &root.join("swapped/..")).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{how}");
-            let err = lstat_in(Path::new("root"), Path::new("root/etc/l")).unwrap_err();
-            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{how}");
+            // A relative root is refused for an entry at its top, the root itself, and a path
+            // outside it, each of which skips the open in the root.
+            for path in ["root/l", "root", "elsewhere"] {
+                let err = lstat_in(Path::new("root"), Path::new(path)).unwrap_err();
+                assert!(
+                    err.to_string().contains("is not an absolute path"),
+                    "{how} {path}: {err}"
+                );
+            }
             // Outside the root, the host's own entry.
             let host_link = (FileType::Symlink, Some(PathBuf::from("/HOST SECRET")));
             assert_eq!(
