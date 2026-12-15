@@ -218,7 +218,7 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// `raw_sonames` over a file of `size` bytes, read in blocks of `block` bytes, and only the
-/// blocks that ldconfig's read touches. `read` fills its buffer from the offset, as
+/// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
 /// `FileExt::read_exact_at` does. The same function reads the bytes, so the names are those
 /// `raw_sonames` finds in the whole file. A failed read fails the call: the names are never
 /// read with a block missing. A `block` of 0 counts as 1.
@@ -232,6 +232,7 @@ pub fn raw_sonames_read(
         size,
         block: block.max(1) as u64,
         blocks: Default::default(),
+        last: Default::default(),
         error: Default::default(),
     };
     let names = raw_sonames_in(&bytes);
@@ -267,7 +268,9 @@ struct BlockBytes<F> {
     read: F,
     size: u64,
     block: u64,
-    blocks: std::cell::RefCell<std::collections::BTreeMap<u64, Vec<u8>>>,
+    blocks: std::cell::RefCell<std::collections::BTreeMap<u64, std::rc::Rc<[u8]>>>,
+    // The block read last, checked before the map: most reads are next to the one before.
+    last: std::cell::RefCell<Option<(u64, std::rc::Rc<[u8]>)>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
 }
 
@@ -280,18 +283,29 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
             return None;
         }
         let (index, offset) = (at / self.block, at % self.block);
-        if let Some(block) = self.blocks.borrow().get(&index) {
-            return block.get(offset as usize).copied();
+        if let Some((last, block)) = &*self.last.borrow() {
+            if *last == index {
+                return block.get(offset as usize).copied();
+            }
         }
-        let start = at - offset;
-        // At most `block`, which came from a `usize`.
-        let mut buf = vec![0; self.block.min(self.size - start) as usize];
-        if let Err(err) = (self.read)(&mut buf, start) {
-            *self.error.borrow_mut() = Some(err);
-            return None;
-        }
-        let byte = buf.get(offset as usize).copied();
-        self.blocks.borrow_mut().insert(index, buf);
+        let cached = self.blocks.borrow().get(&index).cloned();
+        let block = match cached {
+            Some(block) => block,
+            None => {
+                let start = at - offset;
+                // At most `block`, which came from a `usize`.
+                let mut buf = vec![0; self.block.min(self.size - start) as usize];
+                if let Err(err) = (self.read)(&mut buf, start) {
+                    *self.error.borrow_mut() = Some(err);
+                    return None;
+                }
+                let block: std::rc::Rc<[u8]> = buf.into();
+                self.blocks.borrow_mut().insert(index, block.clone());
+                block
+            }
+        };
+        let byte = block.get(offset as usize).copied();
+        *self.last.borrow_mut() = Some((index, block));
         byte
     }
 }
