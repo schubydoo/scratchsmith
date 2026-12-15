@@ -565,9 +565,10 @@ the file that read held open. Past 256 held files it opens the path again inside
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
 `--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that
-`--symlinks` keeps. A source spelled through a host link to the root now has its link read in the
-root as well, with no swap needed. Such a swap needs someone else who can write the root while
-`pack` runs, so no working pack depends on it.
+`--symlinks` keeps. Such a swap needs someone else who can write the root while `pack` runs, so
+no working pack depends on it. Through 2.6.1, that read of a kept link also took a host link with
+no swap, when a directory in the root linked to a host directory. A root is a tree of the target
+system, where such a link is broken anyway.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed
 
