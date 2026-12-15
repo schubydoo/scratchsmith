@@ -1311,7 +1311,8 @@ const STRIP_ARG_BYTES: usize = 64 * 1024;
 /// `strip --strip-unneeded` every path, in as few calls as `budget` argument bytes allow.
 ///
 /// A call that exits non-zero is rerun one file at a time, in order, so the error names the
-/// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun.
+/// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun. So is a
+/// call killed by a signal, which can leave strip's temp file beside a target.
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     let mut rest = paths;
     while !rest.is_empty() {
@@ -1334,10 +1335,13 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             .with_context(|| format!("running {program} (install binutils?)"))?;
         // A killed strip can leave its temp file beside a target: fail, never rerun.
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&out.status) {
+            let more = match chunk.len() - 1 {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
             bail!(
-                "{program} was killed by signal {signal} on {} and {} more:{}",
+                "{program} was killed by signal {signal} on {}{more}:{}",
                 printable(chunk[0]),
-                chunk.len() - 1,
                 crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
             );
         }
