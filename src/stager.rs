@@ -1303,8 +1303,9 @@ pub fn strip_and_measure_with(
     Ok(report)
 }
 
-// The argument bytes one strip call may carry: far below Linux's smallest ARG_MAX (128 KiB,
-// shared with the environment), so a long target list is split instead of failing with E2BIG.
+// The argument bytes one strip call may carry: half of Linux's smallest ARG_MAX (128 KiB),
+// so a long target list is split instead of failing with E2BIG. The environment counts
+// against the same limit, so this leaves it the other 64 KiB.
 const STRIP_ARG_BYTES: usize = 64 * 1024;
 
 /// `strip --strip-unneeded` every path, in as few calls as `budget` argument bytes allow.
@@ -3751,6 +3752,12 @@ mod tests {
         );
         fs::write(&program, script).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test thread's fork can still hold our write fd (ETXTBSY). Once one exec
+        // works, no writer is left. With no arguments the script exits before it logs.
+        while let Err(e) = Command::new(&program).status() {
+            assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         (program.display().to_string(), log)
     }
 
@@ -3866,7 +3873,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_strip_is_reported_once_with_no_rerun() {
+    fn a_missing_strip_is_reported_once_with_the_install_hint() {
         let tmp = tempfile::tempdir().unwrap();
         let (dest, tree, res, _) = strip_fixture(tmp.path());
         let program = tmp.path().join("no-such-strip").display().to_string();
