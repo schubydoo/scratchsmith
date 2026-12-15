@@ -27,3 +27,8 @@
 "\x00\x00\x00\x0e"
 "\x00\x00\x00\x00\x00\x00\x00\x05"
 "\x00\x00\x00\x00\x00\x00\x00\x0e"
+# TASK-579: the one-pass soname check branches on a `..` part, at the start of a name and
+# after a `/`.
+".."
+"/.."
+"/../"

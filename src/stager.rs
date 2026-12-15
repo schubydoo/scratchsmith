@@ -2151,7 +2151,8 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
 // lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
 // (`ldcache`) makes no link for a name with `/`.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
-// touches (TASK-554).
+// touches (TASK-554), each block once, and in time linear in the file size, however many
+// DT_SONAME entries share a string (TASK-579).
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
     for entry in walkdir::WalkDir::new(root).follow_links(false) {
@@ -2171,14 +2172,11 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         // The size is read once: bytes appended later are not read, and a file cut short
         // fails the read.
         let size = file.metadata().with_context(reading)?.len();
-        let sonames = crate::ldcache::raw_sonames_read(size, 4096, |buf: &mut [u8], at| {
+        let climbing = crate::ldcache::climbing_soname_read(size, 4096, |buf: &mut [u8], at| {
             file.read_exact_at(buf, at)
         })
         .with_context(reading)?;
-        for soname in sonames {
-            if !soname.split(|&b| b == b'/').any(|part| part == b"..") {
-                continue;
-            }
+        if let Some(soname) = climbing {
             let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
             bail!(
                 "{} has the soname {}, and its `..` would have ldconfig make a link outside the \
