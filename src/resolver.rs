@@ -5217,6 +5217,162 @@ pub(crate) mod tests {
         });
     }
 
+    // TASK-563. A root whose `d` climbs out of it: inside the root, `..` stops at the root, so
+    // `d` names `<root>/host`, which is not there. Through the host, `d` names `<base>/host`.
+    fn climbing_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
+        (tmp, root, host)
+    }
+
+    // TASK-563. `read_elf_info_in` opens the file inside the root.
+    #[test]
+    fn read_elf_info_in_reads_no_host_file() {
+        with_both_opens(|how| {
+            let (_tmp, root, host) = climbing_root();
+            let exe = std::env::current_exe().unwrap();
+            fs::copy(&exe, host.join("exe")).unwrap();
+            fs::create_dir_all(root.join("in")).unwrap();
+            fs::copy(&exe, root.join("in/exe")).unwrap();
+            read_elf_info_in(&root, &root.join("in/exe"))
+                .unwrap_or_else(|e| panic!("{how}: {e:#}"));
+            let err = read_elf_info_in(&root, &root.join("d/exe")).unwrap_err();
+            assert_not_found(&err);
+        });
+    }
+
+    // TASK-563. musl's path file is read inside the root.
+    #[test]
+    fn the_musl_path_file_is_read_in_the_root() {
+        with_both_opens(|how| {
+            let (_tmp, root, host) = climbing_root();
+            let file = Path::new("/etc/ld-musl-x86_64.path");
+            fs::create_dir_all(host.join("etc")).unwrap();
+            fs::write(host.join("etc/ld-musl-x86_64.path"), b"/host-only\n").unwrap();
+            fs::create_dir_all(root.join("in/etc")).unwrap();
+            fs::write(root.join("in/etc/ld-musl-x86_64.path"), b"/root-only\n").unwrap();
+            let dirs = musl_system_dirs(&root.join("in"), file);
+            assert_eq!(dirs, [PathBuf::from("/root-only")], "{how}");
+            std::os::unix::fs::symlink("d/etc", root.join("etc")).unwrap();
+            let dirs = musl_system_dirs(&root, file);
+            assert!(
+                !dirs.contains(&PathBuf::from("/host-only")),
+                "{how}: {dirs:?}"
+            );
+        });
+    }
+
+    // TASK-563: a source that swaps `dir` in the root for a link to `link` right before its
+    // `read_in` of `target`, after `locate` walked the path in the root.
+    struct SwapBeforeReadIn {
+        target: PathBuf,
+        dir: PathBuf,
+        link: PathBuf,
+    }
+
+    impl LinkInfoSource for SwapBeforeReadIn {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            GoblinSource.read(path)
+        }
+
+        fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            if path == self.target && !self.dir.is_symlink() {
+                fs::rename(&self.dir, self.dir.with_extension("walked")).unwrap();
+                std::os::unix::fs::symlink(&self.link, &self.dir).unwrap();
+            }
+            GoblinSource.read_in(root, path)
+        }
+    }
+
+    // TASK-563. The binary is read inside the root, also when its directory is swapped for a
+    // host link after `locate` found it.
+    #[test]
+    fn a_binary_dir_swapped_for_a_host_link_after_locate_reads_no_host_byte() {
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = std::env::current_exe().unwrap();
+            for dir in [root.join("app"), host.clone()] {
+                fs::create_dir_all(&dir).unwrap();
+                fs::copy(&exe, dir.join("exe")).unwrap();
+            }
+            let src = SwapBeforeReadIn {
+                target: root.join("app/exe"),
+                dir: root.join("app"),
+                link: host,
+            };
+            let res = resolve_with(&root.join("app/exe"), &Sysroot::new(&root), &[], &src);
+            assert_not_found(&res.expect_err(how));
+        });
+    }
+
+    // TASK-563. The program of `--add-binary`'s musl walk is read inside the root.
+    #[test]
+    fn a_musl_programs_dir_swapped_for_a_host_link_after_locate_reads_no_host_byte() {
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = std::env::current_exe().unwrap();
+            for dir in [root.join("app"), host.clone()] {
+                fs::create_dir_all(&dir).unwrap();
+                fs::copy(&exe, dir.join("exe")).unwrap();
+            }
+            touch(&root.join("lib/libadded.so"));
+            let src = SwapBeforeReadIn {
+                target: root.join("app/exe"),
+                dir: root.join("app"),
+                link: host,
+            };
+            let res = resolve_musl_library_with(
+                &root.join("lib/libadded.so"),
+                &root.join("app/exe"),
+                &Sysroot::new(&root),
+                &src,
+            );
+            assert_not_found(&res.expect_err(how));
+        });
+    }
+
+    // TASK-563. A CPU copy is compared with the shipped library as the root sees it. Through a
+    // link that climbs out of the root, the host would see one file where the root has two.
+    #[test]
+    fn a_cpu_copy_is_compared_with_the_library_as_the_root_sees_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        let exe = root.join("a/exe");
+        touch(&exe);
+        let haswell = root.join("a/haswell/libfoo.so.1");
+        touch(&haswell);
+        // Inside the root, `..` stops at the root: the shipped copy is `<root>/root/a/...`.
+        touch(&root.join("root/a/haswell/libfoo.so.1"));
+        fs::create_dir_all(root.join("a/x86_64")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../root/a/haswell/libfoo.so.1",
+            root.join("a/x86_64/libfoo.so.1"),
+        )
+        .unwrap();
+        let leaf = elf(&[], &[], &[], None);
+        let infos = HashMap::from([
+            (
+                canonical(&exe),
+                elf(&["libfoo.so.1"], &[], &["$ORIGIN/$PLATFORM"], None),
+            ),
+            (root.join("root/a/haswell/libfoo.so.1"), leaf.clone()),
+            (haswell.clone(), leaf),
+        ]);
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap();
+        assert!(res.missing.is_empty(), "{res:?}");
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+        assert!(res.notes[0].contains("`haswell`"), "{:?}", res.notes);
+    }
+
     // TASK-563. `lstat_in` reads an entry from its directory opened in the root: a directory
     // that is a host link shows no host entry, and an entry in the root keeps its value.
     #[test]
@@ -8719,6 +8875,23 @@ pub(crate) mod tests {
                     .or_insert_with(|| elf(&[], &[], &[], None));
             }
             MapSource { infos }
+        }
+
+        // TASK-563. A library musl finds in a system directory is walked inside the root: a
+        // link that climbs out of it stays in the root, as `..` stops there.
+        #[test]
+        fn a_musl_library_through_a_climbing_link_is_the_roots() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let root = base.join("root");
+            let exe = setup(&root);
+            touch(&root.join("host/libx.so.1"));
+            touch(&base.join("host/libx.so.1"));
+            std::os::unix::fs::symlink("../../host/libx.so.1", root.join("lib/libx.so.1")).unwrap();
+            let infos = HashMap::from([(canonical(&exe), bin(&["libx.so.1"], &[], &[]))]);
+            let res = resolve(&exe, &root, infos);
+            let paths: Vec<_> = res.libs.iter().map(|l| l.path.clone()).collect();
+            assert_eq!(paths, [root.join("host/libx.so.1")], "{res:?}");
         }
 
         #[test]

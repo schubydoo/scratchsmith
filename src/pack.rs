@@ -3483,4 +3483,128 @@ mod tests {
         pack(bin, &opts, Sink::Rootfs(base.join("out"))).unwrap();
         assert_eq!(opens(), before, "the root was opened again by its path");
     }
+
+    // TASK-563. A root whose `d` climbs out of it: inside the root, `..` stops at the root, so
+    // `d` names `<root>/host`, which is not there. Through the host, `d` names `<base>/host`.
+    // A read that leaves the root finds the host file put there.
+    fn climbing_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
+        (tmp, root, host)
+    }
+
+    // TASK-563. `--add-binary`'s data-file check opens the file inside the root.
+    #[test]
+    fn a_readable_non_elf_check_reads_no_host_file() {
+        let (_tmp, root, host) = climbing_root();
+        std::fs::write(host.join("data"), b"HOST SECRET").unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/data"), b"root").unwrap();
+        assert!(is_readable_non_elf(&root, &root.join("in/data")));
+        assert!(!is_readable_non_elf(&root, &root.join("d/data")));
+    }
+
+    // TASK-563. The --upx scan-gate check reads the binary inside the root.
+    #[test]
+    fn the_upx_scan_gate_check_reads_the_binary_in_the_root() {
+        use goblin::elf::section_header::SHT_PROGBITS;
+        let (_tmp, root, host) = climbing_root();
+        let payload = crate::resolver::tests::go_payload(64, 16);
+        let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
+        std::fs::write(host.join("go"), &go).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/go"), &go).unwrap();
+        let opts = PackOptions {
+            upx: true,
+            scan: Some(crate::supplychain::ScanRequest {
+                fail_on: Some(crate::supplychain::Severity::High),
+            }),
+            sysroot: Some(root.clone()),
+            ..PackOptions::default()
+        };
+        let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
+        assert!(err.is::<crate::cli::UsageError>(), "{err:#}");
+        let err = refuse_upx_scan_gate_on_go(&root.join("d/go"), &opts).unwrap_err();
+        let io = err.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(
+            io.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{err:#}"
+        );
+    }
+
+    // /usr/bin/id, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
+    fn id_needing_glibc_2_99() -> Vec<u8> {
+        let mut bytes = std::fs::read("/usr/bin/id").unwrap();
+        let at = bytes
+            .windows(11)
+            .position(|w| {
+                w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
+            })
+            .expect("id needs a two-digit GLIBC_2.x version");
+        bytes[at + 8..at + 10].copy_from_slice(b"99");
+        bytes
+    }
+
+    // TASK-563. The glibc version check reads the binary inside the root.
+    #[test]
+    fn the_glibc_version_check_reads_the_binary_in_the_root() {
+        let (_tmp, root, host) = climbing_root();
+        let id = id_needing_glibc_2_99();
+        std::fs::write(host.join("id"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/id"), &id).unwrap();
+        let mut resolution =
+            resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        resolution.sysroot = root.clone();
+        let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warnings = glibc_version_warnings(&root.join("d/id"), &[], &resolution);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // TASK-563. The musl check of an --add-binary file reads it inside the root.
+    #[test]
+    fn the_added_file_libc_check_reads_it_in_the_root() {
+        let (_tmp, root, host) = climbing_root();
+        let id = std::fs::read("/usr/bin/id").unwrap();
+        std::fs::write(host.join("lib.so"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/lib.so"), &id).unwrap();
+        let mut main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
+        let theirs = resolver::Resolution {
+            sysroot: root.clone(),
+            ..Default::default()
+        };
+        let bin = Path::new("/app");
+        let fits = |added: &Path| added_libs_fit(bin, &main, added, &theirs, "x");
+        let err = fits(&root.join("in/lib.so")).unwrap_err();
+        assert!(err.to_string().contains("loads glibc"), "{err:#}");
+        fits(&root.join("d/lib.so")).unwrap();
+    }
+
+    // TASK-563. An apk database is looked for inside the root.
+    #[test]
+    fn the_apk_database_is_looked_for_in_the_root() {
+        use crate::packages::PackagesOutput::Report;
+        let (_tmp, root, host) = climbing_root();
+        let db = host.join("apk/db/installed");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"").unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
+        let mut warnings = Vec::new();
+        let report = PackagesSelection::from_outputs(&[Report]).unwrap();
+        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("no dpkg or rpm database"),
+            "{warnings:?}"
+        );
+    }
 }

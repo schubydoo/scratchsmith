@@ -517,6 +517,10 @@ pub fn stage_added_files_in(
                 )
             })?,
         };
+        #[cfg(test)]
+        if let Some(swap) = tests::AFTER_ADD_FILE_LOCATE.with(std::cell::Cell::get) {
+            swap(&src);
+        }
         // `locate` walked every link under a root, so the entry itself is asked there, from
         // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
         let kind = match root == Path::new("/") {
@@ -2275,6 +2279,13 @@ mod tests {
             const { std::cell::Cell::new(None) };
     }
 
+    // Runs between an --add-file source's `locate` in the root and the check of its kind
+    // (TASK-563).
+    thread_local! {
+        pub(super) static AFTER_ADD_FILE_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     // TASK-563. An --add-file link in a --sysroot root, kept by Preserve: its directory swapped
     // for a host link after the walk does not place the host link's value in the image, through
     // openat2 and its fallback walk.
@@ -2386,6 +2397,103 @@ mod tests {
             assert!(!msg.contains("leads outside it"), "{msg}");
             assert!(msg.contains(cause), "{msg}");
         }
+    }
+
+    // TASK-563. An --add-file source's kind is read inside the root, also when its directory is
+    // swapped for a host link after `locate` found it. The host has a directory there.
+    #[test]
+    fn an_add_file_dir_swapped_after_locate_is_not_judged_by_the_host() {
+        fn swap(src: &Path) {
+            let dir = src.parent().unwrap();
+            let host = dir.parent().unwrap().parent().unwrap().join("host");
+            fs::rename(dir, dir.with_extension("walked")).unwrap();
+            std::os::unix::fs::symlink(host, dir).unwrap();
+        }
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            make_file(&root.join("etc/app.conf"), b"root");
+            fs::create_dir_all(base.join("host/app.conf")).unwrap();
+            let dest = base.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            let files = [AddFile {
+                src: root.join("etc/app.conf"),
+                dst: PathBuf::from("/etc/app.conf"),
+            }];
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(Some(swap)));
+            let result =
+                stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
+            AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(None));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            let err = result.unwrap_err();
+            let io = err.root_cause().downcast_ref::<std::io::Error>();
+            assert_eq!(
+                io.map(std::io::Error::kind),
+                Some(std::io::ErrorKind::NotFound),
+                "walk: {walk}: {err:#}"
+            );
+        }
+    }
+
+    // TASK-563. A --sysroot locale is looked for inside the root: a link that climbs out of it
+    // names nothing there, so the locale comes from the host fallback, with its warning.
+    #[test]
+    fn a_sysroot_locale_through_a_climbing_link_is_not_the_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (root, host) = (base.join("root"), base.join("fakehost"));
+        let name = "xx_XX.UTF-8";
+        make_file(&base.join("hostloc/LC_CTYPE"), b"HOST SECRET");
+        make_file(
+            &host.join("usr/lib/locale").join(name).join("LC_CTYPE"),
+            b"fallback",
+        );
+        fs::create_dir_all(root.join("usr/lib/locale")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../../hostloc",
+            root.join("usr/lib/locale").join(name),
+        )
+        .unwrap();
+        let dest = base.join("dest");
+        let warnings = stage_locales_with_host(&dest, &[name.to_string()], &root, &host).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(
+            fs::read(dest.join("usr/lib/locale").join(name).join("LC_CTYPE")).unwrap(),
+            b"fallback"
+        );
+    }
+
+    // TASK-563. The loader's machine is read inside the root.
+    #[test]
+    fn the_loaders_machine_is_read_in_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        // This test program, as an aarch64 ELF (or x86_64 on an aarch64 host).
+        let mut bytes = fs::read(std::env::current_exe().unwrap()).unwrap();
+        let other = match crate::resolver::host_machine() {
+            goblin::elf::header::EM_AARCH64 => goblin::elf::header::EM_X86_64,
+            _ => goblin::elf::header::EM_AARCH64,
+        };
+        bytes[18..20].copy_from_slice(&other.to_le_bytes());
+        make_file(&base.join("host/ld.so"), &bytes);
+        make_file(&root.join("in/ld.so"), &bytes);
+        std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
+        let with_loader = |source: PathBuf| Resolution {
+            sysroot: root.clone(),
+            interpreter: Some(ResolvedInterp {
+                image_path: PathBuf::from("/lib/ld.so"),
+                source,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            foreign_loader(&with_loader(root.join("in/ld.so"))),
+            Some(other)
+        );
+        assert_eq!(foreign_loader(&with_loader(root.join("d/ld.so"))), None);
     }
 
     // TASK-563. The same --add-file link with no swap is placed with its value in the root.
