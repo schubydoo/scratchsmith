@@ -1652,7 +1652,7 @@ fn stage_files_at(
 // value counts the `..` as a directory. Only then is the parent canonicalized, the way the
 // kernel walks it. A path with no `..` stays as given, so `/bin/python3` is not rewritten to
 // `/usr/bin/python3` on a merged-/usr host.
-fn named_binary_path(binary: &Path) -> Result<PathBuf> {
+pub(crate) fn named_binary_path(binary: &Path) -> Result<PathBuf> {
     use std::path::Component;
     let named =
         std::path::absolute(binary).with_context(|| format!("resolving {}", printable(binary)))?;
