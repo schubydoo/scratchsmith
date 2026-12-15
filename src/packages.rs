@@ -192,12 +192,15 @@ pub fn manager_at(root: &Path) -> Option<Manager> {
 /// to install). A `--sysroot` root brings its database but not its tools, so [`manager_at`]
 /// finds none there, and saying which tool is missing beats saying the root has no database.
 pub fn unread_database_at(root: &Path) -> Option<(&'static str, &'static str)> {
-    unread_database(root, |tool| {
-        Command::new(tool)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    })
+    unread_database(root, tool_runs)
+}
+
+// The tool starts and answers `--version`.
+fn tool_runs(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 // Where an rpm database sits: the old path, and the one rpm 4.16 and later default to.
@@ -237,11 +240,7 @@ fn dpkg_available_at(root: &Path) -> bool {
         .is_some_and(|m| m.len() > 0);
     // A database that dpkg-query would read elsewhere still counts, so the lookup refuses it
     // with the reason (`database_in_root`) and never runs dpkg-query on it.
-    (known || database_in_root(root, &admin, "dpkg-query").is_err())
-        && Command::new("dpkg-query")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+    (known || database_in_root(root, &admin, "dpkg-query").is_err()) && tool_runs("dpkg-query")
 }
 
 /// Ask dpkg which packages own the given files. Each file is `(host path, image path)`: the
@@ -286,11 +285,10 @@ pub fn owners_at(
             dpkg_owners(root, files, conventions, want_records)
         }
         Manager::Rpm => {
-            if let Some(db) = crate::rpm::db_path() {
-                database_in_root(root, &root.join(db.strip_prefix("/").unwrap_or(&db)), "rpm")?;
-            }
-            // rpm takes a literal path, so no path is left unasked.
-            let (packages, headers) = crate::rpm::owners(root, files, conventions, want_records)?;
+            let (packages, headers) = rpm_checked(root, crate::rpm::db_dir_under(root), || {
+                // rpm takes a literal path, so no path is left unasked.
+                crate::rpm::owners(root, files, conventions, want_records)
+            })?;
             Ok(Owners {
                 packages,
                 unasked: Vec::new(),
@@ -298,6 +296,18 @@ pub fn owners_at(
             })
         }
     }
+}
+
+// Run `lookup` only once the rpm database under `root` has passed `database_in_root`. A
+// database path rpm did not give is an error, never a skipped check (TASK-358).
+fn rpm_checked<T>(
+    root: &Path,
+    db_dir: Option<PathBuf>,
+    lookup: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let db = db_dir.context("asking rpm where its database lives")?;
+    database_in_root(root, &db, "rpm")?;
+    lookup()
 }
 
 // The path a database under `root` knows `host` by. `None` outside the root.
@@ -883,10 +893,9 @@ pub fn stage_records_at(
             // here. They are placed like any other record, at the host's database path, and
             // no write goes through a link or over a file already there.
             let files = crate::rpm::build_database(headers).map_err(skipped)?;
-            let db = crate::rpm::db_path()
+            let db_dir = crate::rpm::db_dir_under(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
-            let db_dir = rootfs.join(db.strip_prefix("/").unwrap_or(&db));
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
             for (name, bytes) in files {
                 let path = db_dir.join(name);
@@ -1308,6 +1317,31 @@ mod tests {
             format!("{err:#}").contains("refusing the package database"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn an_rpm_lookup_without_a_database_path_fails_before_rpm_runs() {
+        // TASK-497. With no `%{_dbpath}` the TASK-358 check cannot run, so the lookup must not.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let ran = std::cell::Cell::new(false);
+        let err = rpm_checked(&root, None, || {
+            ran.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("asking rpm where its database lives"),
+            "{err:#}"
+        );
+        assert!(!ran.get(), "rpm ran without the database check");
+        // With the path, a database that passes the check runs the lookup.
+        rpm_checked(&root, Some(root.join("var/lib/rpm")), || {
+            ran.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert!(ran.get());
     }
 
     #[test]

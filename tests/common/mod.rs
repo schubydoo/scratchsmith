@@ -94,6 +94,90 @@ pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
     path
 }
 
+/// The `--qf` format scratchsmith passes to `rpm -qf` and `rpm -q`, as rpm sees it.
+pub const RPM_ROW: &str = r"%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n";
+
+/// A fake rpm host under `dir`: `rpm` and `rpmdb` scripts whose database knows one package,
+/// `a`, owning every file, with no other package installed. Each call is logged, so a test can
+/// count the spawns and check their argv and locale.
+pub struct FakeRpm {
+    pub tools: std::path::PathBuf,
+    pub db: std::path::PathBuf,
+    pub headers: std::path::PathBuf,
+    pub log: std::path::PathBuf,
+}
+
+pub fn fake_rpm(dir: &Path) -> FakeRpm {
+    const LOG: &str = r#"printf 'LC_ALL=%s %s %s\n' "$LC_ALL" "${0##*/}" "$*" >> "$FAKE_LOG""#;
+    fake_tools(
+        dir,
+        &[
+            (
+                "rpm",
+                &format!(
+                    r#"{LOG}
+case "$*" in
+  "--eval %{{_dbpath}}") echo "$FAKE_DB" ;;
+  *"--whatprovides rpm") echo rpm ;;
+  "-qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
+  *) echo "package $* is not installed"; exit 1 ;;
+esac"#
+                ),
+            ),
+            (
+                "rpmdb",
+                &format!(
+                    r#"{LOG}
+case "$1" in
+  --exportdb) /bin/cat "$FAKE_HEADERS" ;;
+  --importdb) /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"; echo data > "$d/rpmdb.sqlite" ;;
+esac"#
+                ),
+            ),
+        ],
+    );
+    // One header: the magic, 4 index entries, 8 data bytes, then NAME 1000, VERSION 1001,
+    // RELEASE 1002 and ARCH 1022 as STRING (type 6) entries over the data "a", "1", "1", "x".
+    let mut header = vec![0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 8];
+    for (tag, offset) in [(1000u32, 0u32), (1001, 2), (1002, 4), (1022, 6)] {
+        for field in [tag, 6, offset, 1] {
+            header.extend(field.to_be_bytes());
+        }
+    }
+    header.extend(b"a\x001\x001\x00x\x00");
+    let fake = FakeRpm {
+        tools: dir.join("tools"),
+        db: dir.join("db"),
+        headers: dir.join("headers"),
+        log: dir.join("rpm.log"),
+    };
+    std::fs::create_dir_all(&fake.db).unwrap();
+    std::fs::write(&fake.headers, header).unwrap();
+    std::fs::write(&fake.log, "").unwrap();
+    fake
+}
+
+impl FakeRpm {
+    /// `scratchsmith` with only the fakes on PATH, so no dpkg-query answers first.
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        cmd.env("PATH", &self.tools)
+            .env("FAKE_DB", &self.db)
+            .env("FAKE_HEADERS", &self.headers)
+            .env("FAKE_LOG", &self.log);
+        cmd
+    }
+
+    /// Every rpm and rpmdb call so far, one `LC_ALL=<value> <program> <args>` line each.
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 /// Does `root` contain a file named `name`, at any depth?
 ///
 /// An unreadable directory reads as "not here" rather than an error: callers use this to assert
