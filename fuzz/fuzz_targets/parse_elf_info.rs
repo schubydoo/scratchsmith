@@ -4,13 +4,21 @@ use libfuzzer_sys::fuzz_target;
 // Fuzz the untrusted-ELF parsing path: arbitrary bytes -> dynamic-linking facts. Scratchsmith
 // is a "point it at any binary" tool, so a malformed ELF must return an error, never panic.
 fuzz_target!(|data: &[u8]| {
-    // The byte-level DT_SONAME read that runs on every staged ELF before the host's ldconfig.
-    let whole = scratchsmith::ldcache::raw_sonames(data);
-    // TASK-554: the staged tree is read in blocks, and must find exactly the names a whole
-    // read finds, at any block size.
+    // The byte-level DT_SONAME check that runs on every staged ELF before the host's ldconfig.
+    let whole = scratchsmith::ldcache::climbing_soname(data);
+    // TASK-579: it reads each byte once, and must refuse the first name, by offset, of those
+    // the plain read of every name finds with a `..` part.
+    let names = scratchsmith::ldcache::raw_sonames(data);
+    let climbs = |n: &Vec<u8>| n.split(|&b| b == b'/').any(|part| part == b"..");
+    assert_eq!(whole.is_some(), names.iter().any(climbs));
+    if let Some(name) = &whole {
+        assert!(climbs(name) && names.contains(name), "{name:?}");
+    }
+    // TASK-554: the staged tree is read in blocks, and must find exactly the name a whole read
+    // finds, at any block size.
     for block in [3, 64, 4096] {
         let blocks =
-            scratchsmith::ldcache::raw_sonames_read(data.len() as u64, block, |buf, at| {
+            scratchsmith::ldcache::climbing_soname_read(data.len() as u64, block, |buf, at| {
                 buf.copy_from_slice(&data[at as usize..][..buf.len()]);
                 Ok(())
             });
