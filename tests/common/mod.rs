@@ -126,21 +126,23 @@ esac"#
     )
 }
 
+// The fake `rpmdb`, with `export` as the body of its `--exportdb` arm.
+fn rpmdb_script(export: &str) -> String {
+    format!(
+        r#"{LOG}
+case "$1" in
+  --exportdb) {export} ;;
+  --importdb) /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"; echo data > "$d/rpmdb.sqlite" ;;
+esac"#
+    )
+}
+
 pub fn fake_rpm(dir: &Path) -> FakeRpm {
     fake_tools(
         dir,
         &[
             ("rpm", &rpm_script("")),
-            (
-                "rpmdb",
-                &format!(
-                    r#"{LOG}
-case "$1" in
-  --exportdb) /bin/cat "$FAKE_HEADERS" ;;
-  --importdb) /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"; echo data > "$d/rpmdb.sqlite" ;;
-esac"#
-                ),
-            ),
+            ("rpmdb", &rpmdb_script(r#"/bin/cat "$FAKE_HEADERS""#)),
         ],
     );
     // One header: the magic, 4 index entries, 8 data bytes, then NAME 1000, VERSION 1001,
@@ -180,6 +182,15 @@ impl FakeRpm {
         let rpmdb = self.tools.join("rpmdb");
         let body = format!("#!/bin/sh\n{LOG}\necho \"rpmdb: $1: unknown option\" >&2; exit 1\n");
         std::fs::write(rpmdb, body).unwrap();
+    }
+
+    /// Run `export` (shell) for `rpmdb --exportdb`. `$FAKE_HEADERS` holds the one good header.
+    pub fn exportdb(&self, export: &str) {
+        std::fs::write(
+            self.tools.join("rpmdb"),
+            format!("#!/bin/sh\n{}\n", rpmdb_script(export)),
+        )
+        .unwrap();
     }
 
     /// Answer some rpm questions differently: `arms` are shell `case` arms on "$*", tried

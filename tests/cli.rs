@@ -3990,3 +3990,80 @@ fn upx_with_a_scan_gate_is_refused_for_a_go_program_and_warns_for_c() {
     assert!(!stderr.contains("cannot go with"), "{stderr}");
     assert!(stderr.contains("3.0 will refuse it"), "{stderr}");
 }
+
+// TASK-453: `rpmdb --exportdb` is read from its pipe. `--packages image` needs the records, so
+// each case below reaches the export and fails or passes on it.
+fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
+    let bin = small_fixture().expect("checked by the caller");
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    rpm.exportdb(export);
+    let started = std::time::Instant::now();
+    let out = rpm
+        .command()
+        .args(["pack", "--no-build", "--packages", "image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("FAKE_PIDFILE", tmp.path().join("rpmdb.pid"))
+        .output()
+        .unwrap();
+    let took = started.elapsed();
+    // The pid file outlives the temporary directory only in `out`: read it now.
+    if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
+        let pid = pid.trim();
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let running = state
+            .split(") ")
+            .nth(1)
+            .is_some_and(|f| !f.starts_with('Z'));
+        assert!(!running, "rpmdb {pid} still runs after the pack ended");
+    }
+    (out, took)
+}
+
+#[test]
+fn an_export_that_is_not_a_header_list_stops_rpmdb() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // rpmdb prints something that is not a header list and then keeps its pipe open. The pack
+    // fails on the bytes it has, stops rpmdb, and does not wait for it.
+    let (out, took) = pack_image_with_export(
+        r#"echo $$ > "$FAKE_PIDFILE"; echo "not a header list at all"; exec /bin/sleep 60"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("did not print a header list"), "{stderr}");
+    assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+}
+
+#[test]
+fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // A good header, half of the next, then rpmdb's own failure: its status and words are the
+    // error, not the cut-short header that they explain.
+    let (out, _) = pack_image_with_export(
+        r#"/bin/cat "$FAKE_HEADERS"; /usr/bin/head -c 20 "$FAKE_HEADERS"; echo "rpmdb: the disk went away" >&2; exit 3"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("exit status: 3"), "{stderr}");
+    assert!(stderr.contains("the disk went away"), "{stderr}");
+    assert!(!stderr.contains("runs past the end"), "{stderr}");
+}
+
+#[test]
+fn a_chatty_rpmdb_does_not_stall_the_export() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // 1 MiB on stderr before the headers fills any pipe buffer: it must be read meanwhile.
+    let (out, took) = pack_image_with_export(
+        r#"/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\0' x >&2; /bin/cat "$FAKE_HEADERS""#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(took.as_secs() < 30, "the pack took {took:?}");
+}

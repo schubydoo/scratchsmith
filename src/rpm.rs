@@ -178,24 +178,71 @@ pub fn owners(
     Ok((packages, records))
 }
 
-// The headers of `wanted`, out of `rpmdb --exportdb`.
+// The headers of `wanted`, out of `rpmdb --exportdb`, read from its pipe one header at a time
+// (TASK-453): the export holds every package on the host, and only a few are kept. stderr is
+// drained on a thread meanwhile, so a chatty rpmdb cannot fill its pipe and stall.
 fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let export = rpm_at(root, "rpmdb")
+    let mut child = rpm_at(root, "rpmdb")
         .arg("--exportdb")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("running rpmdb --exportdb")?;
-    if !export.status.success() {
+    let stderr = child
+        .stderr
+        .take()
+        .context("rpmdb --exportdb has no stderr")?;
+    let messages =
+        std::thread::spawn(move || crate::proc::read_tail(stderr, crate::proc::STDERR_KEPT));
+    let stdout = child
+        .stdout
+        .take()
+        .context("rpmdb --exportdb has no stdout")?;
+    let mut headers = Headers::new(stdout);
+    let kept = keep_wanted(&mut headers, wanted);
+    // Closing the pipe ends an export that is still writing.
+    let ended = headers.ended;
+    drop(headers);
+    // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
+    // the stream it is ending by itself, and its own exit status is the one to report.
+    let stopped = kept.is_err() && !ended;
+    if stopped {
+        stop(&mut child);
+    }
+    let status = child.wait().context("waiting for rpmdb --exportdb")?;
+    let messages = messages.join().unwrap_or_default();
+    // A failure rpmdb reports itself wins over what its cut-short output looks like.
+    if !status.success() && !(stopped && status.code().is_none()) {
         // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
         // every `rpm -qf` and then fails here with an "unknown option" message.
         bail!(
             "rpmdb --exportdb failed ({}). The package records need an rpm that has \
              --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
              messages:{}",
-            export.status,
-            crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
+            status,
+            crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
         );
     }
-    filter_headers(&export.stdout, wanted)
+    let (kept, matched) = kept?;
+    no_header_lost(wanted, &matched)?;
+    Ok(kept)
+}
+
+// Stop an rpmdb whose output is no longer read: SIGTERM first, since a SIGKILL to an rpm that
+// reads a Berkeley DB can leave stale locks, then SIGKILL after a grace. The caller reaps it.
+fn stop(child: &mut std::process::Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
 }
 
 // At most this many rpm queries run at once. Each one opens the database read-only.
@@ -343,29 +390,99 @@ const TAG_ARCH: u32 = 1022;
 const TYPE_INT32: u32 = 4;
 const TYPE_STRING: u32 = 6;
 
-/// Keep the headers of `wanted` packages out of an `rpmdb --exportdb` header list, byte for
-/// byte and in their original order.
-///
-/// Every wanted package must be found. One that is not means the database changed between
-/// the two rpm calls, or that this reader misread a header, and either way the records would
-/// name fewer packages than the report does. That is an error, not a shorter list.
+// rpm's own limits on one header: `HEADER_TAGS_MAX` and `HEADER_DATA_MAX` in rpm's
+// lib/header.c (4.14 on; lib/header.cc in rpm 6). rpm refuses a header past them, so a cap
+// at the same values refuses nothing rpm accepts. rpm 4.11 allowed less data (16 MiB). A
+// header over them is an error before anything is allocated for it.
+const MAX_HEADER_ENTRIES: usize = 0xffff;
+const MAX_HEADER_DATA: usize = 0x0fff_ffff;
+
+/// A header list read one header at a time.
 ///
 /// A header is the magic, an entry count, a data length, that many 16-byte index entries,
-/// and the data. Every length is checked against the buffer, so a list that is cut short or
-/// is not a header list is an error and never a read past the end.
-fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
+/// and the data. The counts are checked against rpm's limits before the body is read, and the
+/// body grows only as its bytes arrive, so a damaged or hostile list cannot make a large
+/// allocation. A list that ends inside a header, or is not a header list, is an error.
+struct Headers<R> {
+    from: R,
+    // The list was read to its end: a read returned no bytes.
+    ended: bool,
+}
+
+impl<R: std::io::Read> Headers<R> {
+    fn new(from: R) -> Self {
+        Headers { from, ended: false }
+    }
+
+    // Up to `buf.len()` bytes, fewer only at the end of the list.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let mut got = 0;
+        while got < buf.len() {
+            match self.from.read(&mut buf[got..]) {
+                Ok(0) => {
+                    self.ended = true;
+                    break;
+                }
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e).context("reading the rpm header list"),
+            }
+        }
+        Ok(got)
+    }
+
+    /// The next header, or `None` at the end of the list.
+    fn next_header(&mut self) -> Result<Option<Vec<u8>>> {
+        let mut lead = [0u8; 16];
+        match self.fill(&mut lead)? {
+            0 => return Ok(None),
+            16 if lead[..8] == MAGIC => {}
+            _ => bail!("rpmdb --exportdb did not print a header list"),
+        }
+        let entries = be32(&lead, 8).context("a header is cut short")? as usize;
+        let data = be32(&lead, 12).context("a header is cut short")? as usize;
+        if entries > MAX_HEADER_ENTRIES || data > MAX_HEADER_DATA {
+            bail!(
+                "a header declares {entries} entries and {data} bytes of data, over rpm's own \
+                 limits of {MAX_HEADER_ENTRIES} and {MAX_HEADER_DATA}"
+            );
+        }
+        let body = entries * 16 + data;
+        let mut header = lead.to_vec();
+        let mut chunk = vec![0u8; body.min(64 * 1024)];
+        while header.len() < 16 + body {
+            let want = (16 + body - header.len()).min(chunk.len());
+            let got = self.fill(&mut chunk[..want])?;
+            header.extend_from_slice(&chunk[..got]);
+            if got < want {
+                bail!("a header runs past the end of the header list");
+            }
+        }
+        Ok(Some(header))
+    }
+}
+
+/// The headers of `wanted` packages out of a header list, byte for byte and in their original
+/// order, and the packages they belong to. The list is read to its end.
+fn keep_wanted<R: std::io::Read>(
+    headers: &mut Headers<R>,
+    wanted: &[&Nevra],
+) -> Result<(Vec<u8>, Vec<Nevra>)> {
     let mut kept = Vec::new();
     let mut matched: Vec<Nevra> = Vec::new();
-    let mut rest = list;
-    while !rest.is_empty() {
-        let size = header_size(rest)?;
-        let (header, tail) = rest.split_at(size);
-        if let Some(nevra) = header_nevra(header).filter(|n| wanted.contains(&n)) {
-            kept.extend_from_slice(header);
+    while let Some(header) = headers.next_header()? {
+        if let Some(nevra) = header_nevra(&header).filter(|n| wanted.contains(&n)) {
+            kept.extend_from_slice(&header);
             matched.push(nevra);
         }
-        rest = tail;
     }
+    Ok((kept, matched))
+}
+
+/// Every wanted package must have a header. One that does not means the database changed
+/// between the two rpm calls, or that this reader misread a header, and either way the records
+/// would name fewer packages than the report does. That is an error, not a shorter list.
+fn no_header_lost(wanted: &[&Nevra], matched: &[Nevra]) -> Result<()> {
     if let Some(lost) = wanted.iter().find(|w| !matched.contains(w)) {
         bail!(
             "the rpm database has no header for {}, which rpm named as an owner",
@@ -375,19 +492,25 @@ fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
             ))
         );
     }
+    Ok(())
+}
+
+// `keep_wanted` and `no_header_lost` over a list in memory.
+#[cfg(test)]
+fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
+    let (kept, matched) = keep_wanted(&mut Headers::new(list), wanted)?;
+    no_header_lost(wanted, &matched)?;
     Ok(kept)
 }
 
 /// The package name of every header in a header list, in order, with `None` for a header
-/// that carries no readable key. A byte-level entry point for fuzzing: it runs the same
-/// split and the same field reads that the filter does, on any bytes.
+/// that carries no readable key. A byte-level entry point for fuzzing: it runs the reader that
+/// `--packages` reads `rpmdb --exportdb` with, and the same field reads, on any bytes.
 pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
     let mut names = Vec::new();
-    let mut rest = list;
-    while !rest.is_empty() {
-        let (header, tail) = rest.split_at(header_size(rest)?);
-        names.push(header_nevra(header).map(|n| n.name));
-        rest = tail;
+    let mut headers = Headers::new(list);
+    while let Some(header) = headers.next_header()? {
+        names.push(header_nevra(&header).map(|n| n.name));
     }
     Ok(names)
 }
@@ -395,24 +518,6 @@ pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
     let raw = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_be_bytes(raw.try_into().ok()?))
-}
-
-// The byte length of the header at the start of `bytes`.
-fn header_size(bytes: &[u8]) -> Result<usize> {
-    if bytes.len() < 16 || bytes[..8] != MAGIC {
-        bail!("rpmdb --exportdb did not print a header list");
-    }
-    let entries = be32(bytes, 8).context("a header is cut short")? as usize;
-    let data = be32(bytes, 12).context("a header is cut short")? as usize;
-    let size = entries
-        .checked_mul(16)
-        .and_then(|index| index.checked_add(data))
-        .and_then(|body| body.checked_add(16))
-        .context("a header declares an impossible size")?;
-    if size > bytes.len() {
-        bail!("a header runs past the end of the header list");
-    }
-    Ok(size)
 }
 
 // Read the package key out of one header. `None` when a field is absent or malformed: such
@@ -691,12 +796,13 @@ mod tests {
         let glibc_i686 = header("glibc", None, "2.43", "9.fc44", "i686");
         // An epoch is part of the key too.
         let epoch = header("openssl", Some(1), "3.5", "2.fc44", "x86_64");
-        let list = [&glibc[..], &other, &glibc_i686, &epoch].concat();
+        // A package listed twice is kept twice, in place, as the export has it.
+        let list = [&glibc[..], &other, &glibc_i686, &epoch, &glibc].concat();
 
         let want_glibc = nevra("glibc", 0, "2.43", "9.fc44", "x86_64");
         let want_openssl = nevra("openssl", 1, "3.5", "2.fc44", "x86_64");
         let kept = filter_headers(&list, &[&want_glibc, &want_openssl]).unwrap();
-        assert_eq!(kept, [&glibc[..], &epoch].concat());
+        assert_eq!(kept, [&glibc[..], &epoch, &glibc].concat());
 
         // The right name with the wrong epoch is not the package. A wanted package with no
         // header is an error: the records must not name fewer packages than the report.
@@ -709,6 +815,44 @@ mod tests {
         assert!(filter_headers(&[], &[&want_glibc]).is_err());
         // Nothing wanted is nothing kept, from any list.
         assert!(filter_headers(&list, &[]).unwrap().is_empty());
+    }
+
+    // TASK-453: a header past rpm's own limits is refused from its 16-byte lead, before its
+    // body is read; one at the limits is read, in reads of at most 64 KiB, as bytes arrive.
+    #[test]
+    fn the_header_cap_is_rpms_own_and_reads_stay_small() {
+        let lead = |entries: u32, data: u32| {
+            let mut lead = MAGIC.to_vec();
+            lead.extend_from_slice(&entries.to_be_bytes());
+            lead.extend_from_slice(&data.to_be_bytes());
+            lead
+        };
+        for (entries, data) in [(0x1_0000, 0), (0, 0x1000_0000), (u32::MAX, u32::MAX)] {
+            let err = header_names(&lead(entries, data)).unwrap_err();
+            assert!(format!("{err:#}").contains("over rpm's own"), "{err:#}");
+        }
+        // At the limits the lead passes, and the list then ends inside the body.
+        struct Asks<'a>(&'a [u8], usize);
+        impl std::io::Read for Asks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
+        let at_cap = [lead(0xffff, 0x0fff_ffff), vec![0; 100_000]].concat();
+        let mut headers = Headers::new(Asks(&at_cap, 0));
+        let err = headers.next_header().unwrap_err();
+        assert!(format!("{err:#}").contains("runs past the end"), "{err:#}");
+        assert!(
+            headers.from.1 <= 64 * 1024,
+            "one read asked for {}",
+            headers.from.1
+        );
+        // A header cut short inside its body, and one cut inside its lead.
+        let good = header("a", None, "1", "1", "x");
+        for cut in [good.len() - 1, 20, 15] {
+            assert!(header_names(&good[..cut]).is_err(), "cut at {cut}");
+        }
     }
 
     #[test]
