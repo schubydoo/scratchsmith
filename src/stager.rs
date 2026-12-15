@@ -1332,6 +1332,15 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             .args(chunk)
             .output()
             .with_context(|| format!("running {program} (install binutils?)"))?;
+        // A killed strip can leave its temp file beside a target: fail, never rerun.
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&out.status) {
+            bail!(
+                "{program} was killed by signal {signal} on {} and {} more:{}",
+                printable(chunk[0]),
+                chunk.len() - 1,
+                crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+            );
+        }
         if !out.status.success() {
             for path in chunk {
                 run_in_place(program, "--strip-unneeded", path, "install binutils?")?;
@@ -3870,6 +3879,28 @@ mod tests {
         want.extend(elves.iter().map(|e| joined(std::slice::from_ref(e))));
         assert_eq!(calls(&log), want);
         assert_eq!(report.total_after, 4 + 14);
+    }
+
+    #[test]
+    fn a_batch_strip_killed_by_a_signal_fails_with_no_rerun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        // As a killed GNU strip does, leave a temp file beside the first target.
+        let body = "[ $# -gt 1 ] && { echo dying >&2; : > \"${1%/*}/stFAKEtmp\"; kill -9 $$; }";
+        let (program, log) = fake_strip(tmp.path(), body);
+
+        let err =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap_err();
+
+        assert!(elves[0].with_file_name("stFAKEtmp").exists());
+        assert_eq!(calls(&log), [joined(&elves)], "no per-file rerun");
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{program} was killed by signal 9 on {} and 3 more: dying",
+                elves[0].display()
+            )
+        );
     }
 
     #[test]
