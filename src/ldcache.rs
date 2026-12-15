@@ -216,15 +216,17 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 ///
 /// Each name is copied, so the cost grows with the number of names times their length: many
 /// DT_SONAME entries into one long NUL-free tail cost the square of the file size. `pack` runs
-/// [`climbing_soname_read`], which reads each byte once. This list is for tests and fuzzing.
+/// [`climbing_soname_read`], whose cost is linear in the file size. This list is for tests and
+/// fuzzing.
+#[doc(hidden)]
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
-/// between its `/`s, or `None`. Its cost is linear in the file size, however many DT_SONAME
-/// entries point into one string: each byte is read a small, fixed number of times, and only
-/// the name it returns is copied (TASK-579).
+/// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
+/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
+/// read a small, fixed number of times, and only the name it returns is copied (TASK-579).
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     climbing_soname_in(bytes)
 }
@@ -1077,7 +1079,8 @@ pub(crate) mod tests {
     }
 
     // The review of PR 827: one DT_SONAME entry at each offset of a long string with no NUL
-    // made the copy of every name cost the square of the file size. Each byte is read about once.
+    // made the copy of every name cost the square of the file size. Each byte is now read a
+    // small, fixed number of times.
     #[test]
     fn many_sonames_into_one_long_string_cost_linear_time() {
         for strings in [
@@ -1122,6 +1125,14 @@ pub(crate) mod tests {
         }
         let first = |s: &[u8]| climbing_soname(&sonames_into(s, 0..s.len() as u64));
         assert_eq!(first(b"x../y"), Some(b"../y".to_vec()));
+        // The dynamic section lists names in any order, and one offset more than once. The scan
+        // reuses a run only for a later offset in it, so the offsets are sorted first.
+        let unsorted =
+            |s: &[u8], starts: &[u64]| climbing_soname(&sonames_into(s, starts.iter().copied()));
+        assert_eq!(unsorted(b"a/..", &[4, 3, 6, 1, 3]), Some(b"/..".to_vec()));
+        assert_eq!(unsorted(b"a/..", &[4, 3, 1]), Some(b"/..".to_vec()));
+        assert_eq!(unsorted(b"x/..\0lib", &[5, 0]), Some(b"x/..".to_vec()));
+        assert_eq!(unsorted(b"lib\0x/..", &[4, 0, 4]), Some(b"x/..".to_vec()));
         assert_eq!(first(b"aaaa/../x"), Some(b"aaaa/../x".to_vec()));
         assert_eq!(first(b"a..b/x"), None);
         // The names read in blocks are those of the whole file.
