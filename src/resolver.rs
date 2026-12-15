@@ -1098,6 +1098,10 @@ pub(crate) fn lstat_in(
 ) -> std::io::Result<(rustix::fs::FileType, Option<PathBuf>)> {
     use rustix::fs::{AtFlags, FileType, OFlags};
     use std::os::unix::ffi::OsStrExt;
+    // As in `open_in`: a relative root is a caller's bug, never read from the working directory.
+    if !root.is_absolute() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     if !path.starts_with(root) || root == Path::new("/") {
         let md = std::fs::symlink_metadata(path)?;
         let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
@@ -1146,7 +1150,11 @@ thread_local! {
 /// The walks of `canonical_in` still read the root by path. The hold is per thread and matches
 /// the root by its exact path, so an open on another thread, or under another spelling of the
 /// root, opens the path again. Dropping it ends the hold.
-pub(crate) struct HeldRoot(Option<(PathBuf, rustix::fd::OwnedFd)>);
+// The raw-pointer marker keeps it on the thread whose slot it fills, as its drop restores it.
+pub(crate) struct HeldRoot(
+    Option<(PathBuf, rustix::fd::OwnedFd)>,
+    std::marker::PhantomData<*const ()>,
+);
 
 impl Drop for HeldRoot {
     fn drop(&mut self) {
@@ -1164,7 +1172,10 @@ pub(crate) fn hold_root(root: &Path) -> HeldRoot {
         false => None,
     };
     let held = opened.map(|fd| (root.to_path_buf(), fd));
-    HeldRoot(HELD_ROOT.with(|cell| cell.replace(held)))
+    HeldRoot(
+        HELD_ROOT.with(|cell| cell.replace(held)),
+        std::marker::PhantomData,
+    )
 }
 
 // The fd of `root`: a copy of the held one, or a new open when another root, or none, is held.
@@ -5186,6 +5197,8 @@ pub(crate) mod tests {
             assert_eq!(lstat_in(&root, &root.join("etc/..")).unwrap(), dir, "{how}");
             let err = lstat_in(&root, &root.join("swapped/..")).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{how}");
+            let err = lstat_in(Path::new("root"), Path::new("root/etc/l")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{how}");
             // Outside the root, the host's own entry.
             let host_link = (FileType::Symlink, Some(PathBuf::from("/HOST SECRET")));
             assert_eq!(

@@ -3370,8 +3370,8 @@ mod tests {
         }
     }
 
-    // TASK-563. A pack holds its `--sysroot` root: each open in the root starts from that one
-    // fd, so no open looks the root's path up again during the pack.
+    // TASK-563. A pack holds its `--sysroot` root: each `open_in` and `lstat_in` in the root
+    // starts from that one fd, so none of them looks the root's path up again during the pack.
     #[test]
     fn a_sysroot_pack_opens_its_root_once() {
         let bin = Path::new("/usr/bin/id");

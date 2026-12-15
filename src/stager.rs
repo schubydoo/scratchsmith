@@ -450,8 +450,17 @@ pub fn stage_added_files_in(
         // metadata() would error on a broken link that Preserve can still honor. Under a root
         // it reads from the directory's fd there, so a directory swapped for a host link after
         // the walk above cannot show a host link's value (TASK-563).
-        let (_, link) = crate::resolver::lstat_in(root, named)
-            .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
+        let (_, link) = crate::resolver::lstat_in(root, named).map_err(|e| {
+            let in_root = root != Path::new("/") && named.starts_with(root);
+            let hint = match e.kind() == std::io::ErrorKind::NotFound && in_root {
+                true => ": it is not in the --sysroot root, or a link in the root leads outside it",
+                false => "",
+            };
+            anyhow::Error::new(e).context(format!(
+                "{flag}: cannot read {}{hint}",
+                printable(&file.src)
+            ))
+        })?;
 
         if let Some(value) = link.filter(|_| mode != SymlinkMode::CopyAll) {
             // A link must not take the place of a staged file either. The copy path checks
@@ -2345,7 +2354,8 @@ mod tests {
             stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root);
         let placed = fs::read_link(dest.join("x")).ok();
         assert_eq!(placed, None, "a host link was placed");
-        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(msg.contains("a link in the root leads outside it"), "{msg}");
     }
 
     // TASK-563. The same --add-file link with no swap is placed with its value in the root.
