@@ -1202,9 +1202,9 @@ the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or e
 applies once decompressed, in temporary files with no name. These files are on the file system of
 the target directory, not in `$TMPDIR`. When the target does not exist yet, they are on the file
 system of its nearest existing parent. That file system needs room for the archive and its
-largest decompressed layer, as well as the image. The files are gone when `unpack` ends, also on
-an error. If the target directory exists and you cannot write to it, `unpack` stops with
-a "making a spool file" error.
+largest decompressed layer, as well as the image. When `unpack` ends, also on an error, the files
+are gone. If you cannot write to the directory that holds these files, `unpack` stops with a
+"making a spool file" error.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. To pack against the root of a distro image, see
