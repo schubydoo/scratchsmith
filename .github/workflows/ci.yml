@@ -549,9 +549,9 @@ jobs:
     # (usually fine for a binary crate — the CLI/config/JSON surfaces are the real contract,
     # and those are gated by tests). cargo-semver-checks needs nightly rustdoc JSON, which
     # the action installs and manages.
-    # Cargo.toml's version changes only at release prep (knope), so between releases the check
-    # compares the last release with itself and assumes a patch. The release preflight reads
-    # this job on the release PR and lists each failed lint.
+    # Cargo.toml's version changes only at release prep (knope), so between releases the
+    # current code and the last crates.io release carry the same version, and the check
+    # assumes a patch. The maintainer's local release preflight lists each failed lint.
     name: semver-checks (informational)
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~75s; 10-minute floor
