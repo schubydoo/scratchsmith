@@ -514,42 +514,67 @@ fn dpkg_owners(
 // `dpkg-query -S` for every path, returning `(qualified package, path as asked)`.
 //
 // A merged-/usr host can know a file under either spelling: the resolver hands over the real
-// path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So a path dpkg
-// does not know under /usr is asked again without the prefix.
+// path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So each path under
+// /usr is asked under its short spelling too, in the same call, since each call loads the
+// whole file database.
 //
 // `-S` reads each argument as a GLOB PATTERN, not a path: `/usr/bin/i?` answers for both
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
 // all (it reads as unowned), and every answer is kept only when it is for a path that was
 // asked, so a package can never enter the report for a file the image does not hold.
 fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
-    let asked: Vec<String> = host_paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|p| !is_pattern(p))
-        .collect();
+    let mut asked: Vec<String> = Vec::new();
+    for path in host_paths.iter().map(|p| p.to_string_lossy()) {
+        if !is_pattern(&path) && !asked.iter().any(|a| *a == path) {
+            asked.push(path.into_owned());
+        }
+    }
+    let shorts = short_spellings(root, &asked);
+    let mut args = as_strs(&asked);
+    for (short, _) in &shorts {
+        if !args.contains(&short.as_str()) {
+            args.push(short);
+        }
+    }
     // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-    let mut found = parse_search(&dpkg_query(root, &["-S"], &as_strs(&asked), &[0, 1])?);
-    found.retain(|(_, path)| asked.contains(path));
+    let found = parse_search(&dpkg_query(root, &["-S"], &args, &[0, 1])?);
+    Ok(credit(&found, &asked, &shorts))
+}
 
-    let retry: Vec<(String, String)> = asked
+// `(short, path)` for each asked path under /usr that is one file with its spelling without
+// the `/usr` prefix. The asked paths hold no pattern character, so neither does a short one.
+fn short_spellings(root: &Path, asked: &[String]) -> Vec<(String, String)> {
+    asked
         .iter()
-        .filter(|p| !found.iter().any(|(_, path)| path == *p))
         // The `/usr/` component, not the letters: `/usrlocal/x` is not under /usr.
         .filter_map(|p| Some((format!("/{}", p.strip_prefix("/usr/")?), p.clone())))
         // Only where the two spellings are ONE file. On a host that is not merged, /lib/x
         // and /usr/lib/x are different files, and the owner of one says nothing about the
         // other: crediting it would put a package in the SBOM that did not supply the file.
         .filter(|(short, full)| same_file(root, short, full))
+        .collect()
+}
+
+// The owners of the asked paths, out of one `-S` answer that holds the short spellings too.
+// A path with an owner of its own keeps only that; a path with none, a diverted one
+// included, takes the owners of its short spelling. Every other answer is dropped.
+fn credit(
+    found: &[(String, String)],
+    asked: &[String],
+    shorts: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut owners: Vec<(String, String)> = found
+        .iter()
+        .filter(|(_, path)| asked.contains(path))
+        .cloned()
         .collect();
-    if !retry.is_empty() {
-        let short: Vec<&str> = retry.iter().map(|(short, _)| short.as_str()).collect();
-        for (package, short_path) in parse_search(&dpkg_query(root, &["-S"], &short, &[0, 1])?) {
-            if let Some((_, full)) = retry.iter().find(|(short, _)| *short == short_path) {
-                found.push((package, full.clone()));
-            }
+    let owned: Vec<String> = owners.iter().map(|(_, path)| path.clone()).collect();
+    for (short, full) in shorts.iter().filter(|(_, full)| !owned.contains(full)) {
+        for (package, _) in found.iter().filter(|(_, path)| path == short) {
+            owners.push((package.clone(), full.clone()));
         }
     }
-    Ok(found)
+    owners
 }
 
 /// What the readers of `dpkg-query` output hand on from one text.
@@ -1016,7 +1041,7 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{optional, required};
 
     // Runs between the walk to the root's os-release and its read (TASK-562).
     thread_local! {
@@ -1858,6 +1883,106 @@ mod tests {
                     no-tab-in-this-row\n";
         let named: Vec<&str> = installed_packages(rows).collect();
         assert_eq!(named, ["ca-certificates", "libfoo:amd64"]);
+    }
+
+    // TASK-452: one `-S` answer holds both spellings; `credit` decides who owns each path.
+    #[test]
+    fn a_path_keeps_its_own_owner_and_else_takes_its_short_spellings() {
+        let pair = |package: &str, path: &str| (package.to_string(), path.to_string());
+        let asked = vec!["/usr/lib/x".to_string()];
+        let shorts = vec![pair("/lib/x", "/usr/lib/x")];
+        // (a) Both spellings owned: only the long owner is credited.
+        let found = [pair("long", "/usr/lib/x"), pair("short", "/lib/x")];
+        assert_eq!(
+            credit(&found, &asked, &shorts),
+            [pair("long", "/usr/lib/x")]
+        );
+        // (b) Only the short spelling owned: its owner is credited to the long path.
+        let found = [pair("short", "/lib/x")];
+        assert_eq!(
+            credit(&found, &asked, &shorts),
+            [pair("short", "/usr/lib/x")]
+        );
+        // (c) The long path is diverted to nobody, so `parse_search` left it no owner: the
+        // short owner is credited.
+        let out = "local diversion from: /usr/lib/x\nlocal diversion to: /usr/lib/x.orig\n\
+                   long: /usr/lib/x\nshort: /lib/x\n";
+        assert_eq!(
+            credit(&parse_search(out), &asked, &shorts),
+            [pair("short", "/usr/lib/x")]
+        );
+        // (d) The short spelling is asked too: both paths are credited, once each.
+        let both = vec!["/lib/x".to_string(), "/usr/lib/x".to_string()];
+        let found = [pair("short", "/lib/x")];
+        assert_eq!(
+            credit(&found, &both, &shorts),
+            [pair("short", "/lib/x"), pair("short", "/usr/lib/x")]
+        );
+        // An answer for a path that was neither asked nor mapped is dropped.
+        let found = [pair("stray", "/etc/other")];
+        assert!(credit(&found, &asked, &shorts).is_empty());
+    }
+
+    #[test]
+    fn a_short_spelling_is_asked_only_where_it_is_the_same_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::fs::write(root.join("usr/lib/x"), b"x").unwrap();
+        let asked = vec!["/usr/lib/x".to_string(), "/usrlocal/x".to_string()];
+        // Not merged: /lib/x is missing, so it is not the same file.
+        assert!(short_spellings(&root, &asked).is_empty());
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/x"), b"x").unwrap();
+        // Same bytes in a separate file is still not merged.
+        assert!(short_spellings(&root, &asked).is_empty());
+        std::fs::remove_dir_all(root.join("lib")).unwrap();
+        std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+        // Merged: /usr/lib/x gains /lib/x, and /usrlocal/x is not under /usr.
+        std::fs::create_dir_all(root.join("usrlocal")).unwrap();
+        std::fs::write(root.join("usrlocal/x"), b"x").unwrap();
+        // So a strip of the letters `/usr` would find /local/x to be the same file.
+        std::os::unix::fs::symlink("usrlocal", root.join("local")).unwrap();
+        assert_eq!(
+            short_spellings(&root, &asked),
+            [("/lib/x".to_string(), "/usr/lib/x".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_package_that_lists_the_short_spelling_owns_the_merged_file() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        optional!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let admin = root.join("var/lib/dpkg");
+        let mut status = std::fs::read_to_string(admin.join("status")).unwrap();
+        status.push_str(
+            "Package: libold1\nStatus: install ok installed\nPriority: optional\n\
+             Section: libs\nInstalled-Size: 10\nMaintainer: Test <t@example.invalid>\n\
+             Architecture: arm64\nMulti-Arch: same\nSource: old\nVersion: 1.0-1\n\
+             Description: old library\n An old one.\n\n",
+        );
+        std::fs::write(admin.join("status"), status).unwrap();
+        // The package ships the file as /lib/..., and this root is merged: lib -> usr/lib.
+        std::fs::write(
+            admin.join("info/libold1:arm64.list"),
+            "/.\n/lib\n/lib/libold.so.1\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("usr/lib/libold.so.1"), b"").unwrap();
+        std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+        let files = vec![(
+            root.join("usr/lib/libold.so.1"),
+            PathBuf::from("/usr/lib/libold.so.1"),
+        )];
+        let owners = owners_at(Manager::Dpkg, &root, &files, &[], false).unwrap();
+        assert!(
+            owners.packages.iter().any(|p| p.name == "libold1"),
+            "{:?}",
+            owners.packages
+        );
     }
 
     #[test]
