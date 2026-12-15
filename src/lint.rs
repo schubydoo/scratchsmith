@@ -46,9 +46,16 @@ pub struct Hardening {
 
 /// Analyze the hardening posture of the ELF at `path`.
 pub fn analyze(path: &Path) -> Result<Hardening> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("reading {}", crate::resolver::printable(path)))?;
-    let elf = Elf::parse(&bytes)
+    analyze_read(path, &read(path)?)
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).with_context(|| format!("reading {}", crate::resolver::printable(path)))
+}
+
+// `path` only names the file in the error.
+fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
+    let elf = Elf::parse(bytes)
         .with_context(|| format!("parsing {}", crate::resolver::printable(path)))?;
     Ok(analyze_elf(&elf))
 }
@@ -167,10 +174,13 @@ impl std::fmt::Display for Hardening {
 /// format, so a failing gate still leaves the whole report on stdout. `no-fortify` cannot be
 /// checked on a musl binary, so it fails there as in 2.2.0, with a warning that says why.
 pub fn run(binary: &Path, gates: &[Gate], format: crate::cli::Format) -> Result<()> {
-    let hardening = analyze(binary)?;
+    // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
+    let bytes = read(binary)?;
+    let hardening = analyze_read(binary, &bytes)?;
     // The libc only decides whether fortify can be read. A file goblin parses that the
-    // resolver cannot classify keeps the glibc report, as before.
-    let libc = crate::resolver::read_elf_info(binary)
+    // resolver cannot classify keeps the glibc report, as before. The resolver parses again,
+    // so its copy limits still apply.
+    let libc = crate::resolver::parse_elf_info(&bytes)
         .ok()
         .and_then(|info| info.uses_libc());
     let report = report(binary, hardening, libc, gates);
