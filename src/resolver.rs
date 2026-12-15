@@ -810,6 +810,7 @@ pub trait LinkInfoSource {
             info,
             pin,
             versions: SymbolVersions::default(),
+            // A scripted source opens nothing, so a stat of the path, not under `root`, says.
             regular: std::fs::metadata(path).is_ok_and(|meta| meta.is_file()),
         })
     }
@@ -1207,9 +1208,10 @@ struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only.
     reads: std::cell::RefCell<HashMap<PathBuf, (bool, ObjectRead)>>,
-    // The walk's own read of each library and the loader, by the path it read: the read whose
-    // pin the walk keeps, so the facts pack judges are those of the pinned bytes.
-    kept: std::cell::RefCell<HashMap<PathBuf, ObjectRead>>,
+    // The walk's own reads of each library and the loader, by the path it read. A walk can read
+    // a path twice (the loader, then a DT_NEEDED name of it), and the resolution keeps the
+    // first pin, so each read is kept until `keep_objects` picks the one whose pin it holds.
+    kept: std::cell::RefCell<HashMap<PathBuf, Vec<ObjectRead>>>,
 }
 
 impl<'a> OnceSource<'a> {
@@ -1221,16 +1223,23 @@ impl<'a> OnceSource<'a> {
         }
     }
 
-    // What the walk read of each library and the loader that is an ELF. Looked up by the very
-    // path the walk read and kept, with no walk of it again: a link swapped in since cannot
+    // What the walk read of each library and the loader that is an ELF: the read whose pin the
+    // resolution holds, so the facts pack judges are those of the bytes that ship. Looked up by
+    // the very path the walk read, with no walk of it again: a link swapped in since cannot
     // make a library miss its entry.
     fn keep_objects(&self, resolution: &mut Resolution) {
         let reads = self.kept.borrow();
         let paths = resolution.libs.iter().map(|lib| &lib.path);
         let paths = paths.chain(resolution.interpreter.iter().map(|i| &i.source));
+        let held = |path: &Path, pin: &Option<Pin>| match (resolution.pins.0.get(path), pin) {
+            (Some(Pin::Open(held)), Some(Pin::Open(pin))) => std::sync::Arc::ptr_eq(held, pin),
+            (Some(Pin::Digest(held)), Some(Pin::Digest(pin))) => held == pin,
+            (None, None) => true,
+            _ => false,
+        };
         let objects: Vec<_> = paths
             .filter_map(|path| {
-                let read = reads.get(path)?;
+                let read = reads.get(path)?.iter().find(|read| held(path, &read.pin))?;
                 let object = Object {
                     info: read.info.clone()?,
                     versions: read.versions.clone(),
@@ -1262,9 +1271,10 @@ impl LinkInfoSource for OnceSource<'_> {
         regular_only: bool,
     ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         let read = self.read_object_in(root, path, regular_only)?;
-        // The walk keeps this read's pin for `path`, as the last one when it reads it again.
+        // The walk keeps this read's pin for `path`, unless it already holds one for it.
         let kept = read.clone();
-        self.kept.borrow_mut().insert(path.to_path_buf(), kept);
+        let mut reads = self.kept.borrow_mut();
+        reads.entry(path.to_path_buf()).or_default().push(kept);
         Ok((read.info, read.pin))
     }
 
@@ -7356,6 +7366,92 @@ pub(crate) mod tests {
             Some("libz.so.1"),
             "another file's read is filed under {lib:?}"
         );
+    }
+
+    #[test]
+    fn a_path_read_twice_is_judged_by_the_read_whose_pin_is_held() {
+        // The glibc walk reads the loader, then again when a library names it. The resolution
+        // keeps the first pin, so the facts must be those of the first read, even when a swap
+        // between the two reads leads the second to another file.
+        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let (Ok(first), Ok(second)) = (host("libz.so.1"), host("libm.so.6")) else {
+            return crate::test_support::skip_optional("no host libz and libm to copy");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        for (dir, from) in [("a", &first), ("b", &second)] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+            fs::copy(from, base.join(dir).join("l.so")).unwrap();
+        }
+        let path = base.join("a/l.so");
+        let once = OnceSource::new(&GoblinSource);
+        let mut res = Resolution::default();
+        let (_, pin) = once.read_pinned_in(Path::new("/"), &path, true).unwrap();
+        res.pins.insert(path.clone(), pin);
+        fs::rename(base.join("a"), base.join("a.read")).unwrap();
+        std::os::unix::fs::symlink("b", base.join("a")).unwrap();
+        let (_, pin) = once.read_pinned_in(Path::new("/"), &path, true).unwrap();
+        res.pins.insert(path.clone(), pin);
+        res.libs.push(ResolvedLib {
+            soname: "l.so".into(),
+            path: path.clone(),
+        });
+        once.keep_objects(&mut res);
+        let soname = res.objects[&path].info.soname.as_deref();
+        assert_eq!(
+            soname,
+            Some("libz.so.1"),
+            "judged another read than the pinned one"
+        );
+    }
+
+    #[test]
+    fn a_skipped_copy_of_another_arch_keeps_no_pin() {
+        // The arch check's read of a copy it skips takes a pin in the cache. The resolution
+        // never holds it, and it closes when the walk ends.
+        let Ok(libz) = fs::canonicalize("/lib/x86_64-linux-gnu/libz.so.1") else {
+            return crate::test_support::skip_optional("no host libz to copy");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let exe = base.join("app/exe");
+        touch(&exe);
+        let (skipped, picked) = (base.join("app/lib/libx.so"), base.join("app/lib64/libx.so"));
+        for dir in [&skipped, &picked] {
+            fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        }
+        fs::write(&skipped, elf32()).unwrap();
+        fs::copy(&libz, &picked).unwrap();
+        struct Program(PathBuf);
+        impl LinkInfoSource for Program {
+            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                GoblinSource.read(path)
+            }
+            fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+                match path == self.0 {
+                    true => Ok(Some(elf(
+                        &["libx.so"],
+                        &[],
+                        &["$ORIGIN/lib:$ORIGIN/lib64"],
+                        None,
+                    ))),
+                    false => GoblinSource.read_in(root, path),
+                }
+            }
+            fn read_object_in(
+                &self,
+                root: &Path,
+                path: &Path,
+                regular: bool,
+            ) -> Result<ObjectRead> {
+                GoblinSource.read_object_in(root, path, regular)
+            }
+        }
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &Program(exe.clone())).unwrap();
+        assert_eq!(res.libs[0].path, picked);
+        assert!(res.pins.get(&picked).is_some(), "the picked copy is held");
+        let skipped_pin = res.pins.get(&skipped).is_some() || res.pins.digest(&skipped).is_some();
+        assert!(!skipped_pin, "the skipped copy's pin is held");
     }
 
     #[test]

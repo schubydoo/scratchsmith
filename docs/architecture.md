@@ -94,7 +94,7 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       compared by its hash. Under `--sysroot`,
       each of the stager's opens of a file in the root stays inside the root. The `--deny` and
       `--require` check and the glibc version check also use what the resolver read of each
-      library and the loader. So a file swapped in at the path does not change what they judge.
+      library and the loader. So a library or loader swapped in at the path does not change what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       refuses any ELF in the tree whose soname has a `..` part.
