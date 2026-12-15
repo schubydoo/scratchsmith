@@ -10,7 +10,7 @@ use scratchsmith::stager::{
 use std::path::Path;
 
 mod common;
-use common::{skip_optional, skip_required, strip_available, upx_available, walk_contains};
+use common::{skip_required, strip_available, upx_available, walk_contains};
 
 #[test]
 fn stages_a_real_binary_into_a_runnable_tree() {
@@ -139,7 +139,7 @@ fn a_batched_strip_matches_a_strip_per_file_byte_for_byte() {
     // Our own unstripped test build, so at least one file really changes.
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
     if !strip_available() {
-        skip_optional("no strip");
+        skip_required("no strip");
         return;
     }
     let resolution = resolve(bin, &Sysroot::new("/")).expect("resolution");
