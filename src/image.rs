@@ -394,6 +394,10 @@ fn deterministic_tar<W: Write>(root: &Path, out: W) -> Result<W> {
             });
             ar.append_data(&mut header, rel, std::io::empty())?;
         } else {
+            // A device node or FIFO is refused before it is ever opened.
+            if !meta.file_type().is_file() {
+                bail!("the staged file {} is not a regular file", printable(&path));
+            }
             let reading = || format!("reading the staged file {}", printable(&path));
             let file = open_staged_file(&path).with_context(reading)?;
             // Size and mode come from the open handle, so they describe the bytes copied
@@ -446,10 +450,13 @@ fn append_exact<W: Write>(
             printable(path)
         );
     }
-    let more = limited
-        .into_inner()
-        .read(&mut [0u8; 1])
-        .with_context(reading)?;
+    let mut rest = limited.into_inner();
+    let more = loop {
+        match rest.read(&mut [0u8; 1]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => break other.with_context(reading)?,
+        }
+    };
     if more != 0 {
         bail!(
             "the staged file {} changed while it was read: more than its size of {size} bytes",
@@ -933,8 +940,9 @@ mod tests {
         assert_eq!(a.gzip, b.gzip, "gzip bytes must be identical");
     }
 
-    // The buffered layer build of 2.6.x, kept verbatim as the oracle for the streaming one:
-    // the whole tar in a Vec, each file read whole, then gzip into a second Vec.
+    // The buffered layer build of 2.6.x, the oracle for the streaming one: the same logic with
+    // its errors unwrapped. The whole tar in a Vec, each file read whole, then gzip into a
+    // second Vec.
     fn buffered_layer_oracle(root: &Path) -> (Vec<u8>, String, String) {
         use std::os::unix::fs::PermissionsExt;
         let mut ar = tar::Builder::new(Vec::new());
@@ -1067,6 +1075,44 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.contains(&fifo.display().to_string()), "{msg}");
         assert!(msg.contains("is not a regular file"), "{msg}");
+    }
+
+    #[test]
+    fn a_staged_file_is_never_opened_through_a_symlink() {
+        let tmp = tiny_rootfs();
+        let link = tmp.path().join("root/usr/lib/libx.so.1");
+        // The link's target is a readable regular file, so only O_NOFOLLOW can refuse it.
+        assert!(std::fs::metadata(&link).unwrap().is_file());
+        assert!(
+            open_staged_file(&link).is_err(),
+            "opening a symlink must fail, not follow it"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_staged_file_fails_the_layer_and_names_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tiny_rootfs();
+        let root = tmp.path().join("root");
+        let locked = root.join("usr/lib/libx.so.1.2");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads a mode-000 file anyway, and then this test cannot fail.
+        if std::fs::File::open(&locked).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+            crate::test_support::skip_required(&format!(
+                "cannot make {} unreadable (running as root?), so this test proves nothing",
+                locked.display()
+            ));
+            return;
+        }
+        let built = build_layer(&root);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Err(err) = built else {
+            panic!("an unreadable file must fail the layer, but it built one");
+        };
+        let msg = format!("{err:#}");
+        let want = format!("reading the staged file {}", locked.display());
+        assert!(msg.contains(&want), "want {want:?}, got: {msg}");
     }
 
     #[test]
