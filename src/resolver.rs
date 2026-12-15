@@ -569,6 +569,8 @@ pub struct ObjectRead {
     pub pin: Option<Pin>,
     /// The symbol versions, empty for a source that reads none.
     pub versions: SymbolVersions,
+    /// Whether the file read was a regular file.
+    pub regular: bool,
 }
 
 /// How many files the whole process holds open at most (one count across every resolution,
@@ -808,6 +810,7 @@ pub trait LinkInfoSource {
             info,
             pin,
             versions: SymbolVersions::default(),
+            regular: std::fs::metadata(path).is_ok_and(|meta| meta.is_file()),
         })
     }
 }
@@ -861,11 +864,13 @@ impl LinkInfoSource for GoblinSource {
         };
         // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
         // under the cap, else by the digest of what was read (TASK-410).
+        let regular = file.is_some();
         let pin = file.map(|file| keep(file, &bytes, pin_cap()));
         Ok(ObjectRead {
             info,
             pin,
             versions,
+            regular,
         })
     }
 
@@ -1200,9 +1205,11 @@ pub fn resolve_with(
 // as a copy of another arch it skipped, close when the walk ends.
 struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
-    // Each read under its real path and under the path it was asked by, with whether it was
-    // regular-only.
+    // Each read by real path, with whether it was regular-only.
     reads: std::cell::RefCell<HashMap<PathBuf, (bool, ObjectRead)>>,
+    // The walk's own read of each library and the loader, by the path it read: the read whose
+    // pin the walk keeps, so the facts pack judges are those of the pinned bytes.
+    kept: std::cell::RefCell<HashMap<PathBuf, ObjectRead>>,
 }
 
 impl<'a> OnceSource<'a> {
@@ -1210,23 +1217,20 @@ impl<'a> OnceSource<'a> {
         OnceSource {
             inner,
             reads: Default::default(),
+            kept: Default::default(),
         }
-    }
-
-    fn key(root: &Path, path: &Path) -> PathBuf {
-        canonical_in(root, path).unwrap_or_else(|| path.to_path_buf())
     }
 
     // What the walk read of each library and the loader that is an ELF. Looked up by the very
     // path the walk read and kept, with no walk of it again: a link swapped in since cannot
     // make a library miss its entry.
     fn keep_objects(&self, resolution: &mut Resolution) {
-        let reads = self.reads.borrow();
+        let reads = self.kept.borrow();
         let paths = resolution.libs.iter().map(|lib| &lib.path);
         let paths = paths.chain(resolution.interpreter.iter().map(|i| &i.source));
         let objects: Vec<_> = paths
             .filter_map(|path| {
-                let (_, read) = reads.get(path)?;
+                let read = reads.get(path)?;
                 let object = Object {
                     info: read.info.clone()?,
                     versions: read.versions.clone(),
@@ -1258,6 +1262,9 @@ impl LinkInfoSource for OnceSource<'_> {
         regular_only: bool,
     ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         let read = self.read_object_in(root, path, regular_only)?;
+        // The walk keeps this read's pin for `path`, as the last one when it reads it again.
+        let kept = read.clone();
+        self.kept.borrow_mut().insert(path.to_path_buf(), kept);
         Ok((read.info, read.pin))
     }
 
@@ -1267,17 +1274,22 @@ impl LinkInfoSource for OnceSource<'_> {
     }
 
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
-        let key = Self::key(root, path);
-        // A read that took any file does not answer one that must refuse all but a regular
-        // file: that one reads again.
+        // A path whose walk fails is read as asked, and kept nowhere.
+        let Some(key) = canonical_in(root, path) else {
+            return self.inner.read_object_in(root, path, regular_only);
+        };
+        // A read of a regular file answers any read. A read of another file answers only a read
+        // as strict as it was: one that must refuse all but a regular file reads again.
         let hit = self.reads.borrow().get(&key).cloned();
-        if let Some((_, read)) = hit.filter(|(strict, _)| *strict || !regular_only) {
+        let answers = |(strict, read): &(bool, ObjectRead)| read.regular || *strict == regular_only;
+        if let Some((_, read)) = hit.filter(answers) {
             return Ok(read);
         }
-        let read = self.inner.read_object_in(root, path, regular_only)?;
-        let mut reads = self.reads.borrow_mut();
-        reads.insert(path.to_path_buf(), (regular_only, read.clone()));
-        reads.insert(key, (regular_only, read.clone()));
+        // The open takes the walked path, so the entry is of the file its key names: a link
+        // flipped after the walk cannot file another file's bytes under this key.
+        let read = self.inner.read_object_in(root, &key, regular_only)?;
+        let entry = (regular_only, read.clone());
+        self.reads.borrow_mut().insert(key, entry);
         Ok(read)
     }
 }
@@ -4996,20 +5008,19 @@ pub(crate) mod tests {
             fs::copy(std::env::current_exe().unwrap(), host.join("libswap.so")).unwrap();
             let src = SwapBeforeRead {
                 exe: exe.clone(),
-                info: elf(&["libswap.so"], &["$ORIGIN/libs"], &[], None),
-                target: lib,
+                // Named by path, so the swap lands after the walk's last walk of the path, at the
+                // first read of the library (the arch check's since TASK-455).
+                info: elf(&[lib.to_str().unwrap()], &[], &[], None),
+                target: lib.clone(),
                 dir: root.join("app/libs"),
                 link: host,
                 early: false,
             };
-            // The walk reads the library once, at the arch check, before it takes the path
-            // again (TASK-455). The confined read fails, and the walk then finds no library:
-            // missing. The host copy is a library that fits, so a read of it would stage it.
-            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src).unwrap();
-            assert!(
-                res.libs.is_empty() && res.missing == ["libswap.so"] && res.pins.is_empty(),
-                "{how}: {res:?}"
-            );
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
+            let err = res.expect_err(&format!(
+                "{how}: a library swapped for a host file is refused"
+            ));
+            assert_not_found(&err);
         });
     }
 
@@ -7248,22 +7259,103 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_that_took_any_file_does_not_answer_a_regular_only_read() {
-        // An --include reads any file. A later read of the same path that must refuse all but a
-        // regular file reads again. The other way round, the stricter read answers both.
+        // An --include reads any file. A read of a regular file answers every later read of the
+        // path. A read that took another file answers only a read as strict as it was.
         let tmp = tempfile::tempdir().unwrap();
         let lib = canonical(tmp.path()).join("libx.so.1");
+        let fifo = canonical(tmp.path()).join("libfifo.so.1");
         touch(&lib);
-        let infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
+        mkfifo(&fifo);
+        let infos = HashMap::from([
+            (lib.clone(), elf(&[], &[], &[], None)),
+            (fifo.clone(), elf(&[], &[], &[], None)),
+        ]);
         let root = Path::new("/");
-        for (first, then, reads) in [(false, true, 2), (true, false, 1), (false, false, 1)] {
+        let cases = [
+            (&lib, false, true, 1),
+            (&lib, true, false, 1),
+            (&fifo, false, true, 2),
+            (&fifo, true, false, 2),
+            (&fifo, false, false, 1),
+        ];
+        for (path, first, then, reads) in cases {
             let counting = Counting::new(MapSource {
                 infos: infos.clone(),
             });
             let once = OnceSource::new(&counting);
-            once.read_object_in(root, &lib, first).unwrap();
-            once.read_object_in(root, &lib, then).unwrap();
-            assert_eq!(counting.reads.borrow()[&lib], reads, "{first} then {then}");
+            once.read_object_in(root, path, first).unwrap();
+            once.read_object_in(root, path, then).unwrap();
+            let n = counting.reads.borrow()[path];
+            assert_eq!(n, reads, "{}: {first} then {then}", path.display());
         }
+    }
+
+    #[test]
+    fn a_link_flipped_during_a_read_files_no_other_bytes_under_the_walked_path() {
+        // The cache opens the path it walked, not the path it was asked by. At `/` the arch
+        // check asks by the search path, a link here, which a flip during the read points at
+        // another library for that read only.
+        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let (Ok(good), Ok(evil)) = (host("libz.so.1"), host("libm.so.6")) else {
+            return crate::test_support::skip_optional("no host libz and libm to copy");
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let exe = base.join("app/exe");
+        touch(&exe);
+        for (name, from) in [("good", &good), ("evil", &evil)] {
+            fs::create_dir_all(base.join(name)).unwrap();
+            fs::copy(from, base.join(name).join("libx.so")).unwrap();
+        }
+        let link = base.join("app/lib/libx.so");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../good/libx.so", &link).unwrap();
+        struct Flip {
+            exe: PathBuf,
+            link: PathBuf,
+        }
+        impl LinkInfoSource for Flip {
+            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                GoblinSource.read(path)
+            }
+            fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+                match path == self.exe {
+                    true => Ok(Some(elf(&["libx.so"], &[], &["$ORIGIN/lib"], None))),
+                    false => GoblinSource.read_in(root, path),
+                }
+            }
+            fn read_object_in(
+                &self,
+                root: &Path,
+                path: &Path,
+                regular: bool,
+            ) -> Result<ObjectRead> {
+                if path != self.link {
+                    return GoblinSource.read_object_in(root, path, regular);
+                }
+                let point = |to: &str| {
+                    fs::remove_file(&self.link).unwrap();
+                    std::os::unix::fs::symlink(to, &self.link).unwrap();
+                };
+                point("../../evil/libx.so");
+                let read = GoblinSource.read_object_in(root, path, regular);
+                point("../../good/libx.so");
+                read
+            }
+        }
+        let source = Flip {
+            exe: exe.clone(),
+            link,
+        };
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &source).unwrap();
+        let lib = &res.libs[0].path;
+        assert_eq!(lib, &base.join("good/libx.so"));
+        let soname = res.objects[lib].info.soname.as_deref();
+        assert_eq!(
+            soname,
+            Some("libz.so.1"),
+            "another file's read is filed under {lib:?}"
+        );
     }
 
     #[test]
@@ -7277,7 +7369,7 @@ pub(crate) mod tests {
         let infos = HashMap::from([(lib.clone(), elf(&[], &[], &[], None))]);
         let source = MapSource { infos };
         let once = OnceSource::new(&source);
-        once.read_object_in(&root, &lib, true).unwrap();
+        once.read_pinned_in(&root, &lib, true).unwrap();
         fs::rename(root.join("a"), root.join("a.walked")).unwrap();
         std::os::unix::fs::symlink("b", root.join("a")).unwrap();
         let mut res = Resolution::default();
@@ -7323,6 +7415,12 @@ pub(crate) mod tests {
             assert_eq!(res.arch_warnings.len(), 2 - copies.len(), "{res:?}");
             assert!(source.again().is_empty(), "{:?}", source.again());
             assert_eq!(source.reads.borrow().len(), 2 + copies.len());
+            // The library and the loader keep the read whose pin the walk kept, a cache hit
+            // after the arch check's read too.
+            let lib = &res.libs[0].path;
+            let loader = &res.interpreter.as_ref().unwrap().source;
+            assert!(res.objects.contains_key(lib), "{:?}", res.objects);
+            assert!(res.objects.contains_key(loader), "{:?}", res.objects);
         }
     }
 
@@ -8188,7 +8286,8 @@ pub(crate) mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
             let exe = setup(root);
-            for lib in ["libfoo.so.1", "libbar.so.1"] {
+            // libbaz is an --include: read as any file, then by the arch check as a regular one.
+            for lib in ["libfoo.so.1", "libbar.so.1", "libbaz.so.1"] {
                 touch(&root.join("app/lib").join(lib));
             }
             let mut bar = elf(&[], &[], &[], None);
@@ -8202,14 +8301,15 @@ pub(crate) mod tests {
                 (canonical(&root.join("app/lib/libbar.so.1")), bar),
             ]);
             let source = super::Counting::new(with_leaves(root, infos));
-            let res = resolve_with(&exe, &Sysroot::new(root), &[], &source).unwrap();
-            assert_eq!(res.libs.len(), 2, "{res:?}");
+            let include = ["libbaz.so.1".to_string()];
+            let res = resolve_with(&exe, &Sysroot::new(root), &include, &source).unwrap();
+            assert_eq!(res.libs.len(), 3, "{res:?}");
             assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
             assert!(source.again().is_empty(), "{:?}", source.again());
-            // The program, its loader and the two libraries.
+            // The program, its loader and the three libraries.
             assert_eq!(
                 source.reads.borrow().len(),
-                4,
+                5,
                 "{:?}",
                 source.reads.borrow()
             );
