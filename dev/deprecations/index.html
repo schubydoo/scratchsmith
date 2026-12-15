@@ -1689,6 +1689,11 @@ refused the same way.</p>
 <p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
 no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
 of it.</p>
+<p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
+the glibc version check read each library again by its path. A swap after the walk made them
+judge a file that did not ship. Now they use what the resolver read of each library, and the
+glibc version check also its read of the loader. So a pack whose check passed on a swapped file
+now gets the result of the file that ships.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
