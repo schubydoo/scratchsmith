@@ -212,8 +212,18 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     }
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
+    // When this code stopped rpmdb, its status says nothing: rpm 4.14 and 4.16 catch SIGTERM
+    // and exit 143. The bad output is the cause, and rpmdb's words go with it.
+    if stopped {
+        if let Err(e) = kept {
+            bail!(
+                "{e:#}. scratchsmith stopped rpmdb --exportdb there. Its messages:{}",
+                crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
+            );
+        }
+    }
     // A failure rpmdb reports itself wins over what its cut-short output looks like.
-    if !status.success() && !(stopped && status.code().is_none()) {
+    if !status.success() {
         // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
         // every `rpm -qf` and then fails here with an "unknown option" message.
         bail!(
@@ -407,11 +417,17 @@ struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.
     ended: bool,
+    // The read buffer, kept from one header to the next.
+    chunk: Vec<u8>,
 }
 
 impl<R: std::io::Read> Headers<R> {
     fn new(from: R) -> Self {
-        Headers { from, ended: false }
+        Headers {
+            from,
+            ended: false,
+            chunk: Vec::new(),
+        }
     }
 
     // Up to `buf.len()` bytes, fewer only at the end of the list.
@@ -449,16 +465,28 @@ impl<R: std::io::Read> Headers<R> {
         }
         let body = entries * 16 + data;
         let mut header = lead.to_vec();
-        let mut chunk = vec![0u8; body.min(64 * 1024)];
-        while header.len() < 16 + body {
-            let want = (16 + body - header.len()).min(chunk.len());
+        // One buffer for every header, grown to the largest read so far.
+        let mut chunk = std::mem::take(&mut self.chunk);
+        if chunk.len() < body.min(64 * 1024) {
+            chunk.resize(body.min(64 * 1024), 0);
+        }
+        let read = self.read_body(&mut header, 16 + body, &mut chunk);
+        self.chunk = chunk;
+        read?;
+        Ok(Some(header))
+    }
+
+    // Read into `header` until it is `len` bytes long, through `chunk`.
+    fn read_body(&mut self, header: &mut Vec<u8>, len: usize, chunk: &mut [u8]) -> Result<()> {
+        while header.len() < len {
+            let want = (len - header.len()).min(chunk.len());
             let got = self.fill(&mut chunk[..want])?;
             header.extend_from_slice(&chunk[..got]);
             if got < want {
                 bail!("a header runs past the end of the header list");
             }
         }
-        Ok(Some(header))
+        Ok(())
     }
 }
 

@@ -4038,6 +4038,24 @@ fn an_export_that_is_not_a_header_list_stops_rpmdb() {
 }
 
 #[test]
+fn a_stopped_rpmdb_that_exits_with_a_code_still_reports_the_bad_export() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // rpm 4.14 and 4.16 catch SIGTERM and exit 143. That status comes from the stop, so the
+    // error is still the bad export, with rpmdb's words, and not "an rpm with no --exportdb".
+    let (out, took) = pack_image_with_export(
+        r#"echo $$ > "$FAKE_PIDFILE"; trap 'echo "warning: exiting on signal 15" >&2; exit 143' TERM; echo "not a header list at all"; while :; do /bin/sleep 0.1; done"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("did not print a header list"), "{stderr}");
+    assert!(stderr.contains("exiting on signal 15"), "{stderr}");
+    assert!(!stderr.contains("rpm 4.11"), "{stderr}");
+    assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+}
+
+#[test]
 fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
