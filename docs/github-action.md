@@ -158,7 +158,7 @@ the `packages` input to `none`.
 | `binary` | *(required)* | Path to the dynamically linked ELF binary to pack (glibc, or musl on x86_64). |
 | `version` | *(the pinned tag, else `latest`)* | Which scratchsmith release to download: a tag like `v1.0.0`, or `latest`. |
 | `output` | | Stage the rootfs into this directory instead of building an image (`--no-build`). The directory must be new or empty. |
-| `entrypoint` | *(the binary's path)* | Image `ENTRYPOINT`. |
+| `entrypoint` | *(the binary's real path, after symlinks)* | Image `ENTRYPOINT`. |
 | `cmd` | | Default arguments appended to the entrypoint, one per line. |
 | `env` | | Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value. |
 | `workdir` | | Image `WORKDIR`. |

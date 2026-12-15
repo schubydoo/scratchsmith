@@ -280,6 +280,15 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
+    // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
+    if opts.image.entrypoint.is_empty() && opts.source.is_none() {
+        let typed = named.as_deref().unwrap_or(binary);
+        if let Ok(path) = stager::named_binary_path(typed) {
+            let keeps_link = opts.symlinks != stager::SymlinkMode::CopyAll;
+            let named = resolution.image_path(&path);
+            warnings.extend(linked_name_warning(&named, &tree.entrypoint, keeps_link));
+        }
+    }
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
     // default-includes or an added binary.
@@ -2009,6 +2018,37 @@ fn sign_pushed(
     Ok(digest_ref)
 }
 
+// A binary named by a link to a file of another name, such as `/usr/bin/id` to busybox. The
+// image runs the real path, so a program that acts on the name it runs as (busybox, toybox, a
+// single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
+// `python3.13` or `clang` for `clang-18`, is the real name up to a digit, `.` or `-`, and is
+// no such program. `cc` for `ccache` is. `keeps_link` says the image
+// keeps the named path as a link, which `--entrypoint` can then name.
+fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Option<String> {
+    let (Some(name), Some(real)) = (named.file_name(), entrypoint.file_name()) else {
+        return None;
+    };
+    let rest = real
+        .as_encoded_bytes()
+        .strip_prefix(name.as_encoded_bytes());
+    if let Some(&[] | [b'0'..=b'9' | b'.' | b'-', ..]) = rest {
+        return None;
+    }
+    let shown = resolver::printable(named);
+    let fix = match keeps_link {
+        true => format!("--entrypoint {shown}"),
+        false => format!("--symlinks copy-unsafe --entrypoint {shown}"),
+    };
+    Some(format!(
+        "{shown} is a link to {real}, and the image runs {real}. A program that acts on the \
+         name it runs as, such as busybox, runs as {real_name} there. To run it as {name}, add \
+         `{fix}`.",
+        real = resolver::printable(entrypoint),
+        real_name = resolver::printable(Path::new(real)),
+        name = resolver::printable(Path::new(name)),
+    ))
+}
+
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
 fn init_entrypoint(tini: &str, base: Vec<String>) -> Vec<String> {
     [tini.to_string(), "--".to_string()]
@@ -3274,6 +3314,43 @@ mod tests {
                 format!("scratchsmith/{name}:packed")
             );
         }
+    }
+
+    #[test]
+    fn a_link_to_a_program_of_another_name_names_the_entrypoint_that_runs_it() {
+        // TASK-564: `/usr/bin/id` to busybox. Copied, the image has no `/usr/bin/id`, so the
+        // fix keeps the link as well.
+        let (named, real) = (Path::new("/usr/bin/id"), Path::new("/bin/busybox"));
+        let copied = linked_name_warning(named, real, false).expect("a warning");
+        assert!(
+            copied.starts_with("/usr/bin/id is a link to /bin/busybox, and the image runs"),
+            "{copied}"
+        );
+        assert!(
+            copied.contains("add `--symlinks copy-unsafe --entrypoint /usr/bin/id`"),
+            "{copied}"
+        );
+        let kept = linked_name_warning(named, real, true).expect("a warning");
+        assert!(kept.contains("add `--entrypoint /usr/bin/id`"), "{kept}");
+        // A versioned name and the real path itself act the same under either name.
+        for (link, to) in [
+            ("python3", "python3.13"),
+            ("python", "python3"),
+            ("clang", "clang-18"),
+        ] {
+            let (link, to) = (
+                Path::new("/usr/bin").join(link),
+                Path::new("/usr/bin").join(to),
+            );
+            assert_eq!(linked_name_warning(&link, &to, false), None, "{link:?}");
+        }
+        assert_eq!(linked_name_warning(real, real, false), None);
+        // A name the real one only starts with is another program, such as ccache's `cc`.
+        let cc = Path::new("/usr/lib/ccache/cc");
+        assert!(linked_name_warning(cc, Path::new("/usr/bin/ccache"), true).is_some());
+        // A name from the file system is escaped, as every printed path is.
+        let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false).unwrap();
+        assert!(!odd.contains('\x1b'), "{odd}");
     }
 
     #[test]
