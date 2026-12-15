@@ -10,7 +10,7 @@ use scratchsmith::stager::{
 use std::path::Path;
 
 mod common;
-use common::{skip_required, strip_available, upx_available, walk_contains};
+use common::{skip_optional, skip_required, strip_available, upx_available, walk_contains};
 
 #[test]
 fn stages_a_real_binary_into_a_runnable_tree() {
@@ -131,6 +131,45 @@ fn strip_reduces_payload_size() {
         report.total_before,
         report.total_after
     );
+}
+
+#[test]
+fn a_batched_strip_matches_a_strip_per_file_byte_for_byte() {
+    // TASK-460: one strip call over every file must write what one call per file wrote.
+    // Our own unstripped test build, so at least one file really changes.
+    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    if !strip_available() {
+        skip_optional("no strip");
+        return;
+    }
+    let resolution = resolve(bin, &Sysroot::new("/")).expect("resolution");
+    let tmp = tempfile::tempdir().unwrap();
+    let batched = tmp.path().join("batched");
+    let single = tmp.path().join("single");
+    let tree = stage(bin, &resolution, &batched, SymlinkMode::CopyAll).expect("stage");
+    stage(bin, &resolution, &single, SymlinkMode::CopyAll).expect("stage");
+
+    let report = strip_and_measure(&batched, &tree, &resolution, true, false).expect("strip");
+    assert!(report.entries.len() >= 3, "{:?}", report.entries);
+    let mut stripped = 0;
+    for entry in &report.entries {
+        let rel = entry.path.trim_start_matches('/');
+        let (a, b) = (batched.join(rel), single.join(rel));
+        let status = std::process::Command::new("strip")
+            .arg("--strip-unneeded")
+            .arg(&b)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{}", b.display());
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            std::fs::read(&b).unwrap(),
+            "{}",
+            entry.path
+        );
+        stripped += usize::from(entry.after < entry.before);
+    }
+    assert!(stripped >= 1, "{:?}", report.entries);
 }
 
 #[test]
