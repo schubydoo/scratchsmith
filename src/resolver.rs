@@ -522,7 +522,8 @@ pub struct Resolution {
     pub sysroot: PathBuf,
     /// The ELF type (`e_type`) read from each library a binary named and from the loader, by
     /// real path. The stager reads each file again to copy it, and a link swapped in between
-    /// would ship any host file, so it checks every staged copy against this (TASK-370).
+    /// would ship any host file, so it checks every copy with no pin entry against this
+    /// (TASK-370, TASK-451).
     pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
     /// The file the resolver read for each library, `--include` and the loader, by real path:
     /// held open, so the stager copies those very bytes and never opens the path again
@@ -1606,7 +1607,7 @@ pub fn resolve_with(
                     )
                 }
                 Some(child) => {
-                    // An --include'd ELF too: its staged copy is checked like any other.
+                    // An --include'd ELF too: a copy with no pin entry is checked like any other.
                     resolution.elf_types.insert(real.clone(), child.e_type);
                     if let (true, Some(name)) = (loads_at_start, &child.soname) {
                         loaded.entry(name.clone()).or_insert_with(|| real.clone());
@@ -2197,7 +2198,7 @@ fn resolve_musl(
                     escape_for_display(name),
                     printable(&real)
                 ),
-                // An --include'd ELF too: its staged copy is checked like any other.
+                // An --include'd ELF too: a copy with no pin entry is checked like any other.
                 Some(c) => {
                     resolution.elf_types.insert(real.clone(), c.e_type);
                 }

@@ -3384,8 +3384,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("bin");
         fs::write(&bin, b"binary").unwrap();
-        let exe = std::env::current_exe().unwrap();
-        let original = fs::read(&exe).unwrap();
+        let original = tiny_so(62);
         let mut swapped = original.clone();
         *swapped.last_mut().unwrap() ^= 0xff;
         for (held, loader) in [(true, false), (true, true), (false, false), (false, true)] {
@@ -3394,7 +3393,10 @@ mod tests {
             let e_type = crate::resolver::read_elf_info(&path).unwrap().e_type;
             let pin = if held {
                 let (_, pin) = crate::resolver::GoblinSource.read_pinned(&path).unwrap();
-                assert!(pin.is_some(), "a regular file is held open");
+                assert!(
+                    matches!(pin, Some(Pin::Open(_))),
+                    "a regular file is held open"
+                );
                 // Swapped after the read, so only the held file has the bytes read.
                 fs::remove_file(&path).unwrap();
                 fs::write(&path, &swapped).unwrap();
@@ -3428,9 +3430,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("bin");
         fs::write(&bin, b"binary").unwrap();
-        let exe = std::env::current_exe().unwrap();
-        let original = fs::read(&exe).unwrap();
-        let e_type = crate::resolver::read_elf_info(&exe).unwrap().e_type;
+        let original = tiny_so(62);
+        let e_type = goblin::elf::header::ET_DYN;
         for loader in [false, true] {
             let path = tmp.path().join(format!("lib{loader}.so.1"));
             let mut res = if loader {
