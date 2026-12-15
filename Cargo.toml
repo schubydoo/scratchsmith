@@ -23,6 +23,23 @@ include = ["src/**/*.rs", "README.md", "LICENSE", "CHANGELOG.md"]
 constructible_struct_adds_field = "allow"
 enum_struct_variant_field_added = "allow"
 function_parameter_count_changed = "allow"
+# Keep `#[doc(hidden)]` for a `pub` item that exists only for the tests or a fuzz target, so
+# hiding one removes nothing a user relies on. The allows below trust that convention. Removing
+# an item that is still visible fails the `*_missing` lints. An item hidden in one release and
+# removed in a later one passes unseen.
+enum_now_doc_hidden = "allow"
+enum_struct_variant_field_now_doc_hidden = "allow"
+enum_tuple_variant_field_now_doc_hidden = "allow"
+function_now_doc_hidden = "allow"
+inherent_associated_const_now_doc_hidden = "allow"
+inherent_method_now_doc_hidden = "allow"
+pub_module_level_const_now_doc_hidden = "allow"
+struct_now_doc_hidden = "allow"
+struct_pub_field_now_doc_hidden = "allow"
+trait_associated_const_now_doc_hidden = "allow"
+trait_associated_type_now_doc_hidden = "allow"
+trait_method_now_doc_hidden = "allow"
+trait_now_doc_hidden = "allow"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
