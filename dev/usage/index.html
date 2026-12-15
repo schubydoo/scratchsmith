@@ -2612,6 +2612,13 @@ as zstd, stops the unpack with exit code <code>1</code>, and the message names t
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
+<p><code>unpack</code> does not hold the archive in memory. It keeps the archive's blobs, and the layer it
+applies once decompressed, in temporary files with no name. These files are on the file system of
+the target directory, not in <code>$TMPDIR</code>. When the target does not exist yet, they are on the file
+system of its nearest existing parent. That file system needs room for the archive and its
+largest decompressed layer, as well as the image. When <code>unpack</code> ends, also on an error, the files
+are gone. If you cannot write to the directory that holds these files, <code>unpack</code> stops with a
+"making a spool file" error.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. To pack against the root of a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
