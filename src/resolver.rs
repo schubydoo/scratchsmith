@@ -3343,6 +3343,8 @@ fn cache_miss(
                 .to_string(),
         );
     }
+    #[cfg(test)]
+    let _swapped = tests::swap_before("cache_miss");
     // Read through the walk inside the root, so a link out of a sysroot reads no host file.
     let read = canonical_in(root, candidate)
         .filter(|real| real.is_file())
@@ -3467,6 +3469,8 @@ fn find_fitting(
 // an ELF, or cannot be read, fits here, and the checks after the pick report it as before. A
 // path that is not a regular file is never opened: a FIFO with no writer blocks the open.
 fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &ElfInfo) -> bool {
+    #[cfg(test)]
+    let _swapped = tests::swap_before("arch_fits");
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return true;
     }
@@ -3478,6 +3482,8 @@ fn arch_fits(source: &dyn LinkInfoSource, root: &Path, path: &Path, binary: &Elf
 
 // Only called on a path that `arch_fits` read and refused, so it is a regular file.
 fn arch_of(source: &dyn LinkInfoSource, root: &Path, path: &Path) -> String {
+    #[cfg(test)]
+    let _swapped = tests::swap_before("arch_of");
     match source.read_regular_in(root, path) {
         Ok(Some(info)) => arch_label(info.is_64, info.machine),
         _ => "different".into(),
@@ -3718,6 +3724,82 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::required;
+
+    thread_local! {
+        // TASK-563: a swap of a directory for a link, armed for one helper's read.
+        static SWAP_AT: std::cell::RefCell<Option<(&'static str, PathBuf, PathBuf)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    // Called at the start of `cache_miss`, `arch_fits` and `arch_of`. The helper's caller
+    // already walked the path, so the swap lands between that walk and the helper's read. It
+    // is undone when the helper returns, so the rest of the walk sees the root as it was.
+    pub(super) fn swap_before(at: &str) -> Option<Unswap> {
+        let (_, dir, link) = SWAP_AT.with(|s| s.borrow_mut().take_if(|(name, ..)| *name == at))?;
+        fs::rename(&dir, dir.with_extension("walked")).unwrap();
+        std::os::unix::fs::symlink(link, &dir).unwrap();
+        Some(Unswap(dir))
+    }
+
+    pub(super) struct Unswap(PathBuf);
+
+    impl Drop for Unswap {
+        fn drop(&mut self) {
+            fs::remove_file(&self.0).unwrap();
+            fs::rename(self.0.with_extension("walked"), &self.0).unwrap();
+        }
+    }
+
+    // TASK-563: scripted facts by host path, each read walked in the root it is given. A read
+    // through a swapped directory finds nothing in the root but the host's file on the host.
+    struct InRoot(HashMap<PathBuf, ElfInfo>);
+
+    impl InRoot {
+        fn lookup(&self, root: &Path, path: &Path) -> Option<ElfInfo> {
+            canonical_in(root, path).and_then(|real| self.0.get(&real).cloned())
+        }
+    }
+
+    impl LinkInfoSource for InRoot {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            Ok(self.lookup(Path::new("/"), path))
+        }
+
+        fn read_pinned_in(
+            &self,
+            root: &Path,
+            path: &Path,
+            _regular_only: bool,
+        ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+            Ok((self.lookup(root, path), None))
+        }
+
+        fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            Ok(self.lookup(root, path))
+        }
+    }
+
+    // Resolve `exe` in `root` with `at` armed to swap `dir` for a link to `host`.
+    fn resolve_swapped(
+        exe: &Path,
+        root: &Path,
+        infos: &[(PathBuf, ElfInfo)],
+        swap: Option<(&'static str, PathBuf, PathBuf)>,
+    ) -> Resolution {
+        SWAP_AT.with(|s| *s.borrow_mut() = swap);
+        let source = InRoot(infos.iter().cloned().collect());
+        let res = resolve_with(exe, &Sysroot::new(root), &[], &source).unwrap();
+        let unused = SWAP_AT.with(|s| s.borrow_mut().take());
+        assert!(unused.is_none(), "the swap never ran: {unused:?}");
+        res
+    }
+
+    // A 64-bit aarch64 library: what the host's copy reads as in the swap tests.
+    fn elf_aarch64() -> ElfInfo {
+        let mut info = elf(&[], &[], &[], None);
+        info.machine = goblin::elf::header::EM_AARCH64;
+        info
+    }
 
     // TASK-427 (criterion 1): each copy limit takes exactly its limit and refuses one more.
     #[test]
@@ -5219,7 +5301,7 @@ pub(crate) mod tests {
 
     // TASK-563. A root whose `d` climbs out of it: inside the root, `..` stops at the root, so
     // `d` names `<root>/host`, which is not there. Through the host, `d` names `<base>/host`.
-    fn climbing_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    pub(crate) fn climbing_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
         let (root, host) = (base.join("root"), base.join("host"));
@@ -5264,6 +5346,331 @@ pub(crate) mod tests {
                 "{how}: {dirs:?}"
             );
         });
+    }
+
+    // TASK-563: a scripted source that refuses any read through another root than `root`, so a
+    // call that opens through the host fails where it reads as the root's.
+    struct RootSpy {
+        root: PathBuf,
+        infos: HashMap<PathBuf, ElfInfo>,
+    }
+
+    impl RootSpy {
+        fn new(root: &Path, infos: &[(PathBuf, ElfInfo)]) -> Self {
+            Self {
+                root: root.to_path_buf(),
+                infos: infos.iter().cloned().collect(),
+            }
+        }
+
+        fn checked(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            match root == self.root {
+                true => Ok(self.infos.get(path).cloned()),
+                false => anyhow::bail!("{} was read through {}", path.display(), root.display()),
+            }
+        }
+    }
+
+    impl LinkInfoSource for RootSpy {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            self.checked(Path::new("/"), path)
+        }
+
+        fn read_pinned_in(
+            &self,
+            root: &Path,
+            path: &Path,
+            _regular_only: bool,
+        ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
+            Ok((self.checked(root, path)?, None))
+        }
+
+        fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            self.checked(root, path)
+        }
+    }
+
+    // A 32-bit x86 library: of another arch than the 64-bit test binaries.
+    fn elf_32() -> ElfInfo {
+        let mut info = elf(&[], &[], &[], None);
+        info.is_64 = false;
+        info.machine = goblin::elf::header::EM_386;
+        info
+    }
+
+    // TASK-563. The arch and cache checks read a library through the `--sysroot` root.
+    #[test]
+    fn the_arch_and_cache_checks_read_through_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let lib = root.join("lib/libfoo.so.1");
+        touch(&lib);
+        let mut other = elf(&[], &[], &[], None);
+        other.soname = Some("libbar.so.1".into());
+        let spy = RootSpy::new(&root, &[(lib.clone(), other)]);
+        let why = cache_miss("libfoo.so.1", &lib, &spy, &root);
+        assert!(why.is_some_and(|w| w.contains("libbar.so.1")));
+        let spy = RootSpy::new(&root, &[(lib.clone(), elf_32())]);
+        assert_eq!(arch_of(&spy, &root, &lib), "32-bit 386");
+    }
+
+    // TASK-563. A cached copy is found and read inside the root, through a link that climbs out.
+    #[test]
+    fn a_cached_copy_is_found_and_read_in_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        // Inside the root, `d` names `<root>/host`. Through the host it names `<base>/host`,
+        // which is not there.
+        touch(&root.join("host/libfoo.so.1"));
+        std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
+        let mut other = elf(&[], &[], &[], None);
+        other.soname = Some("libbar.so.1".into());
+        let spy = RootSpy::new(&root, &[(root.join("host/libfoo.so.1"), other)]);
+        let mut not_cached = Vec::new();
+        let found = find_cached(
+            "libfoo.so.1",
+            &[root.join("d")],
+            &spy,
+            &mut not_cached,
+            &root,
+        );
+        assert_eq!(found, None);
+        assert_eq!(not_cached.len(), 1, "{not_cached:?}");
+        // The search finds it there too, by name and by path.
+        let lib = Some(root.join("d/libfoo.so.1"));
+        assert_eq!(
+            find_lib("libfoo.so.1", &[root.join("d")], &root, &root),
+            lib
+        );
+        assert_eq!(find_lib("/d/libfoo.so.1", &[], &root, &root), lib);
+    }
+
+    // TASK-563. `$LIB`'s value comes from the libc that fits, read through the root.
+    #[test]
+    fn the_lib_value_reads_libc_through_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let (wrong, right) = (
+            root.join("lib64/libc.so.6"),
+            root.join("lib/x86_64-linux-gnu/libc.so.6"),
+        );
+        touch(&wrong);
+        touch(&right);
+        let spy = RootSpy::new(
+            &root,
+            &[(wrong, elf_32()), (right, elf(&[], &[], &[], None))],
+        );
+        let values = lib_values(&Sysroot::new(&root), &elf(&[], &[], &[], None), &spy);
+        assert_eq!(values, ["lib/x86_64-linux-gnu", "lib64"]);
+    }
+
+    // TASK-563. A glibc-hwcaps copy is judged by its arch read through the root.
+    #[test]
+    fn a_hwcaps_copy_is_judged_through_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let copy = root.join("lib/glibc-hwcaps/x86-64-v3/libfoo.so.1");
+        touch(&copy);
+        let spy = RootSpy::new(&root, &[(copy, elf_32())]);
+        let binary = elf(&[], &[], &[], None);
+        let at = HwcapsAt {
+            source: &spy,
+            root_info: &binary,
+            root: &root,
+        };
+        assert_eq!(hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at), []);
+    }
+
+    // TASK-563. The glibc walk's arch warning and gap note read the library through the root.
+    #[test]
+    fn the_glibc_walks_arch_warning_and_gap_note_read_through_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        let exe = root.join("a/exe");
+        let lib = root.join("a/lib/libx.so.1");
+        for f in [&loader, &exe, &lib] {
+            touch(f);
+        }
+        let mut copy = elf_32();
+        copy.soname = Some("libother.so.1".into());
+        let interp = Some("/lib64/ld-linux-x86-64.so.2");
+        let spy = RootSpy::new(
+            &root,
+            &[
+                (
+                    exe.clone(),
+                    elf(&["libx.so.1"], &["lib:$ORIGIN/lib64"], &[], interp),
+                ),
+                (lib, copy),
+                (loader, elf(&[], &[], &[], None)),
+            ],
+        );
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &spy).unwrap();
+        assert!(
+            res.arch_warnings
+                .iter()
+                .any(|w| w.contains("32-bit 386 library")),
+            "{:?}",
+            res.arch_warnings
+        );
+        assert!(
+            res.notes.iter().any(|n| n.contains("libother.so.1")),
+            "{:?}",
+            res.notes
+        );
+    }
+
+    // TASK-563. A CPU copy is found, and the shipped copy's cache entry read, inside the root.
+    #[test]
+    fn a_cpu_copy_note_finds_and_reads_through_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        let exe = root.join("a/exe");
+        let shipped = root.join("a/x86_64/libfoo.so.1");
+        touch(&exe);
+        touch(&shipped);
+        // Inside the root, `a/haswell` names `<root>/cpu`. Through the host it names
+        // `<base>/cpu`, which is not there.
+        touch(&root.join("cpu/libfoo.so.1"));
+        std::os::unix::fs::symlink("../../cpu", root.join("a/haswell")).unwrap();
+        let mut own = elf(&[], &[], &[], None);
+        own.soname = Some("libother.so.1".into());
+        let spy = RootSpy::new(
+            &root,
+            &[
+                (
+                    exe.clone(),
+                    elf(&["libfoo.so.1"], &[], &["$ORIGIN/$PLATFORM"], None),
+                ),
+                (shipped, own),
+                (root.join("cpu/libfoo.so.1"), elf(&[], &[], &[], None)),
+            ],
+        );
+        let res = resolve_with(&exe, &Sysroot::new(&root), &[], &spy).unwrap();
+        let [note] = &res.notes[..] else {
+            panic!("one note: {:?}", res.notes);
+        };
+        assert!(note.contains("`haswell`"), "{note}");
+        assert!(note.contains("cannot find `libfoo.so.1` at all"), "{note}");
+    }
+
+    // The glibc fixture of the gap note and arch warning, with `a/lib` in the root, a host copy
+    // of `libx.so.1` beside the root, and `at` armed to swap `a/lib` for a link to it.
+    fn glibc_gap_swapped(at: Option<&'static str>, ours: ElfInfo, host: ElfInfo) -> Resolution {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, host_dir) = (base.join("root"), base.join("host"));
+        let loader = root.join("lib64/ld-linux-x86-64.so.2");
+        let exe = root.join("a/exe");
+        let lib = root.join("a/lib/libx.so.1");
+        for f in [&loader, &exe, &lib, &host_dir.join("libx.so.1")] {
+            touch(f);
+        }
+        let interp = Some("/lib64/ld-linux-x86-64.so.2");
+        let infos = [
+            (
+                exe.clone(),
+                elf(&["libx.so.1"], &["lib:$ORIGIN/lib64"], &[], interp),
+            ),
+            (lib, ours),
+            (host_dir.join("libx.so.1"), host),
+            (loader, elf(&[], &[], &[], None)),
+        ];
+        let swap = at.map(|at| (at, root.join("a/lib"), host_dir));
+        resolve_swapped(&exe, &root, &infos, swap)
+    }
+
+    // TASK-563. The gap note's cache check reads the library inside the root: with its
+    // directory swapped for a host link after the walk, it reads nothing, not the host's copy.
+    #[test]
+    fn the_gap_notes_cache_check_reads_no_host_copy_after_a_swap() {
+        let mut other = elf(&[], &[], &[], None);
+        other.soname = Some("libother.so.1".into());
+        let names_other = |res: &Resolution| res.notes.iter().any(|n| n.contains("libother.so.1"));
+        let res = glibc_gap_swapped(None, other.clone(), elf(&[], &[], &[], None));
+        assert!(names_other(&res), "{:?}", res.notes);
+        let res = glibc_gap_swapped(Some("cache_miss"), elf(&[], &[], &[], None), other);
+        assert!(!names_other(&res), "{:?}", res.notes);
+    }
+
+    // TASK-563. The glibc arch warning names the arch it reads inside the root, never the
+    // host's copy behind a directory swapped after the walk.
+    #[test]
+    fn the_glibc_arch_warning_reads_no_host_copy_after_a_swap() {
+        let res = glibc_gap_swapped(Some("arch_of"), elf_32(), elf_aarch64());
+        assert!(
+            res.arch_warnings
+                .iter()
+                .any(|w| w.contains("which is a different library")),
+            "{:?}",
+            res.arch_warnings
+        );
+        assert!(
+            !res.arch_warnings.iter().any(|w| w.contains("AARCH64")),
+            "{:?}",
+            res.arch_warnings
+        );
+    }
+
+    // The CPU-copy fixture: `a/x86_64` ships `libfoo.so.1`, and `a/haswell` links to `cpu`.
+    fn cpu_copy_swapped(
+        haswell: &str,
+        at: Option<&'static str>,
+        ours: ElfInfo,
+        host: ElfInfo,
+    ) -> Resolution {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, host_dir) = (base.join("root"), base.join("host"));
+        let exe = root.join("a/exe");
+        let shipped = root.join("a/x86_64/libfoo.so.1");
+        for f in [&exe, &shipped, &root.join("cpu/libfoo.so.1")] {
+            touch(f);
+        }
+        touch(&host_dir.join("libfoo.so.1"));
+        std::os::unix::fs::symlink(haswell, root.join("a/haswell")).unwrap();
+        let infos = [
+            (
+                exe.clone(),
+                elf(&["libfoo.so.1"], &[], &["$ORIGIN/$PLATFORM"], None),
+            ),
+            (shipped, ours),
+            (root.join("cpu/libfoo.so.1"), elf(&[], &[], &[], None)),
+            (host_dir.join("libfoo.so.1"), host),
+        ];
+        let swap = at.map(|at| (at, root.join("a/x86_64"), host_dir));
+        resolve_swapped(&exe, &root, &infos, swap)
+    }
+
+    // TASK-563. The CPU note's cache check reads the shipped copy inside the root, never the
+    // host's copy behind a directory swapped after the walk.
+    #[test]
+    fn the_cpu_notes_cache_check_reads_no_host_copy_after_a_swap() {
+        let mut other = elf(&[], &[], &[], None);
+        other.soname = Some("libother.so.1".into());
+        let plain = || elf(&[], &[], &[], None);
+        let res = cpu_copy_swapped("../../cpu", Some("cache_miss"), plain(), other);
+        let [note] = &res.notes[..] else {
+            panic!("one note: {:?}", res.notes);
+        };
+        assert!(
+            note.contains("loads the shipped copy on every CPU"),
+            "{note}"
+        );
+    }
+
+    // TASK-563. A `$PLATFORM` copy that is the shipped file inside the root is no CPU copy,
+    // though through the host its link names another place.
+    #[test]
+    fn a_cpu_entry_that_is_the_shipped_file_in_the_root_has_no_note() {
+        let plain = || elf(&[], &[], &[], None);
+        let res = cpu_copy_swapped("../../a/x86_64", None, plain(), plain());
+        assert!(res.notes.is_empty(), "{:?}", res.notes);
+        let res = cpu_copy_swapped("../../cpu", None, plain(), plain());
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
     }
 
     // TASK-563: a source that swaps `dir` in the root for a link to `link` right before its
@@ -8892,6 +9299,85 @@ pub(crate) mod tests {
             let res = resolve(&exe, &root, infos);
             let paths: Vec<_> = res.libs.iter().map(|l| l.path.clone()).collect();
             assert_eq!(paths, [root.join("host/libx.so.1")], "{res:?}");
+        }
+
+        // TASK-563. musl's search finds a library, reads it and judges its arch inside the root.
+        #[test]
+        fn the_musl_walk_finds_reads_and_judges_a_library_through_the_root() {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let root = base.join("root");
+            let exe = setup(&root);
+            // Inside the root, the link names `<root>/host/libx.so.1`. Through the host it names
+            // `<base>/host/libx.so.1`, which is not there.
+            touch(&root.join("host/libx.so.1"));
+            std::os::unix::fs::symlink("../../host/libx.so.1", root.join("lib/libx.so.1")).unwrap();
+            let loader = root.join(LOADER.trim_start_matches('/'));
+            let spy = super::RootSpy::new(
+                &root,
+                &[
+                    (exe.clone(), bin(&["libx.so.1"], &[], &[])),
+                    (root.join("host/libx.so.1"), super::elf_32()),
+                    (loader, elf(&[], &[], &[], None)),
+                ],
+            );
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &spy).unwrap();
+            assert!(res.missing.is_empty(), "{res:?}");
+            assert!(
+                res.arch_warnings
+                    .iter()
+                    .any(|w| w.contains("32-bit 386 library")),
+                "{:?}",
+                res.arch_warnings
+            );
+        }
+
+        // musl's fixture with `libx.so.1` in `usr/lib`, a host copy beside the root, and `at`
+        // armed to swap `usr/lib` for a link to it.
+        fn musl_swapped(at: Option<&'static str>, ours: ElfInfo, host: ElfInfo) -> Resolution {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host_dir) = (base.join("root"), base.join("host"));
+            let exe = setup(&root);
+            let lib = root.join("usr/lib/libx.so.1");
+            touch(&lib);
+            touch(&host_dir.join("libx.so.1"));
+            let infos = [
+                (exe.clone(), bin(&["libx.so.1"], &[], &[])),
+                (lib, ours),
+                (host_dir.join("libx.so.1"), host),
+                (
+                    root.join(LOADER.trim_start_matches('/')),
+                    elf(&[], &[], &[], None),
+                ),
+            ];
+            let swap = at.map(|at| (at, root.join("usr/lib"), host_dir));
+            let res = super::resolve_swapped(&exe, &root, &infos, swap);
+            assert!(res.missing.is_empty(), "{res:?}");
+            res
+        }
+
+        // TASK-563. musl's arch check reads the library inside the root, never the host's copy
+        // behind a directory swapped after the walk.
+        #[test]
+        fn the_musl_arch_check_reads_no_host_copy_after_a_swap() {
+            let res = musl_swapped(None, super::elf_32(), elf(&[], &[], &[], None));
+            assert_eq!(res.arch_warnings.len(), 1, "{res:?}");
+            let res = musl_swapped(Some("arch_fits"), elf(&[], &[], &[], None), super::elf_32());
+            assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
+        }
+
+        // TASK-563. musl's arch warning names the arch it reads inside the root.
+        #[test]
+        fn the_musl_arch_warning_reads_no_host_copy_after_a_swap() {
+            let res = musl_swapped(Some("arch_of"), super::elf_32(), super::elf_aarch64());
+            let [warning] = &res.arch_warnings[..] else {
+                panic!("one warning: {:?}", res.arch_warnings);
+            };
+            assert!(
+                warning.contains("which is a different library"),
+                "{warning}"
+            );
         }
 
         #[test]

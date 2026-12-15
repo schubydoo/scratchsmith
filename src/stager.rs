@@ -75,7 +75,12 @@ impl ExtrasFrom<'_> {
         }
         let at = self.root.join(image.trim_start_matches('/'));
         let real = crate::resolver::canonical_in(self.root, &at)?;
-        real.metadata().is_ok_and(|m| m.is_file()).then_some(real)
+        let file = real.metadata().is_ok_and(|m| m.is_file());
+        #[cfg(test)]
+        if let (true, Some(swap)) = (file, tests::AFTER_EXTRAS_WALK.with(std::cell::Cell::get)) {
+            swap(&real);
+        }
+        file.then_some(real)
     }
 
     // Under `--sysroot`, the line that says a file came from this host instead.
@@ -542,6 +547,10 @@ pub fn stage_added_files_in(
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
+        #[cfg(test)]
+        if let Some(swap) = tests::AFTER_ADD_FILE_KIND.with(std::cell::Cell::get) {
+            swap(&src);
+        }
         copy_into(&src, root, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
@@ -2286,6 +2295,44 @@ mod tests {
             const { std::cell::Cell::new(None) };
     }
 
+    // Runs between an --add-file source's kind check and its copy (TASK-563).
+    thread_local! {
+        pub(super) static AFTER_ADD_FILE_KIND: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // Runs after a runtime extra (CA bundle, zone file, tini) is found in the `--sysroot` root
+    // and before it is read (TASK-563).
+    thread_local! {
+        pub(super) static AFTER_EXTRAS_WALK: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // The swap a hook makes: the directory, and the value of the link that replaces it.
+    thread_local! {
+        static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    // A hook that swaps the directory `SWAP` names for its link, once.
+    fn swap_once(_: &Path) {
+        if let Some((dir, link)) = SWAP.with(|swap| swap.borrow_mut().take()) {
+            fs::rename(&dir, dir.with_extension("walked")).unwrap();
+            std::os::unix::fs::symlink(link, &dir).unwrap();
+        }
+    }
+
+    // `files` under `dest` that hold the host's secret.
+    fn host_secret_in(dest: &Path) -> Vec<PathBuf> {
+        match dest.exists() {
+            true => walk_files(dest)
+                .into_iter()
+                .filter(|f| fs::read(f).is_ok_and(|b| b == b"HOST SECRET"))
+                .collect(),
+            false => vec![],
+        }
+    }
+
     // TASK-563. An --add-file link in a --sysroot root, kept by Preserve: its directory swapped
     // for a host link after the walk does not place the host link's value in the image, through
     // openat2 and its fallback walk.
@@ -2494,6 +2541,181 @@ mod tests {
             Some(other)
         );
         assert_eq!(foreign_loader(&with_loader(root.join("d/ld.so"))), None);
+    }
+
+    // TASK-563. A runtime extra found in the root is copied from inside it, also when its
+    // directory is swapped for a host link after the walk found it.
+    #[test]
+    fn a_runtime_extra_dir_swapped_after_the_walk_copies_no_host_byte() {
+        let cases: [(RuntimeExtras, &str); 3] = [
+            (
+                RuntimeExtras {
+                    ca_certs: true,
+                    ..Default::default()
+                },
+                CA_BUNDLE,
+            ),
+            (
+                RuntimeExtras {
+                    tz: true,
+                    ..Default::default()
+                },
+                "/etc/localtime",
+            ),
+            (
+                RuntimeExtras {
+                    init: true,
+                    ..Default::default()
+                },
+                "/usr/bin/tini-static",
+            ),
+        ];
+        for (extras, image) in cases {
+            for walk in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let base = fs::canonicalize(tmp.path()).unwrap();
+                let root = base.join("root");
+                let at = root.join(image.trim_start_matches('/'));
+                make_file(&at, b"root");
+                let name = at.file_name().unwrap();
+                make_file(&base.join("host").join(name), b"HOST SECRET");
+                let dir = at.parent().unwrap().to_path_buf();
+                SWAP.with(|swap| *swap.borrow_mut() = Some((dir, base.join("host"))));
+                let dest = base.join("dest");
+                let from = ExtrasFrom {
+                    root: &root,
+                    machine: None,
+                };
+                crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+                AFTER_EXTRAS_WALK.with(|hook| hook.set(Some(swap_once)));
+                let result = stage_runtime_extras_from(&dest, &extras, from);
+                AFTER_EXTRAS_WALK.with(|hook| hook.set(None));
+                crate::resolver::FORCE_WALK.with(|force| force.set(false));
+                assert!(
+                    SWAP.with(|swap| swap.borrow().is_none()),
+                    "{image}: no swap"
+                );
+                assert_eq!(
+                    host_secret_in(&dest),
+                    Vec::<PathBuf>::new(),
+                    "{image} {walk}"
+                );
+                assert!(result.is_err(), "{image} walk: {walk}");
+            }
+        }
+    }
+
+    // TASK-563. A tini candidate is judged static by its bytes in the root, not the host's.
+    #[test]
+    fn a_tini_candidate_is_judged_static_in_the_root() {
+        use goblin::elf::section_header::SHT_PROGBITS;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        let payload = crate::resolver::tests::go_payload(64, 16);
+        let static_elf = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
+        make_file(&base.join("host/tini"), &static_elf);
+        make_file(&root.join("in/tini"), &static_elf);
+        std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
+        let (_, warning) = pick_tini(&root, [root.join("in/tini")]).unwrap();
+        assert_eq!(warning, None);
+        let (_, warning) = pick_tini(&root, [root.join("d/tini")]).unwrap();
+        assert!(warning.is_some(), "the host's tini was read as the root's");
+    }
+
+    // TASK-563. An --add-file source is copied from inside the root, also when its directory
+    // is swapped for a host link after its kind was checked.
+    #[test]
+    fn an_add_file_dir_swapped_before_the_copy_copies_no_host_byte() {
+        for walk in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let root = base.join("root");
+            make_file(&root.join("etc/app.conf"), b"root");
+            make_file(&base.join("host/app.conf"), b"HOST SECRET");
+            SWAP.with(|swap| *swap.borrow_mut() = Some((root.join("etc"), base.join("host"))));
+            let dest = base.join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            let files = [AddFile {
+                src: root.join("etc/app.conf"),
+                dst: PathBuf::from("/etc/app.conf"),
+            }];
+            crate::resolver::FORCE_WALK.with(|force| force.set(walk));
+            AFTER_ADD_FILE_KIND.with(|hook| hook.set(Some(swap_once)));
+            let result =
+                stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
+            AFTER_ADD_FILE_KIND.with(|hook| hook.set(None));
+            crate::resolver::FORCE_WALK.with(|force| force.set(false));
+            assert!(SWAP.with(|swap| swap.borrow().is_none()), "no swap");
+            assert_eq!(host_secret_in(&dest), Vec::<PathBuf>::new(), "walk: {walk}");
+            assert!(result.is_err(), "walk: {walk}");
+        }
+    }
+
+    // TASK-563. libc is read inside the root for the NSS modules' check.
+    #[test]
+    fn the_nss_check_reads_libc_in_the_root() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let libc = crate::resolver::resolve(
+            Path::new("/usr/bin/id"),
+            &crate::resolver::Sysroot::new("/"),
+        )
+        .unwrap()
+        .libs
+        .into_iter()
+        .find(|l| l.soname == "libc.so.6")
+        .unwrap();
+        fs::copy(&libc.path, host.join("libc.so.6")).unwrap();
+        let res = Resolution {
+            sysroot: root.clone(),
+            libs: vec![ResolvedLib {
+                soname: "libc.so.6".into(),
+                path: root.join("d/libc.so.6"),
+            }],
+            ..Default::default()
+        };
+        let dest = root.parent().unwrap().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let err = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap_err();
+        let io = err.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(
+            io.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{err:#}"
+        );
+    }
+
+    // TASK-563. Under `--sysroot`, the binary and the loader are copied from inside the root.
+    #[test]
+    fn the_binary_and_the_loader_are_copied_from_the_root() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        make_file(&host.join("exe"), b"HOST SECRET");
+        make_file(&host.join("ld.so"), b"HOST SECRET");
+        make_file(&root.join("in/exe"), b"binary");
+        make_file(&root.join("in/ld.so"), b"LOADER");
+        let res = |loader: &Path| Resolution {
+            sysroot: root.clone(),
+            interpreter: Some(ResolvedInterp {
+                image_path: PathBuf::from("/lib/ld.so"),
+                source: loader.to_path_buf(),
+            }),
+            ..Default::default()
+        };
+        let dest = root.parent().unwrap().join("dest");
+        let stage = |binary: &Path, loader: &Path| {
+            let _ = fs::remove_dir_all(&dest);
+            stage(binary, &res(loader), &dest, SymlinkMode::CopyAll)
+        };
+        stage(&root.join("in/exe"), &root.join("in/ld.so")).unwrap();
+        for (binary, loader) in [("d/exe", "in/ld.so"), ("in/exe", "d/ld.so")] {
+            let result = stage(&root.join(binary), &root.join(loader));
+            assert_eq!(
+                host_secret_in(&dest),
+                Vec::<PathBuf>::new(),
+                "{binary} {loader}"
+            );
+            assert!(result.is_err(), "{binary} {loader}");
+        }
     }
 
     // TASK-563. The same --add-file link with no swap is placed with its value in the root.
