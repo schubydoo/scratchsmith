@@ -3025,6 +3025,93 @@ mod tests {
         );
     }
 
+    // TASK-455: what the resolver read of a library, with no file at its path. A check that
+    // read the library again would find nothing there and pass.
+    fn read_object(
+        libc: Option<resolver::Libc>,
+        needed: &[(&str, &str)],
+        defined: &[&str],
+    ) -> resolver::Object {
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: None,
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc,
+        };
+        let versions = resolver::SymbolVersions {
+            needed: needed
+                .iter()
+                .map(|(file, version)| ((*file).into(), (*version).into()))
+                .collect(),
+            defined: defined.iter().map(|v| (*v).into()).collect(),
+        };
+        resolver::Object { info, versions }
+    }
+
+    fn with_read_libs(dir: &Path, libs: Vec<(&str, resolver::Object)>) -> resolver::Resolution {
+        let mut res = resolution(&[]);
+        for (soname, object) in libs {
+            let path = dir.join(soname);
+            res.libs.push(resolver::ResolvedLib {
+                soname: soname.into(),
+                path: path.clone(),
+            });
+            res.objects.insert(path, object);
+        }
+        res
+    }
+
+    fn program(interpreter: &str) -> resolver::ElfInfo {
+        resolver::ElfInfo {
+            interpreter: Some(interpreter.into()),
+            ..read_object(None, &[], &[]).info
+        }
+    }
+
+    #[test]
+    fn the_glibc_check_judges_what_the_resolver_read_of_each_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let libc = read_object(None, &[], &["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.17"]);
+        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.99")], &[]);
+        let res = with_read_libs(dir.path(), vec![("libc.so.6", libc), ("libx.so.1", lib)]);
+        let warnings = glibc_version_warnings(&dir.path().join("exe"), &[], &res);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("GLIBC_2.99"), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_added_programs_glibc_library_in_a_musl_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib/ld-musl-x86_64.so.1");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read needs glibc");
+        assert!(
+            format!("{err:#}").contains("loads glibc through"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn an_added_programs_musl_library_in_a_glibc_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(Some(resolver::Libc::Musl), &[], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib64/ld-linux-x86-64.so.2");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read is musl's");
+        assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
+    }
+
     #[test]
     fn an_added_programs_library_keeps_its_dt_soname_for_the_gate() {
         // An --add-binary walk's libraries join the packed one's with what their walk read, so

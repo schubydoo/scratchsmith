@@ -144,6 +144,12 @@ A refused copy: such a swap needs someone else who can write the directory while
 no working pack depends on it. The refused copy is removed, so an `--output` tree keeps no part
 of it.
 
+The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
+the glibc version check read each library again by its path. A swap after the walk made them
+judge a file that did not ship. Now they use what the resolver read of each library, and the
+glibc version check also its read of the loader. So a pack whose check passed on a swapped file
+now gets the result of the file that ships.
+
 ### An ELF that the loader cannot load, named by the binary, a library or an NSS module
 
 The same names can point at a host file that is an ELF but not a library, such as a core dump.
