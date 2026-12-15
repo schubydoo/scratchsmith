@@ -107,62 +107,53 @@ struct Nevra {
 /// `(package, image path)` in `conventions` to that package if it is installed. Returns the
 /// packages for the report and, when `want_records` is set, their header list for the
 /// records. The export behind that list reads every package on the host, so a pack that only
-/// fills the report does not pay for it.
+/// fills the report does not pay for it. The list is a `Result` of its own: when only it
+/// fails, the owners are still known, and a caller that can do without the records keeps them.
 pub fn owners(
     root: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
-) -> Result<(Vec<Package>, Vec<u8>)> {
+) -> Result<(Vec<Package>, Result<Vec<u8>>)> {
     const ROW: &str = "%{NAME}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\n";
+    // `rpm -qf` takes a literal path, and exits 1 for one that no package owns. `rpm -q` exits
+    // 1 for a package that is not installed: nobody to credit.
+    const FILE: [&str; 4] = ["-qf", "--qf", ROW, "--"];
+    const PACKAGE: [&str; 4] = ["-q", "--qf", ROW, "--"];
+    let asks: Vec<(&[&str], &std::ffi::OsStr, &str, &Path)> = files
+        .iter()
+        .map(|(host, image)| {
+            let no = "is not owned by any package";
+            (&FILE[..], host.as_os_str(), no, image.as_path())
+        })
+        .chain(conventions.iter().map(|(package, image)| {
+            let name = std::ffi::OsStr::new(package);
+            (&PACKAGE[..], name, "is not installed", image.as_path())
+        }))
+        .collect();
+    // One subject per rpm call, never a batch: rpm's rows do not name the path they answer,
+    // and its exit code counts failures, so a batch could only credit by position and could
+    // hide a database error among honest "no" answers. The calls run side by side instead.
+    let answers = in_parallel(&asks, |(args, subject, no, _)| {
+        rpm_query(root, args, subject, no)
+    })?;
     // Keyed by package, with the source rpm beside the image paths it owns.
     let mut found: BTreeMap<Nevra, (String, Vec<String>)> = BTreeMap::new();
-    let mut credit = |rows: &str, image: &Path| {
-        for (nevra, source) in rows.lines().filter_map(parse_row) {
+    for ((.., image), rows) in asks.iter().zip(answers) {
+        for (nevra, source) in rows.iter().flat_map(|r| r.lines()).filter_map(parse_row) {
             let entry = found.entry(nevra).or_insert_with(|| (source, Vec::new()));
             entry.1.push(image.to_string_lossy().into_owned());
         }
-    };
-    for (host, image) in files {
-        // `rpm -qf` takes a literal path, and exits 1 for one that no package owns.
-        let args = ["-qf", "--qf", ROW, "--"];
-        let no = "is not owned by any package";
-        if let Some(rows) = rpm_query(root, &args, host.as_os_str(), no)? {
-            credit(&rows, image);
-        }
-    }
-    for (package, image) in conventions {
-        // `rpm -q` exits 1 for a package that is not installed: nobody to credit.
-        let args = ["-q", "--qf", ROW, "--"];
-        let name = std::ffi::OsStr::new(package);
-        if let Some(rows) = rpm_query(root, &args, name, "is not installed")? {
-            credit(&rows, image);
-        }
     }
     if found.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Ok(Vec::new())));
     }
 
     let records = if want_records {
-        let export = rpm_at(root, "rpmdb")
-            .arg("--exportdb")
-            .output()
-            .context("running rpmdb --exportdb")?;
-        if !export.status.success() {
-            // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-            // every `rpm -qf` and then fails here with an "unknown option" message.
-            bail!(
-                "rpmdb --exportdb failed ({}). The package records need an rpm that has \
-                 --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
-                 messages:{}",
-                export.status,
-                crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
-            );
-        }
         let wanted: Vec<&Nevra> = found.keys().collect();
-        filter_headers(&export.stdout, &wanted)?
+        export_headers(root, &wanted)
     } else {
-        Vec::new()
+        Ok(Vec::new())
     };
 
     let packages = found
@@ -187,6 +178,85 @@ pub fn owners(
     Ok((packages, records))
 }
 
+// The headers of `wanted`, out of `rpmdb --exportdb`.
+fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
+    let export = rpm_at(root, "rpmdb")
+        .arg("--exportdb")
+        .output()
+        .context("running rpmdb --exportdb")?;
+    if !export.status.success() {
+        // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
+        // every `rpm -qf` and then fails here with an "unknown option" message.
+        bail!(
+            "rpmdb --exportdb failed ({}). The package records need an rpm that has \
+             --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
+             messages:{}",
+            export.status,
+            crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
+        );
+    }
+    filter_headers(&export.stdout, wanted)
+}
+
+// At most this many rpm queries run at once. Each one opens the database read-only.
+const QUERIES_AT_ONCE: usize = 8;
+
+// `query` over every job, on up to `QUERIES_AT_ONCE` threads, with the answers in job order.
+// Not capped by the CPU count: the threads mostly wait on their rpm, so they overlap on one CPU
+// too. Jobs are taken in order, after a failure workers stop taking jobs, and every job taken
+// has finished, its rpm waited for, before this returns. So every job before the first failed
+// one has an answer, and the error is the one a loop would meet first, at any pace.
+fn in_parallel<J: Sync, A: Send>(
+    jobs: &[J],
+    query: impl Fn(&J) -> Result<A> + Sync,
+) -> Result<Vec<A>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let threads = QUERIES_AT_ONCE.min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let work = || {
+        let mut mine = Vec::new();
+        while !failed.load(Relaxed) {
+            let i = next.fetch_add(1, Relaxed);
+            let Some(job) = jobs.get(i) else { break };
+            let answer = query(job);
+            failed.fetch_or(answer.is_err(), Relaxed);
+            mine.push((i, answer));
+        }
+        mine
+    };
+    let mut answers: Vec<Option<Result<A>>> =
+        std::iter::repeat_with(|| None).take(jobs.len()).collect();
+    std::thread::scope(|scope| {
+        // The calling thread is one worker. A thread the OS refuses (a pids cgroup,
+        // RLIMIT_NPROC) is not an error: the workers that did start do its share. The same
+        // limit can still refuse an rpm fork, which fails the lookup with "running rpm".
+        let helpers: Vec<_> = (1..threads)
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = vec![work()];
+        for helper in helpers {
+            done.push(
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        for (i, answer) in done.into_iter().flatten() {
+            answers[i] = Some(answer);
+        }
+    });
+    // Taken jobs are a prefix, so a job never taken comes after the first error.
+    answers
+        .into_iter()
+        .map(|answer| answer.context("an rpm query was never run")?)
+        .collect()
+}
+
+// Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
+// it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
+// stale Berkeley DB locks. `rpmdb --exportdb` stays unwatched for the same lock reason.
+// Ctrl-C reaches them through the process group.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must
@@ -488,6 +558,48 @@ mod tests {
             Some(PathBuf::from("/var/lib/rpm"))
         );
         assert_eq!(calls.get(), 2, "the probe ran again after an answer");
+    }
+
+    #[test]
+    fn parallel_queries_answer_in_order_and_fail_as_a_loop_would() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::Duration;
+        let jobs: Vec<usize> = (0..40).collect();
+        // Each job sleeps a little, longer for low numbers, so they finish out of order.
+        let (running, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let answers = in_parallel(&jobs, |&j| {
+            peak.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(20 + (40 - j as u64)));
+            running.fetch_sub(1, SeqCst);
+            Ok(j * 2)
+        })
+        .unwrap();
+        assert_eq!(answers, jobs.iter().map(|j| j * 2).collect::<Vec<_>>());
+        // The jobs wait more than they work, so they overlap on one CPU too. A host that
+        // refuses every helper thread fails here with "1 at once".
+        let peak = peak.load(SeqCst);
+        assert!(peak > 1 && peak <= QUERIES_AT_ONCE, "{peak} at once");
+        assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());
+
+        // Job 30 fails early and job 7 fails late: the error is job 7's, the first in order,
+        // and every job before it ran, as in a loop. After a failure workers stop taking
+        // jobs: a few racing past it is fine, running on to job 99 is not.
+        let ran = AtomicUsize::new(0);
+        let many: Vec<usize> = (0..100).collect();
+        let err = in_parallel(&many, |&j| {
+            // Job 7 is slow, and the others take long enough that job 30's failure is seen
+            // before any worker comes back for a job.
+            std::thread::sleep(Duration::from_millis(if j == 7 { 100 } else { 10 }));
+            ran.fetch_add(1, SeqCst);
+            match j {
+                7 | 30 => bail!("job {j} failed"),
+                _ => Ok(j),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "job 7 failed");
+        let ran = ran.load(SeqCst);
+        assert!(ran >= 8 && ran < many.len(), "{ran} ran");
     }
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.

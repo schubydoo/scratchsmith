@@ -2230,6 +2230,317 @@ esac"#,
 }
 
 #[test]
+fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
+    // TASK-450. On rpm 4.11 every `rpm -qf` and `rpm -q` answers, and then `rpmdb --exportdb`
+    // fails. The default `sbom` goes without its records, and the owners of that one lookup
+    // stand: rpm is not asked about any file or package a second time.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+    let pack = |name: &str| {
+        let out = rpm
+            .command()
+            .args([
+                "pack",
+                "--no-build",
+                "--format",
+                "json",
+                "--sbom",
+                "--ca-certs",
+            ])
+            .arg("-o")
+            .arg(tmp.path().join(name))
+            .arg("--sbom-file")
+            .arg(tmp.path().join(format!("{name}.json")))
+            .arg(bin)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["packages"][0]["name"], "a", "{name}: {stdout}");
+        assert_eq!(
+            report["warnings"],
+            serde_json::json!([]),
+            "{name}: {stdout}"
+        );
+        let calls = rpm.calls();
+        std::fs::write(&rpm.log, "").unwrap();
+        // The owner questions: `rpm -qf -- <path>` and `rpm -q -- <package>`.
+        let asked = |flag: &str| {
+            let n = calls
+                .iter()
+                .filter(|c| c[1] == "rpm" && c[2] == flag && c.iter().any(|a| a == "--"))
+                .count();
+            assert!(n > 0, "{name}: no rpm {flag}: {calls:#?}");
+            n
+        };
+        let exports = calls.iter().filter(|c| c[2] == "--exportdb").count();
+        (asked("-qf"), asked("-q"), exports)
+    };
+
+    let (files, packages, exports) = pack("with");
+    assert_eq!(exports, 1);
+    rpm.without_exportdb();
+    assert_eq!(
+        pack("without"),
+        (files, packages, 1),
+        "one lookup, one export"
+    );
+}
+
+// A `--packages report` pack of `bin` with `extra` flags on the fake rpm host: its JSON report,
+// or its stderr when it fails.
+fn rpm_report(
+    rpm: &common::FakeRpm,
+    out: &std::path::Path,
+    extra: &[&str],
+    bin: &std::ffi::OsStr,
+) -> Result<serde_json::Value, String> {
+    let done = rpm
+        .command()
+        .args(["pack", "--no-build", "--format", "json", "-o"])
+        .arg(out)
+        .args(extra)
+        .arg(bin)
+        .output()
+        .unwrap();
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+    }
+    Ok(serde_json::from_slice(&done.stdout).unwrap())
+}
+
+#[test]
+fn rpm_queries_run_side_by_side_one_path_each() {
+    // TASK-450: one `rpm -qf` per bundled file, never a batch, with at most 8 at once. Each
+    // call marks itself running, waits, and logs how many were running then.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let (running, peaks) = (tmp.path().join("running"), tmp.path().join("peaks"));
+    std::fs::create_dir(&running).unwrap();
+    // Twelve added files, so the pack asks about more files than the cap on any host.
+    let mut extra = Vec::new();
+    for n in 0..12 {
+        let file = tmp.path().join(format!("extra{n}"));
+        std::fs::write(&file, "x").unwrap();
+        extra.push("--add-file".to_string());
+        extra.push(format!("{}:/etc/extra{n}", file.display()));
+    }
+    rpm.answer(
+        r#"  "-qf "*) : > "$FAKE_RUN/$$"; /bin/sleep 0.3; /bin/ls "$FAKE_RUN" | /usr/bin/wc -l >> "$FAKE_PEAKS"
+    /bin/rm "$FAKE_RUN/$$"; printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#,
+    );
+    let done = rpm
+        .command()
+        .args([
+            "pack",
+            "--no-build",
+            "--format",
+            "json",
+            "--packages",
+            "report",
+        ])
+        .args(&extra)
+        .arg("-o")
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("FAKE_RUN", &running)
+        .env("FAKE_PEAKS", &peaks)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&done.stdout);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let files = report["packages"][0]["files"].as_array().unwrap().len();
+    let calls = rpm.calls();
+    let asked: Vec<_> = calls.iter().filter(|c| c[2] == "-qf").collect();
+    // One path after `--` in every call, and one call per credited file.
+    assert!(
+        asked.iter().all(|c| c.len() == 7 && c[5] == "--"),
+        "{asked:#?}"
+    );
+    assert_eq!(asked.len(), files, "{asked:#?}");
+    let peaks: Vec<usize> = std::fs::read_to_string(&peaks)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().parse().unwrap())
+        .collect();
+    let peak = peaks.iter().copied().max().unwrap();
+    assert!(peak <= 8, "{peaks:?}");
+    // Each call waits more than it works, so they overlap on one CPU too.
+    assert!(
+        asked.len() > 8,
+        "too few calls to reach the cap: {}",
+        asked.len()
+    );
+    assert!(peak > 1, "never side by side: {peaks:?}");
+}
+
+#[test]
+fn a_path_that_forges_an_rpm_row_credits_no_package() {
+    // TASK-450. rpm echoes an unowned path in its "not owned" line, on stdout. A path that
+    // holds a line break and a tab-separated row would read as a row of package `evil`, so
+    // the "no" answer's stdout must never be parsed.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let forged = tmp.path().join("x\nevil\t0\t6\t6\tx\tevil-6-6.src.rpm");
+    std::fs::copy(bin, &forged).unwrap();
+    // `rpm -qf` as rpm 6 answers a path no package owns: its line on stdout, and exit 1.
+    rpm.answer(r#"  "-qf "*evil*) echo "file $5 is not owned by any package"; exit 1 ;;"#);
+    let file = format!("{}:/forged", forged.display());
+    let report = rpm_report(
+        &rpm,
+        &tmp.path().join("out"),
+        &["--packages", "report", "--add-file", &file],
+        bin.as_ref(),
+    )
+    .unwrap();
+    // The fake did see the forged path: the test is not passing by never asking. The log is
+    // read raw, since the path breaks its lines.
+    let log = std::fs::read_to_string(&rpm.log).unwrap();
+    assert!(log.contains("x\nevil\t0\t6"), "{log}");
+    let names: Vec<_> = report["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a"], "{report}");
+    assert!(!report["packages"][0]["files"]
+        .to_string()
+        .contains("forged"));
+}
+
+#[test]
+fn a_database_rpm_cannot_open_fails_the_lookup_among_good_answers() {
+    // TASK-450. rpm exits 1 both for "no owner" and for a database it cannot open. With the
+    // queries side by side, the one that cannot open the database must still fail the lookup
+    // with rpm's words, whether it is alone or among files rpm answered.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let broken = "error: cannot open Packages database in /var/lib/rpm";
+    for (name, arms) in [
+        (
+            "one",
+            format!(r#"  "-qf "*libc.so*) echo "{broken}" >&2; exit 1 ;;"#),
+        ),
+        (
+            "all",
+            format!(r#"  "-qf "*) echo "{broken}" >&2; exit 1 ;;"#),
+        ),
+    ] {
+        rpm.answer(&arms);
+        let report = rpm_report(
+            &rpm,
+            &tmp.path().join(name),
+            &["--packages", "report"],
+            bin.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(
+            report["packages"],
+            serde_json::Value::Null,
+            "{name}: {report}"
+        );
+        assert_eq!(
+            report["warnings"],
+            serde_json::json!([format!(
+                "package lookup failed: rpm -qf failed (exit status: 1): {broken}"
+            )]),
+            "{name}"
+        );
+        let err = rpm_report(
+            &rpm,
+            &tmp.path().join(format!("{name}-image")),
+            &["--packages", "image"],
+            bin.as_ref(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("--packages image: the package lookup failed: rpm -qf failed")
+                && err.contains(broken),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn rpm_owners_of_shared_unowned_missing_and_repeated_files_are_as_before() {
+    // TASK-450. A file with two owners credits both, an unowned file and a missing one credit
+    // nobody, and one host file at two image paths is credited at both.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    for name in ["two", "none", "gone", "dup"] {
+        std::fs::write(tmp.path().join(name), name).unwrap();
+    }
+    rpm.answer(
+        r#"  "-qf "*/two) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\nb\t2\t3\t4\tx\tbsrc-3-4.src.rpm\n' ;;
+  "-qf "*/none) echo "file $5 is not owned by any package"; exit 1 ;;
+  "-qf "*/gone) echo "error: file $5: No such file or directory" >&2; exit 1 ;;"#,
+    );
+    let at = |name: &str, dst: &str| format!("{}:{dst}", tmp.path().join(name).display());
+    let mut flags = vec!["--packages".to_string(), "report".to_string()];
+    for (name, dst) in [
+        ("two", "/x/two"),
+        ("none", "/x/none"),
+        ("gone", "/x/gone"),
+        ("dup", "/x/dup1"),
+        ("dup", "/x/dup2"),
+    ] {
+        flags.extend(["--add-file".to_string(), at(name, dst)]);
+    }
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let report = rpm_report(&rpm, &tmp.path().join("out"), &flags, bin.as_ref()).unwrap();
+    let packages = report["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 2, "{report}");
+    let files = |i: usize| -> Vec<&str> {
+        let list = packages[i]["files"].as_array().unwrap();
+        let ours = list.iter().map(|f| f.as_str().unwrap());
+        ours.filter(|f| f.starts_with("/x/")).collect()
+    };
+    assert_eq!(packages[0]["name"], "a");
+    assert_eq!(files(0), ["/x/dup1", "/x/dup2", "/x/two"]);
+    assert_eq!(packages[1]["name"], "b");
+    assert_eq!(packages[1]["version"], "2:3-4");
+    assert_eq!(packages[1]["source"], "bsrc");
+    assert_eq!(packages[1]["files"], serde_json::json!(["/x/two"]));
+    assert_eq!(report["warnings"], serde_json::json!([]), "{report}");
+}
+
+#[test]
 fn a_default_text_pack_runs_no_package_lookup() {
     use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
@@ -3017,6 +3328,55 @@ fn a_failed_package_lookup_warns_unless_the_records_need_it() {
         stderr.contains("--packages image: the package lookup failed"),
         "{stderr}"
     );
+}
+
+#[test]
+fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
+    // TASK-450 keeps the rpm owners when only their records fail. dpkg's half is unchanged: a
+    // failed `dpkg-query -s` runs the whole lookup again without records, and the report
+    // names the same packages as a lookup that never asked for them.
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let real = Command::new("sh")
+        .args(["-c", "command -v dpkg-query"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let wrapper = format!(
+        "echo \"$1\" >> \"$ASKED\"\n[ \"$1\" = -s ] && {{ echo 'status unreadable' >&2; exit 2; }}\nexec {real} \"$@\""
+    );
+    let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper), ("syft", FAKE_SYFT)]);
+    let packages = |stdout: &str| {
+        let report: serde_json::Value = serde_json::from_str(stdout).unwrap();
+        assert_eq!(report["warnings"], serde_json::json!([]), "{stdout}");
+        assert!(report["packages"].as_array().is_some_and(|p| !p.is_empty()));
+        report["packages"].clone()
+    };
+    let json = ["--format", "json"];
+    let (stdout, _, asked) = pack_with_fakes(
+        tmp.path(),
+        &tools,
+        "report",
+        &[&json[..], &["--sbom", "--packages", "report"]].concat(),
+    );
+    let expected = packages(&stdout);
+    assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 1, "{asked}");
+    let (stdout, _, asked) = pack_with_fakes(
+        tmp.path(),
+        &tools,
+        "default",
+        &[&json[..], &["--sbom"]].concat(),
+    );
+    assert_eq!(packages(&stdout), expected);
+    assert_eq!(asked.lines().filter(|l| *l == "-s").count(), 1, "{asked}");
+    assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 2, "{asked}");
 }
 
 #[test]
