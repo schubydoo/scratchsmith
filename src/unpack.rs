@@ -23,7 +23,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
 // Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
-// compressible layer cannot exhaust memory (a "decompression bomb").
+// compressible layer cannot fill the disk it is spooled to (a "decompression bomb").
 const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // The most one archive entry may hold. A gzip layer can be a little larger than the layer it
@@ -673,8 +673,15 @@ fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
             );
         }
         if let Some(digest) = digest {
+            // A copy of a blob already spooled is hashed and charged, but not stored again, so
+            // a small archive cannot repeat one large blob to fill the target's file system.
+            let again = blobs.at.contains_key(digest);
             let mut out = Hashing {
-                out: std::io::BufWriter::with_capacity(SPOOL_BUF, &blobs.spool),
+                out: if again {
+                    Box::new(std::io::sink()) as Box<dyn std::io::Write>
+                } else {
+                    Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &blobs.spool))
+                },
                 hash: Sha256::new(),
             };
             let len = read_bounded(
@@ -690,8 +697,10 @@ fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
             if actual != digest {
                 bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
             }
-            blobs.at.insert(digest.to_string(), (end, len));
-            end += len;
+            if !again {
+                blobs.at.insert(digest.to_string(), (end, len));
+                end += len;
+            }
             continue;
         }
         let mut buf = Vec::new();
@@ -2544,7 +2553,7 @@ fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
 // at MAX_ENTRY_BYTES, as when every blob was held in memory.
 fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
     let mut reader = blobs.reader(digest)?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(reader.len).unwrap_or(0));
     reader
         .read_to_end(&mut bytes)
         .context("reading the spool file")?;
@@ -2627,6 +2636,13 @@ impl Read for Region<'_> {
             return Ok(0);
         }
         let n = self.file.read_at(&mut buf[..n], self.start + self.pos)?;
+        if n == 0 {
+            // The spool is shorter than the blob it holds: never a clean end.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the spool file ends before the blob it holds",
+            ));
+        }
         self.pos += n as u64;
         Ok(n)
     }
@@ -4733,6 +4749,47 @@ mod tests {
         )
         .unwrap();
         assert!(dest.join("loop").symlink_metadata().is_ok());
+    }
+
+    // TASK-449: a blob stored many times is spooled once, so a small archive cannot fill the
+    // target's file system. Each copy is still hashed, and a tampered copy still refuses.
+    #[test]
+    fn a_blob_stored_many_times_is_spooled_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("dup.tar");
+        let body = vec![7u8; 4096];
+        let name = format!("blobs/sha256/{}", hex(Sha256::digest(&body)));
+        let entries: Vec<(&str, &[u8])> = vec![
+            (&name, &body),
+            (&name, &body),
+            (&name, &body),
+            ("index.json", b"{}"),
+        ];
+        std::fs::write(&path, tar_of(&entries)).unwrap();
+        let Layout { blobs, .. } = read_archive(&path, tmp.path()).unwrap();
+        assert_eq!(blobs.spool.metadata().unwrap().len(), body.len() as u64);
+        assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+
+        let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
+        std::fs::write(&path, tar_of(&entries)).unwrap();
+        let err = read_archive(&path, tmp.path()).unwrap_err();
+        assert!(
+            err.to_string().contains("does not match its content"),
+            "{err}"
+        );
+    }
+
+    // TASK-449: a spool file shorter than a blob's region reads as an error, not a clean end.
+    #[test]
+    fn a_short_spool_region_is_an_unexpected_eof() {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(b"abc", 0).unwrap();
+        let mut bytes = Vec::new();
+        let err = Region::new(&file, 1, 8)
+            .read_to_end(&mut bytes)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
+        assert_eq!(bytes, b"bc");
     }
 
     #[test]

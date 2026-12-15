@@ -88,6 +88,7 @@ fn write_archive(
 
 // Run `scratchsmith unpack` with `args` and return its peak RSS in KiB, asserting it succeeded.
 // `wait4` reaps the child, which `Child::wait` cannot do and also return its rusage.
+// A posix_spawn'd child's ru_maxrss includes this process's peak, so fixtures here stay streamed.
 #[allow(clippy::zombie_processes)]
 fn unpack_peak_rss(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> i64 {
     let stderr = dir.join("stderr");
@@ -212,14 +213,8 @@ fn the_spool_is_beside_the_target_not_in_tmpdir() {
         serde_json::json!({ "manifests": [{ "digest": format!("sha256:{}", manifest.0) }] });
     let archive = tmp.path().join("img.tar");
     write_archive(&archive, &index, &[manifest, (layer_digest, layer)], None);
-    // A TMPDIR no one can write: a spool there fails the unpack.
-    let unwritable: PathBuf = tmp.path().join("no-tmp");
-    std::fs::create_dir(&unwritable).unwrap();
-    std::fs::set_permissions(
-        &unwritable,
-        std::os::unix::fs::PermissionsExt::from_mode(0o500),
-    )
-    .unwrap();
+    // A TMPDIR that does not exist, so a spool there fails the unpack, as root too.
+    let unwritable: PathBuf = tmp.path().join("no-tmp/missing");
     let dest = tmp.path().join("out");
     unpack_peak_rss(
         &[archive.to_str().unwrap(), dest.to_str().unwrap()],
