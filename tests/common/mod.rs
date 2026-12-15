@@ -107,26 +107,30 @@ pub struct FakeRpm {
     pub log: std::path::PathBuf,
 }
 
-// One `<field>` per value, so a merged or split argument logs a different line.
-const LOG: &str = r#"printf '<%s>' "$LC_ALL" "${0##*/}" "$@" >> "$FAKE_LOG"
-printf '\n' >> "$FAKE_LOG""#;
+// One `<field>` per value, so a merged or split argument logs a different line. The line is
+// appended in one write: rpm queries run side by side, and two writes could interleave.
+const LOG: &str = r#"line=$(printf '<%s>' "$LC_ALL" "${0##*/}" "$@")
+printf '%s\n' "$line" >> "$FAKE_LOG""#;
 
-pub fn fake_rpm(dir: &Path) -> FakeRpm {
-    fake_tools(
-        dir,
-        &[
-            (
-                "rpm",
-                &format!(
-                    r#"{LOG}
+// The fake `rpm`, with `arms` (shell `case` arms on "$*") tried before its own.
+fn rpm_script(arms: &str) -> String {
+    format!(
+        r#"{LOG}
 case "$*" in
+{arms}
   "--eval %{{_dbpath}}") echo "$FAKE_DB" ;;
   *"--whatprovides rpm") echo rpm ;;
   "-qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
   *) echo "package $* is not installed"; exit 1 ;;
 esac"#
-                ),
-            ),
+    )
+}
+
+pub fn fake_rpm(dir: &Path) -> FakeRpm {
+    fake_tools(
+        dir,
+        &[
+            ("rpm", &rpm_script("")),
             (
                 "rpmdb",
                 &format!(
@@ -176,6 +180,16 @@ impl FakeRpm {
         let rpmdb = self.tools.join("rpmdb");
         let body = format!("#!/bin/sh\n{LOG}\necho \"rpmdb: $1: unknown option\" >&2; exit 1\n");
         std::fs::write(rpmdb, body).unwrap();
+    }
+
+    /// Answer some rpm questions differently: `arms` are shell `case` arms on "$*", tried
+    /// before the fake's own. `$5` is the path of an `rpm -qf --qf ROW -- <path>`.
+    pub fn answer(&self, arms: &str) {
+        std::fs::write(
+            self.tools.join("rpm"),
+            format!("#!/bin/sh\n{}\n", rpm_script(arms)),
+        )
+        .unwrap();
     }
 
     /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.

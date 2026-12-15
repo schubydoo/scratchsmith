@@ -116,28 +116,33 @@ pub fn owners(
     want_records: bool,
 ) -> Result<(Vec<Package>, Result<Vec<u8>>)> {
     const ROW: &str = "%{NAME}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\n";
+    // `rpm -qf` takes a literal path, and exits 1 for one that no package owns. `rpm -q` exits
+    // 1 for a package that is not installed: nobody to credit.
+    const FILE: [&str; 4] = ["-qf", "--qf", ROW, "--"];
+    const PACKAGE: [&str; 4] = ["-q", "--qf", ROW, "--"];
+    let asks: Vec<(&[&str], &std::ffi::OsStr, &str, &Path)> = files
+        .iter()
+        .map(|(host, image)| {
+            let no = "is not owned by any package";
+            (&FILE[..], host.as_os_str(), no, image.as_path())
+        })
+        .chain(conventions.iter().map(|(package, image)| {
+            let name = std::ffi::OsStr::new(package);
+            (&PACKAGE[..], name, "is not installed", image.as_path())
+        }))
+        .collect();
+    // One subject per rpm call, never a batch: rpm's rows do not name the path they answer,
+    // and its exit code counts failures, so a batch could only credit by position and could
+    // hide a database error among honest "no" answers. The calls run side by side instead.
+    let answers = in_parallel(&asks, |(args, subject, no, _)| {
+        rpm_query(root, args, subject, no)
+    })?;
     // Keyed by package, with the source rpm beside the image paths it owns.
     let mut found: BTreeMap<Nevra, (String, Vec<String>)> = BTreeMap::new();
-    let mut credit = |rows: &str, image: &Path| {
-        for (nevra, source) in rows.lines().filter_map(parse_row) {
+    for ((.., image), rows) in asks.iter().zip(answers) {
+        for (nevra, source) in rows.iter().flat_map(|r| r.lines()).filter_map(parse_row) {
             let entry = found.entry(nevra).or_insert_with(|| (source, Vec::new()));
             entry.1.push(image.to_string_lossy().into_owned());
-        }
-    };
-    for (host, image) in files {
-        // `rpm -qf` takes a literal path, and exits 1 for one that no package owns.
-        let args = ["-qf", "--qf", ROW, "--"];
-        let no = "is not owned by any package";
-        if let Some(rows) = rpm_query(root, &args, host.as_os_str(), no)? {
-            credit(&rows, image);
-        }
-    }
-    for (package, image) in conventions {
-        // `rpm -q` exits 1 for a package that is not installed: nobody to credit.
-        let args = ["-q", "--qf", ROW, "--"];
-        let name = std::ffi::OsStr::new(package);
-        if let Some(rows) = rpm_query(root, &args, name, "is not installed")? {
-            credit(&rows, image);
         }
     }
     if found.is_empty() {
@@ -191,6 +196,58 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         );
     }
     filter_headers(&export.stdout, wanted)
+}
+
+// At most this many rpm queries run at once. Each one opens the database read-only.
+const QUERIES_AT_ONCE: usize = 8;
+
+// `query` over every job, on up to `QUERIES_AT_ONCE` threads, with the answers in job order.
+// The error is the one a loop would meet first: jobs are taken in order, no job is taken after
+// one fails, and every job taken has finished, its rpm waited for, before this returns. So
+// every job before the failed one has an answer, and the text is the same at any pace.
+fn in_parallel<J: Sync, A: Send>(
+    jobs: &[J],
+    query: impl Fn(&J) -> Result<A> + Sync,
+) -> Result<Vec<A>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, QUERIES_AT_ONCE)
+        .min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut answers: Vec<Option<Result<A>>> =
+        std::iter::repeat_with(|| None).take(jobs.len()).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    while !failed.load(Relaxed) {
+                        let i = next.fetch_add(1, Relaxed);
+                        let Some(job) = jobs.get(i) else { break };
+                        let answer = query(job);
+                        failed.fetch_or(answer.is_err(), Relaxed);
+                        mine.push((i, answer));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        for worker in workers {
+            let done = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            for (i, answer) in done {
+                answers[i] = Some(answer);
+            }
+        }
+    });
+    // Taken jobs are a prefix, so a job never taken comes after the first error.
+    answers
+        .into_iter()
+        .map(|answer| answer.context("an rpm query was never run")?)
+        .collect()
 }
 
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
@@ -494,6 +551,48 @@ mod tests {
             Some(PathBuf::from("/var/lib/rpm"))
         );
         assert_eq!(calls.get(), 2, "the probe ran again after an answer");
+    }
+
+    #[test]
+    fn parallel_queries_answer_in_order_and_fail_as_a_loop_would() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::Duration;
+        let jobs: Vec<usize> = (0..40).collect();
+        // Each job sleeps a little, longer for low numbers, so they finish out of order.
+        let (running, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let answers = in_parallel(&jobs, |&j| {
+            peak.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(20 + (40 - j as u64)));
+            running.fetch_sub(1, SeqCst);
+            Ok(j * 2)
+        })
+        .unwrap();
+        assert_eq!(answers, jobs.iter().map(|j| j * 2).collect::<Vec<_>>());
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let peak = peak.load(SeqCst);
+        assert!(peak <= QUERIES_AT_ONCE, "{peak} at once");
+        assert!(
+            cpus < 2 || peak > 1,
+            "nothing ran side by side on {cpus} cpus"
+        );
+        assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());
+
+        // Job 30 fails at once and job 7 fails late: the error is job 7's, the first in order,
+        // and every job before it ran, as in a loop.
+        let ran = AtomicUsize::new(0);
+        let err = in_parallel(&jobs, |&j| {
+            if j == 7 {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            ran.fetch_add(1, SeqCst);
+            match j {
+                7 | 30 => bail!("job {j} failed"),
+                _ => Ok(j),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "job 7 failed");
+        assert!(ran.load(SeqCst) >= 8);
     }
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
