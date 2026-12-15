@@ -564,8 +564,11 @@ seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, t
 the file that read held open. Past 256 held files it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
-`--add-file` source. Such a swap needs someone else who can write the root while
-`pack` runs, so no working pack depends on it.
+`--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that
+`--symlinks` keeps. Such a swap needs someone else who can write the root while `pack` runs, so
+no working pack depends on it. Through 2.6.1, that read of a kept link also took a host link with
+no swap, when a directory in the root linked to a host directory. A root is a tree of the target
+system, where such a link is broken anyway.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed
 

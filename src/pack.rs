@@ -1343,6 +1343,8 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::cli::UsageError(conflict.to_string()));
     }
+    // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
+    let _root = opts.sysroot.as_deref().map(resolver::hold_root);
     let (delivered, common) = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::DockerLoad => to_docker(binary, opts),
@@ -3443,5 +3445,42 @@ mod tests {
             assert_eq!(line.is_some(), warned, "upx {upx}");
             assert!(line.is_none_or(|l| l.contains("3.0 will refuse it")));
         }
+    }
+
+    // TASK-563. A pack holds its `--sysroot` root: each `open_in` and `lstat_in` in the root
+    // starts from that one fd, so none of them looks the root's path up again during the pack.
+    #[test]
+    fn a_sysroot_pack_opens_its_root_once() {
+        let bin = Path::new("/usr/bin/id");
+        if !bin.exists() {
+            return crate::test_support::skip_required("no /usr/bin/id to pack");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        // The host's files for `id`, copied to the same paths in the root.
+        let mirror = |path: &Path| {
+            let at = root.join(path.strip_prefix("/").unwrap());
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::copy(path, &at).unwrap();
+        };
+        let resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
+        let interp = resolution.interpreter.as_ref().expect("a dynamic id");
+        mirror(Path::new(&interp.image_path));
+        for lib in &resolution.libs {
+            mirror(&lib.path);
+            let soname = lib.path.with_file_name(&lib.soname);
+            if soname != lib.path && soname.exists() {
+                mirror(&soname);
+            }
+        }
+        let opts = PackOptions {
+            sysroot: Some(root.clone()),
+            ..Default::default()
+        };
+        let opens = || crate::resolver::ROOT_OPENS.with(std::cell::Cell::get);
+        let before = opens();
+        pack(bin, &opts, Sink::Rootfs(base.join("out"))).unwrap();
+        assert_eq!(opens(), before, "the root was opened again by its path");
     }
 }
