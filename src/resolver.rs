@@ -764,9 +764,24 @@ pub trait LinkInfoSource {
 /// The production source: parse the real file with goblin.
 pub struct GoblinSource;
 
+impl GoblinSource {
+    // One read of `path`: what its bytes parse to, the bytes, and the file if it is regular.
+    // Keeping the file is the caller's choice, so a read that keeps nothing hashes nothing.
+    fn read_open(
+        root: &Path,
+        path: &Path,
+        regular_only: bool,
+    ) -> Result<(Option<ElfInfo>, Vec<u8>, Option<std::fs::File>)> {
+        // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
+        // and an IO error on a re-read would let a corrupt ELF pass as a data file.
+        let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
+        Ok((link_info_of(path, &bytes)?, bytes, file))
+    }
+}
+
 impl LinkInfoSource for GoblinSource {
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
-        Ok(self.read_pinned(path)?.0)
+        self.read_in(Path::new("/"), path)
     }
 
     fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
@@ -774,7 +789,7 @@ impl LinkInfoSource for GoblinSource {
     }
 
     fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-        Ok(self.read_pinned_in(root, path, false)?.0)
+        Ok(Self::read_open(root, path, false)?.0)
     }
 
     fn read_pinned_in(
@@ -783,13 +798,10 @@ impl LinkInfoSource for GoblinSource {
         path: &Path,
         regular_only: bool,
     ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
-        // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
-        // and an IO error on a re-read would let a corrupt ELF pass as a data file.
-        let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
-        let info = link_info_of(path, &bytes)?;
+        let (info, bytes, file) = Self::read_open(root, path, regular_only)?;
         // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
         // under the cap, else by the digest of what was read (TASK-410).
-        let pin = file.map(|file| keep(file, &bytes, MAX_PINS));
+        let pin = file.map(|file| keep(file, &bytes, pin_cap()));
         Ok((info, pin))
     }
 
@@ -818,8 +830,29 @@ fn link_info_of(path: &Path, bytes: &[u8]) -> Result<Option<ElfInfo>> {
 fn keep(file: std::fs::File, bytes: &[u8], cap: usize) -> Pin {
     match PinnedFile::hold(file, cap) {
         Some(pin) => Pin::Open(pin),
-        None => Pin::Digest(sha256(bytes)),
+        None => {
+            #[cfg(test)]
+            DIGESTS.with(|n| n.set(n.get() + 1));
+            Pin::Digest(sha256(bytes))
+        }
     }
+}
+
+// Set by a test to a cap that leaves no slot free on its thread, without filling the shared
+// count other tests pin under.
+#[cfg(test)]
+thread_local!(static PIN_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+
+// How many digests `keep` took on this thread.
+#[cfg(test)]
+thread_local!(static DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+fn pin_cap() -> usize {
+    #[cfg(test)]
+    if let Some(cap) = PIN_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
+    MAX_PINS
 }
 
 /// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
@@ -3555,6 +3588,25 @@ pub(crate) mod tests {
         pins.insert(exe.clone(), Some(Pin::Digest(sha256(&bytes))));
         assert!(pins.get(&exe).is_none(), "a digest is no file to copy from");
         assert_eq!(pins.digest(&exe), Some(&sha256(&bytes)));
+    }
+
+    // TASK-456. `read` keeps nothing, so with every slot taken it hashes nothing either.
+    #[test]
+    fn a_plain_read_takes_no_digest_when_every_pin_slot_is_full() {
+        let exe = std::env::current_exe().unwrap();
+        PIN_CAP.with(|c| c.set(Some(0)));
+        DIGESTS.with(|n| n.set(0));
+        let info = GoblinSource.read(&exe).unwrap();
+        let info_in = GoblinSource.read_in(Path::new("/"), &exe).unwrap();
+        let digests = DIGESTS.with(std::cell::Cell::get);
+        // The counter can count: a pinned read past the cap takes a digest.
+        let (_, pin) = GoblinSource.read_pinned(&exe).unwrap();
+        let pinned_digests = DIGESTS.with(std::cell::Cell::get);
+        PIN_CAP.with(|c| c.set(None));
+        assert!(info.is_some() && info_in.is_some());
+        assert_eq!(digests, 0, "a plain read hashed the file");
+        assert!(matches!(pin, Some(Pin::Digest(_))));
+        assert_eq!(pinned_digests, 1);
     }
 
     #[test]
