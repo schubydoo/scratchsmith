@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// True when this host has an rpm database that can answer.
 ///
@@ -30,7 +31,7 @@ pub fn available() -> bool {
 pub fn available_at(root: &Path) -> bool {
     // The database is found as the root sees it. One that rpm would read elsewhere still counts,
     // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
-    let Some(db) = db_path().map(|db| root.join(db.strip_prefix("/").unwrap_or(&db))) else {
+    let Some(db) = db_dir_under(root) else {
         return false;
     };
     if !crate::resolver::canonical_in(root, &db).is_some_and(|d| d.is_dir()) {
@@ -39,27 +40,52 @@ pub fn available_at(root: &Path) -> bool {
     crate::packages::database_in_root(root, &db, "rpm").is_err()
         || rpm_at(root, "rpm")
             .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
-            .env("LC_ALL", "C")
             .output()
             .is_ok_and(|out| out.status.success())
 }
 
-/// Where the host's rpm keeps its database (`%{_dbpath}`), which is also where
-/// `rpmdb --importdb --root` puts one. `None` when there is no working rpm.
-pub fn db_path() -> Option<PathBuf> {
-    let out = Command::new("rpm")
-        .args(["--eval", "%{_dbpath}"])
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && path.starts_with('/')).then(|| PathBuf::from(path))
+/// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
+/// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
+/// is no working rpm, or when rpm answers a path that is not absolute.
+pub fn db_dir_under(root: &Path) -> Option<PathBuf> {
+    let db = db_path()?;
+    Some(root.join(db.strip_prefix("/").unwrap_or(&db)))
+}
+
+// `%{_dbpath}`, asked once per process. Only an answer is kept, so a failed ask is asked
+// again. A `pack --watch` session keeps the first good path, even if rpm's macros change.
+fn db_path() -> Option<PathBuf> {
+    static DB_PATH: OnceLock<PathBuf> = OnceLock::new();
+    cached(&DB_PATH, || {
+        let out = rpm_command("rpm")
+            .args(["--eval", "%{_dbpath}"])
+            .output()
+            .ok()?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && path.starts_with('/')).then(|| PathBuf::from(path))
+    })
+}
+
+fn cached(cache: &OnceLock<PathBuf>, probe: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = cache.get() {
+        return Some(path.clone());
+    }
+    let path = probe()?;
+    Some(cache.get_or_init(|| path).clone())
+}
+
+// Every rpm and rpmdb spawn in this module starts here. Under LC_ALL=C rpm prints the
+// sentences that `said_no` reads, in every locale the user runs.
+fn rpm_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("LC_ALL", "C");
+    cmd
 }
 
 // `program` (rpm or rpmdb), reading the database under `root`. The host's `/` adds no
 // argument, so a pack without `--sysroot` runs exactly the command it always did.
 fn rpm_at(root: &Path, program: &str) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = rpm_command(program);
     if root != Path::new("/") {
         cmd.arg("--root").arg(root);
     }
@@ -120,7 +146,6 @@ pub fn owners(
     let records = if want_records {
         let export = rpm_at(root, "rpmdb")
             .arg("--exportdb")
-            .env("LC_ALL", "C")
             .output()
             .context("running rpmdb --exportdb")?;
         if !export.status.success() {
@@ -175,7 +200,6 @@ fn rpm_query(
     let out = rpm_at(root, "rpm")
         .args(args)
         .arg(subject)
-        .env("LC_ALL", "C")
         .output()
         .context("running rpm")?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -372,7 +396,6 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// part of the data and a reader rebuilds what it needs, so they are left behind here. For
 /// the sqlite backend that leaves one file.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
-    let db = db_path().context("asking rpm where its database lives")?;
     let tmp = crate::stager::private_tempdir(".tmp")
         .context("creating a directory to build the rpm database in")?;
     // rpm ignores a `--root` that is not absolute and would then write to the HOST database
@@ -386,11 +409,12 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
             crate::resolver::printable(&root)
         );
     }
-    let mut child = Command::new("rpmdb")
+    let db_dir = db_dir_under(&root).context("asking rpm where its database lives")?;
+    // Not `rpm_at`: that drops `--root` for `/`, and this one must always name the private root.
+    let mut child = rpm_command("rpmdb")
         .arg("--importdb")
         .arg("--root")
         .arg(&root)
-        .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -414,7 +438,6 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     }
     fed.context("writing the package headers to rpmdb")?;
 
-    let db_dir = root.join(db.strip_prefix("/").unwrap_or(&db));
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&db_dir)
         .with_context(|| format!("reading {}", crate::resolver::printable(&db_dir)))?
@@ -445,6 +468,27 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_database_path_cache_keeps_only_an_answer() {
+        let cache = OnceLock::new();
+        let calls = std::cell::Cell::new(0);
+        let probe = |answer: Option<&str>| {
+            calls.set(calls.get() + 1);
+            answer.map(PathBuf::from)
+        };
+        assert_eq!(cached(&cache, || probe(None)), None);
+        assert_eq!(
+            cached(&cache, || probe(Some("/var/lib/rpm"))),
+            Some(PathBuf::from("/var/lib/rpm")),
+            "a failure must not be kept"
+        );
+        assert_eq!(
+            cached(&cache, || probe(Some("/elsewhere"))),
+            Some(PathBuf::from("/var/lib/rpm"))
+        );
+        assert_eq!(calls.get(), 2, "the probe ran again after an answer");
+    }
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
     fn header(name: &str, epoch: Option<u32>, version: &str, release: &str, arch: &str) -> Vec<u8> {
