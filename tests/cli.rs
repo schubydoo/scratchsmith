@@ -2379,11 +2379,9 @@ fn rpm_queries_run_side_by_side_one_path_each() {
         .collect();
     let peak = peaks.iter().copied().max().unwrap();
     assert!(peak <= 8, "{peaks:?}");
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    assert!(
-        cpus < 2 || files < 2 || peak > 1,
-        "never side by side: {peaks:?}"
-    );
+    // Each call waits more than it works, so they overlap on one CPU too.
+    assert!(files >= 2, "too few files to overlap: {files}");
+    assert!(peak > 1, "never side by side: {peaks:?}");
 }
 
 #[test]

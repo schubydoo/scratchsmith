@@ -953,9 +953,10 @@ fn lookup_owners(
     };
     let owners = |records| packages::owners_at(manager, root, files, conventions, records);
     let found = owners(selection.needs_records());
-    // Only an explicit selection has `image`, so this is the default `sbom`. Any failure
-    // retries once without the records, also when the text report has no `report`: rpm 4.11
-    // then succeeds and stays quiet, and every other failure fails again and warns below.
+    // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
+    // the records, also when the text report has no `report`. When only the records failed
+    // (rpm 4.11), the owners are kept and the pack stays quiet. Any other failure retries once
+    // without the records, and fails again and warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {

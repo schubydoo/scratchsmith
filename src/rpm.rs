@@ -202,45 +202,47 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
 const QUERIES_AT_ONCE: usize = 8;
 
 // `query` over every job, on up to `QUERIES_AT_ONCE` threads, with the answers in job order.
-// The error is the one a loop would meet first: jobs are taken in order, no job is taken after
-// one fails, and every job taken has finished, its rpm waited for, before this returns. So
-// every job before the failed one has an answer, and the text is the same at any pace.
+// Not capped by the CPU count: the threads mostly wait on their rpm, so they overlap on one CPU
+// too. Jobs are taken in order, after a failure workers stop taking jobs, and every job taken
+// has finished, its rpm waited for, before this returns. So every job before the first failed
+// one has an answer, and the error is the one a loop would meet first, at any pace.
 fn in_parallel<J: Sync, A: Send>(
     jobs: &[J],
     query: impl Fn(&J) -> Result<A> + Sync,
 ) -> Result<Vec<A>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, QUERIES_AT_ONCE)
-        .min(jobs.len());
+    let threads = QUERIES_AT_ONCE.min(jobs.len());
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
+    let work = || {
+        let mut mine = Vec::new();
+        while !failed.load(Relaxed) {
+            let i = next.fetch_add(1, Relaxed);
+            let Some(job) = jobs.get(i) else { break };
+            let answer = query(job);
+            failed.fetch_or(answer.is_err(), Relaxed);
+            mine.push((i, answer));
+        }
+        mine
+    };
     let mut answers: Vec<Option<Result<A>>> =
         std::iter::repeat_with(|| None).take(jobs.len()).collect();
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    while !failed.load(Relaxed) {
-                        let i = next.fetch_add(1, Relaxed);
-                        let Some(job) = jobs.get(i) else { break };
-                        let answer = query(job);
-                        failed.fetch_or(answer.is_err(), Relaxed);
-                        mine.push((i, answer));
-                    }
-                    mine
-                })
-            })
+        // The calling thread is one worker. A thread the OS refuses (a pids cgroup,
+        // RLIMIT_NPROC) is not an error: the workers that did start do its share.
+        let helpers: Vec<_> = (1..threads)
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
-        for worker in workers {
-            let done = worker
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            for (i, answer) in done {
-                answers[i] = Some(answer);
-            }
+        let mut done = vec![work()];
+        for helper in helpers {
+            done.push(
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        for (i, answer) in done.into_iter().flatten() {
+            answers[i] = Some(answer);
         }
     });
     // Taken jobs are a prefix, so a job never taken comes after the first error.
@@ -250,6 +252,9 @@ fn in_parallel<J: Sync, A: Send>(
         .collect()
 }
 
+// These rpm children are not watched by `proc` and not killed on a SIGTERM to scratchsmith:
+// each is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
+// stale Berkeley DB locks. Ctrl-C reaches them through the process group.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must
@@ -568,22 +573,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(answers, jobs.iter().map(|j| j * 2).collect::<Vec<_>>());
-        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        // The jobs wait more than they work, so they overlap on one CPU too.
         let peak = peak.load(SeqCst);
-        assert!(peak <= QUERIES_AT_ONCE, "{peak} at once");
-        assert!(
-            cpus < 2 || peak > 1,
-            "nothing ran side by side on {cpus} cpus"
-        );
+        assert!(peak > 1 && peak <= QUERIES_AT_ONCE, "{peak} at once");
         assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());
 
-        // Job 30 fails at once and job 7 fails late: the error is job 7's, the first in order,
-        // and every job before it ran, as in a loop.
+        // Job 30 fails early and job 7 fails late: the error is job 7's, the first in order,
+        // and every job before it ran, as in a loop. After a failure workers stop taking
+        // jobs: a few racing past it is fine, running on to job 99 is not.
         let ran = AtomicUsize::new(0);
-        let err = in_parallel(&jobs, |&j| {
-            if j == 7 {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        let many: Vec<usize> = (0..100).collect();
+        let err = in_parallel(&many, |&j| {
+            // Job 7 is slow, and the others take long enough that job 30's failure is seen
+            // before any worker comes back for a job.
+            std::thread::sleep(Duration::from_millis(if j == 7 { 100 } else { 10 }));
             ran.fetch_add(1, SeqCst);
             match j {
                 7 | 30 => bail!("job {j} failed"),
@@ -592,7 +595,8 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.to_string(), "job 7 failed");
-        assert!(ran.load(SeqCst) >= 8);
+        let ran = ran.load(SeqCst);
+        assert!(ran >= 8 && ran < many.len(), "{ran} ran");
     }
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
