@@ -74,7 +74,7 @@ fn cached(cache: &OnceLock<PathBuf>, probe: impl FnOnce() -> Option<PathBuf>) ->
     Some(cache.get_or_init(|| path).clone())
 }
 
-// Every rpm and rpmdb spawn starts here. Under LC_ALL=C rpm prints the sentences that
+// Every rpm and rpmdb spawn in this module starts here. Under LC_ALL=C rpm prints the sentences that
 // `said_no` reads, in every locale the user runs.
 fn rpm_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
