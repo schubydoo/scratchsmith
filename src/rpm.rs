@@ -229,7 +229,8 @@ fn in_parallel<J: Sync, A: Send>(
         std::iter::repeat_with(|| None).take(jobs.len()).collect();
     std::thread::scope(|scope| {
         // The calling thread is one worker. A thread the OS refuses (a pids cgroup,
-        // RLIMIT_NPROC) is not an error: the workers that did start do its share.
+        // RLIMIT_NPROC) is not an error: the workers that did start do its share. The same
+        // limit can still refuse an rpm fork, which fails the lookup with "running rpm".
         let helpers: Vec<_> = (1..threads)
             .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
@@ -252,9 +253,10 @@ fn in_parallel<J: Sync, A: Send>(
         .collect()
 }
 
-// These rpm children are not watched by `proc` and not killed on a SIGTERM to scratchsmith:
-// each is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
-// stale Berkeley DB locks. Ctrl-C reaches them through the process group.
+// Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
+// it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
+// stale Berkeley DB locks. `rpmdb --exportdb` stays unwatched for the same lock reason.
+// Ctrl-C reaches them through the process group.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must
@@ -573,7 +575,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(answers, jobs.iter().map(|j| j * 2).collect::<Vec<_>>());
-        // The jobs wait more than they work, so they overlap on one CPU too.
+        // The jobs wait more than they work, so they overlap on one CPU too. A host that
+        // refuses every helper thread fails here with "1 at once".
         let peak = peak.load(SeqCst);
         assert!(peak > 1 && peak <= QUERIES_AT_ONCE, "{peak} at once");
         assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());

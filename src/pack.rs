@@ -956,7 +956,8 @@ fn lookup_owners(
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the records failed
     // (rpm 4.11), the owners are kept and the pack stays quiet. Any other failure retries once
-    // without the records, and fails again and warns below.
+    // without the records (dpkg's failed `-s` then succeeds quietly). A failure that repeats
+    // warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {

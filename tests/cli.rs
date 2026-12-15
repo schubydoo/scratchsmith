@@ -2335,6 +2335,14 @@ fn rpm_queries_run_side_by_side_one_path_each() {
     let rpm = fake_rpm(tmp.path());
     let (running, peaks) = (tmp.path().join("running"), tmp.path().join("peaks"));
     std::fs::create_dir(&running).unwrap();
+    // Twelve added files, so the pack asks about more files than the cap on any host.
+    let mut extra = Vec::new();
+    for n in 0..12 {
+        let file = tmp.path().join(format!("extra{n}"));
+        std::fs::write(&file, "x").unwrap();
+        extra.push("--add-file".to_string());
+        extra.push(format!("{}:/etc/extra{n}", file.display()));
+    }
     rpm.answer(
         r#"  "-qf "*) : > "$FAKE_RUN/$$"; /bin/sleep 0.3; /bin/ls "$FAKE_RUN" | /usr/bin/wc -l >> "$FAKE_PEAKS"
     /bin/rm "$FAKE_RUN/$$"; printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;"#,
@@ -2349,6 +2357,7 @@ fn rpm_queries_run_side_by_side_one_path_each() {
             "--packages",
             "report",
         ])
+        .args(&extra)
         .arg("-o")
         .arg(tmp.path().join("out"))
         .arg(bin)
@@ -2380,7 +2389,11 @@ fn rpm_queries_run_side_by_side_one_path_each() {
     let peak = peaks.iter().copied().max().unwrap();
     assert!(peak <= 8, "{peaks:?}");
     // Each call waits more than it works, so they overlap on one CPU too.
-    assert!(files >= 2, "too few files to overlap: {files}");
+    assert!(
+        asked.len() > 8,
+        "too few calls to reach the cap: {}",
+        asked.len()
+    );
     assert!(peak > 1, "never side by side: {peaks:?}");
 }
 
