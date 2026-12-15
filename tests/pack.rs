@@ -961,6 +961,9 @@ echo "IMAGE_DUPLICATES $(rpm --root /tmp/image -qa --qf '%{NAME}\n' | sort | uni
 echo "SAME_BYTES $(sha256sum image/usr/lib/sysimage/rpm/rpmdb.sqlite again/usr/lib/sysimage/rpm/rpmdb.sqlite | cut -d' ' -f1 | sort -u | wc -l)"
 echo "HOST_SAME $([ "$host_before" = "$(rpm -qa | sort | sha256sum)" ] && echo yes || echo no)"
 mkdir -p mine && echo mine > mine/db
+scratchsmith pack -n -o owners --format json --packages report --add-file /usr/bin/id:/x/a --add-file /usr/bin/id:/x/b --add-file /tmp/mine/db:/x/mine /usr/bin/id > owners.json
+echo "OWNERS $(tr -d ' \n' < owners.json | grep -o '"name":"coreutils"[^]]*]' | grep -o '"files":.*')"
+echo "UNOWNED $(grep -c '/x/mine' owners.json || true)"
 if scratchsmith pack -n -o clash --packages image --add-file /tmp/mine/db:/usr/lib/sysimage/rpm/rpmdb.sqlite /usr/bin/id > /dev/null 2> clash.err; then echo "CLASH packed"; else echo "CLASH refused $(grep -c -- '--add-file' clash.err)"; fi
 "#;
     let mut docker = Command::new("docker");
@@ -1037,6 +1040,14 @@ if scratchsmith pack -n -o clash --packages image --add-file /tmp/mine/db:/usr/l
     // A file the user added where the database goes is theirs. The pack must refuse, and
     // name the flag, and not replace it.
     assert_eq!(line("CLASH "), "refused 1", "{stdout}");
+    // One host file at two image paths is credited at both, beside its own path, and a file
+    // no package owns is credited to none (TASK-450: one rpm query per path, side by side).
+    assert_eq!(
+        line("OWNERS "),
+        r#""files":["/usr/bin/id","/x/a","/x/b"]"#,
+        "{stdout}"
+    );
+    assert_eq!(line("UNOWNED "), "0", "{stdout}");
 }
 
 #[test]
