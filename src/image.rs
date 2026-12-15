@@ -335,9 +335,8 @@ impl<W: Write> Write for HashingWriter<W> {
 // matches `pack::staged_size` and `diff::scan`, which already propagate.
 fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut paths = Vec::new();
-    // follow_links(false) is the default, but both siblings state it and the tar loop's symlink
-    // handling below depends on it, so pin it where it is relied on.
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+    // `crate::walk` does not follow links: the tar loop's symlink handling below depends on it.
+    for entry in crate::walk(root) {
         let entry = entry.map_err(|e| {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.

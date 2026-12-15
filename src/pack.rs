@@ -1104,7 +1104,7 @@ fn report_packages(selection: &PackagesSelection, owners: Option<Owners>) -> Opt
 // Symlinks add ~0.
 fn staged_size(dir: &Path) -> Result<u64> {
     let mut total = 0u64;
-    for entry in walkdir::WalkDir::new(dir).follow_links(false) {
+    for entry in crate::walk(dir) {
         let md = entry?.metadata()?;
         if md.is_file() {
             total += md.len();

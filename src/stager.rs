@@ -2155,15 +2155,16 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
 // DT_SONAME entries share a string (TASK-579).
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+    for entry in crate::walk(root) {
         let entry = entry.with_context(|| format!("reading {}", printable(root)))?;
         if !entry.file_type().is_file() {
             continue;
         }
         let path = entry.path();
-        let Ok(file) = std::fs::File::open(path) else {
-            continue;
-        };
+        // A regular file that cannot be opened fails the pack: skipping it would skip its
+        // check, for example when the walk has used up the file descriptors.
+        let file =
+            std::fs::File::open(path).with_context(|| format!("reading {}", printable(path)))?;
         let mut magic = [0u8; 4];
         if file.read_exact_at(&mut magic, 0).is_err() || magic != *b"\x7fELF" {
             continue;
@@ -4336,6 +4337,26 @@ mod tests {
             );
             refuse_climbing_sonames(&dest).unwrap();
         }
+    }
+
+    // A file the check cannot open fails the pack, so no file escapes the check unread.
+    #[test]
+    fn a_staged_file_the_soname_check_cannot_open_fails_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("lib/libx.so");
+        let bytes = crate::ldcache::tests::tiny_dso_bytes(62, Some(b"../../ESCAPED.so"));
+        make_file(&file, &bytes);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = fs::File::open(&file).is_err().then_some(());
+        let result = refuse_climbing_sonames(tmp.path());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        required!(unreadable, "cannot make it unreadable (running as root?)");
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(
+            err.contains("libx.so") && err.contains("Permission denied"),
+            "{err}"
+        );
     }
 
     // F65: a soname link that cannot be made names the link path, and that path comes from
