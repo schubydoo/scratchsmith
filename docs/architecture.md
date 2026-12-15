@@ -92,7 +92,10 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       A copy with no pin, neither held open nor kept as a hash, must also still be the kind of
       ELF that was read first: a held copy comes from the open file, and a hashed copy is
       compared by its hash. Under `--sysroot`,
-      each of the stager's opens of a file in the root stays inside the root.
+      each of the stager's opens of a file in the root stays inside the root. The `--deny` and
+      `--require` check, the `--add-binary` libc check and the glibc version check also use
+      what the resolver read of each library. The glibc version check uses its read of the
+      loader too. So a library or loader swapped in at its path does not change what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       refuses any ELF in the tree whose soname has a `..` part.

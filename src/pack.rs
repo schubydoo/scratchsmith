@@ -86,11 +86,12 @@ fn check_lib_policy(
         }
         // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
         // that name, and a library named by another link or path is still that library.
-        if let Some(own) = resolver::read_elf_info_in(resolution.root(), &lib.path)
-            .ok()
-            .and_then(|i| i.soname)
+        if let Some(own) = resolution
+            .objects
+            .get(&lib.path)
+            .and_then(|o| o.info.soname.as_deref())
         {
-            name(&own);
+            name(own);
         }
     }
     // `libs` keeps one name per real file. An edge keeps the name each object asked for.
@@ -398,12 +399,21 @@ fn added_libs_fit(
         return Ok(());
     };
     if ours == resolver::Libc::Musl {
-        let objects = std::iter::once(added).chain(theirs.libs.iter().map(|l| l.path.as_path()));
-        for object in objects {
-            let Some((file, version)) = resolver::read_in_root(theirs.root(), object)
-                .ok()
-                .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
-                .and_then(|v| v.needed.into_iter().find(|(_, v)| v.starts_with("GLIBC_")))
+        // The added file itself is no library the resolver kept, so it is read here.
+        let own = resolver::read_in_root(theirs.root(), added)
+            .ok()
+            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
+            .unwrap_or_default();
+        let none = resolver::SymbolVersions::default();
+        let libs = theirs.libs.iter().map(|lib| {
+            let versions = theirs.objects.get(&lib.path).map_or(&none, |o| &o.versions);
+            (lib.path.as_path(), versions)
+        });
+        for (object, versions) in std::iter::once((added, &own)).chain(libs) {
+            let Some((file, version)) = versions
+                .needed
+                .iter()
+                .find(|(_, v)| v.starts_with("GLIBC_"))
             else {
                 continue;
             };
@@ -415,17 +425,17 @@ fn added_libs_fit(
             bail!(
                 "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
                  uses musl. Pack programs and libraries of one libc in one image.",
-                resolver::escape_for_display(&version),
-                resolver::escape_for_display(&file),
+                resolver::escape_for_display(version),
+                resolver::escape_for_display(file),
                 resolver::printable(binary)
             );
         }
     }
     for lib in &theirs.libs {
-        let Ok(info) = resolver::read_elf_info_in(theirs.root(), &lib.path) else {
+        let Some(object) = theirs.objects.get(&lib.path) else {
             continue;
         };
-        if let Some(theirs) = info.libc.filter(|libc| *libc != ours) {
+        if let Some(theirs) = object.info.libc.filter(|libc| *libc != ours) {
             bail!(
                 "--add-binary {shown} loads {theirs} through {}, and {} uses {ours}. Pack \
                  programs and libraries of one libc in one image.",
@@ -577,6 +587,14 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     for (path, e_type) in theirs.elf_types {
         into.elf_types.entry(path).or_insert(e_type);
     }
+    // The gates judge an added program's libraries by what its walk read, as the packed one's.
+    // The record must describe the pin that ships: a path whose pin is ours keeps no record of
+    // theirs, as theirs read other bytes.
+    for (path, object) in theirs.objects {
+        if !into.pins.holds(&path) {
+            into.objects.entry(path).or_insert(object);
+        }
+    }
     into.pins.merge(theirs.pins);
     // One loader, so one path file: the added program's system dirs join the packed one's.
     // Its found-path links join too, or musl cannot open those libraries in the image.
@@ -712,9 +730,18 @@ fn glibc_version_warnings(
     added: &[AddFile],
     resolution: &resolver::Resolution,
 ) -> Vec<String> {
-    // An object that cannot be read here was read by the resolver a moment ago, so this is
-    // rare, and the pack does not depend on it: say nothing rather than fail.
+    // The binary and an added file are read here. An object that cannot be read here was read
+    // by the resolver a moment ago, so this is rare, and the pack does not depend on it: say
+    // nothing rather than fail. A library and the loader are not read again: their versions
+    // are the ones the resolver read (TASK-455).
     let root = resolution.root();
+    let kept = |path: &Path| {
+        resolution
+            .objects
+            .get(path)
+            .map(|o| o.versions.clone())
+            .unwrap_or_default()
+    };
     let read = |path: &Path| {
         resolver::read_in_root(root, path)
             .ok()
@@ -729,7 +756,7 @@ fn glibc_version_warnings(
     }));
     let mut provided = HashMap::new();
     for lib in &resolution.libs {
-        let versions = read(&lib.path);
+        let versions = kept(&lib.path);
         provided.insert(lib.soname.clone(), versions.defined.clone());
         objects.push((lib.path.clone(), versions));
     }
@@ -738,7 +765,7 @@ fn glibc_version_warnings(
     if let Some(interp) = &resolution.interpreter {
         if let Some(name) = interp.image_path.file_name() {
             let name = name.to_string_lossy().into_owned();
-            provided.insert(name, read(&interp.source).defined);
+            provided.insert(name, kept(&interp.source).defined);
         }
     }
     glibc_gaps(&objects, &provided)
@@ -747,8 +774,8 @@ fn glibc_version_warnings(
 // One warning for each object that needs a `GLIBC_` version its named object does not
 // define, naming the highest such version. An object it names that is not staged is skipped:
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
-// is one that defines no versions (no DT_VERDEF, or not read again): ld.so accepts any version
-// from it.
+// is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
+// accepts any version from it.
 fn glibc_gaps(
     objects: &[(PathBuf, resolver::SymbolVersions)],
     provided: &HashMap<String, Vec<String>>,
@@ -2854,6 +2881,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: Some(resolver::ResolvedInterp {
                 image_path: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
@@ -2931,6 +2959,227 @@ mod tests {
     }
 
     #[test]
+    fn a_library_swapped_after_resolution_is_judged_by_the_bytes_the_resolver_read() {
+        // TASK-455. The gates read each library again by path, so a file swapped in after the
+        // walk chose what they judged. They now take what the resolver read.
+        use crate::test_support::optional;
+        let host = |lib: &str| std::fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let libz = optional!(
+            host("libz.so.1").ok(),
+            "no host libz to read a DT_SONAME from"
+        );
+        let libm = optional!(host("libm.so.6").ok(), "no host libm to swap in");
+        // The program is scripted: it names libz by its development link, so only the DT_SONAME
+        // of the file gives the name `libz.so.1`. Each library is read by the real reader.
+        struct Program(PathBuf);
+        impl resolver::LinkInfoSource for Program {
+            fn read(&self, path: &Path) -> Result<Option<resolver::ElfInfo>> {
+                resolver::GoblinSource.read(path)
+            }
+            fn read_in(&self, root: &Path, path: &Path) -> Result<Option<resolver::ElfInfo>> {
+                if path != self.0 {
+                    return resolver::GoblinSource.read_in(root, path);
+                }
+                Ok(Some(resolver::ElfInfo {
+                    interpreter: None,
+                    needed: vec!["libz.so".into()],
+                    rpaths: vec![],
+                    runpaths: vec!["$ORIGIN/lib".into()],
+                    soname: None,
+                    is_64: true,
+                    machine: goblin::elf::header::EM_X86_64,
+                    uses_dlopen: false,
+                    e_type: goblin::elf::header::ET_DYN,
+                    libc: None,
+                }))
+            }
+            fn read_object_in(
+                &self,
+                root: &Path,
+                path: &Path,
+                regular_only: bool,
+            ) -> Result<resolver::ObjectRead> {
+                resolver::GoblinSource.read_object_in(root, path, regular_only)
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let exe = root.join("app/exe");
+        let lib = root.join("app/lib/libz.so");
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"scripted").unwrap();
+        std::fs::copy(&libz, &lib).unwrap();
+        let sysroot = resolver::Sysroot::new(&root);
+        let res = resolver::resolve_with(&exe, &sysroot, &[], &Program(exe.clone())).unwrap();
+        assert_eq!(res.libs.len(), 1, "{res:?}");
+        // Another library takes the path after the walk, as a rename does.
+        let swap = root.join("app/lib/swap");
+        std::fs::copy(libm, &swap).unwrap();
+        std::fs::rename(&swap, &lib).unwrap();
+        let deny = |name: &str| check_lib_policy(&res, &[], &[], &[], &[name.into()]);
+        let err = deny("libz.so.1").expect_err("the library read is libz");
+        assert!(format!("{err:#}").contains("libz.so.1"), "{err:#}");
+        assert!(
+            deny("libm.so.6").is_ok(),
+            "the swapped-in file is not judged"
+        );
+    }
+
+    // TASK-455: what the resolver read of a library, with no file at its path. A check that
+    // read the library again would find nothing there and pass.
+    fn read_object(
+        libc: Option<resolver::Libc>,
+        needed: &[(&str, &str)],
+        defined: &[&str],
+    ) -> resolver::Object {
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: None,
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc,
+        };
+        let versions = resolver::SymbolVersions {
+            needed: needed
+                .iter()
+                .map(|(file, version)| ((*file).into(), (*version).into()))
+                .collect(),
+            defined: defined.iter().map(|v| (*v).into()).collect(),
+        };
+        resolver::Object { info, versions }
+    }
+
+    fn with_read_libs(dir: &Path, libs: Vec<(&str, resolver::Object)>) -> resolver::Resolution {
+        let mut res = resolution(&[]);
+        for (soname, object) in libs {
+            let path = dir.join(soname);
+            res.libs.push(resolver::ResolvedLib {
+                soname: soname.into(),
+                path: path.clone(),
+            });
+            res.objects.insert(path, object);
+        }
+        res
+    }
+
+    fn program(interpreter: &str) -> resolver::ElfInfo {
+        resolver::ElfInfo {
+            interpreter: Some(interpreter.into()),
+            ..read_object(None, &[], &[]).info
+        }
+    }
+
+    #[test]
+    fn the_glibc_check_judges_what_the_resolver_read_of_each_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let libc = read_object(None, &[], &["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.17"]);
+        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.99")], &[]);
+        let res = with_read_libs(dir.path(), vec![("libc.so.6", libc), ("libx.so.1", lib)]);
+        let warnings = glibc_version_warnings(&dir.path().join("exe"), &[], &res);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("GLIBC_2.99"), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_added_programs_glibc_library_in_a_musl_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib/ld-musl-x86_64.so.1");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read needs glibc");
+        assert!(
+            format!("{err:#}").contains("loads glibc through"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn an_added_programs_musl_library_in_a_glibc_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(Some(resolver::Libc::Musl), &[], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib64/ld-linux-x86-64.so.2");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read is musl's");
+        assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
+    }
+
+    #[test]
+    fn an_added_programs_library_keeps_its_dt_soname_for_the_gate() {
+        // An --add-binary walk's libraries join the packed one's with what their walk read, so
+        // a library named by another link is still denied by its DT_SONAME.
+        let mut into = resolution(&[]);
+        let lib = PathBuf::from("/opt/added/lib/libsecret.so.9.1");
+        let mut theirs = resolver::Resolution::default();
+        theirs.libs.push(resolver::ResolvedLib {
+            soname: "libsecret-dev.so".into(),
+            path: lib.clone(),
+        });
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: Some("libsecret.so.9".into()),
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc: None,
+        };
+        let versions = Default::default();
+        theirs
+            .objects
+            .insert(lib, resolver::Object { info, versions });
+        merge_resolution(&mut into, theirs);
+        let denied = check_lib_policy(&into, &[], &[], &[], &["libsecret.so.9".into()]);
+        assert!(
+            denied.is_err(),
+            "the added library's DT_SONAME was not seen"
+        );
+    }
+
+    #[test]
+    fn an_added_walks_record_of_a_path_whose_pin_is_ours_is_not_kept() {
+        // The packed binary's walk holds the pin of a file it took as no ELF. A later added
+        // walk that read an ELF there read other bytes: its record must not describe ours.
+        let mut into = resolution(&[]);
+        let path = PathBuf::from("/opt/shared/data.bin");
+        into.pins
+            .insert(path.clone(), Some(resolver::Pin::Digest([7; 32])));
+        let mut theirs = resolver::Resolution::default();
+        let info = resolver::ElfInfo {
+            interpreter: None,
+            needed: vec![],
+            rpaths: vec![],
+            runpaths: vec![],
+            soname: Some("libother.so.1".into()),
+            is_64: true,
+            machine: goblin::elf::header::EM_X86_64,
+            uses_dlopen: false,
+            e_type: goblin::elf::header::ET_DYN,
+            libc: None,
+        };
+        let versions = Default::default();
+        theirs
+            .objects
+            .insert(path.clone(), resolver::Object { info, versions });
+        merge_resolution(&mut into, theirs);
+        assert!(
+            !into.objects.contains_key(&path),
+            "a record of other bytes than the pinned ones was kept"
+        );
+    }
+
+    #[test]
     fn lib_policy_counts_every_name_a_library_has_in_the_image() {
         // TASK-336 (F23). A binary that names a library by a path, or by a link whose name is
         // not the library's DT_SONAME, ships it under the names the gate must see.
@@ -2954,6 +3203,11 @@ mod tests {
         };
         // Named by a path that holds a slash: the link's own name ships.
         let mut res = resolution(&[]);
+        // What the resolver read of the file, which the gate takes its DT_SONAME from.
+        let info = resolver::parse_elf_info(&std::fs::read(&real).unwrap()).unwrap();
+        let versions = Default::default();
+        let object = resolver::Object { info, versions };
+        res.objects.insert(real.clone(), object);
         res.libs = vec![lib("/opt/app/libcompat.so.1")];
         assert!(deny(&res, "libcompat.so.1"));
         // Named by its development link: its DT_SONAME ships as the soname link.
