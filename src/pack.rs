@@ -1334,7 +1334,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     if let Some(conflict) = sink.conflict(opts, false, false) {
         bail!(crate::cli::UsageError(conflict.to_string()));
     }
-    // Every open in the `--sysroot` root starts from this one fd (TASK-563).
+    // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
     let _root = opts.sysroot.as_deref().map(resolver::hold_root);
     let (delivered, common) = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
@@ -3370,8 +3370,8 @@ mod tests {
         }
     }
 
-    // TASK-563. A pack holds its `--sysroot` root: every open in the root starts from that one
-    // fd, so the root's path is never looked up again during the pack.
+    // TASK-563. A pack holds its `--sysroot` root: each open in the root starts from that one
+    // fd, so no open looks the root's path up again during the pack.
     #[test]
     fn a_sysroot_pack_opens_its_root_once() {
         let bin = Path::new("/usr/bin/id");

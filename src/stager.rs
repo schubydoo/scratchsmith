@@ -434,9 +434,12 @@ pub fn stage_added_files_in(
     for file in files {
         // The source's own name, its directory walked in a `--sysroot` root, so the lstat and
         // readlink below see the root's entry, not one the host's walk reaches.
+        // A source under the root that its walk cannot name keeps its spelling from the root,
+        // never the host's, even through a host alias of the root (TASK-563).
         let named = match root == Path::new("/") {
             true => None,
-            false => crate::resolver::named_in(root, &file.src),
+            false => crate::resolver::named_in(root, &file.src)
+                .or_else(|| crate::resolver::under_root(root, &file.src)),
         };
         let named = named.as_deref().unwrap_or(&file.src);
         #[cfg(test)]
@@ -2286,6 +2289,63 @@ mod tests {
             assert_ne!(placed, Some(PathBuf::from("/HOST SECRET")), "walk: {walk}");
             assert!(result.is_err(), "walk: {walk}: {placed:?}");
         }
+    }
+
+    // TASK-563. A source that is the root itself, named straight, through `..`, or through a
+    // link in the root to `/`, is refused as a directory. Preserve keeps the link as a link.
+    #[test]
+    fn an_add_file_source_that_is_the_root_is_refused_as_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(root.join("etc")).unwrap();
+        std::os::unix::fs::symlink("/", root.join("self")).unwrap();
+        for src in [root.clone(), root.join("etc/.."), root.join("self")] {
+            for mode in [SymlinkMode::CopyAll, SymlinkMode::Preserve] {
+                let dest = tempfile::tempdir().unwrap();
+                let files = [AddFile {
+                    src: src.clone(),
+                    dst: PathBuf::from("/x"),
+                }];
+                let result = stage_added_files_in(dest.path(), &files, mode, "--add-file", &root);
+                // Preserve keeps the link in the root as a link, with its own value.
+                if src.ends_with("self") && mode == SymlinkMode::Preserve {
+                    result.unwrap();
+                    assert_eq!(
+                        fs::read_link(dest.path().join("x")).unwrap(),
+                        Path::new("/")
+                    );
+                    continue;
+                }
+                let msg = format!("{:#}", result.unwrap_err());
+                assert!(msg.contains("is a directory"), "{src:?} {mode:?}: {msg}");
+            }
+        }
+    }
+
+    // TASK-563. A source spelled through a host link to the root is read in the root: its
+    // directory there that links to a host directory shows no host link.
+    #[test]
+    fn an_add_file_through_a_host_alias_of_the_root_reads_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        std::os::unix::fs::symlink("/HOST SECRET", host.join("l")).unwrap();
+        std::os::unix::fs::symlink(&host, root.join("a")).unwrap();
+        std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let files = [AddFile {
+            src: base.join("alias/a/l"),
+            dst: PathBuf::from("/x"),
+        }];
+        let result =
+            stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root);
+        let placed = fs::read_link(dest.join("x")).ok();
+        assert_eq!(placed, None, "a host link was placed");
+        assert!(result.is_err());
     }
 
     // TASK-563. The same --add-file link with no swap is placed with its value in the root.

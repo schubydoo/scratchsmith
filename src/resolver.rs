@@ -1098,8 +1098,7 @@ pub(crate) fn lstat_in(
 ) -> std::io::Result<(rustix::fs::FileType, Option<PathBuf>)> {
     use rustix::fs::{AtFlags, FileType, OFlags};
     use std::os::unix::ffi::OsStrExt;
-    let under = path.starts_with(root) && root != Path::new("/");
-    let (true, Some(parent), Some(name)) = (under, path.parent(), path.file_name()) else {
+    if !path.starts_with(root) || root == Path::new("/") {
         let md = std::fs::symlink_metadata(path)?;
         let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
         let value = md
@@ -1107,15 +1106,25 @@ pub(crate) fn lstat_in(
             .then(|| std::fs::read_link(path))
             .transpose()?;
         return Ok((kind, value));
-    };
+    }
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let dir = match parent == root {
+    let in_root = |dir: &Path| match dir == root {
         // The root itself: the walk takes no part, so the held fd is the directory.
-        true => std::fs::File::from(root_dir(root)?),
-        false => open_flags_in(root, parent, flags, |_| {
-            unreachable!("the parent is in the root")
-        })?,
+        true => root_dir(root).map(std::fs::File::from),
+        false => open_flags_in(root, dir, flags, |_| {
+            Err(std::io::ErrorKind::InvalidInput.into())
+        }),
     };
+    // The root, or a path that ends in `..`, names a directory with no entry of its own to ask.
+    let (Some(parent), Some(name)) = (path.parent().filter(|_| path != root), path.file_name())
+    else {
+        let dir = in_root(path)?;
+        return Ok((
+            FileType::from_raw_mode(rustix::fs::fstat(&dir)?.st_mode),
+            None,
+        ));
+    };
+    let dir = in_root(parent)?;
     let kind =
         FileType::from_raw_mode(rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode);
     if kind != FileType::Symlink {
@@ -1132,9 +1141,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Holds the `--sysroot` root open while it lives, so every open in the root during one pack
-/// starts from this directory, never a second lookup of the path (TASK-563). The pack runs on
-/// one thread. Dropping it ends the hold.
+/// Holds the `--sysroot` root open while it lives, so each [`open_in`] and [`lstat_in`] in the
+/// root during one pack starts from this directory, not a second lookup of the path (TASK-563).
+/// The walks of `canonical_in` still read the root by path. The hold is per thread and matches
+/// the root by its exact path, so an open on another thread, or under another spelling of the
+/// root, opens the path again. Dropping it ends the hold.
 pub(crate) struct HeldRoot(Option<(PathBuf, rustix::fd::OwnedFd)>);
 
 impl Drop for HeldRoot {
@@ -3585,7 +3596,7 @@ pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
 // way to the root (`/srv` to `/data`) spells it another way, and that spelling must not take
 // the host's walk either. The shortest ancestor whose host walk lands in the root is where
 // the root starts, and the rest is walked in the root.
-fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     if root.as_os_str().is_empty() || root == Path::new("/") {
         return None;
     }
@@ -5169,6 +5180,12 @@ pub(crate) mod tests {
             assert_eq!(lstat_in(&root, &root.join("l")).unwrap(), top, "{how}");
             let file = (FileType::RegularFile, None);
             assert_eq!(lstat_in(&root, &root.join("etc/f")).unwrap(), file, "{how}");
+            // The root, and a path in it that ends in `..`, are directories with no value.
+            let dir = (FileType::Directory, None);
+            assert_eq!(lstat_in(&root, &root).unwrap(), dir, "{how}");
+            assert_eq!(lstat_in(&root, &root.join("etc/..")).unwrap(), dir, "{how}");
+            let err = lstat_in(&root, &root.join("swapped/..")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{how}");
             // Outside the root, the host's own entry.
             let host_link = (FileType::Symlink, Some(PathBuf::from("/HOST SECRET")));
             assert_eq!(
