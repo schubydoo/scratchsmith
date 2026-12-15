@@ -1940,8 +1940,8 @@ fn to_oci_archive(binary: &Path, opts: &PackOptions, out: &Path) -> Result<(Deli
 }
 
 /// Pack `binary` and push it straight to a registry reference — no Docker daemon.
-/// Credentials come from the local Docker config; every blob is uploaded (oci-client 0.18
-/// makes no HEAD check first).
+/// Credentials come from the local Docker config. A blob the registry already has, by a HEAD
+/// check, is not uploaded again (see `registry::push_to_registry`).
 fn to_push(binary: &Path, opts: &PackOptions, reference: &str) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
     // After staging, so a bad binary or option is reported first; before the push, which
