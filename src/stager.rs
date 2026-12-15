@@ -2697,6 +2697,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
@@ -3254,6 +3255,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libfoo.so.1".into(),
@@ -4139,6 +4141,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: None,
             libs: vec![],
             missing: vec!["libmissing.so".into()],
@@ -4167,6 +4170,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -4545,6 +4549,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
@@ -4579,6 +4584,7 @@ mod tests {
             sysroot: PathBuf::new(),
             elf_types: Default::default(),
             pins: Default::default(),
+            objects: Default::default(),
             interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
