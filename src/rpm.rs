@@ -411,9 +411,9 @@ const MAX_HEADER_DATA: usize = 0x0fff_ffff;
 ///
 /// A header is the magic, an entry count, a data length, that many 16-byte index entries,
 /// and the data. The counts are checked against rpm's limits before the body is read, and the
-/// body grows only as its bytes arrive, so a damaged or hostile list cannot make an allocation
-/// larger than the bytes it sends, or than rpm's limits. A list that ends inside a header, or
-/// is not a header list, is an error.
+/// body grows only as its bytes arrive. So a damaged or hostile list allocates nothing ahead of
+/// its bytes: one header takes a 64 KiB read buffer plus at most about twice the bytes sent,
+/// as a `Vec` grows. A list that ends inside a header, or is not a header list, is an error.
 struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.
