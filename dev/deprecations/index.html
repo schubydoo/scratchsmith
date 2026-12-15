@@ -2028,8 +2028,11 @@ seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, t
 the file that read held open. Past 256 held files it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
-<code>--add-file</code> source. Such a swap needs someone else who can write the root while
-<code>pack</code> runs, so no working pack depends on it.</p>
+<code>--add-file</code> source. Since 2.6.2, so does the read of an <code>--add-file</code> link that
+<code>--symlinks</code> keeps. Such a swap needs someone else who can write the root while <code>pack</code> runs, so
+no working pack depends on it. Through 2.6.1, that read of a kept link also took a host link with
+no swap, when a directory in the root linked to a host directory. A root is a tree of the target
+system, where such a link is broken anyway.</p>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there

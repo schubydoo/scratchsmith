@@ -2201,6 +2201,7 @@ root you keep pinned for your builds:</p>
   inside it. These reads of files under <code>DIR</code> walk their links the same way:<ul>
 <li>the resolver's read of the loader and of each library</li>
 <li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
+<li>the value of an <code>--add-file</code> link that <code>--symlinks</code> keeps</li>
 <li>the os-release that <code>--packages</code> copies</li>
 </ul>
 </li>
