@@ -1520,13 +1520,12 @@ fn stage_files_at(
             let target = interp_target(dest, &interp.image_path)?;
             let pin = resolution.pins.get(&interp.source);
             let staged = copy_pinned(&interp.source, pin, resolution.root(), dest, &target)?;
-            check_staged_digest(
-                &interp.source,
-                &staged,
-                resolution.pins.digest(&interp.source),
-            )?;
-            let e_type = resolution.elf_types.get(&interp.source).copied();
-            check_staged_copy(&interp.source, &staged, e_type)?;
+            let digest = resolution.pins.digest(&interp.source);
+            check_staged_digest(&interp.source, &staged, digest)?;
+            if pin.is_none() && digest.is_none() {
+                let e_type = resolution.elf_types.get(&interp.source).copied();
+                check_staged_copy(&interp.source, &staged, e_type)?;
+            }
             crate::verbose::line(|| {
                 format!(
                     "staged the interpreter {} from {}",
@@ -1555,9 +1554,12 @@ fn stage_files_at(
             None => {
                 let pin = resolution.pins.get(&lib.path);
                 let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
-                check_staged_digest(&lib.path, &staged, resolution.pins.digest(&lib.path))?;
-                let e_type = resolution.elf_types.get(&lib.path).copied();
-                check_staged_copy(&lib.path, &staged, e_type)?;
+                let digest = resolution.pins.digest(&lib.path);
+                check_staged_digest(&lib.path, &staged, digest)?;
+                if pin.is_none() && digest.is_none() {
+                    let e_type = resolution.elf_types.get(&lib.path).copied();
+                    check_staged_copy(&lib.path, &staged, e_type)?;
+                }
                 crate::verbose::line(|| format!("staged {}", lib.path.display()));
             }
         }
@@ -1969,12 +1971,14 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
     )
 }
 
-// The resolver read `src` as an ELF of type `e_type`. A copy by path, of an NSS module or of a
-// file past `MAX_PINS`, opened it again, and a link or file swapped in between would ship
-// whatever it names, so read the copy, which sits in the private staging tree where nothing else
-// writes, and refuse it unless it is still an ELF of that type (TASK-370 F74, F110). A copy from
-// a held file passes. A file the resolver did not read as an ELF, such as an --include'd data
-// file, has no `e_type` and is not checked.
+// The resolver read `src` as an ELF of type `e_type`. A copy by path with no pin opened it
+// again, and a link or file swapped in between would ship whatever it names, so read the copy,
+// which sits in the private staging tree where nothing else writes, and refuse it unless it is
+// still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is checked
+// (TASK-451): a copy from a held file is the inode the resolver read, which no swap at the path
+// reaches (a write in place that kept the type always passed here), and a copy past `MAX_PINS`
+// already matched the digest of the bytes read. A file the resolver did not read as an ELF,
+// such as an --include'd data file, has no `e_type` and is not checked.
 fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<()> {
     let Some(e_type) = e_type else {
         return Ok(());
@@ -3276,7 +3280,7 @@ mod tests {
         let mut res = with_lib("libreal.so.1", &lib);
         res.elf_types.insert(lib.clone(), e_type);
         res.pins.insert(lib.clone(), pin);
-        // The same type, so the check after the copy would pass it: only the pin stops it.
+        // The same type, and a held copy is never type-checked: only the pin stops the swap.
         let mut swapped = original.clone();
         *swapped.last_mut().unwrap() ^= 0xff;
         fs::remove_file(&lib).unwrap();
@@ -3370,6 +3374,90 @@ mod tests {
             "{msg}"
         );
         assert!(!out.join("lib/ld.so").exists());
+    }
+
+    #[test]
+    fn a_held_or_digested_copy_skips_the_type_check() {
+        // TASK-451. A wrong `elf_types` entry would refuse a copy by path. A copy from a held
+        // file, or one that matched its digest, is the bytes read, so it stages as read.
+        use crate::resolver::{sha256, LinkInfoSource, Pin};
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let original = tiny_so(62);
+        let mut swapped = original.clone();
+        *swapped.last_mut().unwrap() ^= 0xff;
+        for (held, loader) in [(true, false), (true, true), (false, false), (false, true)] {
+            let path = tmp.path().join(format!("lib-{held}-{loader}.so.1"));
+            fs::write(&path, &original).unwrap();
+            let e_type = crate::resolver::read_elf_info(&path).unwrap().e_type;
+            let pin = if held {
+                let (_, pin) = crate::resolver::GoblinSource.read_pinned(&path).unwrap();
+                assert!(
+                    matches!(pin, Some(Pin::Open(_))),
+                    "a regular file is held open"
+                );
+                // Swapped after the read, so only the held file has the bytes read.
+                fs::remove_file(&path).unwrap();
+                fs::write(&path, &swapped).unwrap();
+                pin
+            } else {
+                Some(Pin::Digest(sha256(&original)))
+            };
+            let mut res = if loader {
+                with_interp("/lib/ld.so", &path)
+            } else {
+                with_lib("lib.so.1", &path)
+            };
+            res.elf_types.insert(path.clone(), e_type ^ 1);
+            res.pins.insert(path.clone(), pin);
+            let out = tmp.path().join(format!("out-{held}-{loader}"));
+            stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap();
+            let staged = if loader {
+                out.join("lib/ld.so")
+            } else {
+                under(&out, &path)
+            };
+            assert_eq!(fs::read(staged).unwrap(), original, "{held} {loader}");
+        }
+    }
+
+    #[test]
+    fn a_digested_copy_swapped_for_a_secret_is_still_refused() {
+        // TASK-451. With the type check skipped for a digested copy, the digest alone refuses a
+        // non-ELF swapped in after the read, and removes the copy.
+        use crate::resolver::{sha256, Pin};
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let original = tiny_so(62);
+        let e_type = goblin::elf::header::ET_DYN;
+        for loader in [false, true] {
+            let path = tmp.path().join(format!("lib{loader}.so.1"));
+            let mut res = if loader {
+                with_interp("/lib/ld.so", &path)
+            } else {
+                with_lib("lib.so.1", &path)
+            };
+            res.elf_types.insert(path.clone(), e_type);
+            res.pins
+                .insert(path.clone(), Some(Pin::Digest(sha256(&original))));
+            fs::write(&path, b"a registry credential").unwrap();
+            let out = tmp.path().join(format!("out-{loader}"));
+            let err = stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err();
+            let msg = format!("{err:#}");
+            // The digest's refusal, not the type check's ("the copy is not an ELF").
+            assert!(
+                msg.contains("the copy is not the file that was read"),
+                "loader: {loader}: {msg}"
+            );
+            let staged = if loader {
+                out.join("lib/ld.so")
+            } else {
+                under(&out, &path)
+            };
+            assert!(!staged.exists(), "loader: {loader}: the refused copy stays");
+        }
     }
 
     // TASK-562. Under --sysroot, a file past MAX_PINS is opened again for its copy, inside the
