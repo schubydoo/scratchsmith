@@ -222,8 +222,9 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
-/// between its `/`s, or `None`. It reads each byte of the file at most once and copies only the
-/// name it returns, however many DT_SONAME entries point into one string (TASK-579).
+/// between its `/`s, or `None`. Its cost is linear in the file size, however many DT_SONAME
+/// entries point into one string: each byte is read a small, fixed number of times, and only
+/// the name it returns is copied (TASK-579).
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     climbing_soname_in(bytes)
 }
@@ -407,8 +408,9 @@ fn scan_run<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> (u64, Option<u64>
     let mut last = [0u8; 3];
     let mut slash = None;
     let mut at = start;
+    // `last` starts as zeros and a run holds no NUL, so a match took three bytes of the run.
     let mut closes = |last: &[u8; 3], at: u64| {
-        if at >= start + 3 && *last == *b"/.." {
+        if *last == *b"/.." {
             slash = Some(at - 3);
         }
     };
