@@ -1054,7 +1054,7 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{optional, required};
+    use crate::test_support::required;
 
     // Runs between the walk to the root's os-release and its read (TASK-562).
     thread_local! {
@@ -1984,7 +1984,7 @@ mod tests {
     #[test]
     fn a_package_that_lists_the_short_spelling_owns_the_merged_file() {
         let dpkg_query = Command::new("dpkg-query").arg("--version").output();
-        optional!(dpkg_query.ok(), "dpkg-query is not installed");
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
