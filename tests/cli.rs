@@ -824,6 +824,32 @@ fn diff_flags_drift_with_exit_code() {
     assert_eq!(report["changed"], serde_json::json!(["f"]), "{report}");
 }
 
+// A tree deeper than the file descriptor limit still walks: the walk keeps a bounded number
+// of directories open, and reads the deeper ones by path.
+#[test]
+fn diff_walks_a_tree_deeper_than_the_file_descriptor_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    let deep: std::path::PathBuf = std::iter::repeat_n("d", 300).collect();
+    for side in [&a, &b] {
+        std::fs::create_dir_all(side.join(&deep)).unwrap();
+        std::fs::write(side.join(&deep).join("f"), "same").unwrap();
+    }
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -n 64 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args([
+            "diff",
+            "--exit-code",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+}
+
 #[test]
 fn diff_warns_on_a_file_argument_and_keeps_its_exit_code() {
     let tmp = tempfile::tempdir().unwrap();

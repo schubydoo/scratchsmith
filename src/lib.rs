@@ -32,3 +32,11 @@ pub mod unpack;
 pub mod verbose;
 pub mod verify;
 pub mod watch;
+
+/// A walk of the tree at `root` that does not follow links. walkdir 3 keeps one directory open
+/// per level by default, so a deep tree, from an image or a `--sysroot`, could use up the
+/// process's file descriptors and make the next open fail. Past this many open directories,
+/// the walk reads the deeper ones by path, as walkdir 2 did past its default of 10.
+pub(crate) fn walk(root: &std::path::Path) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(root).follow_links(false).max_open(32)
+}

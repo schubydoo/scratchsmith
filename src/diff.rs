@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+// walkdir 3 returns its own `Permissions`, with `mode()` from its own trait.
+use walkdir::os::unix::PermissionsExt as _;
 
 // One file's identity for comparison: its size and a content fingerprint (sha256 for a
 // regular file, the link target's raw bytes for a symlink), and its permission bits. A
@@ -50,15 +51,16 @@ impl Tree {
 // key sorts by bytes, as the old `String` key did; a `PathBuf` would sort by component.
 fn scan(root: &Path) -> Result<Tree> {
     let mut tree = Tree::default();
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+    for entry in crate::walk(root) {
         // walkdir's error, and every path below, can carry a file name out of an image
         // someone else built, so each is escaped before it reaches the terminal.
         let shown = |p: &Path| crate::resolver::escape_for_display(&p.to_string_lossy());
+        // walkdir 3 keeps the OS cause in `source()`, so the whole chain is shown.
         let entry = entry.map_err(|e| {
             anyhow::anyhow!(
                 "walking {}: {}",
                 shown(root),
-                crate::resolver::escape_for_display(&e.to_string())
+                crate::resolver::escape_for_display(&format!("{:#}", anyhow::Error::new(e)))
             )
         })?;
         let rel = entry
@@ -71,7 +73,8 @@ fn scan(root: &Path) -> Result<Tree> {
             continue; // the root itself
         }
         let meta = entry.metadata().map_err(|e| {
-            anyhow::anyhow!("{}", crate::resolver::escape_for_display(&e.to_string()))
+            let chain = format!("{:#}", anyhow::Error::new(e));
+            anyhow::anyhow!("{}", crate::resolver::escape_for_display(&chain))
         })?;
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(entry.path())?;
@@ -233,6 +236,7 @@ mod tests {
     use super::*;
     use crate::test_support::required;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn only_an_argument_that_is_not_a_directory_is_deprecated() {
@@ -487,6 +491,8 @@ mod tests {
         let err = format!("{err:#}");
         assert!(!err.contains('\n') && !err.contains('\x1b'), "{err:?}");
         assert!(err.contains("\\nerror: forged"), "{err}");
+        // The OS cause stays in the message.
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]
