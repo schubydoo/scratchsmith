@@ -2019,13 +2019,17 @@ fn sign_pushed(
 // A binary named by a link to a file of another name, such as `/usr/bin/id` to busybox. The
 // image runs the real path, so a program that acts on the name it runs as (busybox, toybox, a
 // single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
-// `python3.13`, starts the real name and is no such program. `keeps_link` says the image
+// `python3.13` or `clang` for `clang-18`, is the real name up to a digit, `.` or `-`, and is
+// no such program. `cc` for `ccache` is. `keeps_link` says the image
 // keeps the named path as a link, which `--entrypoint` can then name.
 fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Option<String> {
     let (Some(name), Some(real)) = (named.file_name(), entrypoint.file_name()) else {
         return None;
     };
-    if real.as_encoded_bytes().starts_with(name.as_encoded_bytes()) {
+    let rest = real
+        .as_encoded_bytes()
+        .strip_prefix(name.as_encoded_bytes());
+    if let Some(&[] | [b'0'..=b'9' | b'.' | b'-', ..]) = rest {
         return None;
     }
     let shown = resolver::printable(named);
@@ -3327,12 +3331,21 @@ mod tests {
         let kept = linked_name_warning(named, real, true).expect("a warning");
         assert!(kept.contains("add `--entrypoint /usr/bin/id`"), "{kept}");
         // A versioned name and the real path itself act the same under either name.
-        let python = Path::new("/usr/bin/python3.13");
-        assert_eq!(
-            linked_name_warning(Path::new("/usr/bin/python3"), python, false),
-            None
-        );
+        for (link, to) in [
+            ("python3", "python3.13"),
+            ("python", "python3"),
+            ("clang", "clang-18"),
+        ] {
+            let (link, to) = (
+                Path::new("/usr/bin").join(link),
+                Path::new("/usr/bin").join(to),
+            );
+            assert_eq!(linked_name_warning(&link, &to, false), None, "{link:?}");
+        }
         assert_eq!(linked_name_warning(real, real, false), None);
+        // A name the real one only starts with is another program, such as ccache's `cc`.
+        let cc = Path::new("/usr/lib/ccache/cc");
+        assert!(linked_name_warning(cc, Path::new("/usr/bin/ccache"), true).is_some());
         // A name from the file system is escaped, as every printed path is.
         let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false).unwrap();
         assert!(!odd.contains('\x1b'), "{odd}");

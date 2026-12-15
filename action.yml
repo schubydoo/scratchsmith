@@ -142,7 +142,7 @@ inputs:
     required: false
     default: ""
   entrypoint:
-    description: Image ENTRYPOINT. Empty defaults to the packed binary's path.
+    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks.
     required: false
     default: ""
   cmd:
