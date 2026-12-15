@@ -997,9 +997,9 @@ nobody:x:65534:
 /// Stage `binary` and its resolved dependencies under `dest`, then build the loader's cache, or
 /// for musl its search path file.
 ///
-/// Under `--sysroot`, `binary` must already be its real path in the root, as the root's lookup
-/// gives it (TASK-339). It is opened inside the root and never walked on the host, so a link
-/// left in it is not followed.
+/// Under `--sysroot`, a `binary` in the root must already be its real path there, as the root's
+/// lookup gives it (TASK-339). It is opened inside the root, so a link left in it is followed as
+/// the root sees it, never through the host.
 pub fn stage(
     binary: &Path,
     resolution: &Resolution,
@@ -2039,8 +2039,8 @@ fn copy_from_handle(
 
 // A file the resolver read past MAX_PINS, or an NSS module it never read, is opened again for
 // its copy, inside the root under `--sysroot` (TASK-562), so its copy must have the bytes that
-// were read and checked. Any other file swapped in at the path, an ELF of the same type or any
-// file the link names, is removed and refused (TASK-410).
+// were read and checked. Any other file swapped in at the path, an ELF of the same type or the
+// file a link swapped in there names, is removed and refused (TASK-410).
 fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> Result<()> {
     let Some(digest) = digest else {
         return Ok(());

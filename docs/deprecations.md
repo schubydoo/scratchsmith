@@ -562,15 +562,15 @@ file. Now the resolver's read stays inside the root. When the path is not there,
 with exit `1`. The read uses the kernel's `openat2` call. Where the kernel lacks `openat2`, or a
 seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1, that walk
 dropped a `.` part and a trailing `/` in a link value. Since 2.6.2, it reads them as the kernel
-does. As in 2.6.0, the stager copies
+does, so a link such as `lib -> libc.so.6/` now fails, as with `openat2`. As in 2.6.0, the stager copies
 the file that read held open. Past 256 held files it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
 `--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that
 `--symlinks` keeps. Each of these swaps needs someone else who can write the root while `pack`
-runs, so no working pack depends on them. Through 2.6.1, the read of a kept link also took a
-host link with no swap. That happened when a directory in the root was a link to a place the
-root does not have. Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree of
+runs, so no working pack depends on them. Through 2.6.1, when a directory in the root was a link
+to a place the root does not have, the read of a kept link also took a host link with no swap.
+Since 2.6.2, such a source fails the pack with exit `1`. A root is a tree of
 the target system, where such a link is broken anyway.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed

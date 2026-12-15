@@ -2572,14 +2572,7 @@ mod tests {
     fn a_binary_that_needs_a_newer_glibc_than_the_staged_one_is_named() {
         // /usr/bin/id with one needed `GLIBC_2.x` name rewritten to `GLIBC_2.99`, in place
         // and at the same length, so only the version it needs changes.
-        let mut bytes = std::fs::read("/usr/bin/id").unwrap();
-        let at = bytes
-            .windows(11)
-            .position(|w| {
-                w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
-            })
-            .expect("id needs a two-digit GLIBC_2.x version");
-        bytes[at + 8..at + 10].copy_from_slice(b"99");
+        let bytes = id_needing_glibc_2_99();
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
@@ -3606,5 +3599,13 @@ mod tests {
             warnings[0].contains("no dpkg or rpm database"),
             "{warnings:?}"
         );
+        // The control: the same database really in the root is found.
+        std::fs::remove_file(root.join("lib/apk")).unwrap();
+        std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
+        std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
+        let mut warnings = Vec::new();
+        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("uses apk"), "{warnings:?}");
     }
 }
