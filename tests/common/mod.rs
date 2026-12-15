@@ -107,10 +107,11 @@ pub struct FakeRpm {
     pub log: std::path::PathBuf,
 }
 
-pub fn fake_rpm(dir: &Path) -> FakeRpm {
-    // One `<field>` per value, so a merged or split argument logs a different line.
-    const LOG: &str = r#"printf '<%s>' "$LC_ALL" "${0##*/}" "$@" >> "$FAKE_LOG"
+// One `<field>` per value, so a merged or split argument logs a different line.
+const LOG: &str = r#"printf '<%s>' "$LC_ALL" "${0##*/}" "$@" >> "$FAKE_LOG"
 printf '\n' >> "$FAKE_LOG""#;
+
+pub fn fake_rpm(dir: &Path) -> FakeRpm {
     fake_tools(
         dir,
         &[
@@ -168,6 +169,13 @@ impl FakeRpm {
             .env("FAKE_HEADERS", &self.headers)
             .env("FAKE_LOG", &self.log);
         cmd
+    }
+
+    /// Turn this host into one whose `rpmdb` has no `--exportdb` (rpm 4.11). Calls still log.
+    pub fn without_exportdb(&self) {
+        let rpmdb = self.tools.join("rpmdb");
+        let body = format!("#!/bin/sh\n{LOG}\necho \"rpmdb: $1: unknown option\" >&2; exit 1\n");
+        std::fs::write(rpmdb, body).unwrap();
     }
 
     /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.

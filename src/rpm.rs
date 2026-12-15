@@ -107,13 +107,14 @@ struct Nevra {
 /// `(package, image path)` in `conventions` to that package if it is installed. Returns the
 /// packages for the report and, when `want_records` is set, their header list for the
 /// records. The export behind that list reads every package on the host, so a pack that only
-/// fills the report does not pay for it.
+/// fills the report does not pay for it. The list is a `Result` of its own: when only it
+/// fails, the owners are still known, and a caller that can do without the records keeps them.
 pub fn owners(
     root: &Path,
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
     want_records: bool,
-) -> Result<(Vec<Package>, Vec<u8>)> {
+) -> Result<(Vec<Package>, Result<Vec<u8>>)> {
     const ROW: &str = "%{NAME}\\t%{EPOCHNUM}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\n";
     // Keyed by package, with the source rpm beside the image paths it owns.
     let mut found: BTreeMap<Nevra, (String, Vec<String>)> = BTreeMap::new();
@@ -140,29 +141,14 @@ pub fn owners(
         }
     }
     if found.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Ok(Vec::new())));
     }
 
     let records = if want_records {
-        let export = rpm_at(root, "rpmdb")
-            .arg("--exportdb")
-            .output()
-            .context("running rpmdb --exportdb")?;
-        if !export.status.success() {
-            // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-            // every `rpm -qf` and then fails here with an "unknown option" message.
-            bail!(
-                "rpmdb --exportdb failed ({}). The package records need an rpm that has \
-                 --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
-                 messages:{}",
-                export.status,
-                crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
-            );
-        }
         let wanted: Vec<&Nevra> = found.keys().collect();
-        filter_headers(&export.stdout, &wanted)?
+        export_headers(root, &wanted)
     } else {
-        Vec::new()
+        Ok(Vec::new())
     };
 
     let packages = found
@@ -185,6 +171,26 @@ pub fn owners(
         })
         .collect();
     Ok((packages, records))
+}
+
+// The headers of `wanted`, out of `rpmdb --exportdb`.
+fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
+    let export = rpm_at(root, "rpmdb")
+        .arg("--exportdb")
+        .output()
+        .context("running rpmdb --exportdb")?;
+    if !export.status.success() {
+        // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
+        // every `rpm -qf` and then fails here with an "unknown option" message.
+        bail!(
+            "rpmdb --exportdb failed ({}). The package records need an rpm that has \
+             --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
+             messages:{}",
+            export.status,
+            crate::proc::quote_output(&export.stderr, crate::proc::QUOTED_LINES)
+        );
+    }
+    filter_headers(&export.stdout, wanted)
 }
 
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that

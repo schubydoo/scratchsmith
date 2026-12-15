@@ -2230,6 +2230,78 @@ esac"#,
 }
 
 #[test]
+fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
+    // TASK-450. On rpm 4.11 every `rpm -qf` and `rpm -q` answers, and then `rpmdb --exportdb`
+    // fails. The default `sbom` goes without its records, and the owners of that one lookup
+    // stand: rpm is not asked about any file or package a second time.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+    let pack = |name: &str| {
+        let out = rpm
+            .command()
+            .args([
+                "pack",
+                "--no-build",
+                "--format",
+                "json",
+                "--sbom",
+                "--ca-certs",
+            ])
+            .arg("-o")
+            .arg(tmp.path().join(name))
+            .arg("--sbom-file")
+            .arg(tmp.path().join(format!("{name}.json")))
+            .arg(bin)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["packages"][0]["name"], "a", "{name}: {stdout}");
+        assert_eq!(
+            report["warnings"],
+            serde_json::json!([]),
+            "{name}: {stdout}"
+        );
+        let calls = rpm.calls();
+        std::fs::write(&rpm.log, "").unwrap();
+        // The owner questions: `rpm -qf -- <path>` and `rpm -q -- <package>`.
+        let asked = |flag: &str| {
+            let n = calls
+                .iter()
+                .filter(|c| c[1] == "rpm" && c[2] == flag && c.iter().any(|a| a == "--"))
+                .count();
+            assert!(n > 0, "{name}: no rpm {flag}: {calls:#?}");
+            n
+        };
+        let exports = calls.iter().filter(|c| c[2] == "--exportdb").count();
+        (asked("-qf"), asked("-q"), exports)
+    };
+
+    let (files, packages, exports) = pack("with");
+    assert_eq!(exports, 1);
+    rpm.without_exportdb();
+    assert_eq!(
+        pack("without"),
+        (files, packages, 1),
+        "one lookup, one export"
+    );
+}
+
+#[test]
 fn a_default_text_pack_runs_no_package_lookup() {
     use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
@@ -3017,6 +3089,55 @@ fn a_failed_package_lookup_warns_unless_the_records_need_it() {
         stderr.contains("--packages image: the package lookup failed"),
         "{stderr}"
     );
+}
+
+#[test]
+fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
+    // TASK-450 keeps the rpm owners when only their records fail. dpkg's half is unchanged: a
+    // failed `dpkg-query -s` runs the whole lookup again without records, and the report
+    // names the same packages as a lookup that never asked for them.
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let real = Command::new("sh")
+        .args(["-c", "command -v dpkg-query"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let wrapper = format!(
+        "echo \"$1\" >> \"$ASKED\"\n[ \"$1\" = -s ] && {{ echo 'status unreadable' >&2; exit 2; }}\nexec {real} \"$@\""
+    );
+    let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper), ("syft", FAKE_SYFT)]);
+    let packages = |stdout: &str| {
+        let report: serde_json::Value = serde_json::from_str(stdout).unwrap();
+        assert_eq!(report["warnings"], serde_json::json!([]), "{stdout}");
+        assert!(report["packages"].as_array().is_some_and(|p| !p.is_empty()));
+        report["packages"].clone()
+    };
+    let json = ["--format", "json"];
+    let (stdout, _, asked) = pack_with_fakes(
+        tmp.path(),
+        &tools,
+        "report",
+        &[&json[..], &["--sbom", "--packages", "report"]].concat(),
+    );
+    let expected = packages(&stdout);
+    assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 1, "{asked}");
+    let (stdout, _, asked) = pack_with_fakes(
+        tmp.path(),
+        &tools,
+        "default",
+        &[&json[..], &["--sbom"]].concat(),
+    );
+    assert_eq!(packages(&stdout), expected);
+    assert_eq!(asked.lines().filter(|l| *l == "-s").count(), 1, "{asked}");
+    assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 2, "{asked}");
 }
 
 #[test]

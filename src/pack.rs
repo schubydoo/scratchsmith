@@ -956,14 +956,20 @@ fn lookup_owners(
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure
     // retries once without the records, also when the text report has no `report`: rpm 4.11
     // then succeeds and stays quiet, and every other failure fails again and warns below.
-    let (selection, found) = if found.is_err() && selection.sbom && !selection.explicit {
-        let without = PackagesSelection {
-            sbom: false,
-            ..selection
-        };
-        (without, owners(false))
-    } else {
-        (selection, found)
+    let (selection, found) = match found {
+        Err(err) if selection.sbom && !selection.explicit => {
+            let without = PackagesSelection {
+                sbom: false,
+                ..selection
+            };
+            // Only the records failed: the owners are known, so the database is not asked again.
+            let found = match err.downcast::<packages::RecordsFailed>() {
+                Ok(failed) => Ok(failed.owners),
+                Err(_) => owners(false),
+            };
+            (without, found)
+        }
+        found => (selection, found),
     };
     let owners = match found {
         Ok(owners) => {
