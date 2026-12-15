@@ -5,7 +5,17 @@ use libfuzzer_sys::fuzz_target;
 // is a "point it at any binary" tool, so a malformed ELF must return an error, never panic.
 fuzz_target!(|data: &[u8]| {
     // The byte-level DT_SONAME read that runs on every staged ELF before the host's ldconfig.
-    let _ = scratchsmith::ldcache::raw_sonames(data);
+    let whole = scratchsmith::ldcache::raw_sonames(data);
+    // TASK-554: the staged tree is read in blocks, and must find exactly the names a whole
+    // read finds, at any block size.
+    for block in [3, 64, 4096] {
+        let blocks =
+            scratchsmith::ldcache::raw_sonames_read(data.len() as u64, block, |buf, at| {
+                buf.copy_from_slice(&data[at as usize..][..buf.len()]);
+                Ok(())
+            });
+        assert_eq!(blocks.unwrap(), whole, "block {block}");
+    }
     // TASK-401: the Go build info search, which reads the same untrusted ELF.
     let _ = scratchsmith::resolver::has_go_build_info(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {

@@ -214,18 +214,116 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 /// in the file's. The bytes are untrusted. The list errs wide: a caller refuses a name, and a
 /// name that ldconfig would not read costs nothing.
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    raw_sonames_in(bytes)
+}
+
+/// `raw_sonames` over a file of `size` bytes, read in blocks of `block` bytes, and only the
+/// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
+/// `FileExt::read_exact_at` does. The same function reads the bytes, so the names are those
+/// `raw_sonames` finds in the whole file. A failed read fails the call: the names are never
+/// read with a block missing. A `block` of 0 counts as 1.
+pub fn raw_sonames_read(
+    size: u64,
+    block: usize,
+    read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
+) -> std::io::Result<Vec<Vec<u8>>> {
+    let bytes = BlockBytes {
+        read,
+        size,
+        block: block.max(1) as u64,
+        blocks: Default::default(),
+        last: Default::default(),
+        error: Default::default(),
+    };
+    let names = raw_sonames_in(&bytes);
+    match bytes.error.into_inner() {
+        Some(err) => Err(err),
+        None => Ok(names),
+    }
+}
+
+// Bytes that `raw_sonames_in` reads one at a time: a slice, or a file read in blocks.
+trait SonameBytes {
+    // The length every read is bounded by.
+    fn size(&self) -> u64;
+    // The byte at `at`, or `None` past the end.
+    fn at(&self, at: u64) -> Option<u8>;
+}
+
+impl SonameBytes for [u8] {
+    fn size(&self) -> u64 {
+        self.len() as u64
+    }
+    fn at(&self, at: u64) -> Option<u8> {
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| self.get(at))
+            .copied()
+    }
+}
+
+// The blocks read so far, keyed by block number, so the cost follows the blocks touched. After a
+// failed read every byte reads as missing, and `raw_sonames_read` returns the error.
+struct BlockBytes<F> {
+    read: F,
+    size: u64,
+    block: u64,
+    blocks: std::cell::RefCell<std::collections::BTreeMap<u64, std::rc::Rc<[u8]>>>,
+    // The block read last, checked before the map: most reads are next to the one before.
+    last: std::cell::RefCell<Option<(u64, std::rc::Rc<[u8]>)>>,
+    error: std::cell::RefCell<Option<std::io::Error>>,
+}
+
+impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn at(&self, at: u64) -> Option<u8> {
+        if at >= self.size || self.error.borrow().is_some() {
+            return None;
+        }
+        let (index, offset) = (at / self.block, at % self.block);
+        if let Some((last, block)) = &*self.last.borrow() {
+            if *last == index {
+                return block.get(offset as usize).copied();
+            }
+        }
+        let cached = self.blocks.borrow().get(&index).cloned();
+        let block = match cached {
+            Some(block) => block,
+            None => {
+                let start = at - offset;
+                // At most `block`, which came from a `usize`.
+                let mut buf = vec![0; self.block.min(self.size - start) as usize];
+                if let Err(err) = (self.read)(&mut buf, start) {
+                    *self.error.borrow_mut() = Some(err);
+                    return None;
+                }
+                let block: std::rc::Rc<[u8]> = buf.into();
+                self.blocks.borrow_mut().insert(index, block.clone());
+                block
+            }
+        };
+        let byte = block.get(offset as usize).copied();
+        *self.last.borrow_mut() = Some((index, block));
+        byte
+    }
+}
+
+// `raw_sonames` over any `SonameBytes`.
+fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
-    if bytes.len() < 16 || bytes[..4] != *b"\x7fELF" {
+    if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
         return names;
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
     // read both ways.
-    let widths: &[bool] = match bytes[4] {
-        1 => &[false],
-        2 => &[true],
+    let widths: &[bool] = match bytes.at(4) {
+        Some(1) => &[false],
+        Some(2) => &[true],
         _ => &[false, true],
     };
-    let file_le = bytes[5] != 2;
+    let file_le = bytes.at(5) != Some(2);
     for &wide in widths {
         for le in [file_le, cfg!(target_endian = "little")] {
             for name in sonames_read(bytes, wide, le) {
@@ -239,17 +337,16 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 // `raw_sonames` in one byte order. A field past the end of the file reads as zeros.
-fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
-    let len = bytes.len() as u64;
+fn sonames_read<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec<Vec<u8>> {
+    let len = bytes.size();
     let field = |at: u64, size: u64| -> u64 {
+        // Every byte of a field that starts past the end reads as zero.
+        if at >= len {
+            return 0;
+        }
         let mut v = [0u8; 8];
         for i in 0..size {
-            let b = at
-                .checked_add(i)
-                .and_then(|at| usize::try_from(at).ok())
-                .and_then(|at| bytes.get(at))
-                .copied()
-                .unwrap_or(0);
+            let b = at.checked_add(i).and_then(|at| bytes.at(at)).unwrap_or(0);
             let i = i as usize;
             v[if le { i } else { size as usize - 1 - i }] = b;
         }
@@ -331,9 +428,13 @@ fn sonames_read(bytes: &[u8], wide: bool, le: bool) -> Vec<Vec<u8>> {
             continue;
         }
         if tag == 14 {
-            let tail = &bytes[start as usize..];
-            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-            names.push(tail[..end].to_vec());
+            let mut name = Vec::new();
+            let mut at = start;
+            while let Some(b) = bytes.at(at).filter(|&b| b != 0) {
+                name.push(b);
+                at += 1;
+            }
+            names.push(name);
         }
     }
     names
@@ -992,6 +1093,48 @@ pub(crate) mod tests {
                 "wide {wide}"
             );
         }
+    }
+
+    #[test]
+    fn block_reads_find_the_names_a_whole_read_finds() {
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
+        let mut inputs = vec![
+            whole.clone(),
+            whole[..whole.len() - 1].to_vec(),
+            elf(2, 1, &[plain(true, 0x100, b"libonly.so")]),
+            elf(3, 1, &[plain(false, 0x100, b"libc32.so")]),
+            b"not an ELF".to_vec(),
+        ];
+        inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
+        for bytes in &inputs {
+            let want = raw_sonames(bytes);
+            for block in [1, 3, 7, 64, 4096] {
+                let reads = std::cell::Cell::new(0);
+                let got = raw_sonames_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
+                    reads.set(reads.get() + 1);
+                    buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
+                    Ok(())
+                });
+                assert_eq!(got.unwrap(), want, "block {block}");
+                // Each block is read once, however often a field in it is.
+                assert!(reads.get() <= bytes.len().div_ceil(block));
+            }
+        }
+        assert_eq!(raw_sonames(&whole), vec![b"../x.so".to_vec()]);
+    }
+
+    #[test]
+    fn a_failed_block_read_is_an_error_not_zeros() {
+        let whole = tiny_dso_bytes(EM_X86_64, Some(b"../x.so"));
+        // Every read past the first block fails: the call fails, and no names come back.
+        let got = raw_sonames_read(whole.len() as u64, 16, |buf: &mut [u8], at| {
+            if at > 0 {
+                return Err(std::io::Error::other("bad disk"));
+            }
+            buf.copy_from_slice(&whole[..buf.len()]);
+            Ok(())
+        });
+        assert_eq!(got.unwrap_err().to_string(), "bad disk");
     }
 
     #[test]
