@@ -5,6 +5,78 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.1 (2026-12-14)
+
+### Fixes
+
+#### SIGINT, SIGTERM, SIGHUP and SIGQUIT now reach a running hook or tool and its process group ([#811](https://github.com/schubydoo/scratchsmith/pull/811))
+
+A SIGINT (Ctrl-C), SIGTERM, SIGHUP or SIGQUIT to scratchsmith now reaches a running hook, `go install` build, syft, grype or cosign check, and every process in its process group. They get 2 seconds to clean up before scratchsmith kills what is left. scratchsmith then ends by the same signal, so its exit status does not change. As PID 1 of a container (`docker run` without `--init`), once a tool or hook has started, it exits with 128 plus the signal number.
+
+#### `doctor` no longer hangs on a tool that does not answer ([#807](https://github.com/schubydoo/scratchsmith/pull/807))
+
+Each command that `doctor` runs (a version command, or `rpmdb --help`) now gets 5 seconds. A tool that does not answer in time is stopped, with every process in its group, and its row shows `warn` with the reason. Before, one stuck tool or wrapper on `PATH` held up the whole report with no output.
+
+#### An identity token login works when the registry names Basic first ([#802](https://github.com/schubydoo/scratchsmith/pull/802))
+
+A registry can offer more than one way to log in, such as Basic and Bearer. When the registry named Basic first, a login stored as a Docker identity token failed. Now scratchsmith finds the Bearer challenge in every header and runs the token exchange.
+
+#### `--packages` no longer drops a package whose file path contains "diversion " ([#799](https://github.com/schubydoo/scratchsmith/pull/799))
+
+A bundled file at a path such as `/opt/my diversion app/libfoo.so` lost its owning package. The package was missing from the report and the SBOM. Scratchsmith now skips only the real `dpkg` diversion lines, so the package is listed again.
+
+#### A tool stopped at its time limit no longer leaves processes behind ([#805](https://github.com/schubydoo/scratchsmith/pull/805))
+
+When syft, grype, `cosign verify` or `cosign verify-attestation` ran past its time limit, its helper processes kept running. Now the stop ends every process in the tool's process group, so a helper in that group no longer keeps the tool's last messages out of the error. When scratchsmith ends, every tool now ends too, `cosign sign` and `cosign attest` included.
+
+#### `unpack` errors quote and bound the archive's entry names ([#806](https://github.com/schubydoo/scratchsmith/pull/806))
+
+Six `unpack` refusals showed an entry name from the archive in full and without quotes. A hostile GNU long name of 1 MiB made one error line about 6 MiB long. A name was also able to fake scratchsmith's own words. Now these errors show the name in double quotes, cut at 8 KiB with a count of the bytes left out. The exit code does not change.
+
+#### `unpack --platform` reads arch aliases as Docker does ([#801](https://github.com/schubydoo/scratchsmith/pull/801))
+
+Some older archives spell the arch `x86_64`, and Docker reads that image as `linux/amd64`. `unpack --platform linux/amd64` found no image there. Now `unpack` reads the Docker aliases, such as `x86_64`, `aarch64` and `armhf` (`arm/v7`), in upper or lower case. An alias in the flag matches too, so `--platform linux/x86_64` finds an `amd64` image, but the flag still takes lower case.
+
+#### `unpack --platform` finds a plain `arm` image and an image with no OS ([#810](https://github.com/schubydoo/scratchsmith/pull/810))
+
+Docker reads an `arm` image with no variant as `arm/v7`, and an image with no OS as `linux`. In 2.6.0, `unpack --platform linux/arm/v7` missed a plain `arm` image, and every `--platform` missed an image with no OS. Now `unpack` reads them as Docker does, and an `amd64` image with no variant as `amd64/v1`. Variants match in any case, and for `arm` and `arm64`, `8` is the same as `v8`.
+
+### Security
+
+#### Refused: a registry password sent to an `http` address named next to Basic ([#802](https://github.com/schubydoo/scratchsmith/pull/802))
+
+A registry can name Basic and Bearer on one header line. Before, scratchsmith missed the Bearer part, and the password went to its token address with no `https` check. Now that address is checked as any other. An `http` address there, or a redirect from it, fails `--push`, `index` or `verify` with exit `1`. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#refused-without-a-deprecation-cycle).
+
+#### Under `--sysroot`, the resolver reads the loader and each library inside the root ([#809](https://github.com/schubydoo/scratchsmith/pull/809))
+
+Through 2.6.0, the resolver found the loader and each library by a walk inside the root, then
+opened them through the host. So a directory swapped for a link to a host directory after the
+walk made it read a host file. Now that read keeps every link inside the root, through `openat2`
+or, where it is blocked, the same walk in scratchsmith. The read of a binary under the root is
+confined the same way.
+
+#### Under `--sysroot`, the loader path is resolved once, inside the root ([#803](https://github.com/schubydoo/scratchsmith/pull/803))
+
+With `--sysroot`, scratchsmith finds the program interpreter (`PT_INTERP`) inside the root.
+Before, it then walked that path again by the host's rules for the read, the messages and the
+staged path. Now it uses the one path that the in-root walk found for all of them.
+
+#### Under `--sysroot`, the stager reads the NSS modules and its other copies inside the root ([#812](https://github.com/schubydoo/scratchsmith/pull/812))
+
+Through 2.6.0, scratchsmith opened some files under `--sysroot` through the host: the NSS
+modules, the locale files, each `--add-file` source, a library copied again past 256 held files,
+and the root's os-release for `--packages`. A directory in the root swapped for a link to a host
+directory during the pack made those opens read a host file. Now each of them stays inside the
+root, as the resolver's reads do.
+
+#### `unpack` refuses two images for one platform under two names ([#801](https://github.com/schubydoo/scratchsmith/pull/801))
+
+An archive with an `amd64` image and an `x86_64` image showed `unpack --platform linux/amd64` one image, but Docker reads both as `linux/amd64`. Now `unpack` refuses such an archive, names the matching images, and exits `1`. This is a security exception in COMPATIBILITY.md, with no deprecation cycle. [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/) lists the change.
+
+#### `unpack` refuses two images that Docker reads as one platform ([#810](https://github.com/schubydoo/scratchsmith/pull/810))
+
+`unpack` now exits `1` on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one of them silently. Examples are an `arm` image beside an `arm/v7` one, `amd64` beside `amd64/v1`, and no OS beside `linux`. The flag reads the same way, so `--platform linux/armhf/v6` now reads as `arm/v7` and `linux/armel/v7` as `arm/v6`, where 2.6.0 matched only an image labeled so. This is a security exception in COMPATIBILITY.md, with no deprecation cycle, and [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/) lists the change.
+
 ## 2.6.0 (2026-12-13)
 
 ### Features
