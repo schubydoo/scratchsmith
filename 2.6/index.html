@@ -789,7 +789,7 @@ pieces nothing else remembers (NSS modules, a working <code>nsswitch.conf</code>
 <p>For a Go program published as a module, name its package and an exact version instead:
 <code>scratchsmith pack go example.com/tool@v1.2.3</code> builds it with your Go toolchain, cgo off, and
 packs the result the same way.</p>
-<p><img src="demo/scratchsmith.svg" alt="Scratchsmith packing a dynamic glibc binary into a minimal FROM scratch image with an SBOM and a smoke-run, then running it"></p>
+<p><img src="demo/scratchsmith.svg" alt="Scratchsmith packing /usr/bin/id into a FROM scratch image, then running it as the non-root user 65532"></p>
 <h2 id="why-not-just-static-link-from-scratch">Why not just static-link + <code>FROM scratch</code>?<a class="headerlink" href="#why-not-just-static-link-from-scratch" title="Permanent link">&para;</a></h2>
 <p>If you can rebuild your service as a static binary (<code>CGO_ENABLED=0</code>, musl), <strong>do that</strong>: it
 needs no loader and no shared libraries. Scratchsmith is built for the binaries that static

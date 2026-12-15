@@ -739,6 +739,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-with-two-images-for-one-platform-under-two-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with two images for one platform under two names
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1332,6 +1343,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-with-two-images-for-one-platform-under-two-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with two images for one platform under two names
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1661,8 +1683,9 @@ that path between the two reads shipped the file it named.</p>
 first read and copies that open file, so a swap at the path changes nothing. An NSS module that
 is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.</p>
 <p>Past 256 files: past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads
-instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is hashed when
-<code>pack</code> checks it, and refused the same way if its copy differs.</p>
+instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is copied from
+the file that its check read. Its copy must match the hash of that read, so a change in place is
+refused the same way.</p>
 <p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
 no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
 of it.</p>
@@ -1904,6 +1927,32 @@ in place of <code>index.json</code>. Through 2.5.0, <code>unpack</code> read onl
 images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose <code>manifest.json</code> lists only some of its
 images still unpacks. <code>docker save</code> writes both files from one image list, so no archive it
 writes is refused.</p>
+<h3 id="an-oci-archive-with-two-images-for-one-platform-under-two-names">An OCI archive with two images for one platform under two names<a class="headerlink" href="#an-oci-archive-with-two-images-for-one-platform-under-two-names" title="Permanent link">&para;</a></h3>
+<p>Docker reads <code>x86_64</code> as <code>amd64</code>, <code>aarch64</code> as <code>arm64</code>, and other arch and OS aliases the same
+way. Through 2.6.0, <code>unpack --platform</code> compared the names as written. So an archive with an
+<code>amd64</code> image and an <code>x86_64</code> image gave <code>unpack</code> one image for <code>linux/amd64</code>, and Docker
+two.</p>
+<p>Now <code>unpack</code> reads the aliases as Docker does. It refuses such an archive for that platform and
+exits <code>1</code>. The error names the images' digests. A build tool writes one image per platform, so
+no working archive holds two that differ only by an alias.</p>
+<p>The same holds for variants and the OS. Through 2.6.0, <code>unpack --platform</code> compared variants
+as written, filled in only the <code>arm64/v8</code> default, and found no image with no OS. Now it exits
+<code>1</code> on an archive with two images that Docker reads as one platform, where 2.6.0 unpacked one
+of them silently. Docker's reading follows the alias rules in <a href="../usage/#unpack-an-image">Usage</a>.
+The rules cover the variant defaults <code>amd64/v1</code>, <code>arm64/v8</code> and <code>arm/v7</code>. They also cover
+numeric variants, variant case, <code>armhf</code> and <code>armel</code>, and no OS as <code>linux</code>. For example,
+<code>unpack</code> refuses these archives:</p>
+<ul>
+<li>a plain <code>arm</code> image beside an <code>arm/v7</code> image, for <code>--platform linux/arm/v7</code></li>
+<li>an <code>amd64</code> image beside an <code>amd64/v1</code> image, for <code>--platform linux/amd64/v1</code></li>
+<li>an image with no OS beside a <code>linux</code> image of the same arch</li>
+</ul>
+<p>The flag reads the same way. <code>--platform linux/armhf/v6</code> now reads as <code>arm/v7</code>, so it also
+matches <code>arm/v7</code> images. Through 2.6.0 it matched only an image labeled <code>armhf/v6</code>. In the same
+way, <code>--platform linux/armel/v7</code> now reads as <code>arm/v6</code>.</p>
+<p>An image that <code>unpack</code> now reads by its alias can also make a <code>--platform</code> with no variant
+match two images. An example is an <code>armhf</code> image beside an <code>arm/v6</code> image, for
+<code>--platform linux/arm</code>. Give the variant, such as <code>linux/arm/v7</code>, to pick one.</p>
 <h3 id="image-json-with-a-key-in-another-case-or-a-key-given-twice">Image JSON with a key in another case, or a key given twice<a class="headerlink" href="#image-json-with-a-key-in-another-case-or-a-key-given-twice" title="Permanent link">&para;</a></h3>
 <p>Docker, containerd and skopeo read <code>index.json</code>, manifests and image configs with Go's JSON
 library, which matches a key in any case. Through 2.5.0, <code>unpack</code> matched keys exactly, so a
@@ -1946,6 +1995,10 @@ still gets the login directly. Hosted registries name an <code>https</code> real
 registry keeps working, so no working push depends on the refused realm. The error names the
 realm that the registry sent. If it is your own registry, configure its token service to
 advertise an <code>https</code> realm, or run a local test registry at <code>localhost</code>.</p>
+<p>Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header line with a Basic
+one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
+registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
+the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
 <p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
 2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
@@ -1960,6 +2013,17 @@ have fails the pack with exit <code>1</code>, and so does such a binary in <code
 relative <code>PT_INTERP</code> is an unresolved dependency (exit <code>1</code>), and <code>$ORIGIN</code> reads the root's own
 directory. A root is a tree of the target system, where a link
 that names a host file is broken anyway, so no working image depends on the old reading.</p>
+<p>A link swapped in after the walk: through 2.6.0, <code>pack</code> and <code>graph</code> found the loader and each
+library by that walk, and then the resolver opened the path through the host. A directory in the
+root swapped for a link to a host directory between the two steps made that read take a host
+file. Now the resolver's read stays inside the root. When the path is not there, the read fails
+with exit <code>1</code>. The read uses the kernel's <code>openat2</code> call. Where the kernel lacks <code>openat2</code>, or a
+seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, the stager copies
+the file that read held open. Past 256 held files it opens the path again inside the root, and it
+refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
+inside it too: the NSS modules, the locale files, the loader's check of its machine and each
+<code>--add-file</code> source. Such a swap needs someone else who can write the root while
+<code>pack</code> runs, so no working pack depends on it.</p>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there

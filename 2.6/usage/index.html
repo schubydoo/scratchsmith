@@ -744,7 +744,7 @@
   <a href="#run-pack-in-a-container-the-toolbox-image" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Run pack in a container — the :toolbox image
+        Run pack in a container: the :toolbox image
       
     </span>
   </a>
@@ -1358,7 +1358,7 @@
   <a href="#run-pack-in-a-container-the-toolbox-image" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Run pack in a container — the :toolbox image
+        Run pack in a container: the :toolbox image
       
     </span>
   </a>
@@ -1580,8 +1580,28 @@ binary, an <code>--add-binary</code> file or a staged library needs a library ve
 program started, but that object will not. The warning quotes the engine's messages for a 125.</p>
 <p>syft, grype and cosign each have a time limit: syft 15 minutes, grype 30 minutes, and cosign
 10 minutes. A run past its limit is stopped, and the pack fails with an error that names the tool
-and the limit. grype's limit leaves room for its first run, which downloads its vulnerability
-database.</p>
+and the limit. For syft, grype and the cosign checks of <code>verify</code> (<code>cosign verify</code> and
+<code>cosign verify-attestation</code>), the stop also ends every process in the tool's process group.
+<code>cosign sign</code> and <code>cosign attest</code> share the terminal, so the stop ends only cosign itself.
+grype's limit leaves room for its first run, which downloads its vulnerability database.</p>
+<p>If scratchsmith ends early, the running tool ends too. syft, grype and the cosign checks of
+<code>verify</code> run in a process group of their own, so a terminal's Ctrl-C does not reach them
+directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
+terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
+every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
+kills what is left with SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in
+those 2 seconds does nothing more: scratchsmith still waits up to 2 seconds, then sends SIGKILL.
+<code>cosign sign</code> and <code>cosign attest</code> share the process group of scratchsmith, so a terminal's
+Ctrl-C or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
+SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
+that <code>kill</code> sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
+seconds. A signal that
+scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
+ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
+a process that the tool started runs on until it finishes. scratchsmith can be PID 1 in a
+container, as in the toolbox image started by <code>docker run</code> without <code>--init</code>. There the kernel
+does not let it end by its own signal. Once a tool or hook has started, it exits with 128 plus
+the signal number instead, so 130 for SIGINT and 143 for SIGTERM.</p>
 <p>These tools quote their messages in the error when they fail:</p>
 <ul>
 <li>syft, grype and <code>cosign verify</code></li>
@@ -1647,7 +1667,8 @@ registry. A loopback address, such as <code>localhost</code>, points back to you
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
 local test registry at <code>localhost</code>.</p>
-<p>A registry that asks for Basic auth, or for none, gets the username and password directly.</p>
+<p>A registry that asks for Basic auth, or for none, gets the username and password directly. A
+registry that offers both Basic and Bearer gets the token exchange.</p>
 <p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
 error that quotes a registry's answer, from <code>--push</code>, <code>index</code> or <code>verify</code>, shows it the same
 way.</p>
@@ -2171,67 +2192,74 @@ root you keep pinned for your builds:</p>
 <a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--sysroot<span class="w"> </span>/srv/glibc-2.39<span class="w"> </span>./app
 </code></pre></div>
 <ul>
-<li><strong>Paths.</strong> A chroot is a view in which <code>DIR</code> acts as <code>/</code>. Scratchsmith reads the paths under
-  <code>DIR</code> that way:<ul>
+<li>
+<p><strong>Paths.</strong> A chroot is a view in which <code>DIR</code> acts as <code>/</code>. Scratchsmith reads the paths under
+  <code>DIR</code> that way:</p>
+<ul>
 <li>Search paths, <code>RPATH</code>, <code>RUNPATH</code> and the loader's <code>PT_INTERP</code> (the loader path that the ELF
   names) are read under <code>DIR</code>. So is every link value, so an absolute link inside <code>DIR</code> stays
-  inside it.</li>
-<li>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
+  inside it. These reads of files under <code>DIR</code> walk their links the same way:<ul>
+<li>the resolver's read of the loader and of each library</li>
+<li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
+<li>the os-release that <code>--packages</code> copies</li>
+</ul>
+</li>
+</ul>
+<p>So a link swapped into <code>DIR</code> during the pack does not lead those reads out of it.
+  <code>dpkg-query</code> and <code>rpm</code> open their database files under <code>DIR</code> by name, as before.
+- An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
-  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>.</li>
-<li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
-  it as an unresolved dependency.</li>
-<li>A file read under <code>DIR</code> sits in the image at its path without the prefix.</li>
-<li>The binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. Under <code>DIR</code>
+  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>.
+- A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
+  it as an unresolved dependency.
+- A file read under <code>DIR</code> sits in the image at its path without the prefix.
+- The binary, <code>--include</code>, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. Under <code>DIR</code>
   they lose the prefix too, and outside it they keep their own path. A link at such a path under
   <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>,
   and <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a
-  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.</li>
-<li>Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
+  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.
+- Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
   directory, a copy for another arch, or one in a directory whose name holds <code>:</code>. The notes,
   hints and warnings about such copies follow links the same way. So a link under <code>DIR</code> that
-  leads out of it names and reads no host file.</li>
-</ul>
-</li>
-<li><strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
-  <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.</li>
-<li><strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
-  there names the distribution.<ul>
-<li>The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
-  message names the one to install.</li>
-<li>A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
-  <code>sbom</code> or <code>image</code> fails the pack.</li>
-<li>The host tool follows links the host's way. So a link in the database that leads out of
+  leads out of it names and reads no host file.
+- <strong>Reports.</strong> <code>pack</code> and <code>graph</code> JSON keep listing the files as they were read, and their
+  <code>sysroot</code> field names the root (<code>/</code> without the flag), so a reader can map a path.
+- <strong>Packages.</strong> <code>--packages</code> reads the dpkg or rpm database under <code>DIR</code>, and the os-release
+  there names the distribution.
+- The database is read with this host's <code>dpkg-query</code> or <code>rpm</code>. If that tool is missing, the
+  message names the one to install.
+- A root with no database names no packages. An explicit <code>report</code> warns, and an explicit
+  <code>sbom</code> or <code>image</code> fails the pack.
+- The host tool follows links the host's way. So a link in the database that leads out of
   <code>DIR</code>, or an absolute one, reads a host file. Scratchsmith refuses such a database before the
   tool runs, and the error names the link. An explicit <code>sbom</code> or <code>image</code> fails the pack with
   exit <code>1</code>. Otherwise the report warns and names no packages. Replace the link in <code>DIR</code> with
-  the file it names, or pack with <code>--packages none</code>.</li>
-<li>A relative link that stays in <code>DIR</code> is fine.</li>
-<li>A database directory that scratchsmith cannot list, or a directory one level down in it, is
+  the file it names, or pack with <code>--packages none</code>.
+- A relative link that stays in <code>DIR</code> is fine.
+- A database directory that scratchsmith cannot list, or a directory one level down in it, is
   refused the same way. The check cannot see the links in it, but the tool still opens its
-  files by name. Make the directory readable, or pack with <code>--packages none</code>.</li>
-</ul>
-</li>
-<li><strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code> and <code>--init</code> take their files from
+  files by name. Make the directory readable, or pack with <code>--packages none</code>.
+- <strong>Extras.</strong> With any <code>--sysroot</code>, <code>--ca-certs</code>, <code>--tz</code> and <code>--init</code> take their files from
   the root first. If the root lacks one, the host's file is staged with a warning. For another
-  architecture, <code>--init</code> needs the root's tini, as the next bullet says.</li>
-<li><strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
+  architecture, <code>--init</code> needs the root's tini, as the next bullet says.
+- <strong>Another architecture.</strong> An x86_64 or aarch64 binary packs on a host of the other one,
   from a root of the binary's own architecture. Scratchsmith writes the loader cache itself,
   in the target's format, since the host's <code>ldconfig</code> cannot read the target's libraries.
-  The other steps that run a program take it from the root or name what to install:</li>
-<li><code>--strip</code> runs <code>&lt;triplet&gt;-strip</code>, such as <code>aarch64-linux-gnu-strip</code>, then <code>llvm-strip</code>,
-    and exits <code>2</code> when neither is installed.</li>
-<li><code>--init</code> takes <code>tini</code> from the root, and exits <code>2</code> when the root has none.</li>
-<li><code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
-    lacks one, the host's is staged with a warning. A locale the root lacks comes from this
-    host, as its compiled copy or built by its <code>localedef</code>, and may not match the root's libc.</li>
-<li><code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>, so the runtime needs a static
-    qemu-user emulator registered for that architecture with binfmt_misc, such as the
-    <code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
-    sets up. A <code>FROM scratch</code> image holds no emulator, so a dynamic one (as some
-    <code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
-    with exit code <code>1</code> and names the platform.</li>
+  The other steps that run a program take it from the root or name what to install:
+  - <code>--strip</code> runs <code>&lt;triplet&gt;-strip</code>, such as <code>aarch64-linux-gnu-strip</code>, then <code>llvm-strip</code>,
+and exits <code>2</code> when neither is installed.
+  - <code>--init</code> takes <code>tini</code> from the root, and exits <code>2</code> when the root has none.
+  - <code>--ca-certs</code>, <code>--tz</code> and <code>--locale</code> take their files from the root too. When the root
+lacks one, the host's is staged with a warning. A locale the root lacks comes from this
+host, as its compiled copy or built by its <code>localedef</code>, and may not match the root's libc.
+  - <code>--smoke</code> runs the image with <code>--platform linux/&lt;arch&gt;</code>, so the runtime needs a static
+qemu-user emulator registered for that architecture with binfmt_misc, such as the
+<code>qemu-user-static</code> package or <code>docker run --privileged --rm tonistiigi/binfmt --install arm64</code>
+sets up. A <code>FROM scratch</code> image holds no emulator, so a dynamic one (as some
+<code>qemu-user-binfmt</code> packages register) cannot start in it. With none, the smoke run fails
+with exit code <code>1</code> and names the platform.</p>
+</li>
 </ul>
 <p>On Debian or Ubuntu, the <code>gcc-aarch64-linux-gnu</code> package installs an arm64 root at
   <code>/usr/aarch64-linux-gnu</code>, which is enough for a program built with that compiler:</p>
@@ -2313,9 +2341,11 @@ before a source exits <code>2</code>. To pack a file, pass only its path.</p>
   standard output.
 - <strong>Time limit.</strong> If a build runs longer than 30 minutes, it is killed with every process it
   started, and the pack exits <code>1</code>.
-- <strong>If scratchsmith ends early.</strong> If you stop scratchsmith by Ctrl-C or a kill, the <code>go</code> command
-  is killed too. It gets SIGKILL, so it cannot clean up. A process that it started, such as a
-  compiler or <code>git</code>, runs on until it finishes. The temporary directory it built into,
+- <strong>If scratchsmith ends early.</strong> If you stop scratchsmith by Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the <code>go</code> command and every process in its
+  process group. They get 2 seconds to end, then scratchsmith kills what is left. If
+  scratchsmith gets SIGKILL, the kernel kills the <code>go</code> command. A process that it started,
+  such as a compiler or <code>git</code>, runs on until it finishes. The temporary directory it built into,
   <code>scratchsmith-go-*</code> in <code>$TMPDIR</code> (or <code>/tmp</code>), stays behind after such an end, during the
   build or the pack after it. Cancelling a GitHub Actions run stops the shell of the step, not
   scratchsmith. scratchsmith and the build go on until they finish, unless the end-of-job cleanup
@@ -2628,10 +2658,34 @@ one. When that first entry is itself an image index, <code>unpack</code> exits <
 <p><code>--platform</code> takes <code>os/arch</code> or <code>os/arch/variant</code>. It reads each image's platform from the
 index (as <code>pack --oci-archive</code> writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
-index (as skopeo writes). Without a variant it matches
-any variant, and an arm64 image that names no variant counts as <code>arm64/v8</code>, as in Docker.
+index (as skopeo writes). A <code>--platform</code> without a
+variant matches every variant. The exceptions are <code>linux/armhf</code> and <code>linux/armel</code>, which match
+only <code>arm/v7</code> and <code>arm/v6</code>. <code>--platform</code> reads arch, variant and OS aliases as Docker
+does, in the flag and in the archive. The flag takes lower case. In the archive, the case of
+the OS, arch and variant does not matter. These names are the same:</p>
+<ul>
+<li><code>x86_64</code>, <code>x86-64</code> and <code>amd64</code></li>
+<li><code>aarch64</code> and <code>arm64</code></li>
+<li><code>i386</code> and <code>386</code>, and <code>i386</code> keeps no variant, in the flag or the image</li>
+<li><code>armhf</code> and <code>arm/v7</code>, whatever variant the flag or the image gives</li>
+<li><code>armel</code> and <code>arm/v6</code>, whatever variant the flag or the image gives</li>
+<li><code>arm/5</code> and <code>arm/v5</code>, and the same for <code>6</code>, <code>7</code> and <code>8</code></li>
+<li><code>arm64/8</code>, <code>arm64/v8.0</code> and <code>arm64/v8</code></li>
+<li><code>arm64/9</code>, <code>arm64/9.0</code>, <code>arm64/v9.0</code> and <code>arm64/v9</code></li>
+<li><code>macos</code> and <code>darwin</code></li>
+</ul>
+<p>Other variants match only as written, in any case. So <code>amd64/2</code> and <code>amd64/v2</code> differ.
+An image in the archive with no variant has its arch's default: <code>amd64/v1</code>, <code>arm64/v8</code> and
+<code>arm/v7</code>. An image with an empty or missing OS reads as <code>linux</code>. The flag refuses an empty
+part.</p>
+<p>So two images that differ only by an alias both match, and <code>unpack</code> refuses the archive.
 <code>unpack</code> exits <code>1</code> when no image matches, naming the platforms the archive holds, or when more
-than one does.</p>
+than one does. Beside a name that Docker reads another way, the error shows that reading,
+such as <code>"linux/armhf/v6" (read as "linux/arm/v7")</code>. It shows the flag's reading the same way,
+such as <code>linux/armhf/v6 (read as "linux/arm/v7")</code>. When the flag names a variant, an image's
+default variant counts as a reading, such as <code>"linux/arm" (read as "linux/arm/v7")</code>. When more than one image matches and
+their variants differ, the error also names how Docker reads each one, such as
+<code>"linux/arm/v7", "linux/arm/v6"</code>.</p>
 <p><code>unpack</code> reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does.</p>
 <p><code>unpack</code> refuses a layer that holds any of these, and exits <code>1</code> before that layer writes or
@@ -2835,8 +2889,9 @@ packs one time, and then packs again each time the binary changes:</p>
 is the same on two looks in a row. That keeps most half-written binaries out. If the linker
 stalls for longer, the pack of the half-written file fails, and the finished file packs next.
 If the binary is gone for five seconds, scratchsmith says so one time and continues to watch.</p>
-<p>Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith does not catch the
-interrupt, so the exit status is the one your shell gives a process that Ctrl-C ended.</p>
+<p>Each pack prints its text report. To stop, press Ctrl-C. Scratchsmith passes the interrupt to a
+running tool or hook, then ends by it. So the exit status is the one your shell gives a process
+that Ctrl-C ended.</p>
 <p>Only the binary is watched. A change to a library or to an <code>--add-file</code> source does not start a
 pack. The next pack that the binary starts picks it up. A change to the configuration file is
 not picked up at all, because scratchsmith reads that file one time. Stop the watch and start it
@@ -2900,10 +2955,12 @@ shell, in the order the list gives:</p>
   prints the command before the hook can mask anything.
 - <strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
-  own, so a terminal's Ctrl-C does not reach it. When scratchsmith ends early, by Ctrl-C or a
-  kill, the running command is killed too (with SIGKILL, so it cannot clean up), but a process
-  that it started runs on. Cancelling a GitHub Actions run stops the step's shell, not
-  scratchsmith: scratchsmith and the hook go on until they finish, unless the runner's
+  own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
+  SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
+  process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
+  started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
+  scratchsmith and the hook go on until they finish, unless the runner's
   end-of-job cleanup stops them first.
 - <strong>Failures.</strong> A command that fails, cannot start or runs past its limit stops the hooks
   after it, and the pack exits <code>1</code>. A failed <code>pre-pack</code> hook stops the pack before it starts.
@@ -2946,7 +3003,7 @@ longer than 64 KiB is ended there.</p>
 image</a>, does not see the runner's variables, so pass
 <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
 from the runner.</p>
-<h2 id="run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container — the <code>:toolbox</code> image<a class="headerlink" href="#run-pack-in-a-container-the-toolbox-image" title="Permanent link">&para;</a></h2>
+<h2 id="run-pack-in-a-container-the-toolbox-image">Run <code>pack</code> in a container: the <code>:toolbox</code> image<a class="headerlink" href="#run-pack-in-a-container-the-toolbox-image" title="Permanent link">&para;</a></h2>
 <p>The <code>FROM scratch</code> release image carries the binary and nothing else: no shell, no tools, and no
 certificate store. It runs every subcommand that needs no external tool. That is <code>lint</code>,
 <code>doctor</code>, <code>graph</code>, <code>diff</code>, <code>unpack</code>, and <code>index</code> without <code>--sign</code>, plus the <code>--version</code> and
