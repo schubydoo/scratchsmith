@@ -274,16 +274,57 @@ pub(crate) struct Layer {
 /// Build a reproducible, gzipped layer from the staged rootfs. The diff_id (from the
 /// uncompressed tar) and the digest (from the gzip) are computed separately —
 /// conflating them is the classic bug that yields unpullable images.
+///
+/// The tar streams through the diff_id hash into gzip, and the gzip through the digest hash,
+/// so only the gzip is held in memory.
 pub(crate) fn build_layer(root: &Path) -> Result<Layer> {
-    let tar_bytes = deterministic_tar(root)?;
-    let diff_id = hex(Sha256::digest(&tar_bytes));
-    let gzip = gzip(&tar_bytes)?;
-    let digest = hex(Sha256::digest(&gzip));
+    // Deterministic gzip: fixed mtime and OS byte in the header so equal input -> equal output.
+    let gz = flate2::GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(
+            HashingWriter::new(Vec::new()),
+            flate2::Compression::default(),
+        );
+    let (diff_id, gz) = deterministic_tar(root, HashingWriter::new(gz))?.finish();
+    let (digest, gzip) = gz.finish()?.finish();
     Ok(Layer {
         gzip,
         diff_id,
         digest,
     })
+}
+
+// A writer that hashes exactly the bytes its inner writer accepted.
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+}
+
+impl<W> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    // The hex sha256 of everything written, and the inner writer.
+    fn finish(self) -> (String, W) {
+        (hex(self.hasher.finalize()), self.inner)
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 // Every path under `root`, sorted, excluding `root` itself.
@@ -314,12 +355,12 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
 
 // Tar the staged tree reproducibly: entries sorted by path, mtime zeroed, uid/gid 0,
 // canonical modes, symlinks preserved. The same rootfs yields a byte-identical tar.
-fn deterministic_tar(root: &Path) -> Result<Vec<u8>> {
+fn deterministic_tar<W: Write>(root: &Path, out: W) -> Result<W> {
     use std::os::unix::fs::PermissionsExt;
 
     let paths = sorted_entries(root)?;
 
-    let mut ar = tar::Builder::new(Vec::new());
+    let mut ar = tar::Builder::new(out);
     for path in paths {
         let rel = path.strip_prefix(root)?;
         // Every read here names its path too. An entry the walk could stat but this process
@@ -353,26 +394,69 @@ fn deterministic_tar(root: &Path) -> Result<Vec<u8>> {
             });
             ar.append_data(&mut header, rel, std::io::empty())?;
         } else {
-            let data = std::fs::read(&path)
-                .with_context(|| format!("reading the staged file {}", printable(&path)))?;
+            let reading = || format!("reading the staged file {}", printable(&path));
+            let file = open_staged_file(&path).with_context(reading)?;
+            // Size and mode come from the open handle, so they describe the bytes copied
+            // below even if the path is swapped after the walk.
+            let meta = file.metadata().with_context(reading)?;
+            if !meta.is_file() {
+                bail!("the staged file {} is not a regular file", printable(&path));
+            }
             let exec = meta.permissions().mode() & 0o111 != 0;
             header.set_entry_type(tar::EntryType::Regular);
-            header.set_size(data.len() as u64);
+            header.set_size(meta.len());
             header.set_mode(if exec { 0o755 } else { 0o644 });
-            ar.append_data(&mut header, rel, &data[..])?;
+            append_exact(&mut ar, &mut header, rel, &file, meta.len(), &path)?;
         }
     }
     Ok(ar.into_inner()?)
 }
 
-// Deterministic gzip: fixed mtime and OS byte in the header so equal input -> equal output.
-fn gzip(data: &[u8]) -> Result<Vec<u8>> {
-    let mut enc = flate2::GzBuilder::new()
-        .mtime(0)
-        .operating_system(255)
-        .write(Vec::new(), flate2::Compression::default());
-    enc.write_all(data)?;
-    Ok(enc.finish()?)
+// NOFOLLOW: a link swapped in since the walk fails the open (ELOOP) and is never followed.
+// NONBLOCK: a FIFO swapped in fails the regular-file check instead of hanging the open.
+fn open_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+}
+
+// tar's append copies the reader to EOF and never checks the count against the header, so a
+// file that shrank or grew after its size was read would give a malformed layer that still
+// digests and signs. Copy exactly `size` bytes and fail on any difference.
+fn append_exact<W: Write>(
+    ar: &mut tar::Builder<W>,
+    header: &mut tar::Header,
+    rel: &Path,
+    data: impl std::io::Read,
+    size: u64,
+    path: &Path,
+) -> Result<()> {
+    let reading = || format!("reading the staged file {}", printable(path));
+    let mut limited = data.take(size);
+    ar.append_data(header, rel, &mut limited)
+        .with_context(reading)?;
+    let copied = size - limited.limit();
+    if copied != size {
+        bail!(
+            "the staged file {} changed while it was read: {copied} bytes, but its size was {size}",
+            printable(path)
+        );
+    }
+    let more = limited
+        .into_inner()
+        .read(&mut [0u8; 1])
+        .with_context(reading)?;
+    if more != 0 {
+        bail!(
+            "the staged file {} changed while it was read: more than its size of {size} bytes",
+            printable(path)
+        );
+    }
+    Ok(())
 }
 
 const DEFAULT_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -849,6 +933,142 @@ mod tests {
         assert_eq!(a.gzip, b.gzip, "gzip bytes must be identical");
     }
 
+    // The buffered layer build of 2.6.x, kept verbatim as the oracle for the streaming one:
+    // the whole tar in a Vec, each file read whole, then gzip into a second Vec.
+    fn buffered_layer_oracle(root: &Path) -> (Vec<u8>, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut ar = tar::Builder::new(Vec::new());
+        for path in sorted_entries(root).unwrap() {
+            let rel = path.strip_prefix(root).unwrap();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let mut header = tar::Header::new_gnu();
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                ar.append_link(&mut header, rel, &target).unwrap();
+            } else if meta.is_dir() {
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                let sticky = meta.permissions().mode() & 0o1000 != 0;
+                header.set_mode(if sticky {
+                    crate::stager::TMP_MODE
+                } else {
+                    0o755
+                });
+                ar.append_data(&mut header, rel, std::io::empty()).unwrap();
+            } else {
+                let data = std::fs::read(&path).unwrap();
+                let exec = meta.permissions().mode() & 0o111 != 0;
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_size(data.len() as u64);
+                header.set_mode(if exec { 0o755 } else { 0o644 });
+                ar.append_data(&mut header, rel, &data[..]).unwrap();
+            }
+        }
+        let tar_bytes = ar.into_inner().unwrap();
+        let mut enc = flate2::GzBuilder::new()
+            .mtime(0)
+            .operating_system(255)
+            .write(Vec::new(), flate2::Compression::default());
+        enc.write_all(&tar_bytes).unwrap();
+        let gzip = enc.finish().unwrap();
+        let diff_id = hex(Sha256::digest(&tar_bytes));
+        let digest = hex(Sha256::digest(&gzip));
+        (gzip, diff_id, digest)
+    }
+
+    #[test]
+    fn the_streamed_layer_equals_the_buffered_one_byte_for_byte() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tiny_rootfs();
+        let root = tmp.path().join("root");
+        // Over 1 MiB, half noise and half text, so gzip sees both kinds of input across many
+        // writes.
+        let mut big = Vec::with_capacity(3 << 20);
+        let mut x: u32 = 0x2545_f491;
+        while big.len() < (3 << 19) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            big.extend_from_slice(&x.to_le_bytes());
+        }
+        while big.len() < (3 << 20) {
+            big.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+        }
+        std::fs::create_dir_all(root.join("opt/app/data/nested")).unwrap();
+        std::fs::write(root.join("opt/app/data/nested/big.bin"), &big).unwrap();
+        std::fs::write(root.join("opt/app/empty"), b"").unwrap();
+        let exe = root.join("opt/app/run");
+        std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("run", root.join("opt/app/run-link")).unwrap();
+        std::fs::create_dir(root.join("tmp")).unwrap();
+        std::fs::set_permissions(root.join("tmp"), std::fs::Permissions::from_mode(0o1777))
+            .unwrap();
+        let long = format!("opt/app/{}", "n".repeat(150));
+        std::fs::write(root.join(&long), b"long name").unwrap();
+
+        let layer = build_layer(&root).unwrap();
+        let (gzip, diff_id, digest) = buffered_layer_oracle(&root);
+        assert_eq!(layer.diff_id, diff_id, "diff_id is not the buffered one");
+        assert_eq!(layer.digest, digest, "digest is not the buffered one");
+        assert!(layer.gzip == gzip, "gzip is not the buffered one");
+        // The fixture really holds every case: a long name the tar must extend, and the big file.
+        let mut tar = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&gzip[..]), &mut tar).unwrap();
+        let names: Vec<String> = tar::Archive::new(&tar[..])
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&long), "{names:?}");
+        assert!(names.iter().any(|n| n == "opt/app/data/nested/big.bin"));
+    }
+
+    #[test]
+    fn a_staged_file_that_changes_size_while_read_fails_the_layer() {
+        let path = Path::new("/staged/usr/lib/libz.so.1");
+        let copy = |data: &[u8], size: u64| {
+            let mut ar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size);
+            append_exact(&mut ar, &mut header, Path::new("f"), data, size, path)
+        };
+        copy(b"0123456789", 10).expect("an exact copy must succeed");
+        for (data, size) in [(&b"0123"[..], 10), (&b"0123456789"[..], 4)] {
+            let err = copy(data, size).expect_err("a short or long copy must fail");
+            let msg = format!("{err:#}");
+            assert!(msg.contains(&path.display().to_string()), "{msg}");
+            assert!(msg.contains("changed while it was read"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_fifo_in_the_staged_tree_fails_the_layer_instead_of_hanging() {
+        let tmp = tiny_rootfs();
+        let root = tmp.path().join("root");
+        let fifo = root.join("usr/lib/pipe");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o644),
+            0,
+        )
+        .unwrap();
+        let Err(err) = build_layer(&root) else {
+            panic!("a FIFO must fail the layer, but it built one");
+        };
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&fifo.display().to_string()), "{msg}");
+        assert!(msg.contains("is not a regular file"), "{msg}");
+    }
+
     #[test]
     fn a_sticky_directory_keeps_1777_and_every_other_directory_is_0755() {
         use std::os::unix::fs::PermissionsExt;
@@ -859,7 +1079,7 @@ mod tests {
             .unwrap();
         // A world-writable directory without the bit is the host's umask, not --tmp.
         std::fs::set_permissions(root.join("usr"), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let tar_bytes = deterministic_tar(&root).unwrap();
+        let tar_bytes = deterministic_tar(&root, Vec::new()).unwrap();
         let mut ar = tar::Archive::new(&tar_bytes[..]);
         let modes: std::collections::BTreeMap<String, (u32, u64)> = ar
             .entries()
