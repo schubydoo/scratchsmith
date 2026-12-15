@@ -523,22 +523,35 @@ fn dpkg_owners(
 // all (it reads as unowned), and every answer is kept only when it is for a path that was
 // asked, so a package can never enter the report for a file the image does not hold.
 fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> {
+    let asked = asked_paths(host_paths);
+    let shorts = short_spellings(root, &asked);
+    let args = search_args(&asked, &shorts);
+    // Exit 1 is normal: one path with no owner, and every found owner is still printed.
+    let found = parse_search(&dpkg_query(root, &["-S"], &args, &[0, 1])?);
+    Ok(credit(&found, &asked, &shorts))
+}
+
+// The paths to ask about: each once, and none that dpkg would read as a pattern.
+fn asked_paths(host_paths: &[PathBuf]) -> Vec<String> {
     let mut asked: Vec<String> = Vec::new();
     for path in host_paths.iter().map(|p| p.to_string_lossy()) {
         if !is_pattern(&path) && !asked.iter().any(|a| *a == path) {
             asked.push(path.into_owned());
         }
     }
-    let shorts = short_spellings(root, &asked);
-    let mut args = as_strs(&asked);
-    for (short, _) in &shorts {
+    asked
+}
+
+// The `-S` arguments: every asked path, then each short spelling that is not one of them.
+// dpkg prints one answer per argument, so a repeat would repeat its owners.
+fn search_args<'a>(asked: &'a [String], shorts: &'a [(String, String)]) -> Vec<&'a str> {
+    let mut args = as_strs(asked);
+    for (short, _) in shorts {
         if !args.contains(&short.as_str()) {
             args.push(short);
         }
     }
-    // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-    let found = parse_search(&dpkg_query(root, &["-S"], &args, &[0, 1])?);
-    Ok(credit(&found, &asked, &shorts))
+    args
 }
 
 // `(short, path)` for each asked path under /usr that is one file with its spelling without
@@ -1924,6 +1937,25 @@ mod tests {
     }
 
     #[test]
+    fn each_path_is_asked_once_and_a_pattern_never() {
+        let host: Vec<PathBuf> = ["/usr/lib/x", "/lib/x", "/usr/lib/x", "/usr/bin/i?"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let asked = asked_paths(&host);
+        assert_eq!(asked, ["/usr/lib/x", "/lib/x"]);
+        // The short spelling of /usr/lib/x is already asked, so it is not added again.
+        let shorts = vec![
+            ("/lib/x".to_string(), "/usr/lib/x".to_string()),
+            ("/lib/y".to_string(), "/usr/lib/y".to_string()),
+        ];
+        assert_eq!(
+            search_args(&asked, &shorts),
+            ["/usr/lib/x", "/lib/x", "/lib/y"]
+        );
+    }
+
+    #[test]
     fn a_short_spelling_is_asked_only_where_it_is_the_same_file() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -1979,15 +2011,18 @@ mod tests {
         )];
         let owners = owners_at(Manager::Dpkg, &root, &files, &[], false).unwrap();
         assert!(
-            owners.packages.iter().any(|p| p.name == "libold1"),
+            owners
+                .packages
+                .iter()
+                .any(|p| p.name == "libold1" && p.files == ["/usr/lib/libold.so.1"]),
             "{:?}",
             owners.packages
         );
     }
 
     #[test]
-    fn the_usr_retry_needs_both_spellings_to_be_one_file() {
-        // The retry strips the `/usr/` component, never the bare letters.
+    fn a_short_spelling_needs_both_spellings_to_be_one_file() {
+        // The short spelling strips the `/usr/` component, never the bare letters.
         assert_eq!("/usrlocal/x".strip_prefix("/usr/"), None);
 
         let tmp = tempfile::tempdir().unwrap();
