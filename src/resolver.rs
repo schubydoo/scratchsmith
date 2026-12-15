@@ -1035,18 +1035,27 @@ fn read_bounded_open(
 // same walk runs in userspace (`walk_in_root`), never a host open.
 // `nonblock` opens a FIFO without waiting for a writer, for a caller that refuses one.
 pub(crate) fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    use rustix::fs::OFlags;
     // NOCTTY: a terminal opened here never becomes scratchsmith's controlling one.
     let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY;
     flags.set(OFlags::NONBLOCK, nonblock);
-    // `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from
-    // the working directory.
-    if !root.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("the root {} is not an absolute path", printable(root)),
-        ));
+    match nonblock {
+        false => open_flags_in(root, path, flags, |p| std::fs::File::open(p)),
+        true => open_flags_in(root, path, flags, |p| {
+            Ok(rustix::fs::open(p, flags, rustix::fs::Mode::empty())?.into())
+        }),
     }
+}
+
+// `open_in` with `flags`. `host` opens a path outside the root.
+fn open_flags_in(
+    root: &Path,
+    path: &Path,
+    flags: rustix::fs::OFlags,
+    host: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, ResolveFlags};
+    refuse_relative_root(root)?;
     // A path outside the root is a host path by design: a binary outside `--sysroot`, and the
     // `$ORIGIN` libraries beside it.
     let rel = path
@@ -1054,16 +1063,9 @@ pub(crate) fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Resu
         .ok()
         .filter(|_| root != Path::new("/"));
     let Some(rel) = rel else {
-        return match nonblock {
-            false => std::fs::File::open(path),
-            true => Ok(rustix::fs::open(path, flags, Mode::empty())?.into()),
-        };
+        return host(path);
     };
-    let dir = rustix::fs::open(
-        root,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let dir = root_dir(root)?;
     // NO_MAGICLINKS: a /proc mounted in the root has links that jump out of any root.
     let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
     let opened = match openat2_fails() {
@@ -1079,6 +1081,124 @@ pub(crate) fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Resu
         other => Ok(other?.into()),
     }
 }
+
+// `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from the
+// working directory.
+fn refuse_relative_root(root: &Path) -> std::io::Result<()> {
+    match root.is_absolute() {
+        true => Ok(()),
+        false => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the root {} is not an absolute path", printable(root)),
+        )),
+    }
+}
+
+/// What `path` itself is, not followed, and a link's value: read from its directory, opened
+/// inside `root` as [`open_in`] opens a file. So a directory swapped for a host link after the
+/// in-root walk cannot show a host entry (TASK-563). A path outside the root is the host's.
+pub(crate) fn lstat_in(
+    root: &Path,
+    path: &Path,
+) -> std::io::Result<(rustix::fs::FileType, Option<PathBuf>)> {
+    use rustix::fs::{AtFlags, FileType, OFlags};
+    use std::os::unix::ffi::OsStrExt;
+    refuse_relative_root(root)?;
+    if !path.starts_with(root) || root == Path::new("/") {
+        let md = std::fs::symlink_metadata(path)?;
+        let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
+        let value = md
+            .is_symlink()
+            .then(|| std::fs::read_link(path))
+            .transpose()?;
+        return Ok((kind, value));
+    }
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let in_root = |dir: &Path| match dir == root {
+        // The root itself: the walk takes no part, so the held fd is the directory.
+        true => root_dir(root).map(std::fs::File::from),
+        false => open_flags_in(root, dir, flags, |_| {
+            Err(std::io::ErrorKind::InvalidInput.into())
+        }),
+    };
+    // The root, or a path that ends in `..`, names a directory with no entry of its own to ask.
+    let (Some(parent), Some(name)) = (path.parent().filter(|_| path != root), path.file_name())
+    else {
+        let dir = in_root(path)?;
+        return Ok((
+            FileType::from_raw_mode(rustix::fs::fstat(&dir)?.st_mode),
+            None,
+        ));
+    };
+    let dir = in_root(parent)?;
+    let kind =
+        FileType::from_raw_mode(rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode);
+    if kind != FileType::Symlink {
+        return Ok((kind, None));
+    }
+    let value = rustix::fs::readlinkat(&dir, name, Vec::new())?;
+    let value = PathBuf::from(std::ffi::OsStr::from_bytes(value.as_bytes()));
+    Ok((kind, Some(value)))
+}
+
+thread_local! {
+    // The root `hold_root` opened for this pack, and that path.
+    static HELD_ROOT: std::cell::RefCell<Option<(PathBuf, rustix::fd::OwnedFd)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Holds the `--sysroot` root open while it lives, so each [`open_in`] and [`lstat_in`] in the
+/// root during one pack starts from this directory, not a second lookup of the path (TASK-563).
+/// The walks of `canonical_in` still read the root by path. The hold is per thread and matches
+/// the root by its exact path, so an open on another thread, or under another spelling of the
+/// root, opens the path again. Dropping it ends the hold.
+// The raw-pointer marker keeps it on the thread whose slot it fills, as its drop restores it.
+pub(crate) struct HeldRoot(
+    Option<(PathBuf, rustix::fd::OwnedFd)>,
+    std::marker::PhantomData<*const ()>,
+);
+
+impl Drop for HeldRoot {
+    fn drop(&mut self) {
+        HELD_ROOT.with(|held| *held.borrow_mut() = self.0.take());
+    }
+}
+
+/// Hold `root` open for the opens in it on this thread. A root that does not open is not held:
+/// each open then tries it again and fails there, with its own error.
+pub(crate) fn hold_root(root: &Path) -> HeldRoot {
+    use rustix::fs::{Mode, OFlags};
+    let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let opened = match root.is_absolute() && root != Path::new("/") {
+        true => rustix::fs::open(root, at, Mode::empty()).ok(),
+        false => None,
+    };
+    let held = opened.map(|fd| (root.to_path_buf(), fd));
+    HeldRoot(
+        HELD_ROOT.with(|cell| cell.replace(held)),
+        std::marker::PhantomData,
+    )
+}
+
+// The fd of `root`: a copy of the held one, or a new open when another root, or none, is held.
+fn root_dir(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    let held = HELD_ROOT.with(|held| match &*held.borrow() {
+        Some((path, fd)) if path == root => Some(fd.try_clone()),
+        _ => None,
+    });
+    if let Some(fd) = held {
+        return fd;
+    }
+    #[cfg(test)]
+    ROOT_OPENS.with(|n| n.set(n.get() + 1));
+    let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    Ok(rustix::fs::open(root, at, Mode::empty())?)
+}
+
+// Counts the opens of a root by path, so a test can show the held one is used.
+#[cfg(test)]
+thread_local!(pub(crate) static ROOT_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 // Set by a test to take `walk_in_root` where openat2 works.
 #[cfg(test)]
@@ -1138,9 +1258,11 @@ fn walk_in_root(
         }
         let parent = dirs.last().expect("the root is never popped");
         if todo.is_empty() {
-            // ELOOP: the last part is a link, walked below. Anything else is the answer.
+            // ELOOP: the last part is a link, walked below; ENOTDIR for a link too when `flags`
+            // ask for a directory, and below a file that is no directory refuses the same way.
+            // Anything else is the answer.
             match rustix::fs::openat(parent, &part, flags | OFlags::NOFOLLOW, Mode::empty()) {
-                Err(Errno::LOOP) => {}
+                Err(Errno::LOOP | Errno::NOTDIR) => {}
                 other => return other,
             }
         }
@@ -3487,7 +3609,7 @@ pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
 // way to the root (`/srv` to `/data`) spells it another way, and that spelling must not take
 // the host's walk either. The shortest ancestor whose host walk lands in the root is where
 // the root starts, and the rest is walked in the root.
-fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     if root.as_os_str().is_empty() || root == Path::new("/") {
         return None;
     }
@@ -5032,6 +5154,103 @@ pub(crate) mod tests {
             ));
             assert_not_found(&err);
         });
+    }
+
+    // TASK-563. `lstat_in` reads an entry from its directory opened in the root: a directory
+    // that is a host link shows no host entry, and an entry in the root keeps its value.
+    #[test]
+    fn lstat_in_reads_the_entry_in_the_root_not_through_a_host_link() {
+        use rustix::fs::FileType;
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            fs::create_dir_all(root.join("etc")).unwrap();
+            fs::create_dir_all(&host).unwrap();
+            std::os::unix::fs::symlink("/HOST SECRET", host.join("l")).unwrap();
+            std::os::unix::fs::symlink(&host, root.join("swapped")).unwrap();
+            std::os::unix::fs::symlink("v", root.join("etc/l")).unwrap();
+            std::os::unix::fs::symlink("top", root.join("l")).unwrap();
+            std::os::unix::fs::symlink("etc", root.join("alias")).unwrap();
+            fs::write(root.join("etc/f"), b"").unwrap();
+            let err = lstat_in(&root, &root.join("swapped/l")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{how}");
+            let link = (FileType::Symlink, Some(PathBuf::from("v")));
+            assert_eq!(lstat_in(&root, &root.join("etc/l")).unwrap(), link, "{how}");
+            // A directory link in the root is followed there.
+            assert_eq!(
+                lstat_in(&root, &root.join("alias/l")).unwrap(),
+                link,
+                "{how}"
+            );
+            let err = lstat_in(&root, &root.join("etc/f/x")).unwrap_err();
+            assert_eq!(
+                err.raw_os_error(),
+                Some(rustix::io::Errno::NOTDIR.raw_os_error()),
+                "{how}"
+            );
+            let top = (FileType::Symlink, Some(PathBuf::from("top")));
+            assert_eq!(lstat_in(&root, &root.join("l")).unwrap(), top, "{how}");
+            let file = (FileType::RegularFile, None);
+            assert_eq!(lstat_in(&root, &root.join("etc/f")).unwrap(), file, "{how}");
+            // The root, and a path in it that ends in `..`, are directories with no value.
+            let dir = (FileType::Directory, None);
+            assert_eq!(lstat_in(&root, &root).unwrap(), dir, "{how}");
+            assert_eq!(lstat_in(&root, &root.join("etc/..")).unwrap(), dir, "{how}");
+            let err = lstat_in(&root, &root.join("swapped/..")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{how}");
+            // A relative root is refused for an entry at its top, the root itself, and a path
+            // outside it, each of which skips the open in the root.
+            for path in ["root/l", "root", "elsewhere"] {
+                let err = lstat_in(Path::new("root"), Path::new(path)).unwrap_err();
+                assert!(
+                    err.to_string().contains("is not an absolute path"),
+                    "{how} {path}: {err}"
+                );
+            }
+            // Outside the root, the host's own entry.
+            let host_link = (FileType::Symlink, Some(PathBuf::from("/HOST SECRET")));
+            assert_eq!(
+                lstat_in(&root, &host.join("l")).unwrap(),
+                host_link,
+                "{how}"
+            );
+        });
+    }
+
+    // TASK-563. While a root is held, its opens start from the held directory: a directory
+    // renamed in at the root's path is not read, and the path is not looked up again.
+    #[test]
+    fn a_held_root_is_opened_once_and_a_root_swapped_in_after_is_not_read() {
+        use std::io::Read;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("f"), b"HELD").unwrap();
+        let read = |root: &Path| {
+            let mut bytes = Vec::new();
+            open_in(root, &root.join("f"), false)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            bytes
+        };
+        let opens = || ROOT_OPENS.with(std::cell::Cell::get);
+        let held = hold_root(&root);
+        fs::rename(&root, base.join("moved")).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("f"), b"SWAPPED").unwrap();
+        let before = opens();
+        assert_eq!(read(&root), b"HELD");
+        assert_eq!(
+            lstat_in(&root, &root.join("f")).unwrap().0,
+            rustix::fs::FileType::RegularFile
+        );
+        assert_eq!(opens(), before, "the held root is not opened again");
+        drop(held);
+        assert_eq!(read(&root), b"SWAPPED");
+        assert_eq!(opens(), before + 1);
     }
 
     // What `walk_in_root` and openat2 read at `rel` under `root`, in that order.
