@@ -6,7 +6,7 @@ use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use oci_client::client::{ClientConfig, ClientProtocol, Config as OciConfig, ImageLayer};
-use oci_client::manifest::{OciImageIndex, OciImageManifest, OciManifest};
+use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use sha2::{Digest, Sha256};
@@ -54,7 +54,12 @@ pub fn push_to_registry(
     let layers = vec![ImageLayer::oci_v1_gzip(built.layer.gzip, None)];
     let config = OciConfig::oci_v1(built.config_bytes, None);
     // The manifest `push` builds itself when given `None`, built here so its digest is known.
-    let manifest = OciImageManifest::build(&layers, &config, None);
+    let manifest = image_manifest(
+        &layers[0],
+        &built.layer.digest,
+        &config,
+        &built.config_digest,
+    );
     let pushed_digest = manifest_digest(&OciManifest::Image(manifest.clone()))?;
     // An untagged push PUTs the manifest under its own digest, which names no tag. The digest
     // goes where the tag would, as `manifest_target` does for a digest reference.
@@ -99,6 +104,32 @@ pub fn push_to_registry(
         digest: digest_ref,
         by_digest,
     })
+}
+
+/// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
+/// hashes every blob again. `push` reuses the manifest's layer digest for the upload too.
+fn image_manifest(
+    layer: &ImageLayer,
+    layer_digest: &str,
+    config: &OciConfig,
+    config_digest: &str,
+) -> OciImageManifest {
+    OciImageManifest {
+        config: OciDescriptor {
+            media_type: config.media_type.clone(),
+            digest: format!("sha256:{config_digest}"),
+            size: config.data.len() as i64,
+            ..Default::default()
+        },
+        layers: vec![OciDescriptor {
+            media_type: layer.media_type.clone(),
+            digest: format!("sha256:{layer_digest}"),
+            size: layer.data.len() as i64,
+            annotations: layer.annotations.clone(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
 }
 
 /// What [`push_to_registry`] pushed.
@@ -1617,6 +1648,50 @@ mod tests {
             .collect();
         assert_eq!(puts.len(), 1, "one manifest PUT");
         sha256_of(&puts[0].body)
+    }
+
+    // TASK-462: the manifest built from `build_image`'s digests is the one `build` makes from
+    // the blobs, byte for byte, so the pushed (and signed) digest does not move.
+    #[test]
+    fn the_push_manifest_from_known_digests_matches_oci_client_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+        };
+        let built = image::build_image(&staged, &ImageConfig::default()).unwrap();
+        let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
+        let config = OciConfig::oci_v1(built.config_bytes, None);
+        let canonical = |m: OciImageManifest| {
+            let mut body = Vec::new();
+            let mut ser = serde_json::Serializer::with_formatter(
+                &mut body,
+                olpc_cjson::CanonicalFormatter::new(),
+            );
+            serde::Serialize::serialize(&OciManifest::Image(m.clone()), &mut ser).unwrap();
+            (body, manifest_digest(&OciManifest::Image(m)).unwrap())
+        };
+        let want = canonical(OciImageManifest::build(
+            std::slice::from_ref(&layer),
+            &config,
+            None,
+        ));
+        let got = canonical(image_manifest(
+            &layer,
+            &built.layer.digest,
+            &config,
+            &built.config_digest,
+        ));
+        assert_eq!(
+            String::from_utf8(got.0).unwrap(),
+            String::from_utf8(want.0).unwrap()
+        );
+        assert_eq!(got.1, want.1);
     }
 
     #[test]
