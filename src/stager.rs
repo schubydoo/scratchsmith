@@ -992,6 +992,10 @@ nobody:x:65534:
 
 /// Stage `binary` and its resolved dependencies under `dest`, then build the loader's cache, or
 /// for musl its search path file.
+///
+/// Under `--sysroot`, `binary` must already be its real path in the root, as the root's lookup
+/// gives it (TASK-339). It is opened inside the root and never walked on the host, so a link
+/// left in it is not followed.
 pub fn stage(
     binary: &Path,
     resolution: &Resolution,
@@ -1003,7 +1007,8 @@ pub fn stage(
     Ok(tree)
 }
 
-/// [`stage`] plus [`stage_default_includes`], with the cache built last. The NSS modules sit
+/// [`stage`] plus [`stage_default_includes`], with the cache built last. `binary` is as for
+/// [`stage`]. The NSS modules sit
 /// beside libc, a directory the cache already scans, so building it after they are copied is
 /// what lists them. glibc loads them by name, so a module in a directory that only the
 /// binary's RUNPATH reaches is found through the cache alone.
@@ -2028,9 +2033,10 @@ fn copy_from_handle(
     Ok(target)
 }
 
-// A file the resolver read past MAX_PINS, or an NSS module it never read, is copied by path,
-// so its copy must have the bytes that were read and checked. Any other file swapped in at the
-// path, an ELF of the same type or any host file, is removed and refused (TASK-410).
+// A file the resolver read past MAX_PINS, or an NSS module it never read, is opened again for
+// its copy, inside the root under `--sysroot` (TASK-562), so its copy must have the bytes that
+// were read and checked. Any other file swapped in at the path, an ELF of the same type or any
+// file the link names, is removed and refused (TASK-410).
 fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> Result<()> {
     let Some(digest) = digest else {
         return Ok(());
@@ -2051,8 +2057,9 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
     )
 }
 
-// The resolver read `src` as an ELF of type `e_type`. A copy by path with no pin opened it
-// again, and a link or file swapped in between would ship whatever it names, so read the copy,
+// The resolver read `src` as an ELF of type `e_type`. A copy with no pin opened it again,
+// inside the root under `--sysroot`, and a link or file swapped in between would ship whatever
+// it names, so read the copy,
 // which sits in the private staging tree where nothing else writes, and refuse it unless it is
 // still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is checked
 // (TASK-451): a copy from a held file is the inode the resolver read, which no swap at the path
@@ -2363,7 +2370,11 @@ mod tests {
         assert!(msg.contains("a link in the root leads outside it"), "{msg}");
         // No hint for a missing source on the host, or another error in the root.
         fs::write(root.join("f"), b"").unwrap();
-        for src in [base.join("missing"), root.join("f/x")] {
+        let cases = [
+            (base.join("missing"), "No such file or directory"),
+            (root.join("f/x"), "Not a directory"),
+        ];
+        for (src, cause) in cases {
             let files = [AddFile {
                 src,
                 dst: PathBuf::from("/y"),
@@ -2373,6 +2384,7 @@ mod tests {
                     .unwrap_err();
             let msg = format!("{err:#}");
             assert!(!msg.contains("leads outside it"), "{msg}");
+            assert!(msg.contains(cause), "{msg}");
         }
     }
 

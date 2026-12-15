@@ -1196,7 +1196,8 @@ fn root_dir(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
     Ok(rustix::fs::open(root, at, Mode::empty())?)
 }
 
-// Counts the opens of a root by path, so a test can show the held one is used.
+// Counts the opens of a root by path, so a test can show the held one is used. Per thread: an
+// open on another thread is not counted.
 #[cfg(test)]
 thread_local!(pub(crate) static ROOT_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
