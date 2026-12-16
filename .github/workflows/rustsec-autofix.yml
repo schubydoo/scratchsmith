@@ -4,12 +4,13 @@ name: RustSec lockfile autofix
 # bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
 # It auto-merges when it fixes an advisory in a crate that the scratchsmith package reaches
 # (scripts/shipped_lock.py). A PR that fixes only yanks waits for a person, because a crate's
-# publisher chooses when to yank (TASK-320), and so does one that fixes only advisories in
-# fuzz-only crates. Neither is even opened while a version it moves to is younger than the
-# script's MIN_AGE_DAYS on crates.io (TASK-398), so a release published to go with a yank can
-# be looked at first. deny.toml denies yanked
-# crates, so a yank turns every PR red (sha2 0.11.2, pin-project-lite 0.2.18), for that
-# wait too. The short interval bounds the red time after it.
+# publisher chooses when to yank (TASK-320). It is not even opened while a version it moves to
+# is younger than the script's MIN_AGE_DAYS on crates.io (TASK-398), so a release published to
+# go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
+# PR red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
+# advisories in fuzz-only crates opens at once but also waits for a person: its update can move
+# a crate that ships. cargo audit reads the shared lock, so every PR is red until it merges.
+# The short interval bounds the red time after it.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
 # a lockfile (rustls via reqwest, RUSTSEC-2026-0346..0349) waits for the Monday
@@ -165,8 +166,9 @@ jobs:
           fi
           # A yank-driven update never auto-merges: a crate's publisher can yank a version
           # at will, and so pick when this job moves the lockfile onto a release no one has
-          # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships. An earlier run of this PR may have turned auto-merge on, so turn
-          # it off. A failed lookup or call must stop the step, or the PR could still merge by
+          # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships. An
+          # earlier run of this PR may have turned auto-merge on, so turn it off. A failed
+          # lookup or call must stop the step, or the PR could still merge by
           # itself.
           if [ "$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")" != true ]; then
             if ! auto="$(gh pr view --repo "$GITHUB_REPOSITORY" "$pr" --json autoMergeRequest \
@@ -197,10 +199,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # A held yank or fuzz-only fix needs no person: a later run makes the PR once it clears.
+          # A held yank fix needs no person: a later run makes the PR once it clears.
           held="$(jq -r '.held | join(", ")' "$RUNNER_TEMP/rustsec/summary.json")"
           if [ -n "$held" ]; then
-            echo "::warning::yank or fuzz-only fixes kept until the new versions are old enough on crates.io: $held"
+            echo "::warning::yanked crates kept until the new versions are old enough on crates.io: $held"
           fi
           remaining="$(jq -r '.remaining | join(", ")' "$RUNNER_TEMP/rustsec/summary.json")"
           if [ -n "$remaining" ]; then

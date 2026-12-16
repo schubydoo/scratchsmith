@@ -21,22 +21,24 @@ A lockfile in which the update fixed nothing is restored, so it never makes a PR
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
 [...], "held": [...], "min_age_days": int, "aged": [...], "auto_merge": bool}; a yank shows as
-`yanked:<crate>@<version>`). `aged` lists each version a yank-only (or fuzz-only) update that
-passed the age check moves to, with its publish time and age in days. `auto_merge` is false
-when the update fixes only yanks or fuzz-only advisories, or moves a yanked crate in a lockfile
-where it fixes no shipped advisory: a crate's
-publisher can yank a version at will and so pick when this job moves the lockfile, onto a
-release no person has looked at (TASK-320, decision-076). That PR waits for a person. A
-lockfile that the update moves only for yanks is also held back, unchanged, while any version
+`yanked:<crate>@<version>`). `aged` lists each version a yank-only update that passed the age
+check moves to, with its publish time and age in days.
+
+A shipped fix is an advisory fix in a crate that the scratchsmith package reaches in Cargo.lock
+(shipped_lock.py), the set the release SBOM lists. Only a shipped fix auto-merges and writes
+`.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later run never
+overwrites an unreleased fragment from an earlier one. `auto_merge` is false for any other
+update, which then waits for a person:
+- A yank: a crate's publisher can yank a version at will and so pick when this job moves the
+  lockfile, onto a release no person has looked at (TASK-320, decision-076).
+- An advisory in a crate that only the fuzz harness uses (libfuzzer-sys): fuzz/ never ships,
+  but its --recursive update can move a crate that does (TASK-591).
+
+A lockfile that the update moves only for yanks is also held back, unchanged, while any version
 the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published to
 go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is listed
-in `held` with the day it clears. An advisory fix skips the age check and still auto-merges, so
-a vulnerability fix is not held back. If an advisory was fixed, also writes
-`.changeset/<first advisory id>.md` in the repo. Both count only an advisory in a crate that
-the scratchsmith package reaches in Cargo.lock (shipped_lock.py), the set the release SBOM
-lists. An advisory in a crate that only the fuzz harness uses (libfuzzer-sys) is handled like a
-yank: fuzz/ never ships, but its update can move a crate that does. The name is per advisory,
-so a later run never overwrites an unreleased fragment from an earlier one. A yank alone writes
+in `held` with the day it clears. Any advisory fix skips the age check, so a vulnerability fix
+is not held back, and so do the yanks in its lockfile. A yank alone writes
 no fragment: it is no security fix.
 """
 
@@ -243,18 +245,17 @@ def main() -> None:
                 r = row(ws, v)
                 r["to"] = new_versions(locked_before, locked_after, r["crate"])
                 ws_rows.append(r)
-        # A lockfile moved only for yanks (or fuzz-only advisories) waits until every
-        # version the update added, the fixed crate's and any dependency --recursive moved,
-        # is old enough. A shipped advisory fix in the same lockfile skips the age check, and
-        # so do the rest.
-        if ws_rows and not any(is_shipped_fix(r, ships) for r in ws_rows):
+        # A lockfile moved only for yanks waits until every version the update added, the
+        # yanked crate's and any dependency --recursive moved, is old enough. Any advisory
+        # fix in the same lockfile skips the age check, and so do its yanks.
+        if ws_rows and all(is_yank(r) for r in ws_rows):
             young, clears, checked = too_new(locked_after - locked_before, now)
             if not young:
                 aged += [{"workspace": str(ws), **c} for c in checked]
             else:
                 until = clears.strftime("%Y-%m-%d %H:%M UTC")
                 print(
-                    f"::notice::holding the update in {ws / 'Cargo.lock'} until {until}: "
+                    f"::notice::holding the yank fix in {ws / 'Cargo.lock'} until {until}: "
                     f"younger than {MIN_AGE_DAYS} days: {', '.join(young)}"
                 )
                 for r in ws_rows:
@@ -287,9 +288,8 @@ def main() -> None:
         else:
             what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
         lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
-    # A yank or fuzz-only fix moves a lockfile only alongside a shipped advisory fix there.
-    # With one lockfile in WORKSPACES the second message below cannot show; it stays for a
-    # second workspace.
+    # Auto-merge only when every lockfile that moves holds a shipped fix. With one lockfile
+    # in WORKSPACES the second message below cannot show; it stays for a second workspace.
     advisory_locks = {r["workspace"] for r in fixed if is_shipped_fix(r, ships)}
     auto_merge = bool(advisory_locks) and all(
         r["workspace"] in advisory_locks for r in fixed if not is_shipped_fix(r, ships)
@@ -298,7 +298,8 @@ def main() -> None:
         what = (
             "fixes only yanked crates or crates that do not ship"
             if not advisory_locks
-            else "moves a yanked crate in a lockfile where it fixes no shipped advisory"
+            else "moves a yanked or fuzz-only crate in a lockfile where it fixes no shipped "
+            "advisory"
         )
         lines += [
             "",
@@ -334,8 +335,8 @@ def main() -> None:
             "",
             (
                 f"Held back, unchanged, until every new version is {MIN_AGE_DAYS} days old "
-                "on crates.io (a yank or fuzz-only fix waits so that a release made to go "
-                "with it can be looked at first):"
+                "on crates.io (a yank fix waits so that a release made to go with a yank "
+                "can be looked at first):"
             ),
             "",
         ]
