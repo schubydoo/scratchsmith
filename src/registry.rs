@@ -395,9 +395,9 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         .context("tokio runtime for the index push")?;
     rt.block_on(async {
         let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
-        // Get the pull token once. The fetches below share the cache, and on a cold cache
-        // each parallel fetch would ask for its own token. A failure here is left to the
-        // fetches, which report it per source as before.
+        // On a registry that sends a Bearer challenge, get the pull token once. The fetches
+        // below share the cache, and on a cold cache each would ask for its own token. A
+        // failure here is left to the fetches, which report it per source as before.
         if let Some((_, first)) = source_refs.first() {
             let _ = client.auth(first, &auth, RegistryOperation::Pull).await;
         }
@@ -1987,6 +1987,7 @@ mod tests {
     #[test]
     fn an_index_push_fetches_its_sources_in_parallel_within_a_bound() {
         let archs = ["amd64", "arm64", "riscv64", "ppc64le", "s390x", "386"];
+        const { assert!(INDEX_FETCHES > 1) };
         assert!(archs.len() > INDEX_FETCHES);
         let delay = 1000;
         let sources: Vec<_> = archs.iter().map(|&a| (a, delay, 200)).collect();
@@ -2049,6 +2050,7 @@ mod tests {
             .collect();
         let pulls = scopes.iter().filter(|s| s.ends_with(":pull")).count();
         assert_eq!(pulls, 1, "token scopes: {scopes:?}");
+        assert_eq!(scopes.len(), 2, "token scopes: {scopes:?}");
     }
 
     #[test]
