@@ -40,6 +40,8 @@
 /// - Docker on `ubuntu-latest` comes with the `buildx` plugin.
 /// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`, and a timezone at
 ///   `/etc/localtime`.
+/// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
+///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests).
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
