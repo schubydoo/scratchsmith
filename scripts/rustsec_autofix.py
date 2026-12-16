@@ -27,8 +27,9 @@ check moves to, with its publish time and age in days.
 A shipped fix is an advisory fix in a crate that the scratchsmith package reaches in Cargo.lock
 (shipped_lock.py), the set the release SBOM lists. Only a shipped fix auto-merges and writes
 `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later run never
-overwrites an unreleased fragment from an earlier one. `auto_merge` is false for any other
-update, which then waits for a person:
+overwrites an unreleased fragment from an earlier one. An update with a shipped fix
+auto-merges, and takes any other fix in the same lockfile with it. `auto_merge` is false for an
+update with no shipped fix, which then waits for a person. Its other fixes are:
 - A yank: a crate's publisher can yank a version at will and so pick when this job moves the
   lockfile, onto a release no person has looked at (TASK-320, decision-076).
 - An advisory in a crate that only the fuzz harness uses (libfuzzer-sys): fuzz/ never ships,

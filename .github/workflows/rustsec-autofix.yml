@@ -9,7 +9,8 @@ name: RustSec lockfile autofix
 # go with a yank can be looked at first. deny.toml denies yanked crates, so a yank turns every
 # PR red (sha2 0.11.2, pin-project-lite 0.2.18), for that wait too. A PR that fixes only
 # advisories in fuzz-only crates opens at once but also waits for a person: its update can move
-# a crate that ships. cargo audit reads the shared lock, so every PR is red until it merges.
+# a crate that ships. cargo audit reads the shared lock, so a fuzz-only vulnerability keeps
+# every PR red until it merges.
 # The short interval bounds the red time after it.
 #
 # Renovate cannot cover this. Its OSV alerts see direct deps only, so a crate pinned only in
