@@ -159,7 +159,7 @@ jobs:
       - name: Test (nextest → JUnit)
         run: cargo nextest run --all-features --profile ci
       # unpack opens a path of existing directories with one openat2 and walks only when that
-      # fails (TASK-466), so run its tests again with the walk forced, to keep the walk tested
+      # fails (TASK-466), so run its unit tests again with the walk forced, to keep the walk tested
       # on the paths that the fast path now answers.
       - name: Test unpack with the walk forced
         run: cargo nextest run --all-features --lib unpack::

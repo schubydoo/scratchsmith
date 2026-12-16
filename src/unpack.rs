@@ -2288,19 +2288,18 @@ fn held_root<'a>(held: &'a mut Option<OwnedFd>, root: &Path, rel: &Path) -> Resu
     Ok(fd.as_fd())
 }
 
-// Whether the fast path may try `rel`: a path of plain names only, whose image path is within
-// MAX_IMAGE_PATH, as the walk measures it. openat2 already refuses a path past PATH_MAX, far
-// below that limit, so this test only keeps the fast path inside the walk's own limit. The walk
-// stays the guard of TASK-351 and TASK-352, and gives their errors.
+// Whether the fast path may try `rel`: a path of plain names only, short enough for openat2
+// (under PATH_MAX, 4096 bytes on Linux), so a deeper path goes to the walk without a call that
+// must fail. That is far within MAX_IMAGE_PATH, so the walk stays the guard of TASK-351 and
+// TASK-352, and gives their errors.
 fn plain_parts(rel: &Path) -> bool {
-    let mut len = 0usize;
-    for part in rel.components() {
-        let Component::Normal(name) = part else {
-            return false;
-        };
-        len += name.len() + 1;
-    }
-    len > 0 && len <= MAX_IMAGE_PATH
+    const PATH_MAX: usize = 4096;
+    let len = rel.as_os_str().len();
+    len > 0
+        && len < PATH_MAX
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
 }
 
 // Set by SCRATCHSMITH_TEST_FORCE_WALK=1 for a whole test run, so the walk keeps its coverage
@@ -3763,6 +3762,31 @@ mod tests {
         assert!(openat2_tries() > tries, "the fast path was not tried");
         assert_eq!(openat2_hits(), hits, "the fast path answered");
         (tmp, done.map(|_| ()))
+    }
+
+    // A file where a parent belongs: O_DIRECTORY makes openat2 fail, and the walk gives its
+    // own message.
+    #[test]
+    fn the_walk_names_a_file_used_as_a_parent() {
+        use tar::EntryType::Regular;
+        let (tmp, done) = falls_back(&[&[("x", Regular, "1"), ("x/f", Regular, "2")]]);
+        let err = format!("{:#}", done.unwrap_err());
+        let want = format!(
+            "opening \"{}\": Not a directory",
+            tmp.path().join("x").display()
+        );
+        assert!(err.contains(&want), "{err}");
+    }
+
+    // A path past PATH_MAX goes to the walk without an openat2 call that must fail.
+    #[test]
+    fn a_path_past_path_max_skips_the_fast_path() {
+        let long: PathBuf = std::iter::repeat_n("d".repeat(200), 21).collect();
+        assert!(long.as_os_str().len() >= 4096);
+        assert!(!plain_parts(&long));
+        let short: PathBuf = std::iter::repeat_n("d".repeat(200), 20).collect();
+        assert!(plain_parts(&short));
+        assert!(!plain_parts(Path::new("a/../b")) && !plain_parts(Path::new("")));
     }
 
     #[test]
