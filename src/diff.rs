@@ -3,10 +3,8 @@
 //! plus the total size delta. An image-drift regression gate.
 //! Pairs with `unpack` — an OCI image extracted to a directory is diffed the same way.
 
-use crate::image::hex;
 use crate::report::{DiffFile, DiffMode, DiffReport};
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -15,12 +13,19 @@ use std::path::Path;
 // walkdir 3 returns its own `Permissions`, with `mode()` from its own trait.
 use walkdir::os::unix::PermissionsExt as _;
 
-// One file's identity for comparison: its size and a content fingerprint (sha256 for a
-// regular file, the link target's raw bytes for a symlink), and its permission bits. A
-// symlink has no mode of its own on Linux, so it carries none.
+// What a path is. A symlink compares by its raw target. A regular file's content is read only
+// when the other tree has a regular file of the same size there (`same_content`).
+#[derive(PartialEq)]
+enum Kind {
+    File,
+    Symlink(OsString),
+}
+
+// One file's identity for comparison: its size, its kind, and its permission bits. A symlink
+// has no mode of its own on Linux, so it carries none.
 struct Entry {
     size: u64,
-    fingerprint: Vec<u8>,
+    kind: Kind,
     mode: Option<u32>,
 }
 
@@ -45,7 +50,7 @@ impl Tree {
     }
 }
 
-// Walk `root`, fingerprint every regular file and symlink and record every directory's mode,
+// Walk `root`, record every regular file and symlink and every directory's mode,
 // keyed by path relative to `root`. Symlinks are compared by target, never followed. Keys and targets stay raw bytes:
 // a lossy conversion would merge two names that differ only in non-UTF-8 bytes. An `OsString`
 // key sorts by bytes, as the old `String` key did; a `PathBuf` would sort by component.
@@ -53,8 +58,7 @@ fn scan(root: &Path) -> Result<Tree> {
     let mut tree = Tree::default();
     for entry in crate::walk(root) {
         // walkdir's error, and every path below, can carry a file name out of an image
-        // someone else built, so each is escaped before it reaches the terminal.
-        let shown = |p: &Path| crate::resolver::escape_for_display(&p.to_string_lossy());
+        // someone else built, so each is escaped (`shown`) before it reaches the terminal.
         // walkdir 3 keeps the OS cause in `source()`, so the whole chain is shown.
         let entry = entry.map_err(|e| {
             anyhow::anyhow!(
@@ -82,18 +86,19 @@ fn scan(root: &Path) -> Result<Tree> {
                 rel,
                 Entry {
                     size: 0,
-                    fingerprint: [b"symlink:", target.as_os_str().as_bytes()].concat(),
+                    kind: Kind::Symlink(target.into_os_string()),
                     mode: None,
                 },
             );
         } else if meta.is_file() {
-            let fingerprint = sha256_file(entry.path())
-                .with_context(|| format!("reading {}", shown(entry.path())))?;
+            // Opened even when it is never compared, so an unreadable file fails the diff
+            // whether or not the other tree has it.
+            open(entry.path())?;
             tree.files.insert(
                 rel,
                 Entry {
                     size: meta.len(),
-                    fingerprint: fingerprint.into_bytes(),
+                    kind: Kind::File,
                     mode: Some(meta.permissions().mode() & 0o7777),
                 },
             );
@@ -119,21 +124,57 @@ fn not_a_directory(path: &Path) -> Option<String> {
     })
 }
 
-// Hash a file without holding it in memory: a sparse file from an unpacked hostile layer can
-// claim far more bytes than there is RAM.
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
+fn shown(path: &Path) -> String {
+    crate::resolver::escape_for_display(&path.to_string_lossy())
+}
+
+fn open(path: &Path) -> Result<std::fs::File> {
+    std::fs::File::open(path).with_context(|| format!("reading {}", shown(path)))
+}
+
+// Whether the two files that `old` and `new` record at `rel` differ.
+fn differs(roots: (&Path, &Path), rel: &OsStr, old: &Entry, new: &Entry) -> Result<bool> {
+    match (&old.kind, &new.kind) {
+        (Kind::File, Kind::File) if old.size == new.size => {
+            Ok(!same_content(&roots.0.join(rel), &roots.1.join(rel))?)
+        }
+        (Kind::File, Kind::File) => Ok(true),
+        (before, after) => Ok(before != after),
+    }
+}
+
+// Compare two files of the same size a chunk at a time, without holding either in memory: a
+// sparse file from an unpacked hostile layer can claim far more bytes than there is RAM. This
+// stops at the first difference, and on equal files it took 0.04 s for a 256 MB pair where
+// SHA-256 of both took 0.30 s (TASK-465).
+fn same_content(a: &Path, b: &Path) -> Result<bool> {
+    let (mut fa, mut fb) = (open(a)?, open(b)?);
+    let (mut buf_a, mut buf_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     loop {
-        match file.read(&mut buf) {
+        let na = fill(&mut fa, &mut buf_a).with_context(|| format!("reading {}", shown(a)))?;
+        let nb = fill(&mut fb, &mut buf_b).with_context(|| format!("reading {}", shown(b)))?;
+        if buf_a[..na] != buf_b[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+// Read until `buf` is full or the file ends, so two files are compared at the same offsets
+// whatever sizes their reads return.
+fn fill(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match file.read(&mut buf[got..]) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => got += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(hex(hasher.finalize()))
+    Ok(got)
 }
 
 // A path for the report, which holds text. A UTF-8 name is kept as it is. A non-UTF-8 name is
@@ -173,8 +214,11 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
                 path: report_path(path),
                 size: entry.size,
             }),
-            Some(prev) if prev.fingerprint != entry.fingerprint => changed.push(report_path(path)),
-            Some(_) => {}
+            Some(prev) => {
+                if differs((a, b), path, prev, entry)? {
+                    changed.push(report_path(path));
+                }
+            }
         }
     }
     let removed: Vec<DiffFile> = old
@@ -495,16 +539,88 @@ mod tests {
         assert!(err.contains("Permission denied"), "{err}");
     }
 
+    // TASK-465: an empty file and a symlink both have size 0, so the kind alone tells them
+    // apart, in both directions.
     #[test]
-    fn a_sparse_file_hashes_like_its_full_content() {
+    fn a_file_swapped_for_a_symlink_at_size_zero_is_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        write(&a, "to-link", b"");
+        write(&b, "to-file", b"");
+        std::os::unix::fs::symlink("t", b.join("to-link")).unwrap();
+        std::os::unix::fs::symlink("t", a.join("to-file")).unwrap();
+        let report = build(&a, &b).unwrap();
+        assert_eq!(report.changed, ["to-file", "to-link"]);
+        assert!(report.added.is_empty() && report.removed.is_empty());
+    }
+
+    #[test]
+    fn the_same_size_with_other_content_is_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        write(&a, "app", b"abcd");
+        write(&b, "app", b"abce");
+        write(&a, "same", b"abcd");
+        write(&b, "same", b"abcd");
+        let report = build(&a, &b).unwrap();
+        assert_eq!(report.changed, ["app"]);
+        assert_eq!((report.size_before, report.size_after), (8, 8));
+    }
+
+    // TASK-465: a file that is not compared is still opened, so an unreadable one fails the
+    // diff with the same error as a compared one: one-sided, or with a changed size.
+    #[test]
+    fn an_unreadable_file_fails_the_diff_even_when_it_is_not_compared() {
+        for (old, new, side) in [
+            (None, Some(&b"x"[..]), "b"),
+            (Some(&b"x"[..]), Some(&b"xy"[..]), "b"),
+            (Some(&b"x"[..]), None, "a"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+            fs::create_dir_all(&a).unwrap();
+            fs::create_dir_all(&b).unwrap();
+            if let Some(body) = old {
+                write(&a, "secret", body);
+            }
+            if let Some(body) = new {
+                write(&b, "secret", body);
+            }
+            let locked = tmp.path().join(side).join("secret");
+            chmod(&locked, 0o000);
+            let readable = fs::File::open(&locked).is_ok();
+            let result = build(&a, &b);
+            chmod(&locked, 0o644);
+            let unreadable = (!readable).then_some(());
+            required!(unreadable, "cannot make it unreadable (running as root?)");
+            let err = format!(
+                "{:#}",
+                result.expect_err("an unreadable file fails the diff")
+            );
+            assert!(
+                err.contains(&format!("reading {}", locked.display()))
+                    && err.contains("Permission denied"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sparse_file_compares_like_its_full_content() {
         use std::io::{Seek, SeekFrom, Write};
-        // Small on purpose: this pins the digest of a holey file, not the streaming, which no
+        // Small on purpose: this pins how a holey file compares, not the streaming, which no
         // unit test can tell apart from a whole-file read without a file larger than memory.
         const SIZE: u64 = 1 << 20;
         let tmp = tempfile::tempdir().unwrap();
-        // Mostly hole, as `unpack` writes a sparse layer entry: it hashes as its zero-filled
+        let (a, b, c) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        // Mostly hole, as `unpack` writes a sparse layer entry: it compares as its zero-filled
         // content.
-        let mut f = fs::File::create(tmp.path().join("big")).unwrap();
+        fs::create_dir_all(&a).unwrap();
+        let mut f = fs::File::create(a.join("big")).unwrap();
         f.write_all(b"head").unwrap();
         f.seek(SeekFrom::Start(SIZE - 4)).unwrap();
         f.write_all(b"tail").unwrap();
@@ -512,9 +628,13 @@ mod tests {
         let mut full = vec![0u8; SIZE as usize];
         full[..4].copy_from_slice(b"head");
         full[SIZE as usize - 4..].copy_from_slice(b"tail");
+        write(&b, "big", &full);
+        // One byte set inside the hole, past the first chunk.
+        full[SIZE as usize / 2] = 1;
+        write(&c, "big", &full);
 
-        let entry = &scan(tmp.path()).unwrap().files[OsStr::new("big")];
-        assert_eq!(entry.size, SIZE);
-        assert_eq!(entry.fingerprint, hex(Sha256::digest(&full)).into_bytes());
+        assert_eq!(scan(&a).unwrap().files[OsStr::new("big")].size, SIZE);
+        assert!(!build(&a, &b).unwrap().has_changes());
+        assert_eq!(build(&a, &c).unwrap().changed, ["big"]);
     }
 }
