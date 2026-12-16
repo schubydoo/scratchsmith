@@ -129,15 +129,12 @@ fn shown(path: &Path) -> String {
 }
 
 // Open a file that the walk found to be a regular file. The content is compared well after
-// the walk, so a tree that changes during the diff can put a link, a FIFO or a device there:
-// the open neither follows a link nor waits on a FIFO, and only a regular file is read.
+// the walk, so a tree that changes during the diff can put a link, a FIFO or a device at that
+// name. The open, the same as the image layer's, does not follow a link at the final name and
+// does not wait on a FIFO, and only a regular file is read.
 fn open(path: &Path) -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .with_context(|| format!("reading {}", shown(path)))?;
+    let file =
+        crate::image::open_staged_file(path).with_context(|| format!("reading {}", shown(path)))?;
     let meta = file
         .metadata()
         .with_context(|| format!("reading {}", shown(path)))?;
@@ -641,7 +638,6 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
         write(tmp.path(), "file", b"x");
         std::os::unix::fs::symlink("file", tmp.path().join("link")).unwrap();
-        let err = |name: &str| format!("{:#}", open(&tmp.path().join(name)).expect_err(name));
         // An open that waits on the FIFO would hang the test, so it runs on its own thread.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(open(&fifo).map(drop).map_err(|e| format!("{e:#}"))));
@@ -650,7 +646,12 @@ mod tests {
             .expect("the open of a FIFO returns at once")
             .expect_err("a FIFO is refused");
         assert!(fifo_err.contains("no longer a regular file"), "{fifo_err}");
-        assert!(err("link").contains("reading"), "{}", err("link"));
+        // The no-follow refusal itself, not some other failed open.
+        let link = open(&tmp.path().join("link")).expect_err("a link is refused");
+        let cause = link
+            .downcast_ref::<std::io::Error>()
+            .and_then(|e| e.raw_os_error());
+        assert_eq!(cause, Some(libc::ELOOP), "{link:#}");
         open(&tmp.path().join("file")).expect("a regular file opens");
     }
 
