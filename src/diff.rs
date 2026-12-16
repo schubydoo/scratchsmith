@@ -91,8 +91,8 @@ fn scan(root: &Path) -> Result<Tree> {
                 },
             );
         } else if meta.is_file() {
-            // Opened even when it is never compared, so an unreadable file fails the diff
-            // whether or not the other tree has it.
+            // Opened even when it is never compared, so a file that cannot be opened fails the
+            // diff whether or not the other tree has it.
             open(entry.path())?;
             tree.files.insert(
                 rel,
@@ -128,15 +128,39 @@ fn shown(path: &Path) -> String {
     crate::resolver::escape_for_display(&path.to_string_lossy())
 }
 
+// Open a file that the walk found to be a regular file. The content is compared well after
+// the walk, so a tree that changes during the diff can put a link, a FIFO or a device there:
+// the open neither follows a link nor waits on a FIFO, and only a regular file is read.
 fn open(path: &Path) -> Result<std::fs::File> {
-    std::fs::File::open(path).with_context(|| format!("reading {}", shown(path)))
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("reading {}", shown(path)))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading {}", shown(path)))?;
+    if !meta.is_file() {
+        anyhow::bail!(
+            "reading {}: it is no longer a regular file; the tree changed during the diff",
+            shown(path)
+        );
+    }
+    Ok(file)
 }
 
 // Whether the two files that `old` and `new` record at `rel` differ.
-fn differs(roots: (&Path, &Path), rel: &OsStr, old: &Entry, new: &Entry) -> Result<bool> {
+fn differs(
+    roots: (&Path, &Path),
+    rel: &OsStr,
+    old: &Entry,
+    new: &Entry,
+    bufs: &mut [Vec<u8>; 2],
+) -> Result<bool> {
     match (&old.kind, &new.kind) {
         (Kind::File, Kind::File) if old.size == new.size => {
-            Ok(!same_content(&roots.0.join(rel), &roots.1.join(rel))?)
+            Ok(!same_content(&roots.0.join(rel), &roots.1.join(rel), bufs)?)
         }
         (Kind::File, Kind::File) => Ok(true),
         (before, after) => Ok(before != after),
@@ -145,14 +169,14 @@ fn differs(roots: (&Path, &Path), rel: &OsStr, old: &Entry, new: &Entry) -> Resu
 
 // Compare two files of the same size a chunk at a time, without holding either in memory: a
 // sparse file from an unpacked hostile layer can claim far more bytes than there is RAM. This
-// stops at the first difference, and on equal files it took 0.04 s for a 256 MB pair where
-// SHA-256 of both took 0.30 s (TASK-465).
-fn same_content(a: &Path, b: &Path) -> Result<bool> {
+// stops at the first difference, and needs no hashing (TASK-465).
+// `bufs` is reused across the pairs of one diff.
+fn same_content(a: &Path, b: &Path, bufs: &mut [Vec<u8>; 2]) -> Result<bool> {
     let (mut fa, mut fb) = (open(a)?, open(b)?);
-    let (mut buf_a, mut buf_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    let [buf_a, buf_b] = bufs;
     loop {
-        let na = fill(&mut fa, &mut buf_a).with_context(|| format!("reading {}", shown(a)))?;
-        let nb = fill(&mut fb, &mut buf_b).with_context(|| format!("reading {}", shown(b)))?;
+        let na = fill(&mut fa, buf_a).with_context(|| format!("reading {}", shown(a)))?;
+        let nb = fill(&mut fb, buf_b).with_context(|| format!("reading {}", shown(b)))?;
         if buf_a[..na] != buf_b[..nb] {
             return Ok(false);
         }
@@ -208,6 +232,7 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
 
     let mut added = Vec::new();
     let mut changed = Vec::new();
+    let mut bufs = [vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]];
     for (path, entry) in new {
         match old.get(path) {
             None => added.push(DiffFile {
@@ -215,7 +240,7 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
                 size: entry.size,
             }),
             Some(prev) => {
-                if differs((a, b), path, prev, entry)? {
+                if differs((a, b), path, prev, entry, &mut bufs)? {
                     changed.push(report_path(path));
                 }
             }
@@ -603,6 +628,30 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    // TASK-465: the compare opens a path well after the walk saw a regular file there. If the
+    // tree changed in between, the open fails at once: it neither waits on a FIFO nor follows
+    // a link.
+    #[test]
+    fn the_compare_open_refuses_a_fifo_and_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("fifo");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        write(tmp.path(), "file", b"x");
+        std::os::unix::fs::symlink("file", tmp.path().join("link")).unwrap();
+        let err = |name: &str| format!("{:#}", open(&tmp.path().join(name)).expect_err(name));
+        // An open that waits on the FIFO would hang the test, so it runs on its own thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(open(&fifo).map(drop).map_err(|e| format!("{e:#}"))));
+        let fifo_err = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the open of a FIFO returns at once")
+            .expect_err("a FIFO is refused");
+        assert!(fifo_err.contains("no longer a regular file"), "{fifo_err}");
+        assert!(err("link").contains("reading"), "{}", err("link"));
+        open(&tmp.path().join("file")).expect("a regular file opens");
     }
 
     #[test]
