@@ -2110,25 +2110,13 @@ fn path_component(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 
     // Runs between a `--sysroot` binary's or `--add-binary` file's `locate` and its read
     // (TASK-563).
     thread_local! {
         pub(super) static AFTER_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
-    }
-
-    // The swap the hook makes: the directory, and the value of the link that replaces it.
-    thread_local! {
-        static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    fn swap_once(_: &Path) {
-        if let Some((dir, link)) = SWAP.with(|swap| swap.borrow_mut().take()) {
-            std::fs::rename(&dir, dir.with_extension("walked")).unwrap();
-            std::os::unix::fs::symlink(link, &dir).unwrap();
-        }
     }
 
     // `f`, with `dir` swapped for a link to `link` after the `locate` it runs.
@@ -2142,15 +2130,6 @@ mod tests {
             "no swap"
         );
         out
-    }
-
-    fn assert_not_found(err: &anyhow::Error) {
-        let io = err.root_cause().downcast_ref::<std::io::Error>();
-        assert_eq!(
-            io.map(std::io::Error::kind),
-            Some(std::io::ErrorKind::NotFound),
-            "{err:#}"
-        );
     }
 
     // TASK-425 (TASK-405): a library only an `--add-binary` program needs is held open like
@@ -3559,12 +3538,7 @@ mod tests {
         let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
         assert!(err.is::<crate::cli::UsageError>(), "{err:#}");
         let err = refuse_upx_scan_gate_on_go(&root.join("d/go"), &opts).unwrap_err();
-        let io = err.root_cause().downcast_ref::<std::io::Error>();
-        assert_eq!(
-            io.map(std::io::Error::kind),
-            Some(std::io::ErrorKind::NotFound),
-            "{err:#}"
-        );
+        assert_not_found(&err);
     }
 
     // /usr/bin/id, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.

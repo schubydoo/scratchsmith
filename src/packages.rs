@@ -1074,8 +1074,7 @@ mod tests {
                 return;
             }
             let base = etc.ancestors().nth(2).unwrap();
-            std::fs::rename(etc, etc.with_extension("walked")).unwrap();
-            std::os::unix::fs::symlink(base.join("host"), etc).unwrap();
+            crate::resolver::tests::swap_dir(etc, &base.join("host"));
         }
         for walk in [false, true] {
             let tmp = tempfile::tempdir().unwrap();

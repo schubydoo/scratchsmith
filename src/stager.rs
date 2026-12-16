@@ -1021,10 +1021,9 @@ pub fn stage(
 }
 
 /// [`stage`] plus [`stage_default_includes`], with the cache built last. `binary` is as for
-/// [`stage`]. The NSS modules sit
-/// beside libc, a directory the cache already scans, so building it after they are copied is
-/// what lists them. glibc loads them by name, so a module in a directory that only the
-/// binary's RUNPATH reaches is found through the cache alone.
+/// [`stage`]. The NSS modules sit beside libc, a directory the cache already scans, so building it
+/// after they are copied is what lists them. glibc loads them by name, so a module in a directory
+/// that only the binary's RUNPATH reaches is found through the cache alone.
 ///
 /// `at` places the binary at that image path instead of its own, for a program built in a
 /// temporary directory (`pack go`). Its libraries are found as before.
@@ -2046,10 +2045,11 @@ fn copy_from_handle(
     Ok(target)
 }
 
-// A file the resolver read past MAX_PINS, or an NSS module it never read, is opened again for
-// its copy, inside the root under `--sysroot` (TASK-562), so its copy must have the bytes that
-// were read and checked. Any other file swapped in at the path, an ELF of the same type or the
-// file a link swapped in there names, is removed and refused (TASK-410).
+// A file the resolver read past MAX_PINS is opened again for its copy, inside the root under
+// `--sysroot` (TASK-562), so any other file swapped in at the path, an ELF of the same type or
+// the file a link swapped in there names, is removed and refused. An NSS module is copied from
+// the handle of its check, but a write in place can change it after that check. Either way,
+// the copy must have the bytes that were read and checked (TASK-410).
 fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> Result<()> {
     let Some(digest) = digest else {
         return Ok(());
@@ -2070,15 +2070,14 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
     )
 }
 
-// The resolver read `src` as an ELF of type `e_type`. A copy with no pin opened it again,
-// inside the root under `--sysroot`, and a link or file swapped in between would ship whatever
-// it names, so read the copy,
-// which sits in the private staging tree where nothing else writes, and refuse it unless it is
-// still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is checked
-// (TASK-451): a copy from a held file is the inode the resolver read, which no swap at the path
-// reaches (a write in place that kept the type always passed here), and a copy past `MAX_PINS`
-// already matched the digest of the bytes read. A file the resolver did not read as an ELF,
-// such as an --include'd data file, has no `e_type` and is not checked.
+// The resolver read `src` as an ELF of type `e_type`. A copy with no pin opened it again, inside
+// the root under `--sysroot`, and a link or file swapped in between would ship whatever it names,
+// so read the copy, which sits in the private staging tree where nothing else writes, and refuse it
+// unless it is still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is
+// checked (TASK-451): a copy from a held file is the inode the resolver read, which no swap at the
+// path reaches (a write in place that kept the type always passed here), and a copy past `MAX_PINS`
+// already matched the digest of the bytes read. A file the resolver did not read as an ELF, such as
+// an --include'd data file, has no `e_type` and is not checked.
 fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<()> {
     let Some(e_type) = e_type else {
         return Ok(());
@@ -2258,6 +2257,7 @@ fn run_ldconfig(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
     use crate::resolver::{ResolvedInterp, ResolvedLib};
     use crate::test_support::{optional, required};
     use std::fs;
@@ -2306,20 +2306,6 @@ mod tests {
     thread_local! {
         pub(super) static AFTER_EXTRAS_WALK: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
-    }
-
-    // The swap a hook makes: the directory, and the value of the link that replaces it.
-    thread_local! {
-        static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    // A hook that swaps the directory `SWAP` names for its link, once.
-    fn swap_once(_: &Path) {
-        if let Some((dir, link)) = SWAP.with(|swap| swap.borrow_mut().take()) {
-            fs::rename(&dir, dir.with_extension("walked")).unwrap();
-            std::os::unix::fs::symlink(link, &dir).unwrap();
-        }
     }
 
     // `files` under `dest` that hold the host's secret.
@@ -2453,8 +2439,7 @@ mod tests {
         fn swap(src: &Path) {
             let dir = src.parent().unwrap();
             let host = dir.parent().unwrap().parent().unwrap().join("host");
-            fs::rename(dir, dir.with_extension("walked")).unwrap();
-            std::os::unix::fs::symlink(host, dir).unwrap();
+            crate::resolver::tests::swap_dir(dir, &host);
         }
         for walk in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
@@ -2474,13 +2459,7 @@ mod tests {
                 stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
             AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(None));
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
-            let err = result.unwrap_err();
-            let io = err.root_cause().downcast_ref::<std::io::Error>();
-            assert_eq!(
-                io.map(std::io::Error::kind),
-                Some(std::io::ErrorKind::NotFound),
-                "walk: {walk}: {err:#}"
-            );
+            assert_not_found(&result.unwrap_err().context(format!("walk: {walk}")));
         }
     }
 
@@ -2677,12 +2656,7 @@ mod tests {
         let dest = root.parent().unwrap().join("dest");
         fs::create_dir_all(&dest).unwrap();
         let err = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap_err();
-        let io = err.root_cause().downcast_ref::<std::io::Error>();
-        assert_eq!(
-            io.map(std::io::Error::kind),
-            Some(std::io::ErrorKind::NotFound),
-            "{err:#}"
-        );
+        assert_not_found(&err);
     }
 
     // TASK-563. Under `--sysroot`, the binary and the loader are copied from inside the root.
@@ -4056,8 +4030,7 @@ mod tests {
             res.sysroot = root.clone();
             res.pins
                 .insert(lib.clone(), Some(Pin::Digest(sha256(&original))));
-            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
-            std::os::unix::fs::symlink(base.join("host"), root.join("lib")).unwrap();
+            crate::resolver::tests::swap_dir(&root.join("lib"), &base.join("host"));
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
             let result = stage_files(&bin, &res, &base.join("out"), SymlinkMode::CopyAll);
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
@@ -4983,8 +4956,7 @@ mod tests {
                 return;
             }
             let base = dir.ancestors().nth(4).unwrap();
-            fs::rename(dir, dir.with_extension("walked")).unwrap();
-            std::os::unix::fs::symlink(base.join("host"), dir).unwrap();
+            crate::resolver::tests::swap_dir(dir, &base.join("host"));
         }
         for walk in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
