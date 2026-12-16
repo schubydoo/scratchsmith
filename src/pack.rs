@@ -205,6 +205,10 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         .map(|root| resolver::named_in(root, binary).unwrap_or_else(|| binary.to_path_buf()));
     let binary = real.as_path();
     let root = opts.sysroot.as_deref().unwrap_or(Path::new("/"));
+    #[cfg(test)]
+    if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
+        swap(binary);
+    }
     let info = resolver::read_elf_info_in(root, binary)?;
     if info.is_musl() {
         refuse_glibc_only_options(binary, opts)?;
@@ -347,6 +351,10 @@ fn add_binary_libs(
             false => resolver::locate(sysroot.root(), &add.src)
                 .with_context(|| format!("--add-binary {shown}"))?,
         };
+        #[cfg(test)]
+        if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
+            swap(&src);
+        }
         let info = resolver::read_elf_info_in(sysroot.root(), &src).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
@@ -2103,6 +2111,48 @@ fn path_component(name: &str) -> String {
 mod tests {
     use super::*;
 
+    // Runs between a `--sysroot` binary's or `--add-binary` file's `locate` and its read
+    // (TASK-563).
+    thread_local! {
+        pub(super) static AFTER_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    // The swap the hook makes: the directory, and the value of the link that replaces it.
+    thread_local! {
+        static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn swap_once(_: &Path) {
+        if let Some((dir, link)) = SWAP.with(|swap| swap.borrow_mut().take()) {
+            std::fs::rename(&dir, dir.with_extension("walked")).unwrap();
+            std::os::unix::fs::symlink(link, &dir).unwrap();
+        }
+    }
+
+    // `f`, with `dir` swapped for a link to `link` after the `locate` it runs.
+    fn swapped_after_locate<T>(dir: PathBuf, link: PathBuf, f: impl FnOnce() -> T) -> T {
+        SWAP.with(|swap| *swap.borrow_mut() = Some((dir, link)));
+        AFTER_LOCATE.with(|hook| hook.set(Some(swap_once)));
+        let out = f();
+        AFTER_LOCATE.with(|hook| hook.set(None));
+        assert!(
+            SWAP.with(|swap| swap.borrow_mut().take()).is_none(),
+            "no swap"
+        );
+        out
+    }
+
+    fn assert_not_found(err: &anyhow::Error) {
+        let io = err.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(
+            io.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{err:#}"
+        );
+    }
+
     // TASK-425 (TASK-405): a library only an `--add-binary` program needs is held open like
     // the packed binary's own, so one swapped in after the resolution does not ship.
     #[test]
@@ -2572,14 +2622,7 @@ mod tests {
     fn a_binary_that_needs_a_newer_glibc_than_the_staged_one_is_named() {
         // /usr/bin/id with one needed `GLIBC_2.x` name rewritten to `GLIBC_2.99`, in place
         // and at the same length, so only the version it needs changes.
-        let mut bytes = std::fs::read("/usr/bin/id").unwrap();
-        let at = bytes
-            .windows(11)
-            .position(|w| {
-                w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
-            })
-            .expect("id needs a two-digit GLIBC_2.x version");
-        bytes[at + 8..at + 10].copy_from_slice(b"99");
+        let bytes = id_needing_glibc_2_99();
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
@@ -3482,5 +3525,204 @@ mod tests {
         let before = opens();
         pack(bin, &opts, Sink::Rootfs(base.join("out"))).unwrap();
         assert_eq!(opens(), before, "the root was opened again by its path");
+    }
+
+    // TASK-563. `--add-binary`'s data-file check opens the file inside the root.
+    #[test]
+    fn a_readable_non_elf_check_reads_no_host_file() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        std::fs::write(host.join("data"), b"HOST SECRET").unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/data"), b"root").unwrap();
+        assert!(is_readable_non_elf(&root, &root.join("in/data")));
+        assert!(!is_readable_non_elf(&root, &root.join("d/data")));
+    }
+
+    // TASK-563. The --upx scan-gate check reads the binary inside the root.
+    #[test]
+    fn the_upx_scan_gate_check_reads_the_binary_in_the_root() {
+        use goblin::elf::section_header::SHT_PROGBITS;
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let payload = crate::resolver::tests::go_payload(64, 16);
+        let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
+        std::fs::write(host.join("go"), &go).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/go"), &go).unwrap();
+        let opts = PackOptions {
+            upx: true,
+            scan: Some(crate::supplychain::ScanRequest {
+                fail_on: Some(crate::supplychain::Severity::High),
+            }),
+            sysroot: Some(root.clone()),
+            ..PackOptions::default()
+        };
+        let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
+        assert!(err.is::<crate::cli::UsageError>(), "{err:#}");
+        let err = refuse_upx_scan_gate_on_go(&root.join("d/go"), &opts).unwrap_err();
+        let io = err.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(
+            io.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{err:#}"
+        );
+    }
+
+    // /usr/bin/id, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
+    fn id_needing_glibc_2_99() -> Vec<u8> {
+        let mut bytes = std::fs::read("/usr/bin/id").unwrap();
+        let at = bytes
+            .windows(11)
+            .position(|w| {
+                w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
+            })
+            .expect("id needs a two-digit GLIBC_2.x version");
+        bytes[at + 8..at + 10].copy_from_slice(b"99");
+        bytes
+    }
+
+    // TASK-563. The glibc version check reads the binary inside the root.
+    #[test]
+    fn the_glibc_version_check_reads_the_binary_in_the_root() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let id = id_needing_glibc_2_99();
+        std::fs::write(host.join("id"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/id"), &id).unwrap();
+        let mut resolution =
+            resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        resolution.sysroot = root.clone();
+        let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warnings = glibc_version_warnings(&root.join("d/id"), &[], &resolution);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // TASK-563. The musl check of an --add-binary file reads it inside the root.
+    #[test]
+    fn the_added_file_libc_check_reads_it_in_the_root() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let id = std::fs::read("/usr/bin/id").unwrap();
+        std::fs::write(host.join("lib.so"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/lib.so"), &id).unwrap();
+        let mut main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
+        let theirs = resolver::Resolution {
+            sysroot: root.clone(),
+            ..Default::default()
+        };
+        let bin = Path::new("/app");
+        let fits = |added: &Path| added_libs_fit(bin, &main, added, &theirs, "x");
+        let err = fits(&root.join("in/lib.so")).unwrap_err();
+        assert!(err.to_string().contains("loads glibc"), "{err:#}");
+        fits(&root.join("d/lib.so")).unwrap();
+    }
+
+    // TASK-563. An apk database is looked for inside the root.
+    #[test]
+    fn the_apk_database_is_looked_for_in_the_root() {
+        use crate::packages::PackagesOutput::Report;
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let db = host.join("apk/db/installed");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"").unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
+        let mut warnings = Vec::new();
+        let report = PackagesSelection::from_outputs(&[Report]).unwrap();
+        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("no dpkg or rpm database"),
+            "{warnings:?}"
+        );
+        // The control: the same database really in the root is found.
+        std::fs::remove_file(root.join("lib/apk")).unwrap();
+        std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
+        std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
+        let mut warnings = Vec::new();
+        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("uses apk"), "{warnings:?}");
+    }
+
+    // TASK-563. A `--sysroot` binary is read inside the root, also when its directory is
+    // swapped for a host link after `locate` found it.
+    #[test]
+    fn a_sysroot_binary_dir_swapped_after_locate_reads_no_host_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::copy("/usr/bin/id", root.join("app/exe")).unwrap();
+        std::fs::create_dir_all(base.join("host")).unwrap();
+        std::fs::write(base.join("host/exe"), b"HOST SECRET").unwrap();
+        let opts = PackOptions {
+            sysroot: Some(root.clone()),
+            ..Default::default()
+        };
+        let dest = base.join("dest");
+        let result = swapped_after_locate(root.join("app"), base.join("host"), || {
+            build_rootfs(&root.join("app/exe"), &dest, &opts).map(drop)
+        });
+        assert_not_found(&result.unwrap_err());
+    }
+
+    // TASK-563. An `--add-binary` file is read inside the root, also when its directory is
+    // swapped for a host link after `locate` found it. The hint for a non-ELF file reads it
+    // there too.
+    #[test]
+    fn an_add_binary_dir_swapped_after_locate_reads_no_host_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::copy("/usr/bin/id", root.join("app/tool")).unwrap();
+        std::fs::create_dir_all(base.join("host")).unwrap();
+        std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
+        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let added = [AddFile {
+            src: root.join("app/tool"),
+            dst: PathBuf::from("/tool"),
+        }];
+        let mut resolution = resolver::Resolution::default();
+        let result = swapped_after_locate(root.join("app"), base.join("host"), || {
+            add_binary_libs(
+                Path::new("/app"),
+                &main,
+                &mut resolution,
+                &added,
+                &Sysroot::new(&root),
+            )
+        });
+        let err = result.unwrap_err();
+        assert_not_found(&err);
+        assert!(
+            !format!("{err:#}").contains("add it with --add-file"),
+            "{err:#}"
+        );
+    }
+
+    // TASK-563. The glibc version check finds an added file inside the root.
+    #[test]
+    fn the_glibc_version_check_finds_an_added_file_in_the_root() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let id = id_needing_glibc_2_99();
+        std::fs::write(host.join("id"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/id"), &id).unwrap();
+        std::fs::copy("/usr/bin/id", root.join("in/plain")).unwrap();
+        let mut resolution =
+            resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        resolution.sysroot = root.clone();
+        let warn = |added: &str| {
+            let added = [AddFile {
+                src: root.join(added),
+                dst: PathBuf::from("/x"),
+            }];
+            glibc_version_warnings(&root.join("in/plain"), &added, &resolution)
+        };
+        assert_eq!(warn("in/id").len(), 1);
+        assert_eq!(warn("d/id"), Vec::<String>::new());
     }
 }
