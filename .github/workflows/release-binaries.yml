@@ -134,6 +134,8 @@ jobs:
           # syft). Sourced from Cargo.lock on purpose: the shipped binary is stripped
           # (profile.release strip=true), so a binary scan is empty; the lockfile is
           # the faithful, arch-independent dep record (one SBOM covers both arches).
+          # fuzz/ shares Cargo.lock, so scan it pruned to the entries the scratchsmith
+          # package reaches (scripts/shipped_lock.py). syft reads only a file named Cargo.lock.
           # Named to match the tag knope creates (v${version}); it rides checksums.txt,
           # so the provenance below and the caller's cosign signature cover it.
           version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
@@ -141,7 +143,9 @@ jobs:
             [0-9]*.[0-9]*.[0-9]*) : ;;
             *) echo "::error::could not parse package version from Cargo.toml (got '${version}')"; exit 1 ;;
           esac
-          syft scan file:Cargo.lock -o "cyclonedx-json=release/scratchsmith-v${version}.cdx.json"
+          mkdir "${RUNNER_TEMP}/sbom"
+          python3 scripts/shipped_lock.py Cargo.lock "${RUNNER_TEMP}/sbom/Cargo.lock"
+          syft scan "file:${RUNNER_TEMP}/sbom/Cargo.lock" -o "cyclonedx-json=release/scratchsmith-v${version}.cdx.json"
           # syft exits 0 even when a cataloger finds nothing; assert the SBOM actually
           # captured components so a broken scan can't publish a hollow SBOM.
           components=$(jq '.components | length' "release/scratchsmith-v${version}.cdx.json")

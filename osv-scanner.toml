@@ -1,5 +1,5 @@
-# OSV-Scanner config, read by OpenSSF Scorecard's Vulnerabilities check. It covers only the
-# Cargo.lock in this folder; fuzz/ has its own copy. cargo-deny keeps the same ignore in deny.toml.
+# OSV-Scanner config, read by OpenSSF Scorecard's Vulnerabilities check. It covers the Cargo.lock
+# in this folder, which fuzz/ shares. cargo-deny keeps the same ignore in deny.toml.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"

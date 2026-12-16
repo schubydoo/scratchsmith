@@ -4,8 +4,9 @@ Release artifacts are keyless-signed (cosign). They carry a SLSA build-provenanc
 Build Level 3 from v2.2.0 on.
 Each release from v1.0.0 on also ships a CycloneDX SBOM of Scratchsmith's own dependency graph. That file is
 `scratchsmith-v<ver>.cdx.json`, and it is listed in `checksums.txt`, so the signature and
-provenance cover it too. It reflects the full `Cargo.lock` graph, so it includes build- and
-dev-dependencies, not only the crates that link into the shipped binary.
+provenance cover it too. It reflects the `Cargo.lock` graph of the `scratchsmith` package, so it
+includes build- and dev-dependencies, not only the crates that link into the shipped binary. It
+leaves out the fuzz harness, which shares the lockfile but does not ship.
 
 The release also carries `scratchsmith.intoto.jsonl`, the SLSA provenance bundle. You do not need
 to download it, because `gh attestation verify` reads the attestation from GitHub. That needs `gh`

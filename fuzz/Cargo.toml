@@ -23,9 +23,6 @@ serde_json = "1"
 [dependencies.scratchsmith]
 path = ".."
 
-# Detach from any parent workspace (scratchsmith's root is a single crate, not a workspace).
-[workspace]
-
 [[bin]]
 name = "parse_elf_info"
 path = "fuzz_targets/parse_elf_info.rs"

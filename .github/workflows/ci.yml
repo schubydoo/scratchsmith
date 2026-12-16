@@ -250,15 +250,19 @@ jobs:
           tool: cargo-audit,cargo-deny
       - name: Audit
         run: cargo audit
-      # fuzz/ is a DETACHED workspace (empty [workspace] in fuzz/Cargo.toml), so it resolves
-      # its own graph and bare `cargo audit` above never reads fuzz/Cargo.lock. That blind spot
-      # left RUSTSEC-2026-0285 (rustls 0.23.44) sitting in fuzz/Cargo.lock after the main lock
-      # was patched, visible only as a weekly Scorecard alert. Renovate's Monday lockFileMaintenance
-      # does cover this file, but a required check must not wait a week for it.
-      - name: Audit fuzz lockfile
-        run: cargo audit --file fuzz/Cargo.lock
       - name: Deny
         run: cargo deny check
+      # The release SBOM scans Cargo.lock pruned by scripts/shipped_lock.py (TASK-591). Run it
+      # on every PR, so a lock that it refuses fails here and not in a release.
+      - name: Prune the lock for the release SBOM
+        run: |
+          set -euo pipefail
+          python3 scripts/shipped_lock.py Cargo.lock "$RUNNER_TEMP/Cargo.lock"
+          grep -q '^name = "scratchsmith"$' "$RUNNER_TEMP/Cargo.lock"
+          if grep -E '^name = "(scratchsmith-fuzz|libfuzzer-sys)"$' "$RUNNER_TEMP/Cargo.lock"; then
+            echo "::error::the pruned lock still holds the fuzz harness"
+            exit 1
+          fi
 
   install-script:
     # TASK-434: install.sh finds the latest release from the web redirect of
@@ -500,8 +504,8 @@ jobs:
           done
 
   fuzz-check:
-    # The fuzz harness lives in a detached workspace (fuzz/), so lint/msrv/test above never
-    # compile it — a refactor of a fuzzed entry point (parse_elf_info, hardening_from_bytes,
+    # The fuzz harness (fuzz/) is a workspace member outside default-members, so lint/msrv/test
+    # above never compile it — a refactor of a fuzzed entry point (parse_elf_info, hardening_from_bytes,
     # resolve_with) can break a target and otherwise only surface in a NON-required
     # ClusterFuzzLite run. `cargo check` type-checks the harness so that drift fails a required
     # check. Stable is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags), not to check.
@@ -515,8 +519,6 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
-          components: rustfmt
-          cache-workspaces: fuzz
           rustflags: ""
       # -D warnings holds the harness to the main crate's clippy bar: catches warning-only drift
       # (unused import, a newly-#[deprecated] call) that a bare `check` exits 0 on. Deps are
@@ -524,7 +526,9 @@ jobs:
       # CFLAGS mirrors the optimization level the ClusterFuzzLite image forces on C deps: a
       # build script that only works at the default flags (aws-lc-sys's jitterentropy, broken
       # by a cc bump) otherwise fails first in the NON-required fuzzing run.
-      - run: cargo check --manifest-path fuzz/Cargo.toml
+      # --locked: fuzz/ shares the root Cargo.lock, so a dependency the harness alone needs must
+      # be in that lock already (TASK-591).
+      - run: cargo check --locked --manifest-path fuzz/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
           CFLAGS: "-O1"
@@ -541,11 +545,6 @@ jobs:
             exit 1
           fi
           echo "fuzz budget: $budget s over $targets targets = $share s each"
-      # After the type-check, so an API break in a target is reported before a format drift.
-      # The main `Format` step reads the root workspace only, and fuzz/ is detached, so its
-      # targets drifted from rustfmt unseen.
-      - name: Format (fuzz)
-        run: cargo fmt --manifest-path fuzz/Cargo.toml --all --check
 
   semver:
     # INFORMATIONAL ONLY — deliberately NOT in ci-required-checks below, so it never

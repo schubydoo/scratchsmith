@@ -3,7 +3,7 @@
 
 Usage: rustsec_autofix.py <out_dir>
 
-For each workspace lockfile (Cargo.lock, fuzz/Cargo.lock) it runs `cargo audit`, then
+For the workspace lockfile (Cargo.lock, which fuzz/ shares) it runs `cargo audit`, then
 `cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
 yanked crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
 and a crate pinned only in a lockfile waits for the weekly lockFileMaintenance. A yank
@@ -22,18 +22,25 @@ A lockfile in which the update fixed nothing is restored, so it never makes a PR
 Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
 [...], "held": [...], "min_age_days": int, "aged": [...], "auto_merge": bool}; a yank shows as
 `yanked:<crate>@<version>`). `aged` lists each version a yank-only update that passed the age
-check moves to, with its publish time and age in days. `auto_merge` is false when the update
-fixes only yanks, or moves a yanked crate in a lockfile where it fixes no advisory: a crate's
-publisher can yank a version at will and so pick when this job moves the lockfile, onto a
-release no person has looked at (TASK-320, decision-076). That PR waits for a person. A
-lockfile that the update moves only for yanks is also held back, unchanged, while any version
+check moves to, with its publish time and age in days.
+
+A shipped fix is an advisory fix in a crate that the scratchsmith package reaches in Cargo.lock
+(shipped_lock.py), the set the release SBOM lists. Only a shipped fix auto-merges and writes
+`.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later run never
+overwrites an unreleased fragment from an earlier one. An update with a shipped fix
+auto-merges, and takes any other fix in the same lockfile with it. `auto_merge` is false for an
+update with no shipped fix, which then waits for a person. Its other fixes are:
+- A yank: a crate's publisher can yank a version at will and so pick when this job moves the
+  lockfile, onto a release no person has looked at (TASK-320, decision-076).
+- An advisory in a crate that only the fuzz harness uses (libfuzzer-sys): fuzz/ never ships,
+  but its --recursive update can move a crate that does (TASK-591).
+
+A lockfile that the update moves only for yanks is also held back, unchanged, while any version
 the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published to
 go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is listed
-in `held` with the day it clears. An advisory fix skips the age check and still auto-merges, so
-a vulnerability fix is not held back. If an advisory in the main lockfile was fixed, also
-writes `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later
-run never overwrites an unreleased fragment from an earlier one. A yank alone writes no
-fragment: it is no security fix.
+in `held` with the day it clears. Any advisory fix skips the age check, so a vulnerability fix
+is not held back, and so do the yanks in its lockfile. A yank alone writes
+no fragment: it is no security fix.
 """
 
 import datetime
@@ -48,7 +55,9 @@ import urllib.parse
 import urllib.request
 from typing import NoReturn
 
-WORKSPACES = (pathlib.Path("."), pathlib.Path("fuzz"))
+import shipped_lock
+
+WORKSPACES = (pathlib.Path("."),)
 CHANGESETS = pathlib.Path(".changeset")
 MIN_AGE_DAYS = 3
 CRATES_IO = "https://crates.io/api/v1/crates"
@@ -165,6 +174,11 @@ def is_yank(r: dict) -> bool:
     return r["id"].startswith("yanked:")
 
 
+def is_shipped_fix(r: dict, ships: set[tuple[str, str]]) -> bool:
+    """An advisory fix in a crate that the scratchsmith package reaches."""
+    return not is_yank(r) and (r["crate"], r["from"]) in ships
+
+
 def row(ws: pathlib.Path, v: dict) -> dict:
     return {
         "workspace": str(ws),
@@ -187,6 +201,8 @@ def main() -> None:
     # age check and so opens a PR (TASK-399). A held update is listed in `held` instead.
     aged: list[dict] = []
     now = datetime.datetime.now(datetime.timezone.utc)
+    # Before any update, so a fixed crate is matched at the version that it had.
+    ships = shipped_lock.reachable(pathlib.Path("Cargo.lock").read_text())
     for ws in WORKSPACES:
         original = (ws / "Cargo.lock").read_text()
         before = audit(ws)
@@ -230,9 +246,9 @@ def main() -> None:
                 r = row(ws, v)
                 r["to"] = new_versions(locked_before, locked_after, r["crate"])
                 ws_rows.append(r)
-        # A lockfile moved only for yanks waits until every version the update added,
-        # the yanked crate's and any dependency --recursive moved, is old enough. An
-        # advisory fix in the same lockfile skips the age check, and so do its yanks.
+        # A lockfile moved only for yanks waits until every version the update added, the
+        # yanked crate's and any dependency --recursive moved, is old enough. Any advisory
+        # fix in the same lockfile skips the age check, and so do its yanks.
         if ws_rows and all(is_yank(r) for r in ws_rows):
             young, clears, checked = too_new(locked_after - locked_before, now)
             if not young:
@@ -273,31 +289,32 @@ def main() -> None:
         else:
             what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
         lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
-    # A yank moves a lockfile only alongside an advisory fix in that same lockfile, so an
-    # advisory fixed in fuzz/Cargo.lock never carries a yank-driven move of Cargo.lock.
-    advisory_locks = {r["workspace"] for r in fixed if not is_yank(r)}
+    # Auto-merge only when every lockfile that moves holds a shipped fix. With one lockfile
+    # in WORKSPACES the second message below cannot show; it stays for a second workspace.
+    advisory_locks = {r["workspace"] for r in fixed if is_shipped_fix(r, ships)}
     auto_merge = bool(advisory_locks) and all(
-        r["workspace"] in advisory_locks for r in fixed if is_yank(r)
+        r["workspace"] in advisory_locks for r in fixed if not is_shipped_fix(r, ships)
     )
     if fixed and not auto_merge:
         what = (
-            "fixes only yanked crates"
+            "fixes only yanked crates or crates that do not ship"
             if not advisory_locks
-            else "moves a yanked crate in a lockfile where it fixes no advisory"
+            else "moves a yanked or fuzz-only crate in a lockfile where it fixes no shipped "
+            "advisory"
         )
         lines += [
             "",
             (
                 f"This update {what}, so it does not merge by itself: a crate's publisher can "
-                "yank a version to make this job move the lockfile. Check the new versions "
-                "before you merge it."
+                "yank a version to make this job move the lockfile, and a fuzz-only fix can "
+                "move a crate that ships. Check the new versions before you merge it."
             ),
         ]
     if aged:
         lines += [
             "",
             (
-                f"Each version this yank fix moves to is at least {MIN_AGE_DAYS} days old on "
+                f"Each version this update moves to is at least {MIN_AGE_DAYS} days old on "
                 "crates.io:"
             ),
             "",
@@ -343,7 +360,7 @@ def main() -> None:
         ]
     (out / "body.md").write_text("\n".join(lines) + "\n")
 
-    main_fixed = [r for r in fixed if r["workspace"] == "." and not is_yank(r)]
+    main_fixed = [r for r in fixed if is_shipped_fix(r, ships)]
     if main_fixed:
         ids = sorted({r["id"] for r in main_fixed})
         crates = sorted({f"{r['crate']} {r['to']}" for r in main_fixed})

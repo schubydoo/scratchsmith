@@ -4,12 +4,14 @@
 //! HTML, which lists every linked crate). The tests are `#[ignore]`d so a normal `cargo test`
 //! or CI run skips them (a fresh checkout has no `fuzz/corpus`).
 //!
-//! Grow a corpus, then read it:
-//!   cargo +nightly fuzz run parse_elf_info -- -max_total_time=60
-//!   cargo llvm-cov --test fuzz_corpus_replay -- --ignored
+//! Grow a corpus, then read it. Run cargo-fuzz from `fuzz/` (see `fuzz/README.md`) and the
+//! replay from the repo root, which reads the relative `fuzz/corpus`:
+//!   cd fuzz && cargo +nightly fuzz run parse_elf_info -- -max_total_time=60
+//!   cd .. && cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 //!
 //! Only the byte-in targets are replayable here; `resolve_graph` and `unpack_structured`
-//! take `Arbitrary`-structured input, so measure those with `cargo +nightly fuzz coverage`.
+//! take `Arbitrary`-structured input, so measure those with `cargo +nightly fuzz coverage`
+//! (also from `fuzz/`).
 
 use std::fs;
 use std::path::Path;

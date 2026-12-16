@@ -1,12 +1,19 @@
 # Fuzzing
 
 Scratchsmith fuzzes every entry point that parses untrusted external bytes. The `fuzz/`
-crate is a detached workspace the main build never compiles. Run a target with cargo-fuzz on
-nightly:
+crate is a member of the root workspace and shares its `Cargo.lock`. It is not a default
+member, so the main build never compiles it. Run a target with cargo-fuzz on nightly, from the
+`fuzz/` folder:
 
 ```sh
+cd fuzz
 cargo +nightly fuzz run <target>
 ```
+
+Run cargo-fuzz from `fuzz/`, not from the repository root. The root release profile turns on
+LTO, which drops the sanitizer-coverage symbols, so the link fails. When you run cargo-fuzz
+from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol stripping off.
+`.clusterfuzzlite/build.sh` sets the same values for the ClusterFuzzLite build.
 
 ## Targets
 
@@ -70,8 +77,9 @@ in CI, and they are not committed:
 first:
 
 ```sh
-mkdir -p fuzz/corpus/parse_elf_info
-cp /usr/bin/id fuzz/corpus/parse_elf_info/
+cd fuzz
+mkdir -p corpus/parse_elf_info
+cp /usr/bin/id corpus/parse_elf_info/
 cargo +nightly fuzz run parse_elf_info -- -max_total_time=60
 ```
 
@@ -92,6 +100,7 @@ covers only the byte-in targets. `cargo llvm-cov` excludes dependencies by defau
 corpus first, then read it:
 
 ```sh
+cd fuzz
 cargo +nightly fuzz run parse_elf_info -- -max_total_time=60
 cargo +nightly fuzz run glibc_versions -- -max_total_time=60
 cargo +nightly fuzz run analyze_hardening -- -max_total_time=60
@@ -100,6 +109,7 @@ cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
 cargo +nightly fuzz run source_spec -- -max_total_time=60
+cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 ```
 
@@ -115,5 +125,5 @@ The required `fuzz harness check` CI job type-checks this crate, so an API chang
 a target fails a required check. Run the same command locally:
 
 ```sh
-RUSTFLAGS="-D warnings" cargo check --manifest-path fuzz/Cargo.toml
+RUSTFLAGS="-D warnings" cargo check --locked --manifest-path fuzz/Cargo.toml
 ```
