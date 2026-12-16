@@ -3731,13 +3731,33 @@ pub(crate) mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
-    // Called at the start of `cache_miss`, `arch_fits` and `arch_of`. The helper's caller
-    // already walked the path, so the swap lands between that walk and the helper's read. It
-    // is undone when the helper returns, so the rest of the walk sees the root as it was.
+    thread_local! {
+        // TASK-563: the swap a test hook makes: the directory, and the value of the link that
+        // replaces it. Shared by the pack, stager and resolver tests.
+        pub(crate) static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    // Swap `dir` for a link to `link`, keeping `dir` beside it as `<dir>.walked`.
+    pub(crate) fn swap_dir(dir: &Path, link: &Path) {
+        fs::rename(dir, dir.with_extension("walked")).unwrap();
+        std::os::unix::fs::symlink(link, dir).unwrap();
+    }
+
+    // A hook that makes the swap `SWAP` holds, once.
+    pub(crate) fn swap_once(_: &Path) {
+        if let Some((dir, link)) = SWAP.with(|swap| swap.borrow_mut().take()) {
+            swap_dir(&dir, &link);
+        }
+    }
+
+    // Called in `cache_miss` (after its name check), `arch_fits` and `arch_of`, before their
+    // read. The helper's caller already walked the path, so the swap lands between that walk
+    // and the helper's read. It is undone when the helper returns, so the rest of the walk sees
+    // the root as it was.
     pub(super) fn swap_before(at: &str) -> Option<Unswap> {
         let (_, dir, link) = SWAP_AT.with(|s| s.borrow_mut().take_if(|(name, ..)| *name == at))?;
-        fs::rename(&dir, dir.with_extension("walked")).unwrap();
-        std::os::unix::fs::symlink(link, &dir).unwrap();
+        swap_dir(&dir, &link);
         Some(Unswap(dir))
     }
 
@@ -3745,9 +3765,30 @@ pub(crate) mod tests {
 
     impl Drop for Unswap {
         fn drop(&mut self) {
+            // While a panic unwinds, a second one would abort the test and hide the first.
+            if std::thread::panicking() {
+                return;
+            }
             fs::remove_file(&self.0).unwrap();
             fs::rename(self.0.with_extension("walked"), &self.0).unwrap();
         }
+    }
+
+    // TASK-589. A test that panics with a swap in place shows its own panic: the undo, which
+    // would fail too, does not panic a second time and abort the run.
+    #[test]
+    fn an_unswap_during_a_panic_keeps_the_first_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("never-swapped");
+        let caught = std::panic::catch_unwind(|| {
+            let _undo = Unswap(gone);
+            panic!("the test's own failure");
+        });
+        let payload = caught.unwrap_err();
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the test's own failure")
+        );
     }
 
     // TASK-563: scripted facts by host path, each read walked in the root it is given. A read
@@ -5214,14 +5255,13 @@ pub(crate) mod tests {
         // Swap once, before the read of `target`.
         fn swap(&self, path: &Path) {
             if path == self.target && !self.dir.is_symlink() {
-                fs::rename(&self.dir, self.dir.with_extension("walked")).unwrap();
-                std::os::unix::fs::symlink(&self.link, &self.dir).unwrap();
+                swap_dir(&self.dir, &self.link);
             }
         }
     }
 
     // The swapped read must fail to open: no byte of the host file is read.
-    fn assert_not_found(err: &anyhow::Error) {
+    pub(crate) fn assert_not_found(err: &anyhow::Error) {
         let io = err.root_cause().downcast_ref::<std::io::Error>();
         assert_eq!(
             io.map(std::io::Error::kind),
@@ -5688,8 +5728,7 @@ pub(crate) mod tests {
 
         fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
             if path == self.target && !self.dir.is_symlink() {
-                fs::rename(&self.dir, self.dir.with_extension("walked")).unwrap();
-                std::os::unix::fs::symlink(&self.link, &self.dir).unwrap();
+                swap_dir(&self.dir, &self.link);
             }
             GoblinSource.read_in(root, path)
         }
@@ -5715,6 +5754,45 @@ pub(crate) mod tests {
             };
             let res = resolve_with(&root.join("app/exe"), &Sysroot::new(&root), &[], &src);
             assert_not_found(&res.expect_err(how));
+        });
+    }
+
+    // TASK-589. `graph` resolves a `--sysroot` binary without the pack's own `locate`, so the
+    // walk's `locate` is what keeps a binary behind a link that climbs out of the root from
+    // naming the host's file. Inside the root, `d/exe` is `<root>/host/exe`, which is not there.
+    #[test]
+    fn a_binary_behind_a_climbing_link_is_not_located_on_the_host() {
+        with_both_opens(|how| {
+            let (_tmp, root, host) = climbing_root();
+            fs::copy(std::env::current_exe().unwrap(), host.join("exe")).unwrap();
+            let err = resolve_with(
+                &root.join("d/exe"),
+                &Sysroot::new(&root),
+                &[],
+                &GoblinSource,
+            )
+            .expect_err(how);
+            assert!(
+                err.to_string().contains("not in the --sysroot root"),
+                "{how}: {err:#}"
+            );
+        });
+    }
+
+    // TASK-589. The same for the program of `--add-binary`'s musl walk.
+    #[test]
+    fn a_musl_program_behind_a_climbing_link_is_not_located_on_the_host() {
+        with_both_opens(|how| {
+            let (_tmp, root, host) = climbing_root();
+            fs::copy(std::env::current_exe().unwrap(), host.join("exe")).unwrap();
+            let program = root.join("d/exe");
+            let err =
+                resolve_musl_library_with(&program, &program, &Sysroot::new(&root), &GoblinSource)
+                    .expect_err(how);
+            assert!(
+                err.to_string().contains("not in the --sysroot root"),
+                "{how}: {err:#}"
+            );
         });
     }
 
