@@ -5,6 +5,109 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.2 (2026-12-16)
+
+### Fixes
+
+#### Without openat2, the `--sysroot` walk reads `.` and a trailing `/` as the kernel does ([#837](https://github.com/schubydoo/scratchsmith/pull/837))
+
+Where openat2 is missing or blocked, scratchsmith walks a `--sysroot` path itself. Through
+2.6.1, that walk dropped a `.` part and a trailing `/` in a link value, so a link such as
+`lib -> libc.so.6/` opened the file. Now such a link fails, as it does with openat2.
+
+#### `pack` warns when the binary is a link to a program of another name ([#833](https://github.com/schubydoo/scratchsmith/pull/833))
+
+On Alpine, `/usr/bin/id` is a link to busybox, and the default entrypoint is the real path. So
+the image runs busybox, which prints its help. If the path you name is a link to a file of
+another name, `pack` now warns. The warning names the flags that run the program by that name.
+
+### Security
+
+#### `--deny`, `--require` and the libc checks judge the library that ships ([#831](https://github.com/schubydoo/scratchsmith/pull/831))
+
+Through 2.6.1, these checks read each library again by its path after the dependency walk. A
+link swapped in at that path made them judge another file than the one that `pack` copied. Now
+they judge the bytes that the walk read, which are the bytes that ship. The glibc version check
+judges the loader the same way. See [Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-library-loader-or-included-file-swapped-while-pack-runs).
+
+#### The soname check before `ldconfig` costs time linear in the library's size ([#832](https://github.com/schubydoo/scratchsmith/pull/832))
+
+Before `ldconfig` runs, `pack` refuses a library whose soname has a `..` part. Through 2.6.1,
+a crafted library with many soname entries into one long string made that check copy each
+name in full. A 1 MiB file was able to cost about 16 GiB of memory. Now the check reads the
+library in time linear in its size and copies only the name that it refuses.
+
+#### Under `--sysroot`, a kept `--add-file` link is read inside the root ([#834](https://github.com/schubydoo/scratchsmith/pull/834))
+
+Through 2.6.1, scratchsmith read a kept `--add-file` link (`--symlinks`) through the host.
+When a directory in the root was a link to a place the root does not have, the image
+carried a host link's value. A directory swapped for such a link during the pack did the same.
+Now the link is read from its directory inside the root, and such a source fails the pack with
+exit `1`.
+
+### Performance
+
+#### `--strip` runs `strip` once for all files ([#820](https://github.com/schubydoo/scratchsmith/pull/820))
+
+Through 2.6.1, `--strip` started one `strip` process for each ELF file it stripped. Now one process
+strips all of them, and a very long list is split over a few calls. If a call exits with an error,
+`strip` runs again on each file, so the error still names the file. On a test host, `pack --strip` of
+`ffmpeg`, with more than 200 libraries, went from about 840 ms to about 470 ms.
+
+#### `diff` reads a file only when it needs to compare it ([#842](https://github.com/schubydoo/scratchsmith/pull/842))
+
+Through 2.6.1, `diff` computed the SHA-256 of every file in both trees. Now, when both trees have
+a file at the same size, `diff` compares its bytes and stops at the first difference. A file that
+is in one tree only or that changed size is not read. On two 3 GB trees from the page cache,
+`diff` went from about 3.4 s to about 0.6 s. The report does not change.
+
+#### `index` fetches up to four sources at a time ([#841](https://github.com/schubydoo/scratchsmith/pull/841))
+
+Through 2.6.1, `index` fetched each source image one after the other. Now it fetches up to four
+at the same time. The index entries, the pushed digest and the first error still follow the
+order of the sources. With six sources on ttl.sh, the median `index` run went from about 3.8 s
+to about 2.0 s.
+
+#### `--push` skips blobs that the registry already has ([#830](https://github.com/schubydoo/scratchsmith/pull/830))
+
+Through 2.6.1, `--push` uploaded the layer and the config on every push. Now it asks the
+registry first and uploads only a blob that the registry does not report. When the login can
+also pull, a reproducible image pushed again to the same repository sends no layer bytes. In a
+test, a repeated push of an `ffmpeg` image skipped a 97 MB layer upload.
+
+#### `pack` reads each library once ([#831](https://github.com/schubydoo/scratchsmith/pull/831))
+
+Through 2.6.1, `pack` read most libraries four times, and once more with `--deny` or
+`--require`. Now the dependency walk reads each library once, and later checks use that read.
+A test pack of `ffmpeg` (214 libraries) with `--deny` opened 219 library files in place of
+1,064. Its stage step took 150 ms in place of 285 ms.
+
+#### `--packages` asks `rpm` about several files at once ([#826](https://github.com/schubydoo/scratchsmith/pull/826))
+
+On an rpm host, `--packages` now asks `rpm` about up to 8 files at the same time, not one at a
+time. On rpm 4.11, which has no `rpmdb --exportdb`, the default `sbom` no longer asks `rpm` a
+second time. On a Fedora 44 host, a report for 183 files went from about 1.8 s to about 0.25 s.
+The packages, the SBOM and the image do not change.
+
+#### A pack builds the image layer as a stream and uses less memory ([#815](https://github.com/schubydoo/scratchsmith/pull/815))
+
+`pack` no longer holds the uncompressed layer and each whole file in memory. Only the
+compressed layer stays in memory. For a pack with one 300 MB file that does not compress, peak
+memory went down from about 598 MB to about 323 MB. The image bytes and digests do not change.
+
+#### `unpack` finds each entry's parent directory with one system call ([#844](https://github.com/schubydoo/scratchsmith/pull/844))
+
+Through 2.6.1, `unpack` opened the target directory again for each layer entry and then walked to
+the entry's parent one directory at a time. Now it opens the target once per layer for its
+entries, and opens a parent of existing directories with one `openat2` call. That call follows no
+symlink, and any other case takes the old walk, so the refusals do not change. On a layer of
+41,110 entries, `unpack` made about 66% fewer system calls and went from about 0.58 s to about
+0.47 s.
+
+#### `unpack` no longer holds the archive in memory ([#821](https://github.com/schubydoo/scratchsmith/pull/821))
+
+Through 2.6.1, `unpack` held every blob of the archive in memory. Now it spools the blobs to one temporary file with no name, in the nearest existing directory at or above the target. That directory needs free disk space about the size of the archive, plus its largest decompressed layer. If you cannot write to it, `unpack` stops with a "making a spool file" error.
+
 ## 2.6.1 (2026-12-14)
 
 ### Fixes
