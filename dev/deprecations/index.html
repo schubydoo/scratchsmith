@@ -2024,15 +2024,18 @@ library by that walk, and then the resolver opened the path through the host. A 
 root swapped for a link to a host directory between the two steps made that read take a host
 file. Now the resolver's read stays inside the root. When the path is not there, the read fails
 with exit <code>1</code>. The read uses the kernel's <code>openat2</code> call. Where the kernel lacks <code>openat2</code>, or a
-seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, the stager copies
+seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1, that walk
+dropped a <code>.</code> part and a trailing <code>/</code> in a link value. Since 2.6.2, it reads them as the kernel
+does, so a link such as <code>lib -&gt; libc.so.6/</code> now fails, as with <code>openat2</code>. As in 2.6.0, the stager copies
 the file that read held open. Past 256 held files it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
 <code>--add-file</code> source. Since 2.6.2, so does the read of an <code>--add-file</code> link that
-<code>--symlinks</code> keeps. Such a swap needs someone else who can write the root while <code>pack</code> runs, so
-no working pack depends on it. Through 2.6.1, that read of a kept link also took a host link with
-no swap, when a directory in the root linked to a host directory. A root is a tree of the target
-system, where such a link is broken anyway.</p>
+<code>--symlinks</code> keeps. Each of these swaps needs someone else who can write the root while <code>pack</code>
+runs, so no working pack depends on them. Through 2.6.1, when a directory in the root was a link
+to a place the root does not have, the read of a kept link also took a host link with no swap.
+Since 2.6.2, such a source fails the pack with exit <code>1</code>. A root is a tree of
+the target system, where such a link is broken anyway.</p>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
