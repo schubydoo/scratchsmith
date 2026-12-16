@@ -2919,6 +2919,7 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
     use std::io::Cursor;
 
     // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
@@ -3670,10 +3671,27 @@ mod tests {
         UNPACK_FORCE_WALK.with(|f| f.set(false));
     }
 
+    // The kernel's own openat2, past the test hooks: `None` where it is missing (ENOSYS) or
+    // blocked (EPERM, an older seccomp profile). There the fast path never answers and every
+    // entry takes the walk, so a test that counts hits cannot run.
+    fn openat2_answers() -> Option<()> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, CWD};
+        let tmp = tempfile::tempdir().unwrap();
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        match rustix::fs::openat2(CWD, tmp.path(), flags, Mode::empty(), ResolveFlags::empty()) {
+            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => None,
+            _ => Some(()),
+        }
+    }
+
+    const NO_OPENAT2: &str = "openat2 is missing or blocked (ENOSYS or EPERM), so the fast path \
+                              cannot answer";
+
     // TASK-466: the fast path answers a path of existing directories alone, with the walk's
     // image path, and makes nothing.
     #[test]
     fn the_fast_path_opens_existing_directories_as_the_walk_does() {
+        required!(openat2_answers(), NO_OPENAT2);
         allow_fast_path();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
@@ -3705,6 +3723,7 @@ mod tests {
     // The hook of the CI step that forces the walk keeps openat2 from answering.
     #[test]
     fn the_force_walk_hook_turns_the_fast_path_off() {
+        required!(openat2_answers(), NO_OPENAT2);
         use tar::EntryType::{Directory, Regular};
         let layer = tar_shapes(&[
             ("a/", Directory, ""),
@@ -3727,6 +3746,7 @@ mod tests {
     // answers nothing, and without it the fast path answers.
     #[test]
     fn the_force_walk_variable_takes_effect() {
+        required!(openat2_answers(), NO_OPENAT2);
         use tar::EntryType::{Directory, Regular};
         let forced = std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1");
         let layer = tar_shapes(&[("a/", Directory, ""), ("a/f", Regular, "1")]);
