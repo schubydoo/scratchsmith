@@ -26,9 +26,9 @@ else
   export RUSTUP_TOOLCHAIN=nightly
 fi
 # fuzz/ is a member of the root workspace, so it builds with the root [profile.release], which
-# strips symbols and turns on LTO for the shipped binary. Undo those for the fuzz build: a crash
-# stack and the coverage report need the symbols, and LTO only slows the build. These are the
-# defaults the fuzz crate had as a detached workspace.
+# strips symbols and turns on LTO for the shipped binary. Undo those for the fuzz build: LTO drops
+# the sanitizer-coverage symbols and fails the link, and a crash stack and the coverage report
+# need the symbols. These are the defaults the fuzz crate had as a detached workspace.
 export CARGO_PROFILE_RELEASE_LTO=false
 export CARGO_PROFILE_RELEASE_STRIP=false
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
