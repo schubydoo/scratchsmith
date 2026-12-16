@@ -2201,6 +2201,7 @@ root you keep pinned for your builds:</p>
   inside it. These reads of files under <code>DIR</code> walk their links the same way:<ul>
 <li>the resolver's read of the loader and of each library</li>
 <li>the stager's copies, NSS modules, locale files and <code>--add-file</code> sources</li>
+<li>the value of an <code>--add-file</code> link that <code>--symlinks</code> keeps</li>
 <li>the os-release that <code>--packages</code> copies</li>
 </ul>
 </li>
@@ -2612,6 +2613,13 @@ as zstd, stops the unpack with exit code <code>1</code>, and the message names t
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
+<p><code>unpack</code> does not hold the archive in memory. It keeps the archive's blobs, and the layer it
+applies once decompressed, in temporary files with no name. These files are on the file system of
+the target directory, not in <code>$TMPDIR</code>. When the target does not exist yet, they are on the file
+system of its nearest existing parent. That file system needs room for the archive and its
+largest decompressed layer, as well as the image. When <code>unpack</code> ends, also on an error, the files
+are gone. If you cannot write to the directory that holds these files, <code>unpack</code> stops with a
+"making a spool file" error.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. To pack against the root of a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
@@ -2871,6 +2879,15 @@ tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it 
 is the default entrypoint. A program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>
 instead. So an <code>--entrypoint</code> or <code>--healthcheck</code> that runs the binary must name its path in the
 image. Scratchsmith does not check either one.</p>
+<p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils.
+On Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that
+runs <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another
+name. Then, with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. A versioned name, such as
+<code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
+<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps
+the link in the image and runs the program by that name. The warning also comes for a link to a
+program that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the
+warning, set <code>--entrypoint</code> to it.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as

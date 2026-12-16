@@ -1689,6 +1689,11 @@ refused the same way.</p>
 <p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
 no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
 of it.</p>
+<p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
+the glibc version check read each library again by its path. A swap after the walk made them
+judge a file that did not ship. Now they use what the resolver read of each library, and the
+glibc version check also its read of the loader. So a pack whose check passed on a swapped file
+now gets the result of the file that ships.</p>
 <h3 id="an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module">An ELF that the loader cannot load, named by the binary, a library or an NSS module<a class="headerlink" href="#an-elf-that-the-loader-cannot-load-named-by-the-binary-a-library-or-an-nss-module" title="Permanent link">&para;</a></h3>
 <p>The same names can point at a host file that is an ELF but not a library, such as a core dump.
 Through 1.7.2, scratchsmith staged that file. A core dump holds the memory of a crashed
@@ -1750,8 +1755,9 @@ and no build tool writes <code>..</code> into one, so no working image depends o
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
 soname. Rebuild the library with a plain soname, or leave the file out of the image.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
-<p><code>unpack</code> holds every blob of an image archive in memory. Through 1.7.2, a large or sparse
-archive file let one entry fill memory, and an archive read from a pipe had no total limit.</p>
+<p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
+or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
+limit.</p>
 <p>Now <code>unpack</code> refuses an entry larger than 2 GiB plus 2 MiB, and a pipe that yields more than
 16 GiB in all, and exits <code>1</code>. A gzip layer that decompresses past 2 GiB was already refused, so
 an uncompressed layer over 2 GiB is now refused too. An archive file on disk keeps its own size
@@ -2018,12 +2024,18 @@ library by that walk, and then the resolver opened the path through the host. A 
 root swapped for a link to a host directory between the two steps made that read take a host
 file. Now the resolver's read stays inside the root. When the path is not there, the read fails
 with exit <code>1</code>. The read uses the kernel's <code>openat2</code> call. Where the kernel lacks <code>openat2</code>, or a
-seccomp filter blocks it, scratchsmith does the same walk itself. As in 2.6.0, the stager copies
-the file that read held open. Past 256 held files it opens the path again inside the root, and it
-refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
-inside it too: the NSS modules, the locale files, the loader's check of its machine and each
-<code>--add-file</code> source. Such a swap needs someone else who can write the root while
-<code>pack</code> runs, so no working pack depends on it.</p>
+seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1, that walk
+dropped a <code>.</code> part and a trailing <code>/</code> in a link value. Since 2.6.2, it reads them as the kernel
+does, so a link such as <code>lib -&gt; libc.so.6/</code> now fails, as with <code>openat2</code>. As in 2.6.0, the
+stager copies the file that read held open. Past 256 held files it opens the path again inside
+the root, and it refuses a copy whose SHA-256 differs from the read. The stager's other reads
+under the root stay inside it too: the NSS modules, the locale files, the loader's check of its
+machine and each <code>--add-file</code> source. Since 2.6.2, so does the read of an <code>--add-file</code> link that
+<code>--symlinks</code> keeps. Each of these swaps needs someone else who can write the root while <code>pack</code>
+runs, so no working pack depends on them. Through 2.6.1, scratchsmith also read a kept link
+through the host with no swap. This was the case for a kept link under a directory in the root
+that links to a place the root lacks. Since 2.6.2, such a source fails the pack with exit <code>1</code>. A
+root is a tree of the target system, where such a link is broken anyway.</p>
 <h3 id="a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed">A <code>--sysroot</code> package database that links out of the root or cannot be listed<a class="headerlink" href="#a-sysroot-package-database-that-links-out-of-the-root-or-cannot-be-listed" title="Permanent link">&para;</a></h3>
 <p><code>--packages</code> under <code>--sysroot</code> asks this host's <code>dpkg-query</code> or <code>rpm</code> about the database under
 the root. Through 2.5.0, the tool walked the database's links the host's way, so a link there
