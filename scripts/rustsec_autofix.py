@@ -21,9 +21,10 @@ A lockfile in which the update fixed nothing is restored, so it never makes a PR
 
 Writes into <out_dir>: `body.md` (PR body) and `summary.json` ({"fixed": [...], "remaining":
 [...], "held": [...], "min_age_days": int, "aged": [...], "auto_merge": bool}; a yank shows as
-`yanked:<crate>@<version>`). `aged` lists each version a yank-only update that passed the age
-check moves to, with its publish time and age in days. `auto_merge` is false when the update
-fixes only yanks, or moves a yanked crate in a lockfile where it fixes no advisory: a crate's
+`yanked:<crate>@<version>`). `aged` lists each version a yank-only (or fuzz-only) update that
+passed the age check moves to, with its publish time and age in days. `auto_merge` is false
+when the update fixes only yanks or fuzz-only advisories, or moves a yanked crate in a lockfile
+where it fixes no shipped advisory: a crate's
 publisher can yank a version at will and so pick when this job moves the lockfile, onto a
 release no person has looked at (TASK-320, decision-076). That PR waits for a person. A
 lockfile that the update moves only for yanks is also held back, unchanged, while any version
@@ -253,7 +254,7 @@ def main() -> None:
             else:
                 until = clears.strftime("%Y-%m-%d %H:%M UTC")
                 print(
-                    f"::notice::holding the yank fix in {ws / 'Cargo.lock'} until {until}: "
+                    f"::notice::holding the update in {ws / 'Cargo.lock'} until {until}: "
                     f"younger than {MIN_AGE_DAYS} days: {', '.join(young)}"
                 )
                 for r in ws_rows:
@@ -287,6 +288,8 @@ def main() -> None:
             what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
         lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
     # A yank or fuzz-only fix moves a lockfile only alongside a shipped advisory fix there.
+    # With one lockfile in WORKSPACES the second message below cannot show; it stays for a
+    # second workspace.
     advisory_locks = {r["workspace"] for r in fixed if is_shipped_fix(r, ships)}
     auto_merge = bool(advisory_locks) and all(
         r["workspace"] in advisory_locks for r in fixed if not is_shipped_fix(r, ships)
@@ -295,21 +298,21 @@ def main() -> None:
         what = (
             "fixes only yanked crates or crates that do not ship"
             if not advisory_locks
-            else "moves a yanked crate in a lockfile where it fixes no advisory"
+            else "moves a yanked crate in a lockfile where it fixes no shipped advisory"
         )
         lines += [
             "",
             (
                 f"This update {what}, so it does not merge by itself: a crate's publisher can "
-                "yank a version to make this job move the lockfile. Check the new versions "
-                "before you merge it."
+                "yank a version to make this job move the lockfile, and a fuzz-only fix can "
+                "move a crate that ships. Check the new versions before you merge it."
             ),
         ]
     if aged:
         lines += [
             "",
             (
-                f"Each version this yank fix moves to is at least {MIN_AGE_DAYS} days old on "
+                f"Each version this update moves to is at least {MIN_AGE_DAYS} days old on "
                 "crates.io:"
             ),
             "",
@@ -331,8 +334,8 @@ def main() -> None:
             "",
             (
                 f"Held back, unchanged, until every new version is {MIN_AGE_DAYS} days old "
-                "on crates.io (a yank fix waits so that a release made to go with a yank "
-                "can be looked at first):"
+                "on crates.io (a yank or fuzz-only fix waits so that a release made to go "
+                "with it can be looked at first):"
             ),
             "",
         ]

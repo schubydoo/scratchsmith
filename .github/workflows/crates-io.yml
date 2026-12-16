@@ -74,7 +74,7 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          ver="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          ver="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "scratchsmith") | .version')"
           if curl -sf -H 'User-Agent: scratchsmith-release (github.com/schubydoo/scratchsmith)' \
               "https://crates.io/api/v1/crates/scratchsmith/${ver}" >/dev/null 2>&1; then
             echo "scratchsmith ${ver} is already on crates.io — nothing to do."

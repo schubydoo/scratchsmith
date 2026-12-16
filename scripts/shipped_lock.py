@@ -18,20 +18,28 @@ import tomllib
 ROOT = "scratchsmith"
 
 
-def reachable(text: str) -> set[tuple[str, str]]:
-    """The (name, version) pairs that ROOT reaches in the lock `text`, ROOT included."""
-    packages = tomllib.loads(text)["package"]
+Key = tuple[str, str, str | None]
+
+
+def key(p: dict) -> Key:
+    return (p["name"], p["version"], p.get("source"))
+
+
+def reachable_entries(packages: list[dict]) -> set[Key]:
+    """The (name, version, source) of each entry that ROOT reaches, ROOT included."""
     by_name: dict[str, list[dict]] = {}
     for p in packages:
         by_name.setdefault(p["name"], []).append(p)
 
     def resolve(dep: str) -> dict:
-        # "name", "name version" or "name version (source)": the version is there only when
-        # the lock holds more than one version of the name.
-        parts = dep.split()
+        # "name", "name version" or "name version (source)": cargo adds the version, then the
+        # source, only when the name alone, then the name and version, are ambiguous.
+        parts = dep.split(" ", 2)
         found = by_name.get(parts[0], [])
         if len(parts) > 1:
             found = [p for p in found if p["version"] == parts[1]]
+        if len(parts) > 2:
+            found = [p for p in found if f"({p.get('source')})" == parts[2]]
         if len(found) != 1:
             sys.exit(f"shipped_lock: cannot resolve dependency {dep!r} in Cargo.lock")
         return found[0]
@@ -41,26 +49,36 @@ def reachable(text: str) -> set[tuple[str, str]]:
         sys.exit(
             f"shipped_lock: expected one {ROOT} entry in Cargo.lock, found {len(roots)}"
         )
-    seen: set[tuple[str, str]] = set()
+    seen: set[Key] = set()
     todo = list(roots)
     while todo:
         p = todo.pop()
-        key = (p["name"], p["version"])
-        if key in seen:
+        if key(p) in seen:
             continue
-        seen.add(key)
+        seen.add(key(p))
         todo += [resolve(d) for d in p.get("dependencies", [])]
     return seen
 
 
+def reachable(text: str) -> set[tuple[str, str]]:
+    """The (name, version) pairs that ROOT reaches in the lock `text`, ROOT included."""
+    return {(n, v) for n, v, _ in reachable_entries(tomllib.loads(text)["package"])}
+
+
 def prune(text: str) -> str:
-    keep = reachable(text)
+    packages = tomllib.loads(text)["package"]
+    keep = reachable_entries(packages)
     head, *blocks = text.split("\n[[package]]\n")
-    out = [head]
-    for block in blocks:
-        p = tomllib.loads(block)
-        if (p["name"], p["version"]) in keep:
-            out.append(block)
+    # A layout this split does not expect must fail here, not write a short lock that the
+    # release SBOM then lists as complete.
+    if len(blocks) != len(packages):
+        sys.exit(
+            f"shipped_lock: found {len(blocks)} [[package]] blocks for "
+            f"{len(packages)} packages in Cargo.lock"
+        )
+    out = [head] + [b for b in blocks if key(tomllib.loads(b)) in keep]
+    if len(out) - 1 != len(keep):
+        sys.exit(f"shipped_lock: kept {len(out) - 1} blocks for {len(keep)} entries")
     return "\n[[package]]\n".join(out)
 
 

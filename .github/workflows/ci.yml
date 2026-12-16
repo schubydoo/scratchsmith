@@ -252,6 +252,17 @@ jobs:
         run: cargo audit
       - name: Deny
         run: cargo deny check
+      # The release SBOM scans Cargo.lock pruned by scripts/shipped_lock.py (TASK-591). Run it
+      # on every PR, so a lock that it refuses fails here and not in a release.
+      - name: Prune the lock for the release SBOM
+        run: |
+          set -euo pipefail
+          python3 scripts/shipped_lock.py Cargo.lock "$RUNNER_TEMP/Cargo.lock"
+          grep -q '^name = "scratchsmith"$' "$RUNNER_TEMP/Cargo.lock"
+          if grep -E '^name = "(scratchsmith-fuzz|libfuzzer-sys)"$' "$RUNNER_TEMP/Cargo.lock"; then
+            echo "::error::the pruned lock still holds the fuzz harness"
+            exit 1
+          fi
 
   install-script:
     # TASK-434: install.sh finds the latest release from the web redirect of
