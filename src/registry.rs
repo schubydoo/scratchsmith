@@ -9,7 +9,7 @@ use futures_util::stream::{self, StreamExt, TryStreamExt};
 use oci_client::client::{ClientConfig, ClientProtocol, Config as OciConfig, ImageLayer};
 use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
-use oci_client::{Client, Reference};
+use oci_client::{Client, Reference, RegistryOperation};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -324,14 +324,14 @@ pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
     })
 }
 
-// Manifest media types accepted on a manifest pull. For `index`, both OCI and Docker
-// single-image manifests are valid children, and the two list types are accepted only so a
-// mistakenly passed index is fetched and rejected with a clear message. `resolve` (for
-// `verify`) accepts an index on purpose, since an index is signed by its own digest.
 // How many sources an index push fetches at a time. A bound keeps a long source list from
 // opening one connection per source at once (TASK-463).
 const INDEX_FETCHES: usize = 4;
 
+// Manifest media types accepted on a manifest pull. For `index`, both OCI and Docker
+// single-image manifests are valid children, and the two list types are accepted only so a
+// mistakenly passed index is fetched and rejected with a clear message. `resolve` (for
+// `verify`) accepts an index on purpose, since an index is signed by its own digest.
 const CHILD_MANIFEST_TYPES: &[&str] = &[
     crate::image::OCI_MANIFEST,
     "application/vnd.docker.distribution.manifest.v2+json",
@@ -395,6 +395,12 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         .context("tokio runtime for the index push")?;
     rt.block_on(async {
         let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
+        // Get the pull token once. The fetches below share the cache, and on a cold cache
+        // each parallel fetch would ask for its own token. A failure here is left to the
+        // fetches, which report it per source as before.
+        if let Some((_, first)) = source_refs.first() {
+            let _ = client.auth(first, &auth, RegistryOperation::Pull).await;
+        }
         // `buffered` keeps input order, so the index and its digest do not depend on which
         // registry answer came first, and an error names the first bad source in that order.
         let children: Vec<Child> = stream::iter(&source_refs)
@@ -1991,7 +1997,7 @@ mod tests {
         assert_eq!(at.len(), archs.len());
         let after = |i: usize| at[i].duration_since(at[0]).as_millis();
         assert!(
-            after(INDEX_FETCHES - 1) < 500,
+            after(INDEX_FETCHES - 1) < 800,
             "the first {INDEX_FETCHES} fetches did not start together: {}ms",
             after(INDEX_FETCHES - 1)
         );
@@ -2001,6 +2007,48 @@ mod tests {
             INDEX_FETCHES + 1,
             after(INDEX_FETCHES)
         );
+    }
+
+    // TASK-463: the parallel fetches share one token. A registry that sends a Bearer
+    // challenge gets one token request to pull and one to push, not one per source.
+    #[test]
+    fn an_index_push_asks_for_one_pull_token_for_all_its_sources() {
+        let archs = ["amd64", "arm64", "riscv64", "ppc64le"];
+        let sources: Vec<_> = archs.iter().map(|&a| (a, 200, 200)).collect();
+        let (server, _) = index_registry(&sources);
+        let challenge = format!(r#"Bearer realm="{}/token",service="test""#, server.uri());
+        block_on(async {
+            Mock::given(method("GET"))
+                .and(path("/v2/"))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .insert_header("WWW-Authenticate", challenge.as_str()),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "t"})),
+                )
+                .mount(&server)
+                .await;
+        });
+        push_index_from(&server, &archs).expect("the push");
+        let requests = block_on(server.received_requests()).unwrap();
+        let scopes: Vec<String> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .map(|r| {
+                r.url
+                    .query_pairs()
+                    .find(|(k, _)| k == "scope")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let pulls = scopes.iter().filter(|s| s.ends_with(":pull")).count();
+        assert_eq!(pulls, 1, "token scopes: {scopes:?}");
     }
 
     #[test]

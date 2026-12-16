@@ -80,6 +80,8 @@ rustix = { version = "1", features = ["fs", "process", "stdio"] }
 # reads whether a signal came in ignored and raises the signal again.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 libc = "0.2"
+# The ordered, bounded fetch of an index's sources (src/registry.rs). Already in the tree
+# through oci-client and reqwest.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
