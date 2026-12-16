@@ -80,6 +80,7 @@ rustix = { version = "1", features = ["fs", "process", "stdio"] }
 # reads whether a signal came in ignored and raises the signal again.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 libc = "0.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).

@@ -5,6 +5,7 @@
 use crate::image::{self, ImageConfig};
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use oci_client::client::{ClientConfig, ClientProtocol, Config as OciConfig, ImageLayer};
 use oci_client::manifest::{OciDescriptor, OciImageIndex, OciImageManifest, OciManifest};
 use oci_client::secrets::RegistryAuth;
@@ -327,6 +328,10 @@ pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
 // single-image manifests are valid children, and the two list types are accepted only so a
 // mistakenly passed index is fetched and rejected with a clear message. `resolve` (for
 // `verify`) accepts an index on purpose, since an index is signed by its own digest.
+// How many sources an index push fetches at a time. A bound keeps a long source list from
+// opening one connection per source at once (TASK-463).
+const INDEX_FETCHES: usize = 4;
+
 const CHILD_MANIFEST_TYPES: &[&str] = &[
     crate::image::OCI_MANIFEST,
     "application/vnd.docker.distribution.manifest.v2+json",
@@ -390,10 +395,13 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         .context("tokio runtime for the index push")?;
     rt.block_on(async {
         let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
-        let mut children = Vec::with_capacity(source_refs.len());
-        for (source, r) in &source_refs {
-            children.push(fetch_child(&client, r, &auth, source).await?);
-        }
+        // `buffered` keeps input order, so the index and its digest do not depend on which
+        // registry answer came first, and an error names the first bad source in that order.
+        let children: Vec<Child> = stream::iter(&source_refs)
+            .map(|(source, r)| fetch_child(&client, r, &auth, source))
+            .buffered(INDEX_FETCHES)
+            .try_collect()
+            .await?;
         let index = build_index(&children)?;
         let pushed_digest = manifest_digest(&OciManifest::ImageIndex(index.clone()))?;
         let url = client
@@ -1889,6 +1897,110 @@ mod tests {
                 .expect_err("a digest the registry chose is not signed")
         );
         assert!(msg.contains(EVIL) && msg.contains(&put), "got: {msg}");
+    }
+
+    // Arrival time of each child manifest GET, by architecture.
+    type Arrivals = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>;
+
+    // A mock registry that serves one per-arch source per `(arch, delay in ms, status)`, at tag
+    // `arch`. Each manifest GET records when it arrived, then answers `status` after the delay.
+    fn index_registry(sources: &[(&'static str, u64, u16)]) -> (MockServer, Arrivals) {
+        let arrivals = Arrivals::default();
+        let mut mocks = Vec::new();
+        for &(arch, delay, status) in sources {
+            let config = format!(r#"{{"architecture":"{arch}","os":"linux"}}"#).into_bytes();
+            let config_digest = sha256_of(&config);
+            let child = serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": crate::image::OCI_MANIFEST,
+                "config": {
+                    "mediaType": "application/vnd.oci.image.config.v1+json",
+                    "digest": config_digest,
+                    "size": config.len(),
+                },
+                "layers": [],
+            }))
+            .unwrap();
+            let seen = arrivals.clone();
+            mocks.push(
+                Mock::given(method("GET"))
+                    .and(path(format!("/v2/app/manifests/{arch}")))
+                    .respond_with(move |_: &wiremock::Request| {
+                        seen.lock().unwrap().push((arch, std::time::Instant::now()));
+                        ResponseTemplate::new(status)
+                            .set_body_raw(child.clone(), crate::image::OCI_MANIFEST)
+                            .set_delay(std::time::Duration::from_millis(delay))
+                    }),
+            );
+            mocks.push(
+                Mock::given(method("GET"))
+                    .and(path(format!("/v2/app/blobs/{config_digest}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(config)),
+            );
+        }
+        (mock_registry(ManifestAnswer::Honest, mocks), arrivals)
+    }
+
+    fn push_index_from(server: &MockServer, archs: &[&str]) -> Result<IndexOutcome> {
+        let host = server.address().to_string();
+        let sources: Vec<String> = archs.iter().map(|a| format!("{host}/app:{a}")).collect();
+        push_index(&format!("{host}/app:multi"), &sources)
+    }
+
+    // TASK-463: the children are fetched in parallel, but a slow first source keeps its place,
+    // so neither the entries nor the pushed index's digest depend on which answer came first.
+    #[test]
+    fn a_slow_first_source_keeps_its_place_in_the_index() {
+        let run = |first_delay| {
+            let (server, _) = index_registry(&[("amd64", first_delay, 200), ("arm64", 0, 200)]);
+            let outcome = push_index_from(&server, &["amd64", "arm64"]).expect("the push");
+            let platforms: Vec<String> = outcome.entries.into_iter().map(|e| e.platform).collect();
+            (platforms, received_manifest_digest(&server))
+        };
+        let fast = run(0);
+        assert_eq!(fast.0, ["linux/amd64", "linux/arm64"]);
+        assert_eq!(run(500), fast, "a slow first source changed the index");
+    }
+
+    // TASK-463: with several bad sources, the error names the first in input order, not the
+    // first to fail.
+    #[test]
+    fn an_index_push_names_the_first_bad_source_in_input_order() {
+        let (server, _) =
+            index_registry(&[("amd64", 0, 200), ("arm64", 500, 404), ("riscv64", 0, 404)]);
+        let err = push_index_from(&server, &["amd64", "arm64", "riscv64"])
+            .expect_err("a missing source fails the push");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("app:arm64") && !msg.contains("app:riscv64"),
+            "got: {msg}"
+        );
+    }
+
+    // TASK-463: the fetches run in parallel, but at most INDEX_FETCHES at a time.
+    #[test]
+    fn an_index_push_fetches_its_sources_in_parallel_within_a_bound() {
+        let archs = ["amd64", "arm64", "riscv64", "ppc64le", "s390x", "386"];
+        assert!(archs.len() > INDEX_FETCHES);
+        let delay = 1000;
+        let sources: Vec<_> = archs.iter().map(|&a| (a, delay, 200)).collect();
+        let (server, arrivals) = index_registry(&sources);
+        push_index_from(&server, &archs).expect("the push");
+        let mut at: Vec<_> = arrivals.lock().unwrap().iter().map(|&(_, t)| t).collect();
+        at.sort();
+        assert_eq!(at.len(), archs.len());
+        let after = |i: usize| at[i].duration_since(at[0]).as_millis();
+        assert!(
+            after(INDEX_FETCHES - 1) < 500,
+            "the first {INDEX_FETCHES} fetches did not start together: {}ms",
+            after(INDEX_FETCHES - 1)
+        );
+        assert!(
+            after(INDEX_FETCHES) >= 900,
+            "fetch {} did not wait for a free slot: {}ms",
+            INDEX_FETCHES + 1,
+            after(INDEX_FETCHES)
+        );
     }
 
     #[test]
