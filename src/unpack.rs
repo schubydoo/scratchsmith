@@ -3674,14 +3674,18 @@ mod tests {
     // The kernel's own openat2, past the test hooks: `None` where it is missing (ENOSYS) or
     // blocked (EPERM, an older seccomp profile). There the fast path never answers and every
     // entry takes the walk, so a test that counts hits cannot run.
+    // The flags are the product's, so the probe gets the answer `make_dir_in_root` gets. One
+    // expression, so the skip that never runs in CI is no missed line of its own.
     fn openat2_answers() -> Option<()> {
-        use rustix::fs::{Mode, OFlags, ResolveFlags, CWD};
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        use rustix::io::Errno;
         let tmp = tempfile::tempdir().unwrap();
-        let flags = OFlags::PATH | OFlags::CLOEXEC;
-        match rustix::fs::openat2(CWD, tmp.path(), flags, Mode::empty(), ResolveFlags::empty()) {
-            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => None,
-            _ => Some(()),
-        }
+        let root = open_root(tmp.path()).unwrap();
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve =
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+        let answer = rustix::fs::openat2(&root, ".", flags, Mode::empty(), resolve);
+        (!matches!(answer, Err(Errno::NOSYS | Errno::PERM))).then_some(())
     }
 
     const NO_OPENAT2: &str = "openat2 is missing or blocked (ENOSYS or EPERM), so the fast path \

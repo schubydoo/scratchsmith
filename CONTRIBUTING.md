@@ -41,6 +41,8 @@ and `cargo test` still passes:
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, and with a
   pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
+- a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
+  fast-path tests
 
 **In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
 that loses a tool then reports a green suite having run nothing.
@@ -61,6 +63,7 @@ These are strict in CI:
 - the `docker buildx` plugin
 - `/etc/debian_version` (from `base-files`)
 - the host timezone at `/etc/localtime`
+- a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp)
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
