@@ -3724,6 +3724,29 @@ mod tests {
         }
     }
 
+    // The CI step's variable reaches the hook: with SCRATCHSMITH_TEST_FORCE_WALK=1 openat2
+    // answers nothing, and without it the fast path answers.
+    #[test]
+    fn the_force_walk_variable_takes_effect() {
+        use tar::EntryType::{Directory, Regular};
+        let forced = std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1");
+        let layer = tar_shapes(&[("a/", Directory, ""), ("a/f", Regular, "1")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let hits = openat2_hits();
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+        assert_eq!(openat2_hits() == hits, forced, "forced: {forced}");
+    }
+
+    // The root that cannot be opened keeps the walk's message, `opening <root>/<rel>`.
+    #[test]
+    fn a_root_that_cannot_be_opened_keeps_the_walks_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        let err = held_root(&mut None, &gone, Path::new("a/b")).unwrap_err();
+        let want = format!("opening \"{}\"", gone.join("a/b").display());
+        assert_eq!(format!("{err}"), want);
+    }
+
     // TASK-466: each case that the fast path cannot answer reaches the walk, with the walk's
     // result or error. Without the fallback, each of these fails with the openat2 error.
     fn falls_back(layers: &[&[(&str, tar::EntryType, &str)]]) -> (tempfile::TempDir, Result<()>) {
