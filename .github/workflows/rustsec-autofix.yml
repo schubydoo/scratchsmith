@@ -1,6 +1,6 @@
 name: RustSec lockfile autofix
 
-# Every 6 hours: audit Cargo.lock and fuzz/Cargo.lock against RustSec, and open a PR that
+# Every 6 hours: audit Cargo.lock (fuzz/ shares it) against RustSec, and open a PR that
 # bumps each vulnerable or yanked crate within its semver range (scripts/rustsec_autofix.py).
 # It auto-merges when it fixes an advisory. A PR that fixes only yanks waits for a person,
 # because a crate's publisher chooses when to yank (TASK-320). It is not even opened while a
@@ -101,7 +101,7 @@ jobs:
               echo "::warning::$branch has commits that rustsec-autofix.yml did not write; leaving it alone."
             fi
           fi
-          if git diff --quiet -- Cargo.lock fuzz/Cargo.lock; then
+          if git diff --quiet -- Cargo.lock; then
             held="$(jq -r '.held | length' "$RUNNER_TEMP/rustsec/summary.json")"
             if [ "$held" != 0 ]; then
               echo "A yank fix is held for the minimum release age; leaving any open PR alone."
@@ -120,7 +120,7 @@ jobs:
             echo "::error::$branch has commits that rustsec-autofix.yml did not write, so the job did not push this fix. Merge the PR or delete the branch."
             exit 1
           fi
-          # The script writes a fragment only for an advisory fixed in the shipped lockfile.
+          # The script writes a fragment only for an advisory fixed in a crate the binary ships.
           # Anything else is internal-only: fuzz/ never ships, and a yank is no security fix.
           if [ -n "$(git status --porcelain -- .changeset/)" ]; then
             title="fix(deps): update crates for RustSec advisories"
@@ -130,7 +130,7 @@ jobs:
           git config user.name "scratchsmith-ci[bot]"
           git config user.email "$bot"
           git checkout -B "$branch"
-          git add Cargo.lock fuzz/Cargo.lock
+          git add Cargo.lock
           # The script's fragment, if any, is the only new file under .changeset/.
           git add .changeset/ 2>/dev/null || true
           fragment="$(git diff --cached --name-only -- .changeset/)"

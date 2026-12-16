@@ -3,7 +3,7 @@
 
 Usage: rustsec_autofix.py <out_dir>
 
-For each workspace lockfile (Cargo.lock, fuzz/Cargo.lock) it runs `cargo audit`, then
+For the workspace lockfile (Cargo.lock, which fuzz/ shares) it runs `cargo audit`, then
 `cargo update -p <crate>@<locked version> --recursive` for every vulnerable, unsound or
 yanked crate, then audits again. Renovate cannot do this: its OSV alerts cover direct deps only,
 and a crate pinned only in a lockfile waits for the weekly lockFileMaintenance. A yank
@@ -30,8 +30,9 @@ lockfile that the update moves only for yanks is also held back, unchanged, whil
 the update added is younger than MIN_AGE_DAYS on crates.io, so a release that was published to
 go with a yank has time to be looked at first (TASK-398, decision-082). A held yank is listed
 in `held` with the day it clears. An advisory fix skips the age check and still auto-merges, so
-a vulnerability fix is not held back. If an advisory in the main lockfile was fixed, also
-writes `.changeset/<first advisory id>.md` in the repo. The name is per advisory, so a later
+a vulnerability fix is not held back. If an advisory in a crate that the shipped binary uses
+was fixed, also writes `.changeset/<first advisory id>.md` in the repo. A crate that only the
+fuzz harness uses (libfuzzer-sys) gets no fragment: fuzz/ never ships. The name is per advisory, so a later
 run never overwrites an unreleased fragment from an earlier one. A yank alone writes no
 fragment: it is no security fix.
 """
@@ -48,7 +49,7 @@ import urllib.parse
 import urllib.request
 from typing import NoReturn
 
-WORKSPACES = (pathlib.Path("."), pathlib.Path("fuzz"))
+WORKSPACES = (pathlib.Path("."),)
 CHANGESETS = pathlib.Path(".changeset")
 MIN_AGE_DAYS = 3
 CRATES_IO = "https://crates.io/api/v1/crates"
@@ -165,6 +166,36 @@ def is_yank(r: dict) -> bool:
     return r["id"].startswith("yanked:")
 
 
+def shipped() -> set[tuple[str, str]]:
+    """The (name, version) pairs that the scratchsmith binary builds from, on any target."""
+    proc = subprocess.run(
+        [
+            "cargo",
+            "tree",
+            "-p",
+            "scratchsmith",
+            "-e",
+            "normal,build",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        die(f"cargo tree failed:\n{proc.stderr}")
+    pairs = set()
+    for line in proc.stdout.splitlines():
+        name, version = line.split()[:2]
+        pairs.add((name, version.removeprefix("v")))
+    return pairs
+
+
 def row(ws: pathlib.Path, v: dict) -> dict:
     return {
         "workspace": str(ws),
@@ -187,6 +218,8 @@ def main() -> None:
     # age check and so opens a PR (TASK-399). A held update is listed in `held` instead.
     aged: list[dict] = []
     now = datetime.datetime.now(datetime.timezone.utc)
+    # Before any update, so a fixed crate is matched at the version that it had.
+    ships = shipped()
     for ws in WORKSPACES:
         original = (ws / "Cargo.lock").read_text()
         before = audit(ws)
@@ -273,8 +306,7 @@ def main() -> None:
         else:
             what = f"[{r['id']}](https://rustsec.org/advisories/{r['id']})"
         lines.append(f"| `{lock}` | {what} | {r['crate']} | {r['from']} | {r['to']} |")
-    # A yank moves a lockfile only alongside an advisory fix in that same lockfile, so an
-    # advisory fixed in fuzz/Cargo.lock never carries a yank-driven move of Cargo.lock.
+    # A yank moves a lockfile only alongside an advisory fix in that same lockfile.
     advisory_locks = {r["workspace"] for r in fixed if not is_yank(r)}
     auto_merge = bool(advisory_locks) and all(
         r["workspace"] in advisory_locks for r in fixed if is_yank(r)
@@ -343,7 +375,9 @@ def main() -> None:
         ]
     (out / "body.md").write_text("\n".join(lines) + "\n")
 
-    main_fixed = [r for r in fixed if r["workspace"] == "." and not is_yank(r)]
+    main_fixed = [
+        r for r in fixed if (r["crate"], r["from"]) in ships and not is_yank(r)
+    ]
     if main_fixed:
         ids = sorted({r["id"] for r in main_fixed})
         crates = sorted({f"{r['crate']} {r['to']}" for r in main_fixed})

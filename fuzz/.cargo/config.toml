@@ -1,0 +1,8 @@
+# fuzz/ shares the root workspace, so `cargo fuzz` builds with the root [profile.release], whose
+# LTO drops the sanitizer-coverage symbols and fails the link. Cargo reads this file when you
+# run cargo-fuzz from fuzz/. .clusterfuzzlite/build.sh sets the same values (TASK-591).
+[profile.release]
+lto = false
+strip = false
+codegen-units = 16
+panic = "unwind"

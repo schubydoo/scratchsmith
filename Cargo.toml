@@ -88,6 +88,12 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 # Deterministic mock registry for the identity-token exchange test (no live network).
 wiremock = "=0.6.5"
 
+# fuzz/ is a member so that it shares Cargo.lock. default-members keeps a bare cargo command
+# at the root on the scratchsmith crate alone.
+[workspace]
+members = [".", "fuzz"]
+default-members = ["."]
+
 [profile.release]
 # Ship a small single binary — the size claim is part of the pitch.
 lto = true

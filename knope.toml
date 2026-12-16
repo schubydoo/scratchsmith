@@ -82,12 +82,6 @@ type = "PrepareRelease"
 type = "Command"
 command = "cargo update --workspace" # resync Cargo.lock to the bumped version
 
-# fuzz/ is a detached workspace with its own lockfile, which records scratchsmith's version
-# too. Without this, every release leaves it on the old version (TASK-565).
-[[workflows.steps]]
-type = "Command"
-command = "cargo update --manifest-path fuzz/Cargo.toml -p scratchsmith"
-
 [[workflows.steps]]
 type = "Command"
 command = 'git commit -am "chore: prepare release $version"'

@@ -25,8 +25,16 @@ else
   rustup update nightly
   export RUSTUP_TOOLCHAIN=nightly
 fi
+# fuzz/ is a member of the root workspace, so it builds with the root [profile.release], which
+# strips symbols and turns on LTO for the shipped binary. Undo those for the fuzz build: a crash
+# stack and the coverage report need the symbols, and LTO only slows the build. These are the
+# defaults the fuzz crate had as a detached workspace.
+export CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_PROFILE_RELEASE_STRIP=false
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export CARGO_PROFILE_RELEASE_PANIC=unwind
 cargo fuzz build -O --debug-assertions
-FUZZ_TARGET_OUTPUT_DIR="$SRC/scratchsmith/fuzz/target/x86_64-unknown-linux-gnu/release"
+FUZZ_TARGET_OUTPUT_DIR="$SRC/scratchsmith/target/x86_64-unknown-linux-gnu/release"
 for f in fuzz/fuzz_targets/*.rs; do
   target="$(basename "${f%.*}")"
   cp "$FUZZ_TARGET_OUTPUT_DIR/$target" "$OUT/"

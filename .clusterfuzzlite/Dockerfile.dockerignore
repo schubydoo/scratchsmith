@@ -3,5 +3,4 @@
 # would strip the source ClusterFuzzLite needs. Here we include the full source and skip only
 # build output.
 target
-fuzz/target
 .git
