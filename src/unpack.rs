@@ -1339,6 +1339,10 @@ fn apply_layer<R: Read + Seek>(mut tar: R, dest: &Path, applied: &mut Applied) -
     // these (TASK-430): a path through one of them to a lower layer's link would otherwise get
     // past pass 1, which reads the path's text only.
     let mut own_links: std::collections::HashSet<DirId> = std::collections::HashSet::new();
+    // The root, opened at the first entry and held for the pass, so an entry does not open it
+    // again by path.
+    let mut root_fd = None;
+    let mut fast = true;
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
         // scan_layer refused every other entry that a runtime reads another way.
@@ -1361,9 +1365,17 @@ fn apply_layer<R: Read + Seek>(mut tar: R, dest: &Path, applied: &mut Applied) -
         // the walk reaches it through one of this layer's links (TASK-430).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let mut made = 0;
-        let (parent, parent_image) =
-            make_dir_in_root(&dest_canon, parent_rel, &own_links, &mut made)
-                .with_context(|| format!("extracting {}", shown(path.display(), SHOWN_MAX)))?;
+        let extracting = || format!("extracting {}", shown(path.display(), SHOWN_MAX));
+        let root = held_root(&mut root_fd, &dest_canon, parent_rel).with_context(extracting)?;
+        let (parent, parent_image) = make_dir_in_root(
+            &dest_canon,
+            root,
+            parent_rel,
+            &own_links,
+            &mut made,
+            &mut fast,
+        )
+        .with_context(extracting)?;
         applied.make(made as u64 + 1)?;
         let image = parent_image.join(&name);
         let kind = e.header().entry_type();
@@ -1379,7 +1391,7 @@ fn apply_layer<R: Read + Seek>(mut tar: R, dest: &Path, applied: &mut Applied) -
         let setid = e.header().mode().is_ok_and(|m| m & 0o6000 != 0);
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
-            let target = hard_link_in_root(&dest_canon, &mut e, &path, &parent, &name)?;
+            let target = hard_link_in_root(&dest_canon, root, &mut e, &path, &parent, &name)?;
             link_mode(&mut e, &parent, &name, &image, &target, setid, applied)?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
@@ -2016,6 +2028,7 @@ fn hard_link_rel<R: Read>(
 // opened parents. linkat never follows a symlink, as link(2) does not.
 fn hard_link_in_root<R: Read>(
     dest_canon: &Path,
+    root_fd: BorrowedFd<'_>,
     e: &mut tar::Entry<'_, R>,
     path: &Path,
     parent: &OwnedFd,
@@ -2025,7 +2038,7 @@ fn hard_link_in_root<R: Read>(
     let (src, src_parent, src_name) = hard_link_rel(e, path)?;
     let shown_src = || shown(src.display(), SHOWN_MAX);
     let Some((src_dir, src_image)) =
-        walk_in_root(dest_canon, &src_parent, Walk::Strict, None, &mut 0)?
+        walk_in_root_at(dest_canon, root_fd, &src_parent, Walk::Strict, None, &mut 0)?
     else {
         bail!("hard link target {} does not exist", shown_src());
     };
@@ -2220,18 +2233,107 @@ fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<(OwnedFd, PathBuf)
 // image root fails too, so a link that leaves the image is refused as tar refused it.
 // As `walk_in_root` with `Walk::Make`, adding the directories it made to `made`. It follows
 // only the symlinks in `own`, the ones this layer wrote (TASK-430).
+//
+// It first resolves the whole path with one openat2 that follows no symlink and stays beneath
+// the root. That answers what the walk answers when every part is a directory already, and
+// any other case (a missing part, any symlink, a file, an old kernel) falls back to the walk,
+// so every refusal and every directory it makes stays the walk's (TASK-466). After ENOSYS or
+// EPERM, `fast` is cleared and the rest of the layer takes the walk.
 fn make_dir_in_root(
     root: &Path,
+    root_fd: BorrowedFd<'_>,
     rel: &Path,
     own: &std::collections::HashSet<DirId>,
     made: &mut usize,
+    fast: &mut bool,
 ) -> Result<(OwnedFd, PathBuf)> {
-    walk_in_root(root, rel, Walk::Make, Some(own), made)?.with_context(|| {
+    if *fast && plain_parts(rel) {
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        use rustix::io::Errno;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve =
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+        let opened = match openat2_fails() {
+            Some(errno) => Err(errno),
+            None => rustix::fs::openat2(root_fd, rel, flags, Mode::empty(), resolve),
+        };
+        match opened {
+            Ok(fd) => {
+                #[cfg(test)]
+                OPENAT2_HITS.with(|n| n.set(n.get() + 1));
+                // From the parts, as the walk builds it, so `a/./b` gives `/a/b` here too.
+                let image = Path::new("/").join(rel.components().collect::<PathBuf>());
+                return Ok((fd, image));
+            }
+            // No openat2 before Linux 5.6, and an older seccomp profile answers EPERM.
+            Err(Errno::NOSYS | Errno::PERM) => *fast = false,
+            Err(_) => {}
+        }
+    }
+    walk_in_root_at(root, root_fd, rel, Walk::Make, Some(own), made)?.with_context(|| {
         format!(
             "{} is not a directory in the image",
             shown(rel.display(), SHOWN_MAX)
         )
     })
+}
+
+// The root that `apply_layer` holds for a pass, opened at the first entry with the walk's
+// message for a root it cannot open.
+fn held_root<'a>(held: &'a mut Option<OwnedFd>, root: &Path, rel: &Path) -> Result<BorrowedFd<'a>> {
+    let fd: &OwnedFd = match held {
+        Some(fd) => fd,
+        None => held.insert(open_root(root).with_context(|| opening_in(root, rel))?),
+    };
+    Ok(fd.as_fd())
+}
+
+// Whether the fast path may try `rel`: a path of plain names only, short enough for openat2
+// (under PATH_MAX, 4096 bytes on Linux), so a deeper path goes to the walk without a call that
+// must fail. That is far within MAX_IMAGE_PATH, so the walk stays the guard of TASK-351 and
+// TASK-352, and gives their errors.
+fn plain_parts(rel: &Path) -> bool {
+    const PATH_MAX: usize = 4096;
+    let len = rel.as_os_str().len();
+    len > 0
+        && len < PATH_MAX
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+// Set by SCRATCHSMITH_TEST_FORCE_WALK=1 for a whole test run, so the walk keeps its coverage
+// of paths whose parts all exist. The tests of the fast path itself clear it.
+#[cfg(test)]
+thread_local!(static UNPACK_FORCE_WALK: std::cell::Cell<bool> = std::cell::Cell::new(
+    std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1")
+));
+
+// Set by a test to have openat2 fail with this errno.
+#[cfg(test)]
+thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
+    const { std::cell::Cell::new(None) });
+
+// Counts the openat2 answers that the fast path used.
+#[cfg(test)]
+thread_local!(static OPENAT2_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+// Counts the openat2 attempts, so a test can show which path an entry took.
+#[cfg(test)]
+thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+fn openat2_fails() -> Option<rustix::io::Errno> {
+    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
+    if UNPACK_FORCE_WALK.with(std::cell::Cell::get) {
+        return Some(rustix::io::Errno::NOENT);
+    }
+    OPENAT2_ERRNO.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn openat2_fails() -> Option<rustix::io::Errno> {
+    None
 }
 
 // How `walk_in_root` treats what it meets. `Lookup` answers `None` for an absent part, a part
@@ -2255,13 +2357,42 @@ fn walk_in_root(
     own: Option<&std::collections::HashSet<DirId>>,
     made: &mut usize,
 ) -> Result<Option<(OwnedFd, PathBuf)>> {
+    let root_fd = open_root(root).with_context(|| opening_in(root, rel))?;
+    walk_in_root_at(root, root_fd.as_fd(), rel, mode, own, made)
+}
+
+// Open the extraction root as the walk starts from it: O_PATH, never through a final symlink.
+fn open_root(root: &Path) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::openat(
+        rustix::fs::CWD,
+        root.as_os_str(),
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// The walk's message for a part it cannot open, the root included.
+fn opening_in(root: &Path, rel: &Path) -> String {
+    format!("opening {}", shown(root.join(rel).display(), SHOWN_MAX))
+}
+
+// `walk_in_root` from a root already open. `root` names it in messages.
+fn walk_in_root_at(
+    root: &Path,
+    root_fd: BorrowedFd<'_>,
+    rel: &Path,
+    mode: Walk,
+    own: Option<&std::collections::HashSet<DirId>>,
+    made: &mut usize,
+) -> Result<Option<(OwnedFd, PathBuf)>> {
     let make = mode == Walk::Make;
     let strict = mode != Walk::Lookup;
     use rustix::fs::{FileType, Mode, OFlags};
     use rustix::io::Errno;
     // The loader's limit on symlinks in one path (MAXSYMLINKS).
     const MAX_LINKS: usize = 40;
-    let opening = || format!("opening {}", shown(root.join(rel).display(), SHOWN_MAX));
+    let opening = || opening_in(root, rel);
     let open_path = |at: BorrowedFd<'_>, name: &OsStr| {
         rustix::fs::openat(
             at,
@@ -2270,7 +2401,6 @@ fn walk_in_root(
             Mode::empty(),
         )
     };
-    let root_fd = open_path(rustix::fs::CWD, root.as_os_str()).with_context(opening)?;
     // The directories walked below the root, by name and identity. Only the deepest is held
     // open, so a deep tree does not run out of file descriptors: `..` opens the parent through
     // the current directory and checks that it is the one walked through.
@@ -2309,7 +2439,7 @@ fn walk_in_root(
             continue;
         }
         let last = pending.is_empty() && rest.as_path().as_os_str().is_empty();
-        let at = cur.as_ref().map_or(root_fd.as_fd(), |fd| fd.as_fd());
+        let at = cur.as_ref().map_or(root_fd, |fd| fd.as_fd());
         let fd = match open_path(at, &name) {
             Ok(fd) => fd,
             Err(Errno::NOENT) if make => {
@@ -2382,7 +2512,11 @@ fn walk_in_root(
             _ => return Ok(None),
         }
     }
-    Ok(Some((cur.unwrap_or(root_fd), image_of(&chain))))
+    let dir = match cur {
+        Some(fd) => fd,
+        None => rustix::io::fcntl_dupfd_cloexec(root_fd, 0).with_context(opening)?,
+    };
+    Ok(Some((dir, image_of(&chain))))
 }
 
 // The image path of a walked chain of directories.
@@ -3521,6 +3655,201 @@ mod tests {
             }
         }
         ar.into_inner().unwrap()
+    }
+
+    fn openat2_tries() -> usize {
+        OPENAT2_TRIES.with(std::cell::Cell::get)
+    }
+
+    fn openat2_hits() -> usize {
+        OPENAT2_HITS.with(std::cell::Cell::get)
+    }
+
+    // The tests of the fast path itself run it also in a SCRATCHSMITH_TEST_FORCE_WALK=1 run.
+    fn allow_fast_path() {
+        UNPACK_FORCE_WALK.with(|f| f.set(false));
+    }
+
+    // TASK-466: the fast path answers a path of existing directories alone, with the walk's
+    // image path, and makes nothing.
+    #[test]
+    fn the_fast_path_opens_existing_directories_as_the_walk_does() {
+        allow_fast_path();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+        let own = std::collections::HashSet::new();
+        let rel = Path::new("a/b");
+        let (mut held, mut made, mut fast) = (None, 0, true);
+        let root = held_root(&mut held, tmp.path(), rel).unwrap();
+        let (tries, hits) = (openat2_tries(), openat2_hits());
+        let (fd, image) =
+            make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+        assert_eq!((openat2_tries(), openat2_hits()), (tries + 1, hits + 1));
+        let (walked_fd, walked) = walk_in_root(tmp.path(), rel, Walk::Make, Some(&own), &mut 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(image, walked);
+        assert_eq!(image, Path::new("/a/b"));
+        let id = |fd: &OwnedFd| DirId::of(&rustix::fs::fstat(fd).unwrap());
+        assert!(id(&fd) == id(&walked_fd), "a different directory");
+        assert_eq!((made, fast), (0, true));
+        // A `.` part gives the walk's image path too.
+        let rel = Path::new("a/./b");
+        let (_, image) =
+            make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+        assert_eq!(openat2_hits(), hits + 2);
+        // Path equality skips an inner `.`, so compare the bytes.
+        assert_eq!(image.as_os_str(), "/a/b");
+    }
+
+    // The hook of the CI step that forces the walk keeps openat2 from answering.
+    #[test]
+    fn the_force_walk_hook_turns_the_fast_path_off() {
+        use tar::EntryType::{Directory, Regular};
+        let layer = tar_shapes(&[
+            ("a/", Directory, ""),
+            ("a/b/", Directory, ""),
+            ("a/b/f", Regular, "1"),
+        ]);
+        for (forced, hit) in [(false, 2), (true, 0)] {
+            UNPACK_FORCE_WALK.with(|f| f.set(forced));
+            let tmp = tempfile::tempdir().unwrap();
+            let hits = openat2_hits();
+            let done = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+            UNPACK_FORCE_WALK.with(|f| f.set(false));
+            done.unwrap();
+            assert_eq!(openat2_hits() - hits, hit, "forced: {forced}");
+            assert_eq!(std::fs::read(tmp.path().join("a/b/f")).unwrap(), b"1");
+        }
+    }
+
+    // The CI step's variable reaches the hook: with SCRATCHSMITH_TEST_FORCE_WALK=1 openat2
+    // answers nothing, and without it the fast path answers.
+    #[test]
+    fn the_force_walk_variable_takes_effect() {
+        use tar::EntryType::{Directory, Regular};
+        let forced = std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1");
+        let layer = tar_shapes(&[("a/", Directory, ""), ("a/f", Regular, "1")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let hits = openat2_hits();
+        apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+        assert_eq!(openat2_hits() == hits, forced, "forced: {forced}");
+    }
+
+    // The root that cannot be opened keeps the walk's message, `opening <root>/<rel>`.
+    #[test]
+    fn a_root_that_cannot_be_opened_keeps_the_walks_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        let err = held_root(&mut None, &gone, Path::new("a/b")).unwrap_err();
+        let want = format!("opening \"{}\"", gone.join("a/b").display());
+        assert_eq!(format!("{err}"), want);
+    }
+
+    // TASK-466: each case that the fast path cannot answer reaches the walk, with the walk's
+    // result or error. Without the fallback, each of these fails with the openat2 error.
+    fn falls_back(layers: &[&[(&str, tar::EntryType, &str)]]) -> (tempfile::TempDir, Result<()>) {
+        allow_fast_path();
+        let tmp = tempfile::tempdir().unwrap();
+        let (last, lower) = layers.split_last().unwrap();
+        for layer in lower {
+            let layer = tar_shapes(layer);
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+        }
+        let (tries, hits) = (openat2_tries(), openat2_hits());
+        let layer = tar_shapes(last);
+        let done = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+        assert!(openat2_tries() > tries, "the fast path was not tried");
+        assert_eq!(openat2_hits(), hits, "the fast path answered");
+        (tmp, done.map(|_| ()))
+    }
+
+    // A file where a parent belongs: O_DIRECTORY makes openat2 fail, and the walk gives its
+    // own message.
+    #[test]
+    fn the_walk_names_a_file_used_as_a_parent() {
+        use tar::EntryType::Regular;
+        let (tmp, done) = falls_back(&[&[("x", Regular, "1"), ("x/f", Regular, "2")]]);
+        let err = format!("{:#}", done.unwrap_err());
+        let want = format!(
+            "opening \"{}\": Not a directory",
+            tmp.path().join("x").display()
+        );
+        assert!(err.contains(&want), "{err}");
+    }
+
+    // A path past PATH_MAX goes to the walk without an openat2 call that must fail.
+    #[test]
+    fn a_path_past_path_max_skips_the_fast_path() {
+        let long: PathBuf = std::iter::repeat_n("d".repeat(200), 21).collect();
+        assert!(long.as_os_str().len() >= 4096);
+        assert!(!plain_parts(&long));
+        let short: PathBuf = std::iter::repeat_n("d".repeat(200), 20).collect();
+        assert!(plain_parts(&short));
+        assert!(!plain_parts(Path::new("a/../b")) && !plain_parts(Path::new("")));
+    }
+
+    #[test]
+    fn the_walk_makes_a_missing_parent() {
+        use tar::EntryType::{Directory, Regular};
+        let (tmp, done) = falls_back(&[&[("a/", Directory, ""), ("a/b/c/f", Regular, "1")]]);
+        done.unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("a/b/c/f")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn the_walk_follows_the_layers_own_symlink() {
+        use tar::EntryType::{Directory, Regular, Symlink};
+        let (tmp, done) = falls_back(&[&[
+            ("real/", Directory, ""),
+            ("y", Symlink, "real"),
+            ("y/f", Regular, "1"),
+        ]]);
+        done.unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("real/f")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn the_walk_refuses_a_lower_symlink_behind_an_own_one() {
+        use tar::EntryType::{Directory, Regular, Symlink};
+        // Pass 1 reads only the text `y/app`, and `y` is this layer's, so only the walk sees `x`.
+        let (tmp, done) = falls_back(&[
+            &[("real/", Directory, ""), ("x", Symlink, "real")],
+            &[("y", Symlink, "x"), ("y/app", Regular, "1")],
+        ]);
+        let err = format!("{:#}", done.unwrap_err());
+        assert!(err.contains("the path to it follows"), "{err}");
+        assert!(!tmp.path().join("real/app").exists());
+    }
+
+    // TASK-466: after ENOSYS or EPERM, the rest of the layer takes the walk without a new try.
+    // Any other error keeps the fast path for each next file (the root-level `a/` tries none).
+    #[test]
+    fn openat2_is_not_tried_again_after_enosys_or_eperm() {
+        allow_fast_path();
+        use rustix::io::Errno;
+        use tar::EntryType::{Directory, Regular};
+        let layer = tar_shapes(&[
+            ("a/", Directory, ""),
+            ("a/f1", Regular, "1"),
+            ("a/f2", Regular, "2"),
+            ("a/f3", Regular, "3"),
+        ]);
+        for (errno, tries) in [(Errno::NOSYS, 1), (Errno::PERM, 1), (Errno::NOENT, 3)] {
+            OPENAT2_ERRNO.with(|e| e.set(Some(errno)));
+            let tmp = tempfile::tempdir().unwrap();
+            let before = openat2_tries();
+            let done = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default());
+            OPENAT2_ERRNO.with(|e| e.set(None));
+            done.unwrap();
+            assert_eq!(openat2_tries() - before, tries, "{errno:?}");
+            for (name, text) in [("a/f1", "1"), ("a/f2", "2"), ("a/f3", "3")] {
+                assert_eq!(
+                    std::fs::read(tmp.path().join(name)).unwrap(),
+                    text.as_bytes()
+                );
+            }
+        }
     }
 
     // TASK-430 (S-F6): an entry that the walk reaches through a symlink from a lower layer is
