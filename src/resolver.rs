@@ -3733,7 +3733,7 @@ pub(crate) mod tests {
 
     thread_local! {
         // TASK-563: the swap a test hook makes: the directory, and the value of the link that
-        // replaces it. Shared by the pack, stager and resolver tests.
+        // replaces it. Set by the pack and stager tests, and read by `swap_once`.
         pub(crate) static SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
             const { std::cell::RefCell::new(None) };
     }
