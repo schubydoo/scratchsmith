@@ -417,7 +417,7 @@ fn deterministic_tar<W: Write>(root: &Path, out: W) -> Result<W> {
 
 // NOFOLLOW: a link swapped in since the walk fails the open (ELOOP) and is never followed.
 // NONBLOCK: a FIFO swapped in fails the regular-file check instead of hanging the open.
-fn open_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::OFlags;
     use std::os::unix::fs::OpenOptionsExt;
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
