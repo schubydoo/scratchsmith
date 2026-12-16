@@ -569,9 +569,9 @@ under the root stay inside it too: the NSS modules, the locale files, the loader
 machine and each `--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that
 `--symlinks` keeps. Each of these swaps needs someone else who can write the root while `pack`
 runs, so no working pack depends on them. Through 2.6.1, scratchsmith also read a kept link
-through the host with no swap. This was the case for a directory in the root that was a link to
-a place the root does not have. Since 2.6.2, such a source fails the pack with exit `1`. A root
-is a tree of the target system, where such a link is broken anyway.
+through the host with no swap. This was the case for a kept link under a directory in the root
+that links to a place the root lacks. Since 2.6.2, such a source fails the pack with exit `1`. A
+root is a tree of the target system, where such a link is broken anyway.
 
 ### A `--sysroot` package database that links out of the root or cannot be listed
 

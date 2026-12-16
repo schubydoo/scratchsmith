@@ -2257,6 +2257,7 @@ fn run_ldconfig(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
     use crate::resolver::{ResolvedInterp, ResolvedLib};
     use crate::test_support::{optional, required};
     use std::fs;
@@ -2306,8 +2307,6 @@ mod tests {
         pub(super) static AFTER_EXTRAS_WALK: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
     }
-
-    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 
     // `files` under `dest` that hold the host's secret.
     fn host_secret_in(dest: &Path) -> Vec<PathBuf> {
@@ -2460,7 +2459,7 @@ mod tests {
                 stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
             AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(None));
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
-            assert_not_found(&result.unwrap_err());
+            assert_not_found(&result.unwrap_err().context(format!("walk: {walk}")));
         }
     }
 
@@ -4031,8 +4030,7 @@ mod tests {
             res.sysroot = root.clone();
             res.pins
                 .insert(lib.clone(), Some(Pin::Digest(sha256(&original))));
-            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
-            std::os::unix::fs::symlink(base.join("host"), root.join("lib")).unwrap();
+            crate::resolver::tests::swap_dir(&root.join("lib"), &base.join("host"));
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
             let result = stage_files(&bin, &res, &base.join("out"), SymlinkMode::CopyAll);
             crate::resolver::FORCE_WALK.with(|force| force.set(false));

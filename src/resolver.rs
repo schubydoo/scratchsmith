@@ -5757,9 +5757,10 @@ pub(crate) mod tests {
         });
     }
 
-    // TASK-589. `graph` resolves a `--sysroot` binary without the pack's own `locate`, so the
-    // walk's `locate` is what keeps a binary behind a link that climbs out of the root from
-    // naming the host's file. Inside the root, `d/exe` is `<root>/host/exe`, which is not there.
+    // TASK-589. `graph` and `pack` locate a `--sysroot` binary before they resolve it, and the
+    // walk locates it again, so a caller that skipped that step still cannot name a host file
+    // through a link that climbs out of the root. Inside the root, `d/exe` is `<root>/host/exe`,
+    // which is not there.
     #[test]
     fn a_binary_behind_a_climbing_link_is_not_located_on_the_host() {
         with_both_opens(|how| {
@@ -6095,8 +6096,7 @@ pub(crate) mod tests {
             touch(&root.join("lib/f"));
             fs::create_dir_all(&host).unwrap();
             fs::write(host.join("f"), b"HOST").unwrap();
-            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
-            std::os::unix::fs::symlink(&host, root.join("lib")).unwrap();
+            swap_dir(&root.join("lib"), &host);
             assert_not_found(&read_in_root(&root, &root.join("lib/f")).expect_err(how));
         });
     }
@@ -6161,8 +6161,7 @@ pub(crate) mod tests {
             touch(&root.join("lib/libx.so"));
             fs::create_dir_all(&host).unwrap();
             fs::copy(std::env::current_exe().unwrap(), host.join("libx.so")).unwrap();
-            fs::rename(root.join("lib"), root.join("lib.walked")).unwrap();
-            std::os::unix::fs::symlink(&host, root.join("lib")).unwrap();
+            swap_dir(&root.join("lib"), &host);
             let read = GoblinSource.read_in(&root, &root.join("lib/libx.so"));
             assert_not_found(&read.expect_err(how));
         });
@@ -8452,8 +8451,7 @@ pub(crate) mod tests {
         let source = MapSource { infos };
         let once = OnceSource::new(&source);
         once.read_pinned_in(&root, &lib, true).unwrap();
-        fs::rename(root.join("a"), root.join("a.walked")).unwrap();
-        std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+        swap_dir(&root.join("a"), Path::new("b"));
         let mut res = Resolution::default();
         res.libs.push(ResolvedLib {
             soname: "libx.so.1".into(),

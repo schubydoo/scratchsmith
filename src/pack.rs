@@ -2110,6 +2110,7 @@ fn path_component(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 
     // Runs between a `--sysroot` binary's or `--add-binary` file's `locate` and its read
     // (TASK-563).
@@ -2117,8 +2118,6 @@ mod tests {
         pub(super) static AFTER_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
     }
-
-    use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
 
     // `f`, with `dir` swapped for a link to `link` after the `locate` it runs.
     fn swapped_after_locate<T>(dir: PathBuf, link: PathBuf, f: impl FnOnce() -> T) -> T {
