@@ -71,7 +71,7 @@ jobs:
       # code-scanning endpoint refuses in one category. codeql-action combines them. This job
       # runs only on main, weekly and on ruleset changes, so GITHUB_TOKEN's budget is enough.
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: results.sarif
           category: scorecard

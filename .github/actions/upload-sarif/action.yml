@@ -104,7 +104,7 @@ runs:
         echo "::warning title=SARIF still processing::$CATEGORY is '$status' after 150 s; not failing."
     - name: Upload SARIF with GITHUB_TOKEN (fallback)
       if: inputs.fallback-upload == 'true' && inputs.token == '' && steps.token.outputs.token == ''
-      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
       with:
         sarif_file: ${{ inputs.sarif-file }}
         checkout_path: ${{ inputs.checkout-path }}
