@@ -18,7 +18,7 @@ runs:
       run: |
         set -euo pipefail
         # `required: true` above is documentation only — the runner does not enforce it for a
-        # composite action, and actionlint's input check is suppressed for `$/` call sites. An
+        # composite action, and a lint of the call site cannot see its run-time value. An
         # empty digest would reach cosign as `ghcr.io/owner/repo@` and fail naming cosign
         # rather than the real cause.
         [ -n "$DIGEST" ] || { echo "::error::sign-and-verify got an empty digest input; check the build-push step id and outputs"; exit 1; }
