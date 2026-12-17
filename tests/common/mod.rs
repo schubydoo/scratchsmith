@@ -352,6 +352,36 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     (rt, server)
 }
 
+/// Runs `docker <args>` for each entry on drop, so a failed assertion (a panic) still removes
+/// the images and containers a test made. In a test that holds its file's Docker lock, declare
+/// it after the lock guard, so it runs before the lock is released.
+pub struct DockerCleanup(pub Vec<Vec<String>>);
+
+impl DockerCleanup {
+    /// Removes the image `tag` on drop.
+    pub fn image(tag: &str) -> Self {
+        Self(vec![docker_args(&["rmi", "-f", tag])])
+    }
+
+    /// Removes the container `name` on drop, with its anonymous volumes: an image that
+    /// declares a `VOLUME`, such as registry:2, leaves one behind on a plain `rm -f`.
+    pub fn container(name: &str) -> Self {
+        Self(vec![docker_args(&["rm", "-f", "-v", name])])
+    }
+}
+
+impl Drop for DockerCleanup {
+    fn drop(&mut self) {
+        for args in &self.0 {
+            let _ = Command::new("docker").args(args).output();
+        }
+    }
+}
+
+pub fn docker_args(what: &[&str]) -> Vec<String> {
+    what.iter().map(|s| s.to_string()).collect()
+}
+
 /// Does `tool` answer `--version`? The generic probe, for a tool with no named helper here.
 pub fn tool_available(tool: &str) -> bool {
     tool_runs(tool, &["--version"])
