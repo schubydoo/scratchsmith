@@ -1747,8 +1747,37 @@ mod tests {
         );
     }
 
+    // On a failure after the record and its directories are written, the call takes all of
+    // them back and keeps what the user staged.
     #[test]
-    fn a_failed_staging_leaves_no_directories_behind() {
+    fn a_failed_staging_leaves_nothing_behind() {
+        let owners = Owners {
+            records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
+            ..Owners::default()
+        };
+        // An empty root has no os-release, so the call fails after the record is written.
+        let root = tempfile::tempdir().unwrap();
+        let fails = |rootfs: &Path| {
+            let err = stage_records_at(rootfs, &owners, &[], root.path()).unwrap_err();
+            assert!(err.downcast_ref::<RecordsSkipped>().is_some(), "{err:#}");
+            assert!(format!("{err:#}").contains("os-release"), "{err:#}");
+        };
+
+        let empty = tempfile::tempdir().unwrap();
+        fails(empty.path());
+        assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+
+        let mine = tempfile::tempdir().unwrap();
+        let data = mine.path().join("var/lib/mine/data");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, b"x").unwrap();
+        fails(mine.path());
+        assert_eq!(std::fs::read(&data).unwrap(), b"x");
+        assert!(!mine.path().join("var/lib/dpkg").exists());
+    }
+
+    #[test]
+    fn a_directory_on_a_record_path_stays_and_a_dangling_os_release_is_left_alone() {
         // A directory where a record must go makes the write fail after status.d exists.
         let owners = Owners {
             records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
@@ -1757,7 +1786,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rootfs = tmp.path();
         std::fs::create_dir_all(rootfs.join("var")).unwrap();
-        std::fs::create_dir_all(rootfs.join("blocker")).unwrap();
         // Make `var/lib/dpkg/status.d/libc6` a directory by staging it first.
         std::fs::create_dir_all(rootfs.join("var/lib/dpkg/status.d/libc6")).unwrap();
         // A collision like any other, so the default packs on without the records.
@@ -1768,7 +1796,6 @@ mod tests {
             "theirs stays"
         );
 
-        // With nothing pre-staged, a failure part-way must take its own directories away.
         let rootfs = tmp.path().join("clean");
         std::fs::create_dir(&rootfs).unwrap();
         std::fs::create_dir(rootfs.join("etc")).unwrap();
@@ -1777,6 +1804,7 @@ mod tests {
         // dropping the guard must then remove var/ entirely.
         drop(stage_records(&rootfs, &owners, &[]).unwrap());
         assert!(!rootfs.join("var").exists());
+        assert!(rootfs.join("etc/os-release").is_symlink());
     }
 
     #[test]
