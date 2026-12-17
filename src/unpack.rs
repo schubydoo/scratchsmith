@@ -559,8 +559,6 @@ fn images_in(blobs: &Blobs, index: &serde_json::Value) -> Result<Vec<Image>> {
     Ok(images)
 }
 
-// ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
-// when the descriptor names no platform.
 // Up to the first 16 items joined by commas, then how many more. A hostile index can name
 // any number of platforms, and the message should stay readable.
 fn first_few(items: impl Iterator<Item = String>) -> String {
@@ -581,6 +579,8 @@ fn first_few(items: impl Iterator<Item = String>) -> String {
     text
 }
 
+// ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
+// when the descriptor names no platform.
 fn platform_of(descriptor: &serde_json::Value) -> String {
     let p = &descriptor["platform"];
     let parts: Vec<&str> = ["os", "architecture", "variant"]

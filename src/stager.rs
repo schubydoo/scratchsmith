@@ -504,9 +504,10 @@ pub fn stage_added_files_in(
                     continue;
                 }
                 // CopyUnsafe with an unsafe target falls through to the copy below, which is
-                // what the mode name promises. CopyAll never reaches this match (line 178
-                // gates on it) and is named only for exhaustiveness, so a new SymlinkMode is
-                // a compile error here instead of a silent copy.
+                // what the mode name promises. CopyAll never reaches this match (the
+                // `mode != SymlinkMode::CopyAll` check above gates on it) and is named only for
+                // exhaustiveness, so a new SymlinkMode is a compile error here instead of a silent
+                // copy.
                 SymlinkMode::CopyAll | SymlinkMode::CopyUnsafe => {}
             }
         }
@@ -1445,11 +1446,6 @@ fn glibc(resolution: &Resolution) -> Option<&ResolvedLib> {
     resolution.libs.iter().find(|l| l.soname == "libc.so.6")
 }
 
-// glibc loads an NSS module by a fixed name from libc's directory, so the module gets the
-// checks a library the binary named gets. The name can be a link to any host file, such as
-// `~/.docker/config.json`, which would ship in the image. `real` is the module's real path.
-// The module must be a regular file and a shared object of libc's class and machine, the
-// only file glibc's `dlopen` loads there.
 // `check_nss_module` on a module's staged copy. A refused copy is removed, because it may hold
 // a host secret and an --output tree outlives the failed pack (TASK-370).
 fn check_staged_nss(
@@ -1481,6 +1477,11 @@ fn nss_changed(real: &Path) -> String {
     )
 }
 
+// glibc loads an NSS module by a fixed name from libc's directory, so the module gets the
+// checks a library the binary named gets. The name can be a link to any host file, such as
+// `~/.docker/config.json`, which would ship in the image. `real` is the module's real path.
+// The module must be a regular file and a shared object of libc's class and machine, the
+// only file glibc's `dlopen` loads there.
 // Returns the SHA-256 of the bytes it checked, which the copy must match when the resolver did
 // not hold the module open.
 // `file` is `real`, open. Nothing here opens a path.

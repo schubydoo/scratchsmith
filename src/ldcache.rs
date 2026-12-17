@@ -46,12 +46,13 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format. Like `ldconfig`, it creates a missing soname
-/// link next to a library whose file name is not its soname.
+/// link, or replaces a wrong one, next to a library whose file name is not its soname.
 pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>> {
     Ok(encode(&scan(root, conf_dirs, machine)?))
 }
 
-/// The entries of `build`, in cache order.
+/// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
+/// replaces a wrong one.
 pub(crate) fn scan(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<Entry>> {
     let (flags, triplet, signed) = target(machine).with_context(|| {
         format!(
@@ -968,7 +969,8 @@ pub(crate) mod tests {
         // A PT_LOAD whose address is not its offset: DT_STRTAB holds the address.
         let mut shifted = tiny_dso_bytes(EM_X86_64, Some(b"../y.so"));
         shifted[64 + 16..64 + 24].copy_from_slice(&0x40_0000u64.to_le_bytes()); // p_vaddr
-                                                                                // `tiny_dso_bytes` puts DT_STRTAB first and DT_STRSZ second, after two program headers.
+
+        // `tiny_dso_bytes` puts DT_STRTAB first and DT_STRSZ second, after two program headers.
         let strtab = 64 + 2 * 56;
         assert_eq!(shifted[strtab..strtab + 8], 5u64.to_le_bytes());
         let at = u64::from_le_bytes(shifted[strtab + 8..strtab + 16].try_into().unwrap());
