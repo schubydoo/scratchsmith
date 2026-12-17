@@ -1792,7 +1792,8 @@ fn verbose_says_why_a_push_uploads_a_blob() {
             .lines()
             .filter(|l| {
                 l.starts_with("verbose: the registry did not say whether it has blob sha256:")
-                    && l.contains("401")
+                    && l.contains("(401 Unauthorized)")
+                    && l.ends_with("a login that can pull lets a push skip a blob the registry has")
             })
             .count();
         assert_eq!(said, if verbose { 2 } else { 0 }, "{stderr}");
