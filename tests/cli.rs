@@ -7,8 +7,8 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, gone, sha256_hex, skip_required, walk_contains,
-    FAKE_SYFT, RPM_ROW,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, gone, sha256_hex, skip_required,
+    walk_contains, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -538,28 +538,25 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
 
 #[test]
 fn doctor_asks_each_tool_its_own_version_command() {
-    use std::os::unix::fs::PermissionsExt;
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
     // output shapes: syft opens with an `Application:` line, cosign with an ASCII banner.
     let tmp = tempfile::tempdir().unwrap();
-    for (name, body) in [
-        (
-            "syft",
-            "printf 'Application:   syft\\nVersion:       1.18.1\\n'",
-        ),
-        (
-            "cosign",
-            "echo ' ______'; echo 'cosign: A tool'; echo 'GitVersion:    v2.4.1'",
-        ),
-    ] {
-        let path = tmp.path().join(name);
-        let script = format!("#!/bin/sh\n[ \"$1\" = version ] || exit 1\n{body}\n");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            (
+                "syft",
+                "[ \"$1\" = version ] || exit 1\nprintf 'Application:   syft\\nVersion:       1.18.1\\n'",
+            ),
+            (
+                "cosign",
+                "[ \"$1\" = version ] || exit 1\necho ' ______'; echo 'cosign: A tool'; echo 'GitVersion:    v2.4.1'",
+            ),
+        ],
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
-        .env("PATH", tmp.path())
+        .env("PATH", &tools)
         .output()
         .unwrap();
     assert!(out.status.success(), "doctor always exits 0");
@@ -576,22 +573,20 @@ fn doctor_asks_each_tool_its_own_version_command() {
 
 #[test]
 fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
-    use std::os::unix::fs::PermissionsExt;
     // Two scripts stand in for rpm, and PATH holds nothing else. `rpmdb --help` is the
     // question doctor asks: rpm 4.11 (CentOS 7) does not list `--exportdb` there.
     let doctor_with = |rpmdb_help: &str| {
         let tmp = tempfile::tempdir().unwrap();
-        for (name, body) in [
-            ("rpm", "echo 'RPM version 4.11.3'".to_string()),
-            ("rpmdb", format!("echo '{rpmdb_help}'")),
-        ] {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let tools = fake_tools_dir(
+            tmp.path(),
+            &[
+                ("rpm", "echo 'RPM version 4.11.3'"),
+                ("rpmdb", &format!("echo '{rpmdb_help}'")),
+            ],
+        );
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .arg("doctor")
-            .env("PATH", tmp.path())
+            .env("PATH", &tools)
             .output()
             .unwrap();
         assert!(out.status.success(), "doctor always exits 0");
@@ -617,33 +612,29 @@ fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
 
 #[test]
 fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
-    use std::os::unix::fs::PermissionsExt;
     // syft hangs. grype answers and exits, but leaves a background child holding stdout, so
     // the pipe stays open. rpm answers and `rpmdb --help` hangs. cosign answers, and its row
     // must not change.
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("grype-child.pid");
-    for (name, body) in [
-        ("syft", "sleep 30".to_string()),
-        (
-            "grype",
-            format!(
-                "sleep 30 &\necho $! > '{}'\necho 'Version: 0.1'",
-                pid_file.display()
-            ),
-        ),
-        ("cosign", "echo 'GitVersion:    v2.4.1'".to_string()),
-        ("rpm", "echo 'RPM version 4.11.3'".to_string()),
-        ("rpmdb", "sleep 30".to_string()),
-    ] {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let grype = format!(
+        "PATH=/usr/bin:/bin\nsleep 30 &\necho $! > '{}'\necho 'Version: 0.1'",
+        pid_file.display()
+    );
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            ("syft", "PATH=/usr/bin:/bin\nsleep 30"),
+            ("grype", &grype),
+            ("cosign", "PATH=/usr/bin:/bin\necho 'GitVersion:    v2.4.1'"),
+            ("rpm", "PATH=/usr/bin:/bin\necho 'RPM version 4.11.3'"),
+            ("rpmdb", "PATH=/usr/bin:/bin\nsleep 30"),
+        ],
+    );
     let started = std::time::Instant::now();
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
-        .env("PATH", tmp.path())
+        .env("PATH", &tools)
         .output()
         .unwrap();
     let elapsed = started.elapsed();
@@ -2035,7 +2026,6 @@ fn an_output_directory_that_cannot_be_listed_is_refused() {
 
 #[test]
 fn an_older_rpm_host_is_found_and_its_berkeley_database_warns() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -2044,37 +2034,33 @@ fn an_older_rpm_host_is_found_and_its_berkeley_database_warns() {
     // dpkg-query answers first. The real hosts (Rocky 8, openSUSE Leap 15) cannot run this
     // test binary: their glibc is older than the one it links.
     let tmp = tempfile::tempdir().unwrap();
-    let tools = tmp.path().join("tools");
     let db = tmp.path().join("db");
-    std::fs::create_dir_all(&tools).unwrap();
     std::fs::create_dir_all(&db).unwrap();
-    let script = |name: &str, body: &str| {
-        let path = tools.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    // Like openSUSE Leap 15, where the package is `rpm-ndb`: `rpm -q rpm` finds nothing, and
-    // only the question by capability has an answer.
-    script(
-        "rpm",
-        r#"case "$*" in
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            // Like openSUSE Leap 15, where the package is `rpm-ndb`: `rpm -q rpm` finds nothing,
+            // and only the question by capability has an answer.
+            (
+                "rpm",
+                r#"case "$*" in
   "--eval %{_dbpath}") echo "$FAKE_DB" ;;
   *"--whatprovides rpm") echo rpm-ndb ;;
   "-qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
   *) echo "package rpm is not installed"; exit 1 ;;
-esac
-"#,
-    );
-    // Like a Berkeley DB host: the import leaves the data file beside a lock file and a
-    // region file, and neither of those two belongs in an image.
-    script(
-        "rpmdb",
-        r#"case "$1" in
+esac"#,
+            ),
+            // Like a Berkeley DB host: the import leaves the data file beside a lock file and a
+            // region file, and neither of those two belongs in an image.
+            (
+                "rpmdb",
+                r#"case "$1" in
   --exportdb) /bin/cat "$FAKE_HEADERS" ;;
   --importdb) /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"
     : > "$d/.dbenv.lock"; echo region > "$d/__db.001"; echo data > "$d/Packages" ;;
-esac
-"#,
+esac"#,
+            ),
+        ],
     );
     // One header: the magic, 4 index entries, 8 data bytes, then NAME 1000, VERSION 1001,
     // RELEASE 1002 and ARCH 1022 as STRING (type 6) entries over the data "a", "1", "1", "x".
@@ -2203,8 +2189,7 @@ fn an_rpm_without_exportdb_still_names_the_owners_for_the_default() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("db");
     std::fs::create_dir_all(&db).unwrap();
-    // Only the fakes' own directory goes on PATH: the PATH `fake_tools` returns adds the host's.
-    fake_tools(
+    let tools = fake_tools_dir(
         tmp.path(),
         &[
             (
@@ -2220,7 +2205,6 @@ esac"#,
             ("syft", FAKE_SYFT),
         ],
     );
-    let tools = tmp.path().join("tools");
     let pack = |name: &str, extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--no-build", "--format", "json", "--sbom", "-o"])
@@ -2588,7 +2572,6 @@ fn rpm_owners_of_shared_unowned_missing_and_repeated_files_are_as_before() {
 
 #[test]
 fn a_default_text_pack_runs_no_package_lookup() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -2596,14 +2579,9 @@ fn a_default_text_pack_runs_no_package_lookup() {
     // Both package tools are scripts that write a line to a log and answer nothing, and PATH
     // holds nothing else. Any lookup, and even the probe for a database, leaves a line.
     let tmp = tempfile::tempdir().unwrap();
-    let tools = tmp.path().join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
     let log = tmp.path().join("asked");
-    for name in ["dpkg-query", "rpm"] {
-        let path = tools.join(name);
-        std::fs::write(&path, "#!/bin/sh\necho \"$0 $*\" >> \"$ASKED\"\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let ask = "echo \"$0 $*\" >> \"$ASKED\"\nexit 1";
+    let tools = fake_tools_dir(tmp.path(), &[("dpkg-query", ask), ("rpm", ask)]);
     let pack = |name: &str, extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--no-build", "-o"])
@@ -3609,6 +3587,64 @@ fn a_file_dpkg_would_read_as_a_pattern_is_named_as_not_looked_up() {
 }
 
 #[test]
+fn a_file_dpkg_would_read_as_a_pattern_never_reaches_dpkg_query() {
+    // TASK-561. The answer for a pattern is dropped later anyway (only asked paths keep an
+    // owner), so an empty answer cannot show the pattern was never asked. A wrapper on PATH
+    // logs every `-S` argument before the real dpkg-query runs.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("dpkg-query"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let wrapper = format!(
+        r#"[ "$1" = -S ] && printf '%s\n' "$@" >> "$ASKED"
+exec '{}' "$@""#,
+        real.display()
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper)]);
+    let odd = tmp.path().join("we*rd.conf");
+    let plain = tmp.path().join("plain.conf");
+    std::fs::write(&odd, "x\n").unwrap();
+    std::fs::write(&plain, "x\n").unwrap();
+    let log = tmp.path().join("asked");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "report", "-n", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .arg("--add-file")
+        .arg(format!("{}:/etc/weird.conf", odd.display()))
+        .arg("--add-file")
+        .arg(format!("{}:/etc/plain.conf", plain.display()))
+        .arg(bin)
+        .env("PATH", &tools)
+        .env("ASKED", &log)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let asked = std::fs::read_to_string(&log).unwrap();
+    // The plain sibling is asked, so the log does see what the pack asks dpkg about.
+    assert!(
+        asked.lines().any(|a| std::path::Path::new(a) == plain),
+        "{asked}"
+    );
+    assert!(
+        !asked.lines().any(|a| a.contains(['*', '?', '[', '\\'])),
+        "{asked}"
+    );
+}
+
+#[test]
 fn the_documented_full_config_passes_every_sink_check() {
     // The first toml block in docs/configuration.md is the "full config file" readers copy. Run
     // both documented commands on it from an empty directory: with no binary there, the pack
@@ -4045,14 +4081,32 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     let rpm = fake_rpm(tmp.path());
     rpm.exportdb(export);
     let started = std::time::Instant::now();
-    let out = rpm
+    let pack = rpm
         .command()
         .args(["pack", "--no-build", "--packages", "image", "-o"])
         .arg(tmp.path().join("out"))
         .arg(bin)
         .env("FAKE_PIDFILE", tmp.path().join("rpmdb.pid"))
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    // A stalled export is a failure here, not a hung test: nextest sets no limit of its own.
+    let pid = pack.id();
+    let (done, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(pack.wait_with_output()));
+    let Ok(out) = output.recv_timeout(std::time::Duration::from_secs(60)) else {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        // The fake rpmdb may loop for ever: leave no orphan behind.
+        if let Ok(rpmdb) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
+            let _ = Command::new("kill").args(["-KILL", rpmdb.trim()]).status();
+        }
+        panic!("the pack still ran after 60 s");
+    };
+    let out = out.unwrap();
     let took = started.elapsed();
     // The pid file is in `tmp`, which this function drops: read it now.
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
@@ -4092,6 +4146,7 @@ fn a_stopped_rpmdb_that_exits_with_a_code_still_reports_the_bad_export() {
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("did not print a header list"), "{stderr}");
     assert!(stderr.contains("exiting on signal 15"), "{stderr}");
+    assert!(stderr.contains("exit status: 143"), "{stderr}");
     assert!(!stderr.contains("rpm 4.11"), "{stderr}");
     assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
 }
@@ -4114,11 +4169,89 @@ fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
 }
 
 #[test]
+fn an_rpmdb_that_exited_by_itself_is_not_reported_as_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb prints bad bytes and fails: at once, a moment later (while scratchsmith
+    // may be stopping it), or before a child it left prints them on the still open pipe.
+    // rpmdb ended by itself, so its own status and words are the error. It ignores SIGTERM, as
+    // an rpm already on its way out by itself does not end by the signal.
+    let bad = r#"trap '' TERM; echo "not a header list at all""#;
+    let fail = r#"echo "rpmdb: the disk went away" >&2; exit 3"#;
+    for export in [
+        format!("{bad}; {fail}"),
+        format!("{bad}; /bin/sleep 0.05; {fail}"),
+        format!("(/bin/sleep 1; {bad}) 2>/dev/null & {fail}"),
+    ] {
+        let (out, _) = pack_image_with_export(&export);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{export}: {stderr}");
+        assert!(
+            stderr.contains("failed (exit status: 3)"),
+            "{export}: {stderr}"
+        );
+        assert!(stderr.contains("the disk went away"), "{export}: {stderr}");
+        assert!(
+            !stderr.contains("scratchsmith stopped"),
+            "{export}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_rpmdb_that_the_closed_pipe_ends_counts_as_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb writes on after its bad bytes, so the closed pipe ends it by SIGPIPE: that
+    // is scratchsmith's doing, and the bad export stays the error. It ignores SIGTERM, so only
+    // the pipe ends it.
+    let (out, _) = pack_image_with_export(
+        r#"trap '' TERM; echo "not a header list at all"; exec /usr/bin/yes"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("did not print a header list"), "{stderr}");
+    assert!(stderr.contains("scratchsmith stopped"), "{stderr}");
+}
+
+#[test]
+fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb closes its stdout, after half a header or after a whole export, and runs
+    // on. The pack waits for it a few seconds, not for ever, then stops it.
+    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    for (export, cause) in [
+        (
+            r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#,
+            "runs past the end",
+        ),
+        (
+            r#"/bin/cat "$FAKE_HEADERS""#,
+            "did not exit within 5 seconds",
+        ),
+    ] {
+        let (out, took) = pack_image_with_export(&format!(
+            r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 143' TERM; {export}; {linger}"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains(cause), "{stderr}");
+        assert!(stderr.contains("scratchsmith stopped rpmdb"), "{stderr}");
+        assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+    }
+}
+
+#[test]
 fn a_chatty_rpmdb_does_not_stall_the_export() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // 1 MiB on stderr before the headers fills any pipe buffer: it must be read meanwhile.
+    // 1 MiB on stderr before the headers is many times a default Linux pipe (64 KiB): rpmdb
+    // blocks on it unless it is read meanwhile.
     let (out, took) = pack_image_with_export(
         r#"/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\0' x >&2; /bin/cat "$FAKE_HEADERS""#,
     );
