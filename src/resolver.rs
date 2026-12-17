@@ -1431,9 +1431,11 @@ pub fn resolve_with(
 
 // Each file a walk reads, by real path, so the arch check, the walk and pack share one read
 // (TASK-455). It holds what was read and kept, never the bytes. A failed read is not kept, so
-// it fails again where the walk reads the file. The walk releases the read of a file it does
-// not take, such as a copy of another arch it skipped, so its pin closes then. Any other pin of
-// a file the walk did not take closes when the walk ends.
+// it fails again where the walk reads the file. The walk releases the read of a copy of another
+// arch it skipped for another copy, of a glibc-hwcaps copy that is not the picked file, and of a
+// whole-string-dir copy ldconfig would not cache, so each pin closes then. Any other pin of a
+// file the walk did not take, such as the libc.so.6 read for `$LIB` when no object loads it,
+// closes when the walk ends.
 struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
     // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
@@ -2393,7 +2395,8 @@ fn walk_musl_library(
     // the program's resolution to report, not this one's.
     let declared = program_info.needed.len();
     // A cache of its own, so the program walk's pins close before the library walk: the
-    // program's own resolution holds the ones that ship.
+    // program's own resolution holds the ones that ship. The cost: each walk reads the loader,
+    // one more read per `--add-binary` library on musl.
     let (_, loaded) = resolve_musl(
         &program_path,
         &program_info,
@@ -3162,8 +3165,14 @@ struct HwcapsAt<'a> {
 }
 
 // The level copies of bare `soname` under `dir`, by level name, that fit the binary. Each is the
-// name under `dir`, paired with the file it walks to inside the root.
-fn hwcaps_copies(dir: &Path, soname: &str, at: &HwcapsAt) -> Vec<(PathBuf, PathBuf)> {
+// name under `dir`, paired with the file it walks to inside the root. Each read is released but
+// that of `picked`, the real file the walk takes, which a level copy can link to.
+fn hwcaps_copies(
+    dir: &Path,
+    soname: &str,
+    at: &HwcapsAt,
+    picked: Option<&Path>,
+) -> Vec<(PathBuf, PathBuf)> {
     let hwcaps = dir.join(GLIBC_HWCAPS);
     let Some(Ok(levels)) = canonical_in(at.root, &hwcaps).map(std::fs::read_dir) else {
         return Vec::new();
@@ -3175,7 +3184,9 @@ fn hwcaps_copies(dir: &Path, soname: &str, at: &HwcapsAt) -> Vec<(PathBuf, PathB
         .filter(|(real, _)| {
             let fits = real.is_file() && arch_fits(at.source, at.root, real, at.root_info);
             // Read for a note only: the walk stages the baseline copy, not this one.
-            at.source.release(at.root, real);
+            if Some(real.as_path()) != picked {
+                at.source.release(at.root, real);
+            }
             fits
         })
         .map(|(real, copy)| (copy, real))
@@ -3217,7 +3228,7 @@ fn hwcaps_note<'a>(
         .map(Path::to_path_buf)
         .chain(std::iter::once(shipped_dir.to_path_buf()))
         .find_map(|dir| {
-            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at)
+            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at, Some(&real))
                 .into_iter()
                 .filter(|(_, copy_real)| *copy_real != real)
                 .collect();
@@ -3253,7 +3264,7 @@ fn hwcaps_hints<'a>(
             root_info,
             root,
         };
-        let copies = hwcaps_copies(dir, soname, &at);
+        let copies = hwcaps_copies(dir, soname, &at, None);
         if copies.is_empty() {
             continue;
         }
@@ -5653,7 +5664,10 @@ pub(crate) mod tests {
             root_info: &binary,
             root: &root,
         };
-        assert_eq!(hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at), []);
+        assert_eq!(
+            hwcaps_copies(&root.join("lib"), "libfoo.so.1", &at, None),
+            []
+        );
     }
 
     // TASK-563. The glibc walk's arch warning and gap note read the library through the root.
@@ -8700,6 +8714,96 @@ pub(crate) mod tests {
             assert!(res.objects.contains_key(lib), "{:?}", res.objects);
             assert!(res.objects.contains_key(loader), "{:?}", res.objects);
         }
+    }
+
+    #[test]
+    fn a_glibc_hwcaps_link_to_the_picked_library_does_not_read_it_twice() {
+        // TASK-582. The hwcaps note reads each level copy and lets go of it, but a level copy
+        // that links to the picked baseline is that very file: letting it go would make the
+        // walk open it again, and the arch check would no longer judge the read that ships.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let exe = root.join("a/exe");
+        let lib = root.join("a/lib/libx.so.1");
+        touch(&exe);
+        touch(&lib);
+        let level = root.join("a/lib/glibc-hwcaps/x86-64-v2/libx.so.1");
+        fs::create_dir_all(level.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../libx.so.1", &level).unwrap();
+        let infos = HashMap::from([
+            (
+                canonical(&exe),
+                elf(&["libx.so.1"], &["$ORIGIN/lib"], &[], None),
+            ),
+            (canonical(&lib), elf(&[], &[], &[], None)),
+        ]);
+        let source = Counting::new(MapSource { infos });
+        let res = resolve_with(&exe, &Sysroot::new(root), &[], &source).unwrap();
+        assert_eq!(res.libs[0].path, canonical(&lib), "{res:?}");
+        assert!(source.again().is_empty(), "{:?}", source.again());
+    }
+
+    #[test]
+    fn a_glibc_hwcaps_copy_keeps_no_pin_unless_it_is_the_picked_file() {
+        // TASK-582. A level copy is read for a note only, so its pin closes at once. A level
+        // copy that links to the picked file keeps that file's read for the walk.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let dir = root.join("lib");
+        let picked = dir.join("libfoo.so.1");
+        let v3 = dir.join("glibc-hwcaps/x86-64-v3/libfoo.so.1");
+        touch(&picked);
+        touch(&v3);
+        let v2 = dir.join("glibc-hwcaps/x86-64-v2/libfoo.so.1");
+        fs::create_dir_all(v2.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../libfoo.so.1", &v2).unwrap();
+        let infos = HashMap::from([
+            (picked.clone(), elf(&[], &[], &[], None)),
+            (v3.clone(), elf(&[], &[], &[], None)),
+        ]);
+        let pinning = Pinning::new(MapSource { infos });
+        let once = OnceSource::new(&pinning);
+        let binary = elf(&[], &[], &[], None);
+        let at = HwcapsAt {
+            source: &once,
+            root_info: &binary,
+            root: &root,
+        };
+        let copies = hwcaps_copies(&dir, "libfoo.so.1", &at, Some(&picked));
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        assert!(
+            pinning.open_at.borrow().contains_key(&v3),
+            "the note read v3"
+        );
+        assert_eq!(pinning.open(), std::slice::from_ref(&picked));
+        // With no pick, as for a hint about a missing library, every copy lets go.
+        hwcaps_copies(&dir, "libfoo.so.1", &at, None);
+        assert_eq!(pinning.open(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_whole_string_dir_copy_ldconfig_would_not_cache_keeps_no_pin() {
+        // TASK-582. The cache check reads the copy, and the walk does not take it.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let copy = root.join("a:b/libfoo.so.1");
+        touch(&copy);
+        let mut other = elf(&[], &[], &[], None);
+        other.soname = Some("libbar.so.1".into());
+        let pinning = Pinning::new(MapSource {
+            infos: HashMap::from([(copy.clone(), other)]),
+        });
+        let once = OnceSource::new(&pinning);
+        let mut not_cached = Vec::new();
+        let dirs = [root.join("a:b")];
+        let found = find_cached("libfoo.so.1", &dirs, &once, &mut not_cached, &root);
+        assert_eq!(found, None);
+        assert_eq!(not_cached.len(), 1, "{not_cached:?}");
+        assert!(
+            pinning.open_at.borrow().contains_key(&copy),
+            "the check read the copy"
+        );
+        assert_eq!(pinning.open(), Vec::<PathBuf>::new());
     }
 
     #[test]

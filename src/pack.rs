@@ -601,12 +601,15 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     into.hints.extend(theirs.hints);
     into.notes.extend(theirs.notes);
     into.arch_warnings.extend(theirs.arch_warnings);
-    for (path, e_type) in theirs.elf_types {
-        into.elf_types.entry(path).or_insert(e_type);
-    }
     // The gates judge an added program's libraries by what its walk read, as the packed one's.
     // The record must describe the pin that ships: a path whose pin is ours keeps no record of
-    // theirs, as theirs read other bytes.
+    // theirs, as theirs read other bytes. Its type goes with its record, so a file that was no
+    // ELF in our read and is one in theirs (swapped in between) has neither.
+    for (path, e_type) in theirs.elf_types {
+        if !into.pins.holds(&path) {
+            into.elf_types.entry(path).or_insert(e_type);
+        }
+    }
     for (path, object) in theirs.objects {
         if !into.pins.holds(&path) {
             into.objects.entry(path).or_insert(object);
@@ -3314,11 +3317,17 @@ mod tests {
         theirs
             .objects
             .insert(path.clone(), resolver::Object { info, versions });
+        theirs
+            .elf_types
+            .insert(path.clone(), goblin::elf::header::ET_DYN);
         merge_resolution(&mut into, theirs);
         assert!(
             !into.objects.contains_key(&path),
             "a record of other bytes than the pinned ones was kept"
         );
+        // Its type goes with its record: an ELF type with no record trips `object_of`.
+        assert!(!into.elf_types.contains_key(&path), "{:?}", into.elf_types);
+        assert!(object_of(&into, &path).is_none());
     }
 
     #[test]
