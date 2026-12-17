@@ -516,7 +516,7 @@ fn dpkg_owners(
 // A merged-/usr host can know a file under either spelling: the resolver hands over the real
 // path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So each path under
 // /usr is asked under its short spelling too, in the same call, since each call loads the
-// whole file database.
+// whole file database. Only a list too long for one exec is split (`exec_runs`).
 //
 // `-S` reads each argument as a GLOB PATTERN, not a path: `/usr/bin/i?` answers for both
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
@@ -526,9 +526,39 @@ fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> 
     let asked = asked_paths(host_paths);
     let shorts = short_spellings(root, &asked);
     let args = search_args(&asked, &shorts);
-    // Exit 1 is normal: one path with no owner, and every found owner is still printed.
-    let found = parse_search(&dpkg_query(root, &["-S"], &args, &[0, 1])?);
-    Ok(credit(&found, &asked, &shorts))
+    // dpkg answers each argument on its own lines, so the answers of several calls, joined
+    // in order, read as the answer of one.
+    let mut out = String::new();
+    for run in exec_runs(&args, EXEC_ARGS_BUDGET) {
+        // Exit 1 is normal: one path with no owner, and every found owner is still printed.
+        out.push_str(&dpkg_query(root, &["-S"], run, &[0, 1])?);
+    }
+    Ok(credit(&parse_search(&out), &asked, &shorts))
+}
+
+// The most argument bytes one `dpkg-query -S` exec gets. The kernel refuses an exec whose
+// arguments and environment pass ARG_MAX (E2BIG), and ARG_MAX can be as low as 128 KiB, so
+// half of that is left for the environment. Each call loads the whole file database, so a
+// run stays as long as it safely can.
+const EXEC_ARGS_BUDGET: usize = 64 * 1024;
+
+// `args` in order, in runs that each take at most `budget` bytes to exec: each argument's
+// bytes, its NUL and its pointer. An argument over the budget alone still gets a run.
+fn exec_runs<'a>(args: &'a [&'a str], budget: usize) -> Vec<&'a [&'a str]> {
+    let mut runs = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (i, arg) in args.iter().enumerate() {
+        let size = arg.len() + 1 + std::mem::size_of::<usize>();
+        if i > start && used + size > budget {
+            runs.push(&args[start..i]);
+            (start, used) = (i, 0);
+        }
+        used += size;
+    }
+    if start < args.len() {
+        runs.push(&args[start..]);
+    }
+    runs
 }
 
 // The paths to ask about: each once, and none that dpkg would read as a pattern.
@@ -2045,6 +2075,54 @@ mod tests {
             "{:?}",
             owners.packages
         );
+    }
+
+    #[test]
+    fn a_long_argument_list_is_split_into_runs_that_each_fit() {
+        let args = ["/a", "/bb", "/ccc", "/dddd"];
+        let size = |run: &[&str]| -> usize {
+            run.iter()
+                .map(|a| a.len() + 1 + std::mem::size_of::<usize>())
+                .sum()
+        };
+        let budget = size(&args[..2]);
+        let runs = exec_runs(&args, budget);
+        assert_eq!(runs, [&args[..2], &args[2..3], &args[3..]]);
+        assert!(runs.iter().all(|run| size(run) <= budget), "{runs:?}");
+        // One argument over the budget still runs, alone; no argument runs nothing.
+        assert_eq!(exec_runs(&args[3..], 1), [&args[3..]]);
+        assert!(exec_runs(&[], budget).is_empty());
+        // A list that fits is one run.
+        assert_eq!(exec_runs(&args, size(&args)), [&args[..]]);
+    }
+
+    // TASK-578. More `-S` paths than one exec can take (E2BIG): the owners are the same as
+    // for the owned path asked alone.
+    #[test]
+    fn a_search_too_long_for_one_exec_still_finds_the_owners() {
+        let dpkg_query = Command::new("dpkg-query").arg("--version").output();
+        required!(dpkg_query.ok(), "dpkg-query is not installed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        dpkg_root(&root);
+        let owned = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
+        let alone = search(&root, std::slice::from_ref(&owned)).unwrap();
+        assert_eq!(
+            alone,
+            [("libfake1:arm64".into(), owned.to_string_lossy().into())]
+        );
+        // SAFETY: sysconf reads a constant and touches no memory of ours.
+        let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
+        // Unowned paths past ARG_MAX, the owned one in the middle. Not under /usr, so no
+        // short spelling is looked up for them.
+        let pad = "x".repeat(200);
+        let mut host: Vec<PathBuf> = (0..arg_max / 200 + 1000)
+            .map(|i| PathBuf::from(format!("/opt/{i:07}/{pad}")))
+            .collect();
+        let bytes: usize = host.iter().map(|p| p.as_os_str().len() + 1).sum();
+        assert!(bytes > arg_max, "{bytes} bytes fit ARG_MAX {arg_max}");
+        host.insert(host.len() / 2, owned);
+        assert_eq!(search(&root, &host).unwrap(), alone);
     }
 
     #[test]
