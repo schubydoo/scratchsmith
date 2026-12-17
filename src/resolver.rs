@@ -3777,6 +3777,15 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn push_unique_drops_repeats() {
+        let mut v = Vec::new();
+        push_unique(&mut v, "a".into());
+        push_unique(&mut v, "b".into());
+        push_unique(&mut v, "a".into());
+        assert_eq!(v, vec!["a".to_string(), "b".to_string()]);
+    }
+
     // TASK-589. A test that panics with a swap in place shows its own panic: the undo, which
     // would fail too, does not panic a second time and abort the run.
     #[test]

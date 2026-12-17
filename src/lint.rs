@@ -331,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn no_pie_gate_fires_only_without_pie() {
+        let no_pie = Hardening {
+            pie: false,
+            ..strong()
+        };
+        assert_eq!(no_pie.violations(&[Gate::NoPie]), vec![Gate::NoPie]);
+        assert!(strong().violations(&[Gate::NoPie]).is_empty());
+    }
+
+    #[test]
     fn display_renders_partial_relro_and_flags() {
         let partial = Hardening {
             pie: false,
