@@ -4045,14 +4045,28 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     let rpm = fake_rpm(tmp.path());
     rpm.exportdb(export);
     let started = std::time::Instant::now();
-    let out = rpm
+    let pack = rpm
         .command()
         .args(["pack", "--no-build", "--packages", "image", "-o"])
         .arg(tmp.path().join("out"))
         .arg(bin)
         .env("FAKE_PIDFILE", tmp.path().join("rpmdb.pid"))
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    // A stalled export is a failure here, not a hung test: nextest sets no limit of its own.
+    let pid = pack.id();
+    let (done, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(pack.wait_with_output()));
+    let Ok(out) = output.recv_timeout(std::time::Duration::from_secs(60)) else {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        panic!("the pack still ran after 60 s");
+    };
+    let out = out.unwrap();
     let took = started.elapsed();
     // The pid file is in `tmp`, which this function drops: read it now.
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
@@ -4092,6 +4106,7 @@ fn a_stopped_rpmdb_that_exits_with_a_code_still_reports_the_bad_export() {
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("did not print a header list"), "{stderr}");
     assert!(stderr.contains("exiting on signal 15"), "{stderr}");
+    assert!(stderr.contains("exit status: 143"), "{stderr}");
     assert!(!stderr.contains("rpm 4.11"), "{stderr}");
     assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
 }
@@ -4114,11 +4129,58 @@ fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
 }
 
 #[test]
+fn an_rpmdb_that_exited_by_itself_is_not_reported_as_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb fails, and a child it left prints bad bytes after that on the still open
+    // pipe. rpmdb was not stopped, so its own status and words are the error.
+    let (out, _) = pack_image_with_export(
+        r#"(/bin/sleep 1; echo "not a header list at all") 2>/dev/null & echo "rpmdb: the disk went away" >&2; exit 3"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("exit status: 3"), "{stderr}");
+    assert!(stderr.contains("the disk went away"), "{stderr}");
+    assert!(!stderr.contains("scratchsmith stopped"), "{stderr}");
+}
+
+#[test]
+fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb closes its stdout, after half a header or after a whole export, and runs
+    // on. The pack waits for it a few seconds, not for ever, then stops it.
+    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    for (export, cause) in [
+        (
+            r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#,
+            "runs past the end",
+        ),
+        (
+            r#"/bin/cat "$FAKE_HEADERS""#,
+            "did not exit within 5 seconds",
+        ),
+    ] {
+        let (out, took) = pack_image_with_export(&format!(
+            r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 143' TERM; {export}; {linger}"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains(cause), "{stderr}");
+        assert!(stderr.contains("scratchsmith stopped rpmdb"), "{stderr}");
+        assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+    }
+}
+
+#[test]
 fn a_chatty_rpmdb_does_not_stall_the_export() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // 1 MiB on stderr before the headers fills any pipe buffer: it must be read meanwhile.
+    // 1 MiB on stderr before the headers is many times a default Linux pipe (64 KiB): rpmdb
+    // blocks on it unless it is read meanwhile.
     let (out, took) = pack_image_with_export(
         r#"/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\0' x >&2; /bin/cat "$FAKE_HEADERS""#,
     );
