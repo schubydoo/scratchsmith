@@ -953,7 +953,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             } else if let Some(reference) = file_push {
                 crate::pack::Sink::Push(reference)
             } else {
-                crate::pack::Sink::DockerLoad
+                crate::pack::Sink::EngineLoad
             };
             // Parse the push reference now: the sink parses it again, but only after staging
             // the whole rootfs, and a typo should not cost a full pack to find.

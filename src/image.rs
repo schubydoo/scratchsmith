@@ -1,6 +1,6 @@
-//! Assemble the staged rootfs into a container image. Sinks: the local Docker daemon
-//! via a docker-archive tarball, a daemonless **OCI archive**, and a direct registry
-//! push. Layers are reproducible.
+//! Assemble the staged rootfs into a container image. Sinks: the local container engine
+//! (docker, podman or nerdctl) via a docker-archive tarball, a daemonless **OCI archive**,
+//! and a direct registry push. Layers are reproducible.
 
 use crate::resolver::printable;
 use crate::stager::StagedTree;
@@ -31,9 +31,9 @@ pub struct ImageConfig {
     pub healthcheck: Vec<String>,
 }
 
-/// The container engine used for the default (docker-load) sink and `--smoke` run. Podman and
-/// nerdctl accept the same `load -i` / `run --rm` invocations as Docker, so they're drop-in.
-/// The daemonless sinks (`--oci-archive`, `--push`) don't use a runtime at all.
+/// The container engine (docker, podman or nerdctl) for the default sink and `--smoke` run.
+/// Podman and nerdctl accept the same `load -i` / `run --rm` invocations as Docker, so
+/// they're drop-in. The daemonless sinks (`--oci-archive`, `--push`) don't use a runtime at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain runtimes in a minor; not a stable exhaustive library API
@@ -57,7 +57,7 @@ impl Runtime {
 
 /// Assemble `staged` into an image and load it into the local container engine as `tag`,
 /// using `runtime` (`docker`/`podman`/`nerdctl`).
-pub fn load_into_docker(
+pub fn load_into_engine(
     staged: &StagedTree,
     tag: &str,
     cfg: &ImageConfig,
@@ -1245,7 +1245,7 @@ mod tests {
 
     #[test]
     fn the_engine_archive_is_owner_only() {
-        // TASK-359: `load_into_docker` writes the whole image here, so nobody else may read it.
+        // TASK-359: `load_into_engine` writes the whole image here, so nobody else may read it.
         use std::os::unix::fs::PermissionsExt;
         let tmp = tiny_rootfs();
         let staged = StagedTree {
