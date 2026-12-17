@@ -471,6 +471,9 @@ pub(crate) mod tests {
         }
         assert_eq!(read_tail(&b"some output"[..], max), b"some output");
         assert!(read_tail(&b"some output"[..], 0).is_empty());
+        // A plain reader fills the whole read buffer, so one read is longer than `max`.
+        let big: Vec<u8> = (0..100_000).map(|i| (i % 251) as u8).collect();
+        assert_eq!(read_tail(&big[..], 1000), big[big.len() - 1000..]);
     }
 
     // TASK-427: a read cut short by a signal is tried again, and any other error ends the
