@@ -6,13 +6,14 @@ name: Changeset check
 # block a merge. Opt out per-PR with the `no-changelog` label (CI / refactor /
 # tests / non-user-facing docs). Gated on KNOPE_ENABLED with the release flow.
 
+# No `concurrency:` on purpose: see the note under `permissions:`.
+# jactionlint ignore=concurrency-limits
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
-  pull-requests: write # post/update the advisory sticky comment
 
 # NO `concurrency` block, on purpose. Renokeeper labels a PR seconds after it
 # opens it, and a group would cancel the `opened` run. That leaves a `cancelled`
@@ -30,6 +31,9 @@ jobs:
           && github.head_ref != 'release' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # post/update the advisory sticky comment
     steps:
       # Optional App token for a larger API budget. Soft-fail → GITHUB_TOKEN.
       - name: Mint scratchsmith-ci App token

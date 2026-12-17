@@ -18,6 +18,9 @@ name: Homebrew tap sync trigger
 #     empty-token guard fails loud (the App must be installed on the tap with
 #     Actions: write). Workflow-level permissions stay read-only.
 
+# No `concurrency:` on purpose. The job runs once, when a packaging-bump PR merges, so
+# there is no newer run to cancel it.
+# jactionlint ignore=concurrency-limits
 on:
   pull_request:
     types: [closed]
