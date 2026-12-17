@@ -17,7 +17,8 @@ on:
     # the PR merge with no CI result in that time. Flipping the PR ready starts
     # the whole run on its head. This lets a batch of draft PRs wait and get CI
     # one at a time. A PR converted back to draft keeps its running run until
-    # its next push, which cancels it.
+    # its next push, which cancels it. Do not re-run a run from the draft time:
+    # it replays draft: true and fails again. Flip the PR or push instead.
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Least privilege by default (OpenSSF Scorecard Token-Permissions).
