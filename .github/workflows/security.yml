@@ -101,22 +101,6 @@ jobs:
           client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
           private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
           permission-contents: read
-      # A second App token, security-events: write only, for the SARIF upload. It goes
-      # only to the upload step, so the jactionlint binary never holds a write scope. This
-      # step comes before the lint: the gate exits nonzero on findings, and that skips a
-      # later mint. Same-repo and not a draft, as the upload.
-      - name: Mint SARIF upload token
-        id: sarif-token
-        if: >-
-          ${{ (github.event_name != 'pull_request'
-          || github.event.pull_request.head.repo.full_name == github.repository)
-          && github.event.pull_request.draft != true }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
-          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
-          permission-security-events: write
       # Install the release binary, pinned three ways: the version, the sha256 of the
       # archive, and GitHub's build attestation. The attestation proves that the release
       # workflow of jdx/jactionlint built it on this tag. The archive is unpacked in
@@ -150,8 +134,8 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       # jactionlint writes one output format per run, so it runs twice. The first run
       # writes SARIF for the Security tab. The second run is the gate, with `github`
-      # annotations on the PR diff. It answers its online lookups from the cache of the
-      # first run. With --online=strict, a skipped lookup fails the run (exit 3), so the
+      # annotations on the PR diff. When the first run ran, the gate answers its online
+      # lookups from that run's cache. On a draft or a fork PR it does the lookups itself. With --online=strict, a skipped lookup fails the run (exit 3), so the
       # online checks never pass without running. With an explicit --shellcheck, a
       # missing shellcheck fails the run, so `run:` blocks never go silently unlinted.
       - name: Write SARIF
@@ -181,14 +165,17 @@ jobs:
           --shellcheck shellcheck
       # Upload also when the gate failed, because a run with findings is the one worth
       # sending to the Security tab. Skip the upload after a cancel (a newer push), and
-      # after a skipped or failed `Write SARIF` (a draft or a fork PR).
+      # after a skipped or failed `Write SARIF` (a draft or a fork PR). The composite mints
+      # its security-events: write token here, after both jactionlint runs, so no token
+      # with a write scope exists while the third-party binary runs.
       - name: Upload SARIF
         if: ${{ !cancelled() && steps.sarif.outcome == 'success' }}
         uses: $/.github/actions/upload-sarif
         with:
           sarif-file: jactionlint.sarif
           category: jactionlint
-          token: ${{ steps.sarif-token.outputs.token }}
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
 
   security-required-checks-passed:
     name: security required checks passed
