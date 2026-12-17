@@ -307,8 +307,8 @@ pub fn gone(pid: impl std::fmt::Display) -> bool {
         .unwrap_or(true)
 }
 
-/// Wait up to 20 s for the `label` process to write its pid to `pidfile`, kill and reap
-/// `scratchsmith`, then assert that process is `gone` within 10 s.
+/// Wait up to 20 s for the `label` process to write its pid to `pidfile`, kill `scratchsmith`
+/// and reap it within 10 s, then assert that process is `gone` within 10 s.
 pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label: &str) {
     let until = Instant::now() + Duration::from_secs(20);
     while !pidfile.exists() {
@@ -321,7 +321,15 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         .parse()
         .unwrap();
     scratchsmith.kill().unwrap();
-    scratchsmith.wait().unwrap();
+    // Bounded, so a kill that never lands fails here instead of waiting out the child.
+    let until = Instant::now() + Duration::from_secs(10);
+    while scratchsmith.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < until,
+            "{label}: scratchsmith did not exit within 10 s after the kill"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let until = Instant::now() + Duration::from_secs(10);
     while !gone(pid) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
