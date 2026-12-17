@@ -30,6 +30,17 @@ pub enum Relro {
     None,
 }
 
+impl Relro {
+    /// The name the text report prints; the JSON value matches it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Relro::Full => "full",
+            Relro::Partial => "partial",
+            Relro::None => "none",
+        }
+    }
+}
+
 /// A binary's exploit-mitigation posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Hardening {
@@ -154,18 +165,28 @@ fn has_dynsym(elf: &Elf, pred: impl Fn(&str) -> bool) -> bool {
 
 impl std::fmt::Display for Hardening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let yn = |b: bool| if b { "yes" } else { "no" };
-        let relro = match self.relro {
-            Relro::Full => "full",
-            Relro::Partial => "partial",
-            Relro::None => "none",
-        };
-        writeln!(f, "  PIE:     {}", yn(self.pie))?;
-        writeln!(f, "  RELRO:   {relro}")?;
-        writeln!(f, "  NX:      {}", yn(self.nx))?;
-        writeln!(f, "  Canary:  {}", yn(self.canary))?;
-        write!(f, "  Fortify: {}", yn(self.fortify))
+        write_rows(self, true, f)
     }
+}
+
+// The text report. musl's fortify-headers check in inline code and leave no `*_chk` symbol,
+// so for a musl binary the fortify row says it cannot tell, not "no".
+fn write_rows(
+    h: &Hardening,
+    fortify_detectable: bool,
+    f: &mut impl std::fmt::Write,
+) -> std::fmt::Result {
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    let fortify = if fortify_detectable {
+        yn(h.fortify)
+    } else {
+        "unknown (musl's fortify-headers leave no symbol)"
+    };
+    writeln!(f, "  PIE:     {}", yn(h.pie))?;
+    writeln!(f, "  RELRO:   {}", h.relro.as_str())?;
+    writeln!(f, "  NX:      {}", yn(h.nx))?;
+    writeln!(f, "  Canary:  {}", yn(h.canary))?;
+    write!(f, "  Fortify: {fortify}")
 }
 
 /// Analyze and print the hardening report (the `lint` subcommand). When `gates` are
@@ -204,19 +225,10 @@ pub fn run(binary: &Path, gates: &[Gate], format: crate::cli::Format) -> Result<
     Ok(())
 }
 
-// The text report. musl's fortify-headers check in inline code and leave no `*_chk` symbol,
-// so for a musl binary the fortify row says it cannot tell, not "no".
 fn text(hardening: &Hardening, fortify_detectable: bool) -> String {
-    let shown = hardening.to_string();
-    if fortify_detectable {
-        return shown;
-    }
-    match shown.rsplit_once('\n') {
-        Some((rest, _)) => {
-            format!("{rest}\n  Fortify: unknown (musl's fortify-headers leave no symbol)")
-        }
-        None => shown,
-    }
+    let mut out = String::new();
+    write_rows(hardening, fortify_detectable, &mut out).expect("writing to a String cannot fail");
+    out
 }
 
 // A gate given twice is asked for once, so the report lists it once, in the order first given.
@@ -291,6 +303,10 @@ mod tests {
         for (relro, name) in [(Relro::Full, "full"), (Relro::None, "none")] {
             assert_eq!(serde_json::to_value(relro).unwrap(), name);
         }
+        // The text report's names are the JSON values.
+        for relro in [Relro::Full, Relro::Partial, Relro::None] {
+            assert_eq!(serde_json::to_value(relro).unwrap(), relro.as_str());
+        }
     }
 
     #[test]
@@ -329,6 +345,31 @@ mod tests {
         assert!(out.contains("NX:      yes"), "{out}");
         assert!(out.contains("Canary:  no"), "{out}");
         assert!(out.contains("Fortify: yes"), "{out}");
+    }
+
+    #[test]
+    fn the_text_report_is_exactly_five_rows() {
+        let glibc = Hardening {
+            pie: false,
+            relro: Relro::Partial,
+            nx: true,
+            canary: false,
+            fortify: true,
+        };
+        assert_eq!(
+            text(&glibc, true),
+            "  PIE:     no\n  RELRO:   partial\n  NX:      yes\n  Canary:  no\n  Fortify: yes"
+        );
+        let musl = Hardening {
+            relro: Relro::None,
+            fortify: false,
+            ..strong()
+        };
+        assert_eq!(
+            text(&musl, false),
+            "  PIE:     yes\n  RELRO:   none\n  NX:      yes\n  Canary:  yes\n  \
+             Fortify: unknown (musl's fortify-headers leave no symbol)"
+        );
     }
 
     #[test]
