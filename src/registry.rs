@@ -1124,7 +1124,9 @@ struct TokenResponse {
 ///
 /// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
 /// does not parse gives nothing, and the read goes on after the next comma, space or tab outside
-/// a quoted string, so a malformed parameter does not hide the realm or the service. `None` when no value for `key` can be read.
+/// a quoted string. A stray character or quoted string where a key belongs is stepped over, and
+/// an unterminated quote ends the read. So a malformed parameter hides only the text up to that
+/// separator, including a `realm=` joined to it. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn tchar(c: char) -> bool {
         c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
@@ -2151,7 +2153,7 @@ mod tests {
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.
-    // The first rows differ from 2.6.2 on purpose: new forms, escapes, a `realm=` inside another
+    // The first rows differ from 2.6.2 in at least one key, on purpose: new forms, escapes, a `realm=` inside another
     // key or value, and a repeated key.
     #[test]
     fn extract_challenge_param_reads_params_as_http_auth_does() {
@@ -2167,8 +2169,8 @@ mod tests {
             ),
             (r#"Bearer xrealm="x", realm="r""#, Some("r"), None),
             (r#"Bearer realm="x", realm="r""#, Some("r"), None),
-            (r#"Bearer realm="""#, Some(""), None),
             // Each row from here reads what 2.6.2 read.
+            (r#"Bearer realm="""#, Some(""), None),
             (r#"Bearer service="s""#, None, Some("s")),
             (r#"Bearer realm="x" service="s""#, Some("x"), Some("s")),
             (r#"Bearer realm="r"; service="s""#, Some("r"), Some("s")),
