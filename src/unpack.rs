@@ -2708,18 +2708,47 @@ const SPOOL_BUF: usize = 64 * 1024;
 // Where `unpack` spools blobs and inflated layers: the nearest directory at or above `dest`, so
 // the spool is on the file system that must hold the layers anyway, not on a `$TMPDIR` that may
 // be RAM or small. The path is the caller's, never archive text.
+//
+// Without O_TMPFILE (NFS), the spool file keeps a name (`.nfsXXXX`) until it is closed, so an
+// existing `dest` spools in its parent when that is the same file system and writable: no spool
+// name then sits in the tree being extracted (TASK-570).
 fn spool_dir(dest: &Path) -> PathBuf {
-    dest.ancestors()
-        .map(|a| {
-            if a.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                a
-            }
-        })
+    let nearest = dest
+        .ancestors()
+        .map(or_dot)
         .find(|a| a.is_dir())
-        .unwrap_or(Path::new("."))
-        .to_path_buf()
+        .unwrap_or(Path::new("."));
+    if nearest == dest {
+        if let Some(parent) = dest.parent().map(or_dot) {
+            if same_dev(parent, dest)
+                && rustix::fs::access(
+                    parent,
+                    rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                )
+                .is_ok()
+            {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    nearest.to_path_buf()
+}
+
+// An empty relative path, as `Path::parent` gives for a bare name, means the working directory.
+fn or_dot(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    }
+}
+
+fn same_dev(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!(
+        (std::fs::metadata(a), std::fs::metadata(b)),
+        (Ok(a), Ok(b)) if a.dev() == b.dev()
+    )
 }
 
 // An unnamed file in `dir` (O_TMPFILE, or where the file system lacks it, a random name unlinked
@@ -2927,7 +2956,7 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{optional, required};
     use std::io::Cursor;
 
     // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
@@ -6689,7 +6718,7 @@ mod tests {
     const GZIP_LAYER: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
     // TASK-449: an archive refused after its blobs or a layer were spooled leaves no file, with
-    // `dest` there before (the spool is in it) or not (the spool is in its parent).
+    // `dest` there before or not (the spool is in its parent either way).
     #[test]
     fn a_refused_archive_leaves_no_spool_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6731,6 +6760,55 @@ mod tests {
                 std::fs::remove_dir_all(&work).unwrap();
             }
         }
+    }
+
+    // TASK-570: an existing `dest` spools in its parent, so a spool file that keeps a name (NFS
+    // has no O_TMPFILE) is not in the tree being extracted; a missing one in its nearest ancestor.
+    #[test]
+    fn the_spool_is_outside_the_target_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        assert_eq!(spool_dir(&dest.join("a/b")), tmp.path());
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(spool_dir(&dest), tmp.path());
+        assert_eq!(spool_dir(&dest.join("a")), dest);
+        // A relative `dest` with no existing ancestor spools in the working directory.
+        assert_eq!(spool_dir(Path::new("no-such-dir-570/out")), Path::new("."));
+    }
+
+    // TASK-570: with no write access to the parent, the spool stays in `dest`.
+    #[test]
+    fn the_spool_is_in_the_target_when_its_parent_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("ro");
+        let dest = parent.join("out");
+        if rustix::process::getuid().is_root() {
+            return crate::test_support::skip_required("root writes into a read-only directory");
+        }
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let spool = spool_dir(&dest);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(spool, dest);
+    }
+
+    // TASK-570: a `dest` on another file system than its parent spools in `dest`, the file
+    // system that must hold the layers anyway.
+    #[test]
+    fn the_spool_is_in_the_target_when_its_parent_is_another_file_system() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let other = optional!(
+            tempfile::tempdir_in("/dev/shm").ok().filter(|o| {
+                std::fs::metadata(o.path()).unwrap().dev()
+                    != std::fs::metadata(tmp.path()).unwrap().dev()
+            }),
+            "no /dev/shm on another file system than the temporary directory"
+        );
+        let dest = tmp.path().join("out");
+        std::os::unix::fs::symlink(other.path(), &dest).unwrap();
+        assert_eq!(spool_dir(&dest), dest);
     }
 
     #[test]
