@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify, or with ``--fix`` refresh, the release-asset sha256 pinned next to a version.
 
-``.github/workflows/actionlint.yml`` pins actionlint by ``ACTIONLINT_VERSION`` and by the
+``.github/workflows/security.yml`` pins jactionlint by ``JACTIONLINT_VERSION`` and by the
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
 ``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
@@ -52,16 +52,16 @@ class WorkflowPin:
 
 
 PINS: tuple[WorkflowPin, ...] = (
-    # The version is bare ("1.7.12"), so the tag is "v" + version. The asset name matches
-    # the download URL that the workflow's run-script builds.
+    # The version is bare ("2.7.1"), so the tag is "v" + version. The asset name matches
+    # the archive that the workflow's run-script downloads.
     WorkflowPin(
-        path=".github/workflows/actionlint.yml",
-        owner="rhysd",
-        repo="actionlint",
-        version_re=re.compile(r'ACTIONLINT_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'ACTIONLINT_SHA256:\s*"([0-9a-f]{64})"'),
+        path=".github/workflows/security.yml",
+        owner="jdx",
+        repo="jactionlint",
+        version_re=re.compile(r'JACTIONLINT_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'JACTIONLINT_SHA256:\s*"([0-9a-f]{64})"'),
         tag=lambda v: f"v{v}",
-        asset=lambda v: f"actionlint_{v}_linux_amd64.tar.gz",
+        asset=lambda v: f"jactionlint_{v}_linux_amd64.tar.gz",
     ),
     # The three tools the `pack real tools` job in ci.yml packs and runs.
     WorkflowPin(

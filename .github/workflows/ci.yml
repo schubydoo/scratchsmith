@@ -695,6 +695,9 @@ jobs:
             target/debug/scratchsmith pack "$RUNNER_TEMP/tools/$tool"
           done
       # Each check does real work, not just --version, and fails on a wrong answer.
+      # The three images below are the ones `Pack each tool` just built and loaded. They exist
+      # only in this runner's engine, so they have no digest to pin to.
+      # jactionlint ignore=unpinned-images
       - name: "ruff: lint a file"
         run: |
           set -euo pipefail
@@ -707,6 +710,7 @@ jobs:
           # ruff exits 1 when it finds a problem, and this file has exactly one.
           [ "$rc" -eq 1 ]
           grep -q 'F401' <<<"$out"
+      # jactionlint ignore=unpinned-images
       - name: "uv: bump a project's version"
         run: |
           set -euo pipefail
@@ -721,6 +725,7 @@ jobs:
           docker run --rm --tmpfs /tmp -v "$proj:/p" scratchsmith/uv:packed \
             --no-cache --offline version --bump minor --frozen --project /p
           grep -qx 'version = "0.2.0"' "$proj/pyproject.toml"
+      # jactionlint ignore=unpinned-images
       - name: "duckdb: run a query"
         run: |
           set -euo pipefail

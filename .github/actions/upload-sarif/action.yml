@@ -44,9 +44,11 @@ inputs:
 runs:
   using: composite
   steps:
+    # Each step says !cancelled(): the caller often runs this after a failed step (a lint
+    # with findings), and a step with no status function would then be skipped.
     - name: Mint SARIF upload token
       id: token
-      if: inputs.token == ''
+      if: ${{ !cancelled() && inputs.token == '' }}
       continue-on-error: true
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
@@ -54,6 +56,7 @@ runs:
         private-key: ${{ inputs.private-key }}
         permission-security-events: write
     - name: Upload SARIF
+      if: ${{ !cancelled() }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token || steps.token.outputs.token }}
@@ -103,7 +106,7 @@ runs:
         done
         echo "::warning title=SARIF still processing::$CATEGORY is '$status' after 150 s; not failing."
     - name: Upload SARIF with GITHUB_TOKEN (fallback)
-      if: inputs.fallback-upload == 'true' && inputs.token == '' && steps.token.outputs.token == ''
+      if: ${{ !cancelled() && inputs.fallback-upload == 'true' && inputs.token == '' && steps.token.outputs.token == '' }}
       uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
       with:
         sarif_file: ${{ inputs.sarif-file }}

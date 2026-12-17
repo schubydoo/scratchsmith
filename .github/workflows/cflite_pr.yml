@@ -67,6 +67,7 @@ jobs:
         run: |
           # Both branches by full name: the build reads coverage from gh-pages, the run reads
           # the corpus from main. A failed ls-remote counts as 0.
+          set -o pipefail
           refs=0
           if [ -n "$TOKEN" ]; then
             refs="$(git ls-remote \
