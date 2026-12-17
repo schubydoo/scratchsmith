@@ -214,9 +214,9 @@ pub fn settles(mut gone: impl FnMut() -> bool, within: std::time::Duration) -> b
 }
 
 /// Whether a `/proc/<pid>/stat` line shows a dead task: `Z` (zombie) or `X` (being reaped,
-/// seen for a moment between `Z` and the pid's release). The name in parentheses may hold
-/// `") "` itself, so the state follows the last one.
+/// seen for a moment between `Z` and the pid's release; `x` on Linux 2.6.33 to 3.13). The
+/// name in parentheses may hold `") "` itself, so the state follows the last one.
 pub fn dead(stat: &str) -> bool {
     stat.rsplit_once(") ")
-        .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X']))
+        .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
 }
