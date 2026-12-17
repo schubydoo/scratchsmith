@@ -90,7 +90,9 @@ fn run_within(
     platform: Option<&Platform>,
     total: u64,
 ) -> Result<UnpackReport> {
-    let (first, spool) = first_spool(&spool_dirs(dest))?;
+    // A missing archive is named as such, not as a spool file a read-only directory refused.
+    std::fs::metadata(archive).with_context(|| format!("opening {}", printable(archive)))?;
+    let (first, spool) = spool_for(dest)?;
     let Layout {
         blobs,
         index,
@@ -2731,6 +2733,11 @@ fn spool_dirs(dest: &Path) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+// The first spool file for `dest`, and the directory that `unpack` spools in.
+fn spool_for(dest: &Path) -> Result<(std::fs::File, PathBuf)> {
+    first_spool(&spool_dirs(dest))
 }
 
 // The first spool file, in the first of `dirs` that takes one, and that directory for the
@@ -6807,7 +6814,11 @@ mod tests {
         let up = dest.join("..");
         assert_eq!(spool_dirs(&up), [above.clone(), up]);
         let cwd = std::env::current_dir().unwrap();
-        assert_eq!(spool_dirs(Path::new("."))[0], cwd.parent().unwrap());
+        match cwd.parent().filter(|p| same_dev(&cwd, p)) {
+            Some(parent) => assert_eq!(spool_dirs(Path::new("."))[0], parent),
+            // A working directory that is a mount root, or `/`, spools in itself.
+            None => assert_eq!(spool_dirs(Path::new(".")), [Path::new(".")]),
+        }
         let link = dest.join("link");
         std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
         assert_eq!(spool_dirs(&link), [above, link]);
@@ -6822,8 +6833,26 @@ mod tests {
         let missing = tmp.path().join("missing");
         let (_, dir) = first_spool(&[missing.clone(), tmp.path().to_path_buf()]).unwrap();
         assert_eq!(dir, tmp.path());
+        // Of two that take it, the first.
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (_, dir) = first_spool(&[other.clone(), tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(dir, other);
+        // `run` spools an existing `dest` in its writable parent on the same file system.
+        let (_, dir) = spool_for(&other).unwrap();
+        assert_eq!(dir, std::fs::canonicalize(tmp.path()).unwrap());
         let err = format!("{:#}", first_spool(&[missing]).unwrap_err());
         assert!(err.contains("making a spool file in"), "{err}");
+    }
+
+    // TASK-570: a missing archive is named as such, even where no spool file can be made.
+    #[test]
+    fn a_missing_archive_is_named_before_the_spool_is_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        // proc takes no file, not even from root.
+        let dest = Path::new("/proc/no-such-dir-570/out");
+        let err = format!("{:#}", run(&tmp.path().join("nope.tar"), dest).unwrap_err());
+        assert!(err.contains("opening") && err.contains("nope.tar"), "{err}");
     }
 
     // TASK-570: a parent that refuses the spool leaves it in `dest`, for the blobs and for each

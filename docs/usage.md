@@ -1211,8 +1211,8 @@ in the last directory that it tries, it stops with a "making a spool file" error
 Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
 a hidden file, such as `.nfs0000000000014a4b00000005`, until `unpack` ends. When the files are in
 the target directory, that name is in the extracted tree while `unpack` runs. To keep it out, unpack
-into a directory whose parent you can write to on the same file system, or into a directory that
-does not exist yet.
+into a directory whose parent you can write to on the same file system, or into a new directory such
+as `out`.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
 `scratchsmith diff old new`. To pack against the root of a distro image, see
