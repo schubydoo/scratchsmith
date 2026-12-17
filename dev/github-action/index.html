@@ -857,8 +857,9 @@ action-specific:</p>
 </li>
 </ul>
 <p>With <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or a <code>--config</code> file that sets <code>push</code>, the <code>image</code>
-output is empty. Only the default docker-load sink sets it. The sink is where <code>pack</code> delivers the
-image. With an empty <code>image</code>, the <code>push</code> input fails.</p>
+output is empty. Only the default sink, the load into the container engine (docker, podman or
+nerdctl), sets it. The sink is where <code>pack</code> delivers the image. With an empty <code>image</code>, the
+<code>push</code> input fails.</p>
 <p>Note that <code>push</code> publishes with <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless,
 cosign-signable <code>--push</code>.</p>
 <p><code>--config &lt;file&gt;</code> in <code>args</code> also runs that file's
