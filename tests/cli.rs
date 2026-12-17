@@ -878,6 +878,25 @@ fn diff_warns_on_a_file_argument_and_keeps_its_exit_code() {
 }
 
 #[test]
+fn diff_warns_on_a_file_argument_before_the_walk_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.tar");
+    std::fs::write(&file, "one").unwrap();
+    let missing = tmp.path().join("missing");
+    let out = run(&["diff", file.to_str().unwrap(), missing.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let warning = stderr
+        .find("warning: ")
+        .filter(|&i| stderr[i..].contains("a.tar is not a directory"));
+    let error = stderr.find("error: walking ");
+    assert!(
+        matches!((warning, error), (Some(w), Some(e)) if w < e),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn diff_counts_an_added_non_utf8_name_as_drift() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
