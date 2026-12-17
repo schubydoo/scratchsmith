@@ -4215,25 +4215,6 @@ pub(crate) mod tests {
         assert_eq!(info(None, &["libc.so.6"]).linking(), Linking::Dynamic);
     }
 
-    #[test]
-    fn rpath_and_runpath_are_kept_distinct() {
-        let elf = ElfInfo {
-            interpreter: None,
-            needed: vec![],
-            rpaths: vec!["/opt/rpath".into()],
-            runpaths: vec!["/opt/runpath".into()],
-            soname: None,
-            is_64: true,
-            machine: goblin::elf::header::EM_X86_64,
-            uses_dlopen: false,
-            e_type: goblin::elf::header::ET_DYN,
-            libc: None,
-        };
-        assert_eq!(elf.rpaths, vec!["/opt/rpath".to_string()]);
-        assert_eq!(elf.runpaths, vec!["/opt/runpath".to_string()]);
-        assert_ne!(elf.rpaths, elf.runpaths);
-    }
-
     // A 64-bit ET_DYN ELF whose dynamic section holds `needed` DT_NEEDED entries, every one
     // naming the same string of `len` bytes.
     fn elf_naming_one_string(needed: usize, len: usize) -> Vec<u8> {
@@ -4242,14 +4223,19 @@ pub(crate) mod tests {
 
     // An ELF whose `count` dynamic entries of `tag` all name the one string `name`.
     fn elf_with_entries(tag: u64, count: usize, name: &str) -> Vec<u8> {
-        let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
-        dynamic.extend(std::iter::repeat_n((tag, 1), count)); // all at string offset 1
-        dynamic.push((0, 0));
-        let dyn_off = 64 + 2 * 56;
-        let str_off = dyn_off + dynamic.len() * 16;
         let mut strtab = vec![0u8];
         strtab.extend(name.as_bytes());
         strtab.push(0);
+        elf_with_dynamic(std::iter::repeat_n((tag, 1), count), strtab) // all at string offset 1
+    }
+
+    // A 64-bit ET_DYN ELF whose dynamic section holds `entries` (tag, offset into `strtab`).
+    fn elf_with_dynamic(entries: impl IntoIterator<Item = (u64, u64)>, strtab: Vec<u8>) -> Vec<u8> {
+        let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
+        dynamic.extend(entries);
+        dynamic.push((0, 0));
+        let dyn_off = 64 + 2 * 56;
+        let str_off = dyn_off + dynamic.len() * 16;
         dynamic[0].1 = str_off as u64;
         dynamic[1].1 = strtab.len() as u64;
         let total = (str_off + strtab.len()) as u64;
@@ -4331,6 +4317,16 @@ pub(crate) mod tests {
             format!("{err:#}").contains("DT_RUNPATH entry is 4097 bytes"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn rpath_and_runpath_are_kept_distinct() {
+        // One ELF with both tags, each naming its own string.
+        let strtab = b"\0/opt/rpath\0/opt/runpath\0".to_vec();
+        let bytes = elf_with_dynamic([(15, 1), (29, 12)], strtab); // DT_RPATH, DT_RUNPATH
+        let info = parse_elf_info(&bytes).unwrap();
+        assert_eq!(info.rpaths, vec!["/opt/rpath".to_string()]);
+        assert_eq!(info.runpaths, vec!["/opt/runpath".to_string()]);
     }
 
     #[test]
