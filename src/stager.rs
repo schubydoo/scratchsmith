@@ -1350,7 +1350,8 @@ const STRIP_ARG_BYTES: usize = 64 * 1024;
 ///
 /// A call that exits non-zero is rerun one file at a time, in order, so the error names the
 /// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun. So is a
-/// call killed by a signal, which can leave strip's temp file beside a target.
+/// call killed by a signal, which can leave strip's temp file beside a target, and so is a
+/// call that exits non-zero and leaves a new entry beside a target.
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     let mut rest = paths;
     while !rest.is_empty() {
@@ -1366,17 +1367,18 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             .max(1);
         let (chunk, tail) = rest.split_at(fits);
         rest = tail;
+        let staged = dir_entries(chunk)?;
         let out = Command::new(program)
             .arg("--strip-unneeded")
             .args(chunk)
             .output()
             .with_context(|| format!("running {program} (install binutils?)"))?;
+        let more = match chunk.len() - 1 {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
         // A killed strip can leave its temp file beside a target: fail, never rerun.
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&out.status) {
-            let more = match chunk.len() - 1 {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
             bail!(
                 "{program} was killed by signal {signal} on {}{more}:{}",
                 printable(chunk[0]),
@@ -1384,12 +1386,39 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             );
         }
         if !out.status.success() {
+            // A wrapper that maps strip's signal death to 128+n exits with a code, so the
+            // temp file can be there too, and the rerun would ship it.
+            if let Some(left) = dir_entries(chunk)?.difference(&staged).next() {
+                bail!(
+                    "{program} failed ({}) on {}{more} and left {} behind:{}",
+                    out.status,
+                    printable(chunk[0]),
+                    printable(left),
+                    crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
+                );
+            }
             for path in chunk {
                 run_in_place(program, "--strip-unneeded", path, "install binutils?")?;
             }
         }
     }
     Ok(())
+}
+
+// Every entry in the directories that hold `paths`.
+fn dir_entries(paths: &[&Path]) -> Result<BTreeSet<PathBuf>> {
+    let dirs: BTreeSet<&Path> = paths.iter().filter_map(|p| p.parent()).collect();
+    let mut entries = BTreeSet::new();
+    for dir in dirs {
+        let listing = std::fs::read_dir(dir)
+            .and_then(|list| {
+                list.map(|e| e.map(|e| e.path()))
+                    .collect::<std::io::Result<Vec<_>>>()
+            })
+            .with_context(|| format!("listing {}", printable(dir)))?;
+        entries.extend(listing);
+    }
+    Ok(entries)
 }
 
 // Does the staged file start with the ELF magic? A file shorter than the magic is data; any
@@ -4501,6 +4530,28 @@ mod tests {
             format!(
                 "{program} was killed by signal 9 on {} and 3 more: dying",
                 elves[0].display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_batch_strip_that_exits_137_and_leaves_a_file_fails_with_no_rerun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dest, tree, res, elves) = strip_fixture(tmp.path());
+        // A wrapper that maps strip's SIGKILL to 128+9 after strip left its temp file.
+        let body = "[ $# -gt 1 ] && { echo dying >&2; : > \"${1%/*}/stFAKEtmp\"; exit 137; }";
+        let (program, log) = fake_strip(tmp.path(), body);
+
+        let err =
+            strip_and_measure_with(&dest, &tree, &res, &[], Some(&program), false).unwrap_err();
+
+        assert_eq!(calls(&log), [joined(&elves)], "no per-file rerun");
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{program} failed (exit status: 137) on {} and 3 more and left {} behind: dying",
+                elves[0].display(),
+                elves[0].with_file_name("stFAKEtmp").display()
             )
         );
     }
