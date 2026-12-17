@@ -202,27 +202,28 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         .context("rpmdb --exportdb has no stdout")?;
     let mut headers = Headers::new(stdout);
     let kept = keep_wanted(&mut headers, wanted);
-    // Closing the pipe ends an export that is still writing.
     let ended = headers.ended;
-    // On an early error the rest of the export is not read, so rpmdb is stopped, unless it has
-    // already exited by itself. That is checked before the close: an rpmdb that the close ends
-    // by SIGPIPE did not fail by itself. At the end of the stream it is ending by itself, but
-    // it gets only `EXIT_AFTER_EXPORT` for that. Its own exit status is the one to report.
-    let early_error = kept.is_err() && !ended;
-    let exited_first = early_error && !matches!(child.try_wait(), Ok(None));
+    // Closing the pipe ends an export that is still writing.
     drop(headers);
-    let stopped = if early_error {
-        !exited_first
+    // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
+    // the stream it is ending by itself, but it gets only `EXIT_AFTER_EXPORT` for that.
+    let early_error = kept.is_err() && !ended;
+    let signalled = if early_error {
+        matches!(child.try_wait(), Ok(None))
     } else {
         !exited_within(&mut child, EXIT_AFTER_EXPORT)
     };
-    if stopped {
+    if signalled {
         stop(&mut child);
     }
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
-    // When this code stopped rpmdb, its status says nothing: rpm 4.14 and 4.16 catch SIGTERM
-    // and exit 143. The bad output, or the wait, is the cause, and rpmdb's words go with it.
+    // rpmdb can exit by itself between the check and the signal, so only the reaped status
+    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe.
+    let stopped = (signalled && ended_by(status, &[libc::SIGTERM, libc::SIGKILL]))
+        || (early_error && ended_by(status, &[libc::SIGPIPE]));
+    // When this code stopped rpmdb, its status says nothing. The bad output, or the wait, is
+    // the cause, and rpmdb's words go with it.
     if stopped {
         let cause = match kept {
             Err(e) => e,
@@ -251,6 +252,15 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let (kept, matched) = kept?;
     no_header_lost(wanted, &matched)?;
     Ok(kept)
+}
+
+// Whether `status` is an end by one of `signals`, or by the exit code 128 + signal that rpm
+// 4.14 and 4.16 give when they catch it (143 for SIGTERM).
+fn ended_by(status: std::process::ExitStatus, signals: &[i32]) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    signals
+        .iter()
+        .any(|&s| status.signal() == Some(s) || status.code() == Some(128 + s))
 }
 
 // rpmdb's stdout closes as it exits, so past this an rpmdb at the end of its export is stuck.

@@ -4137,16 +4137,47 @@ fn an_rpmdb_that_exited_by_itself_is_not_reported_as_stopped() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // TASK-580. rpmdb fails, and a child it left prints bad bytes after that on the still open
-    // pipe. rpmdb was not stopped, so its own status and words are the error.
+    // TASK-580. rpmdb prints bad bytes and fails: at once, a moment later (while scratchsmith
+    // may be stopping it), or before a child it left prints them on the still open pipe.
+    // rpmdb ended by itself, so its own status and words are the error. It ignores SIGTERM, as
+    // an rpm already on its way out by itself does not end by the signal.
+    let bad = r#"trap '' TERM; echo "not a header list at all""#;
+    let fail = r#"echo "rpmdb: the disk went away" >&2; exit 3"#;
+    for export in [
+        format!("{bad}; {fail}"),
+        format!("{bad}; /bin/sleep 0.05; {fail}"),
+        format!("(/bin/sleep 1; {bad}) 2>/dev/null & {fail}"),
+    ] {
+        let (out, _) = pack_image_with_export(&export);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{export}: {stderr}");
+        assert!(
+            stderr.contains("failed (exit status: 3)"),
+            "{export}: {stderr}"
+        );
+        assert!(stderr.contains("the disk went away"), "{export}: {stderr}");
+        assert!(
+            !stderr.contains("scratchsmith stopped"),
+            "{export}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_rpmdb_that_the_closed_pipe_ends_counts_as_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-580. rpmdb writes on after its bad bytes, so the closed pipe ends it by SIGPIPE: that
+    // is scratchsmith's doing, and the bad export stays the error. It ignores SIGTERM, so only
+    // the pipe ends it.
     let (out, _) = pack_image_with_export(
-        r#"(/bin/sleep 1; echo "not a header list at all") 2>/dev/null & echo "rpmdb: the disk went away" >&2; exit 3"#,
+        r#"trap '' TERM; echo "not a header list at all"; exec /usr/bin/yes"#,
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("exit status: 3"), "{stderr}");
-    assert!(stderr.contains("the disk went away"), "{stderr}");
-    assert!(!stderr.contains("scratchsmith stopped"), "{stderr}");
+    assert!(stderr.contains("did not print a header list"), "{stderr}");
+    assert!(stderr.contains("scratchsmith stopped"), "{stderr}");
 }
 
 #[test]
