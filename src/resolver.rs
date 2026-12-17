@@ -841,17 +841,20 @@ pub trait LinkInfoSource {
     }
 
     /// [`LinkInfoSource::read_pinned_in`], and the symbol versions from the same read. A
-    /// scripted source reads none.
+    /// scripted source reads none, and opens nothing, so it reads no regular file either.
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
         let (info, pin) = self.read_pinned_in(root, path, regular_only)?;
         Ok(ObjectRead {
             info,
             pin,
             versions: SymbolVersions::default(),
-            // A scripted source opens nothing, so a stat of the path, not under `root`, says.
-            regular: std::fs::metadata(path).is_ok_and(|meta| meta.is_file()),
+            regular: false,
         })
     }
+
+    /// Let go of what an earlier read of `path` kept for later reads, its pin included: the walk
+    /// does not take that file. A source that keeps nothing has nothing to let go.
+    fn release(&self, _root: &Path, _path: &Path) {}
 }
 
 /// The production source: parse the real file with goblin.
@@ -1428,16 +1431,17 @@ pub fn resolve_with(
 
 // Each file a walk reads, by real path, so the arch check, the walk and pack share one read
 // (TASK-455). It holds what was read and kept, never the bytes. A failed read is not kept, so
-// it fails again where the walk reads the file. The pins of files the walk did not take, such
-// as a copy of another arch it skipped, close when the walk ends.
+// it fails again where the walk reads the file. The walk releases the read of a file it does
+// not take, such as a copy of another arch it skipped, so its pin closes then. Any other pin of
+// a file the walk did not take closes when the walk ends.
 struct OnceSource<'a> {
     inner: &'a dyn LinkInfoSource,
-    // Each read by real path, with whether it was regular-only.
-    reads: std::cell::RefCell<HashMap<PathBuf, (bool, ObjectRead)>>,
+    // Each read by real path, with whether it was regular-only. Shared, so a hit clones no read.
+    reads: std::cell::RefCell<HashMap<PathBuf, (bool, std::rc::Rc<ObjectRead>)>>,
     // The walk's own reads of each library and the loader, by the path it read. A walk can read
     // a path twice (the loader, then a DT_NEEDED name of it), and the resolution keeps the
     // first pin, so each read is kept until `keep_objects` picks the one whose pin it holds.
-    kept: std::cell::RefCell<HashMap<PathBuf, Vec<ObjectRead>>>,
+    kept: std::cell::RefCell<HashMap<PathBuf, Vec<std::rc::Rc<ObjectRead>>>>,
 }
 
 impl<'a> OnceSource<'a> {
@@ -1475,6 +1479,34 @@ impl<'a> OnceSource<'a> {
             .collect();
         resolution.objects.extend(objects);
     }
+
+    // `read_object_in`, shared with the cache.
+    fn read_shared(
+        &self,
+        root: &Path,
+        path: &Path,
+        regular_only: bool,
+    ) -> Result<std::rc::Rc<ObjectRead>> {
+        // A path whose walk fails is read as asked, and kept nowhere.
+        let Some(key) = canonical_in(root, path) else {
+            return Ok(self.inner.read_object_in(root, path, regular_only)?.into());
+        };
+        // A read of a regular file answers any read. A read of another file answers only a read
+        // as strict as it was: one that must refuse all but a regular file reads again.
+        let hit = self.reads.borrow().get(&key).cloned();
+        let answers = |(strict, read): &(bool, std::rc::Rc<ObjectRead>)| {
+            read.regular || *strict == regular_only
+        };
+        if let Some((_, read)) = hit.filter(answers) {
+            return Ok(read);
+        }
+        // The open takes the walked path, so the entry is of the file its key names: a link
+        // flipped after the walk cannot file another file's bytes under this key.
+        let read = std::rc::Rc::new(self.inner.read_object_in(root, &key, regular_only)?);
+        let entry = (regular_only, read.clone());
+        self.reads.borrow_mut().insert(key, entry);
+        Ok(read)
+    }
 }
 
 impl LinkInfoSource for OnceSource<'_> {
@@ -1496,37 +1528,34 @@ impl LinkInfoSource for OnceSource<'_> {
         path: &Path,
         regular_only: bool,
     ) -> Result<(Option<ElfInfo>, Option<Pin>)> {
-        let read = self.read_object_in(root, path, regular_only)?;
+        let read = self.read_shared(root, path, regular_only)?;
         // The walk keeps this read's pin for `path`, unless it already holds one for it.
-        let kept = read.clone();
         let mut reads = self.kept.borrow_mut();
-        reads.entry(path.to_path_buf()).or_default().push(kept);
-        Ok((read.info, read.pin))
+        reads
+            .entry(path.to_path_buf())
+            .or_default()
+            .push(read.clone());
+        Ok((read.info.clone(), read.pin.clone()))
     }
 
     // The arch check reads only a regular file, so its read serves the walk's read too.
     fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-        Ok(self.read_object_in(root, path, true)?.info)
+        Ok(self.read_shared(root, path, true)?.info.clone())
     }
 
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
-        // A path whose walk fails is read as asked, and kept nowhere.
-        let Some(key) = canonical_in(root, path) else {
-            return self.inner.read_object_in(root, path, regular_only);
-        };
-        // A read of a regular file answers any read. A read of another file answers only a read
-        // as strict as it was: one that must refuse all but a regular file reads again.
-        let hit = self.reads.borrow().get(&key).cloned();
-        let answers = |(strict, read): &(bool, ObjectRead)| read.regular || *strict == regular_only;
-        if let Some((_, read)) = hit.filter(answers) {
-            return Ok(read);
+        Ok(std::rc::Rc::unwrap_or_clone(self.read_shared(
+            root,
+            path,
+            regular_only,
+        )?))
+    }
+
+    // A read the walk took is in `kept` too, so only the cache's copy goes.
+    fn release(&self, root: &Path, path: &Path) {
+        if let Some(key) = canonical_in(root, path) {
+            self.reads.borrow_mut().remove(&key);
         }
-        // The open takes the walked path, so the entry is of the file its key names: a link
-        // flipped after the walk cannot file another file's bytes under this key.
-        let read = self.inner.read_object_in(root, &key, regular_only)?;
-        let entry = (regular_only, read.clone());
-        self.reads.borrow_mut().insert(key, entry);
-        Ok(read)
     }
 }
 
@@ -1858,6 +1887,14 @@ fn walk(
             // A walk that fails inside the sysroot is a missing library, never a host one. The
             // arch check reads the walked file, so a link out of the root reads no host file.
             let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            // A skipped copy the walk does not take gives its pin back now, not when the walk
+            // ends, so a wrong-arch directory early on the path does not hold a slot per library.
+            let picked = walked.as_ref().map(|(real, _)| real.as_path());
+            for copy in &skipped {
+                if canonical_in(&sysroot.root, copy).as_deref() != picked {
+                    source.release(&sysroot.root, copy);
+                }
+            }
             if let Some((real, path)) = walked.as_ref().filter(|(real, _)| !matched && !fits(real))
             {
                 let how = if soname.contains('/') {
@@ -2323,10 +2360,7 @@ pub fn resolve_musl_library_with(
     sysroot: &Sysroot,
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
-    let once = OnceSource::new(source);
-    let mut resolution = walk_musl_library(library, program, sysroot, &once)?;
-    once.keep_objects(&mut resolution);
-    Ok(resolution)
+    walk_musl_library(library, program, sysroot, source)
 }
 
 fn walk_musl_library(
@@ -2358,13 +2392,15 @@ fn walk_musl_library(
     // musl answers a name it already loaded with no search. The program walk's own output is
     // the program's resolution to report, not this one's.
     let declared = program_info.needed.len();
+    // A cache of its own, so the program walk's pins close before the library walk: the
+    // program's own resolution holds the ones that ship.
     let (_, loaded) = resolve_musl(
         &program_path,
         &program_info,
         declared,
         MuslStart::default(),
         sysroot,
-        source,
+        &OnceSource::new(source),
     )?;
     // The program's own path notes are the program walk's to print.
     let inherited = musl_object_dirs(
@@ -2378,15 +2414,17 @@ fn walk_musl_library(
     library_info.interpreter = program_info.interpreter;
     let declared = library_info.needed.len();
     let start = MuslStart { inherited, loaded };
-    resolve_musl(
+    let once = OnceSource::new(source);
+    let (mut resolution, _) = resolve_musl(
         &library_path,
         &library_info,
         declared,
         start,
         sysroot,
-        source,
-    )
-    .map(|(resolution, _)| resolution)
+        &once,
+    )?;
+    once.keep_objects(&mut resolution);
+    Ok(resolution)
 }
 
 // The objects musl has loaded, by the names they answer to (the last path part a search found
@@ -3134,7 +3172,12 @@ fn hwcaps_copies(dir: &Path, soname: &str, at: &HwcapsAt) -> Vec<(PathBuf, PathB
         .filter_map(Result::ok)
         .map(|level| hwcaps.join(level.file_name()).join(soname))
         .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
-        .filter(|(real, _)| real.is_file() && arch_fits(at.source, at.root, real, at.root_info))
+        .filter(|(real, _)| {
+            let fits = real.is_file() && arch_fits(at.source, at.root, real, at.root_info);
+            // Read for a note only: the walk stages the baseline copy, not this one.
+            at.source.release(at.root, real);
+            fits
+        })
         .map(|(real, copy)| (copy, real))
         .collect();
     copies.sort();
@@ -3351,6 +3394,8 @@ fn find_cached(
         let Some(why) = cache_miss(soname, &candidate, source, root) else {
             return Some(candidate);
         };
+        // ld.so cannot find this copy, so the walk does not take it.
+        source.release(root, &candidate);
         not_cached.push(format!(
             "`{}` is in {}, a directory whose name holds ':'. ld.so splits RPATH and RUNPATH on \
              ':', so only the image's ld.so.cache can find it there, and ldconfig does not cache \
@@ -4261,6 +4306,11 @@ pub(crate) mod tests {
         elf_with_entries(1, needed, &"a".repeat(len)) // DT_NEEDED
     }
 
+    // A shared object whose DT_SONAME is `soname`, the same on every host.
+    fn dso_named(soname: &str) -> Vec<u8> {
+        elf_with_entries(14, 1, soname) // DT_SONAME
+    }
+
     // An ELF whose `count` dynamic entries of `tag` all name the one string `name`.
     fn elf_with_entries(tag: u64, count: usize, name: &str) -> Vec<u8> {
         let mut strtab = vec![0u8];
@@ -4401,6 +4451,15 @@ pub(crate) mod tests {
         bytes[header + 44..header + 48].copy_from_slice(&(needs as u32).to_le_bytes());
         let err = symbol_versions(&bytes).unwrap_err();
         assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
+        // TASK-582: the walk's read of such a library keeps its facts and reads no versions.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lib");
+        fs::write(&path, &bytes).unwrap();
+        let read = GoblinSource
+            .read_object_in(Path::new("/"), &path, true)
+            .unwrap();
+        assert!(read.info.is_some(), "{read:?}");
+        assert_eq!(read.versions, SymbolVersions::default());
     }
 
     #[test]
@@ -5341,6 +5400,74 @@ pub(crate) mod tests {
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             let err = res.expect_err(&format!(
                 "{how}: a library swapped for a host file is refused"
+            ));
+            assert_not_found(&err);
+        });
+    }
+
+    // TASK-582. The arch check reads the library whole, then `dir` is swapped for a link out of
+    // the root before the walk's own read: that read fails, and reads no host byte.
+    #[test]
+    fn a_library_read_that_fails_after_the_pick_reads_no_host_byte() {
+        struct SwapAfterRead {
+            exe: PathBuf,
+            info: ElfInfo,
+            target: PathBuf,
+            dir: PathBuf,
+            link: PathBuf,
+            read: std::cell::Cell<bool>,
+        }
+        impl LinkInfoSource for SwapAfterRead {
+            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                GoblinSource.read(path)
+            }
+            fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+                match path == self.exe {
+                    true => Ok(Some(self.info.clone())),
+                    false => GoblinSource.read_in(root, path),
+                }
+            }
+            fn read_object_in(
+                &self,
+                root: &Path,
+                path: &Path,
+                regular_only: bool,
+            ) -> Result<ObjectRead> {
+                let read = GoblinSource.read_object_in(root, path, regular_only);
+                if path == self.target && !self.dir.is_symlink() {
+                    assert!(read.as_ref().is_ok_and(|r| r.info.is_some()), "{read:?}");
+                    self.read.set(true);
+                    swap_dir(&self.dir, &self.link);
+                }
+                read
+            }
+        }
+        with_both_opens(|how| {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = canonical(tmp.path());
+            let (root, host) = (base.join("root"), base.join("host"));
+            let exe = root.join("app/exe");
+            let lib = root.join("app/libs/libswap.so");
+            touch(&exe);
+            let dso = crate::test_support::dso_bytes(goblin::elf::header::EM_X86_64, [], vec![0]);
+            fs::create_dir_all(lib.parent().unwrap()).unwrap();
+            fs::write(&lib, &dso).unwrap();
+            // A shared object on the host side too, which every check after the read accepts.
+            fs::create_dir_all(&host).unwrap();
+            fs::write(host.join("libswap.so"), &dso).unwrap();
+            let src = SwapAfterRead {
+                exe: exe.clone(),
+                // Named by path, so no walk of the path follows the arch check's read.
+                info: elf(&[lib.to_str().unwrap()], &[], &[], None),
+                target: lib.clone(),
+                dir: root.join("app/libs"),
+                link: host,
+                read: Default::default(),
+            };
+            let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
+            assert!(src.read.get(), "{how}: the arch check read the library");
+            let err = res.expect_err(&format!(
+                "{how}: a library swapped for a host file after its pick is refused"
             ));
             assert_not_found(&err);
         });
@@ -8228,6 +8355,82 @@ pub(crate) mod tests {
             *self.reads.borrow_mut().entry(canonical(path)).or_default() += 1;
             self.inner.read(path)
         }
+
+        // As a real source, a read of a regular file says so, so the cache can tell.
+        fn read_object_in(
+            &self,
+            root: &Path,
+            path: &Path,
+            regular_only: bool,
+        ) -> Result<ObjectRead> {
+            let (info, pin) = self.read_pinned_in(root, path, regular_only)?;
+            Ok(ObjectRead {
+                info,
+                pin,
+                versions: SymbolVersions::default(),
+                regular: fs::metadata(path).is_ok_and(|meta| meta.is_file()),
+            })
+        }
+    }
+
+    // Holds each file it reads open, as a real source does, and records, at the first read of
+    // each path, which paths' pins were still open.
+    pub(super) struct Pinning<S> {
+        inner: S,
+        pins: std::cell::RefCell<Vec<(PathBuf, std::sync::Weak<PinnedFile>)>>,
+        pub(super) open_at: std::cell::RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
+    }
+
+    // The count `Pinning`'s pins take a slot in, apart from `LIVE_PINS`. No test reads it.
+    static UNCAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl<S> Pinning<S> {
+        pub(super) fn new(inner: S) -> Self {
+            Pinning {
+                inner,
+                pins: Default::default(),
+                open_at: Default::default(),
+            }
+        }
+
+        // The paths whose pins are open now.
+        pub(super) fn open(&self) -> Vec<PathBuf> {
+            let pins = self.pins.borrow();
+            let open = pins.iter().filter(|(_, pin)| pin.strong_count() > 0);
+            open.map(|(path, _)| path.clone()).collect()
+        }
+    }
+
+    impl<S: LinkInfoSource> LinkInfoSource for Pinning<S> {
+        fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+            self.inner.read(path)
+        }
+
+        fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
+            self.inner.read_in(root, path)
+        }
+
+        fn read_object_in(
+            &self,
+            root: &Path,
+            path: &Path,
+            regular_only: bool,
+        ) -> Result<ObjectRead> {
+            let open = self.open();
+            self.open_at
+                .borrow_mut()
+                .entry(path.to_path_buf())
+                .or_insert(open);
+            let mut read = self.inner.read_object_in(root, path, regular_only)?;
+            let file = fs::File::open(path)?;
+            let stamp = ReadStamp::new(0, &file.metadata()?);
+            let pin = PinnedFile::hold_in(&UNCAPPED, (file, stamp), usize::MAX).unwrap();
+            let weak = std::sync::Arc::downgrade(&pin);
+            self.pins.borrow_mut().push((path.to_path_buf(), weak));
+            read.pin = Some(Pin::Open(pin));
+            read.regular = true;
+            Ok(read)
+        }
     }
 
     #[test]
@@ -8268,17 +8471,13 @@ pub(crate) mod tests {
         // The cache opens the path it walked, not the path it was asked by. At `/` the arch
         // check asks by the search path, a link here, which a flip during the read points at
         // another library for that read only.
-        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
-        let (Ok(good), Ok(evil)) = (host("libz.so.1"), host("libm.so.6")) else {
-            return crate::test_support::skip_optional("no host libz and libm to copy");
-        };
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
         let exe = base.join("app/exe");
         touch(&exe);
-        for (name, from) in [("good", &good), ("evil", &evil)] {
+        for (name, soname) in [("good", "libz.so.1"), ("evil", "libm.so.6")] {
             fs::create_dir_all(base.join(name)).unwrap();
-            fs::copy(from, base.join(name).join("libx.so")).unwrap();
+            fs::write(base.join(name).join("libx.so"), dso_named(soname)).unwrap();
         }
         let link = base.join("app/lib/libx.so");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
@@ -8336,15 +8535,11 @@ pub(crate) mod tests {
         // The glibc walk reads the loader, then again when a library names it. The resolution
         // keeps the first pin, so the facts must be those of the first read, even when a swap
         // between the two reads leads the second to another file.
-        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
-        let (Ok(first), Ok(second)) = (host("libz.so.1"), host("libm.so.6")) else {
-            return crate::test_support::skip_optional("no host libz and libm to copy");
-        };
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
-        for (dir, from) in [("a", &first), ("b", &second)] {
+        for (dir, soname) in [("a", "libz.so.1"), ("b", "libm.so.6")] {
             fs::create_dir_all(base.join(dir)).unwrap();
-            fs::copy(from, base.join(dir).join("l.so")).unwrap();
+            fs::write(base.join(dir).join("l.so"), dso_named(soname)).unwrap();
         }
         let path = base.join("a/l.so");
         let once = OnceSource::new(&GoblinSource);
@@ -8370,17 +8565,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_later_read_whose_pin_is_held_is_judged_over_an_earlier_one() {
-        // Two walks share one cache (`resolve_musl_library_with`): the first read of a path is
-        // in the record, but the resolution holds only a later read's pin.
-        let host = |lib: &str| fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
-        let (Ok(first), Ok(second)) = (host("libz.so.1"), host("libm.so.6")) else {
-            return crate::test_support::skip_optional("no host libz and libm to copy");
-        };
+        // Whichever read's pin the resolution holds is the one judged: here the first read of a
+        // path is in the record, but the resolution holds only a later read's pin.
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
-        for (dir, from) in [("a", &first), ("b", &second)] {
+        for (dir, soname) in [("a", "libz.so.1"), ("b", "libm.so.6")] {
             fs::create_dir_all(base.join(dir)).unwrap();
-            fs::copy(from, base.join(dir).join("l.so")).unwrap();
+            fs::write(base.join(dir).join("l.so"), dso_named(soname)).unwrap();
         }
         let path = base.join("a/l.so");
         let once = OnceSource::new(&GoblinSource);
@@ -8406,50 +8597,44 @@ pub(crate) mod tests {
     #[test]
     fn a_skipped_copy_of_another_arch_keeps_no_pin() {
         // The arch check's read of a copy it skips takes a pin in the cache. The resolution
-        // never holds it, and it closes when the walk ends.
-        let Ok(libz) = fs::canonicalize("/lib/x86_64-linux-gnu/libz.so.1") else {
-            return crate::test_support::skip_optional("no host libz to copy");
-        };
+        // never holds it, and it closes once the walk picks another copy, before the walk reads
+        // the next library.
         let tmp = tempfile::tempdir().unwrap();
         let base = canonical(tmp.path());
         let exe = base.join("app/exe");
-        touch(&exe);
         let (skipped, picked) = (base.join("app/lib/libx.so"), base.join("app/lib64/libx.so"));
-        for dir in [&skipped, &picked] {
-            fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        let next = base.join("app/lib64/liby.so");
+        for path in [&exe, &skipped, &picked, &next] {
+            touch(path);
         }
-        fs::write(&skipped, elf32()).unwrap();
-        fs::copy(&libz, &picked).unwrap();
-        struct Program(PathBuf);
-        impl LinkInfoSource for Program {
-            fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
-                GoblinSource.read(path)
-            }
-            fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-                match path == self.0 {
-                    true => Ok(Some(elf(
-                        &["libx.so"],
-                        &[],
-                        &["$ORIGIN/lib:$ORIGIN/lib64"],
-                        None,
-                    ))),
-                    false => GoblinSource.read_in(root, path),
-                }
-            }
-            fn read_object_in(
-                &self,
-                root: &Path,
-                path: &Path,
-                regular: bool,
-            ) -> Result<ObjectRead> {
-                GoblinSource.read_object_in(root, path, regular)
-            }
-        }
-        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &Program(exe.clone())).unwrap();
+        let mut wrong_arch = elf(&[], &[], &[], None);
+        wrong_arch.is_64 = false;
+        wrong_arch.machine = goblin::elf::header::EM_386;
+        let program = elf(
+            &["libx.so", "liby.so"],
+            &[],
+            &["$ORIGIN/lib:$ORIGIN/lib64"],
+            None,
+        );
+        let infos = HashMap::from([
+            (exe.clone(), program),
+            (skipped.clone(), wrong_arch),
+            (picked.clone(), elf(&[], &[], &[], None)),
+            (next.clone(), elf(&[], &[], &[], None)),
+        ]);
+        let source = Pinning::new(MapSource { infos });
+        let res = resolve_with(&exe, &Sysroot::new("/"), &[], &source).unwrap();
         assert_eq!(res.libs[0].path, picked);
         assert!(res.pins.get(&picked).is_some(), "the picked copy is held");
         let skipped_pin = res.pins.get(&skipped).is_some() || res.pins.digest(&skipped).is_some();
         assert!(!skipped_pin, "the skipped copy's pin is held");
+        let open_at_next = &source.open_at.borrow()[&next];
+        assert!(!open_at_next.contains(&skipped), "{open_at_next:?}");
+        assert!(open_at_next.contains(&picked), "{open_at_next:?}");
+        // When the walk ends, only the pins the resolution holds are open.
+        let mut open = source.open();
+        open.sort();
+        assert_eq!(open, [picked, next]);
     }
 
     #[test]
@@ -9365,6 +9550,37 @@ pub(crate) mod tests {
                     .or_insert_with(|| elf(&[], &[], &[], None));
             }
             MapSource { infos }
+        }
+
+        // TASK-582: the program walk's pins close before the library walk reads a file of its
+        // own. The program's own resolution holds the ones that ship.
+        #[test]
+        fn an_added_librarys_walk_holds_no_pin_of_the_program_walk() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let plug = root.join("plug/libplug.so");
+            let own = root.join("app/own/libown.so.1");
+            let dep = root.join("deps/libdep.so.1");
+            for path in [&plug, &own, &dep] {
+                touch(path);
+            }
+            let infos = HashMap::from([
+                (
+                    canonical(&exe),
+                    bin(&["libown.so.1"], &[], &["$ORIGIN/own:/deps"]),
+                ),
+                (canonical(&plug), elf(&["libdep.so.1"], &[], &[], None)),
+            ]);
+            let source = super::Pinning::new(with_leaves(root, infos));
+            let res = resolve_musl_library_with(&plug, &exe, &Sysroot::new(root), &source).unwrap();
+            assert_eq!(res.libs[0].path, dep, "{res:?}");
+            let open_at = source.open_at.borrow();
+            assert!(
+                open_at.contains_key(&own),
+                "the program walk read its library"
+            );
+            assert!(!open_at[&dep].contains(&own), "{:?}", open_at[&dep]);
         }
 
         // TASK-563. A library musl finds in a system directory is walked inside the root: a
