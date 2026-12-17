@@ -591,6 +591,7 @@ pub(crate) mod tests {
         use crate::test_support::{dead, settles};
         assert!(dead("42 (sleep) Z 1 42 42 0 -1"));
         assert!(dead("42 (sleep) X 1 42 42 0 -1"));
+        assert!(dead("42 (sleep) x 1 42 42 0 -1"));
         assert!(!dead("42 (sleep) R 1 42 42 0 -1"));
         assert!(!dead("42 (a) Z b) S 1 42 42 0 -1"));
         assert!(!dead("garbage"));
