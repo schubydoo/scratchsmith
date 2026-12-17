@@ -1779,7 +1779,7 @@ make it outside the staging directory, on the host.</p>
 <code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
 and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
-soname. Rebuild the library with a plain soname, or leave the file out of the image.</p>
+soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain soname, or leave the file out of the image.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
