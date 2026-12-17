@@ -1672,6 +1672,7 @@ dependencies = [
  "anyhow",
  "arbitrary",
  "flate2",
+ "http-auth",
  "libfuzzer-sys",
  "scratchsmith",
  "serde_json",
