@@ -618,6 +618,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-image-manifest-or-config-over-4-mib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-gzip-layer-of-more-than-one-member" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1222,6 +1233,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-image-manifest-or-config-over-4-mib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-gzip-layer-of-more-than-one-member" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1769,6 +1791,17 @@ extension blocks in the archive was read whole into memory before either limit c
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
 those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
 few hundred bytes, so no image archive holds one near the limit.</p>
+<h3 id="an-image-manifest-or-config-over-4-mib">An image manifest or config over 4 MiB<a class="headerlink" href="#an-image-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
+<p>Through 2.6.2, <code>unpack</code> read <code>index.json</code>, <code>manifest.json</code> and each image index, manifest and
+config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
+pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
+memory.</p>
+<p>Now <code>unpack</code> refuses any of these over 4 MiB, and exits <code>1</code>. It stops reading the file at the
+limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
+digest, and the limit. The <code>distribution</code> registry refuses a manifest or index over 4 MiB, and an
+image config is far smaller, so no working image has one. An <code>index.json</code> or <code>manifest.json</code>
+takes a few hundred bytes for each image, so it needs thousands of images in one archive to
+reach the limit.</p>
 <h3 id="a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member<a class="headerlink" href="#a-gzip-layer-of-more-than-one-member" title="Permanent link">&para;</a></h3>
 <p>A gzip layer can hold several gzip members, one after another, as <code>cat a.gz b.gz</code> writes.
 Docker reads every member. Through 2.0.0, <code>unpack</code> read only the first, so a second member
