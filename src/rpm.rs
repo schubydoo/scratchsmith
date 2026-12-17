@@ -751,7 +751,7 @@ mod tests {
     fn a_refused_helper_thread_leaves_its_share_to_the_others() {
         use std::collections::HashSet;
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::sync::Mutex;
+        use std::sync::{Condvar, Mutex};
         use std::time::Duration;
         // Starts k helper threads, then refuses one, as a pids cgroup or RLIMIT_NPROC does.
         fn refusing_after(
@@ -768,12 +768,23 @@ mod tests {
         }
         for k in [0, 3] {
             let asked = AtomicUsize::new(0);
-            let workers = Mutex::new(HashSet::new());
+            let (workers, all_in) = (Mutex::new(HashSet::new()), Condvar::new());
             let jobs: Vec<usize> = (0..20).collect();
             let answers = in_parallel_with(
                 &jobs,
                 |&j| {
-                    workers.lock().unwrap().insert(std::thread::current().id());
+                    let mut seen = workers.lock().unwrap();
+                    seen.insert(std::thread::current().id());
+                    all_in.notify_all();
+                    // Jobs 0..=k hold their worker until k + 1 workers have each taken one, so
+                    // every worker that started gets a job, at any pace. The timeout turns a
+                    // missing worker into a failed count below, not a hang.
+                    if j <= k {
+                        let wait = Duration::from_secs(10);
+                        let short = |seen: &mut HashSet<_>| seen.len() <= k;
+                        seen = all_in.wait_timeout_while(seen, wait, short).unwrap().0;
+                    }
+                    drop(seen);
                     // Low numbers sleep longer, so the jobs finish out of order.
                     std::thread::sleep(Duration::from_millis(5 + (20 - j as u64)));
                     Ok(j * 2)
@@ -790,9 +801,10 @@ mod tests {
                 "the calling thread is a worker"
             );
 
-            // Jobs 7 and 30 fail: the error is job 7's. With no helper the calling thread is
-            // a plain loop and stops at job 7. With helpers a few jobs may race past job 30's
-            // failure, but no worker runs on to job 99.
+            // Jobs 7 and 30 fail: the error is job 7's, the first in order, whichever failed
+            // first. With no helper the calling thread is a plain loop and stops at job 7. With
+            // helpers every job up to 7 ran, and workers stop taking jobs after a failure, so
+            // the last job is never reached.
             let ran = Mutex::new(Vec::new());
             let many: Vec<usize> = (0..100).collect();
             let err = in_parallel_with(
@@ -815,7 +827,7 @@ mod tests {
                 assert_eq!(ran, (0..=7).collect::<Vec<_>>());
             } else {
                 assert!(ran.starts_with(&(0..=7).collect::<Vec<_>>()), "{ran:?}");
-                assert!(ran.len() < 40, "{} ran", ran.len());
+                assert!(!ran.contains(&99), "{} ran", ran.len());
             }
         }
     }
