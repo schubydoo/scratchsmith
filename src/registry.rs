@@ -892,15 +892,20 @@ async fn bearer_challenge(
     Ok(Some((url, service)))
 }
 
-// The Bearer challenge in one `WWW-Authenticate` line, from its scheme to the next challenge.
-// One line can hold several (RFC 7235), as in `Basic realm="x", Bearer realm="y"`, and the
-// realm must come from the Bearer one. A comma-separated item starts a challenge when its first
-// token is not followed by `=`. A comma inside a quoted string separates nothing.
-// Invariant: where oci-client's http-auth parser finds a Bearer challenge with a realm, this finds
-// a Bearer challenge, and `extract_challenge_param` reads the same realm from it. The
-// `bearer_realm` fuzz target checks both. Where it missed one, a password login handed the
-// password to oci-client, which sent it to that realm with no https check. A realm only this
-// reads fails closed. Like oci-client, it prefers the first Bearer challenge with a realm.
+/// The Bearer challenge in one `WWW-Authenticate` line, from its scheme to the next challenge.
+/// One line can hold several (RFC 7235), as in `Basic realm="x", Bearer realm="y"`, and the
+/// realm must come from the Bearer one. A comma-separated item starts a challenge when its first
+/// token is not followed by `=`. A comma inside a quoted string separates nothing.
+///
+/// The line comes from the registry, so it is untrusted: this never panics. `None` when the line
+/// holds no Bearer challenge; a Bearer challenge with no readable realm is returned, so the login
+/// fails closed with "no realm".
+///
+/// Invariant: where oci-client's http-auth parser finds a Bearer challenge with a realm, this finds
+/// a Bearer challenge, and `extract_challenge_param` reads the same realm from it. The
+/// `bearer_realm` fuzz target checks both. Where it missed one, a password login handed the
+/// password to oci-client, which sent it to that realm with no https check. Like oci-client, it
+/// prefers the first Bearer challenge with a realm.
 pub fn bearer_in(line: &str) -> Option<&str> {
     // Where each challenge starts, and whether it is Bearer.
     let mut starts = Vec::new();
@@ -1112,23 +1117,23 @@ struct TokenResponse {
     access_token: Option<String>,
 }
 
-// One parameter of a challenge such as `Bearer realm="…",service=…`, read as RFC 7235
-// auth-params the way http-auth reads them for oci-client: the key in any case, spaces around
-// `=`, a token or a quoted string with its escapes undone, so a comma or a `key="` inside a
-// quoted value is only text. Like oci-client, a repeated key gives its last value. `None` when
-// the key is missing or the parameters do not parse.
+/// One parameter of a challenge such as `Bearer realm="…",service=…`, read as RFC 7235
+/// auth-params the way http-auth reads them for oci-client: the key in any case, spaces around
+/// `=`, a token or a quoted string with its escapes undone, so a comma or a `key="` inside a
+/// quoted value is only text. Like oci-client, a repeated key gives its last value.
+///
+/// The challenge comes from the registry, so it is untrusted: this never panics. The read stops
+/// at the first parameter that does not parse, and keeps the value it has, so a malformed tail
+/// after the realm does not refuse a login. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
-    let tchar = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    fn tchar(c: char) -> bool {
+        c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+    }
     fn ows(s: &str) -> &str {
         s.trim_start_matches([' ', '\t'])
     }
-    let mut rest = challenge.trim_start().trim_start_matches(tchar);
-    let mut found = None;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', ',']);
-        if rest.is_empty() {
-            return found;
-        }
+    // The `key=value` at the start of `rest`: its key, its value, and the text after it.
+    fn param(rest: &str) -> Option<(&str, String, &str)> {
         let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
         let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
         let (value, tail) = if let Some(quoted) = after.strip_prefix('"') {
@@ -1144,19 +1149,26 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
             (value, &quoted[end..])
         } else {
             let n = after.find(|c| !tchar(c)).unwrap_or(after.len());
+            if n == 0 {
+                return None;
+            }
             (after[..n].to_string(), &after[n..])
         };
-        if name.is_empty() || (value.is_empty() && !after.starts_with('"')) {
-            return None;
-        }
+        (!name.is_empty()).then_some((name, value, ows(tail)))
+    }
+    let mut rest = challenge.trim_start().trim_start_matches(tchar);
+    let mut found = None;
+    while let Some((name, value, tail)) = param(rest.trim_start_matches([' ', '\t', ','])) {
         if name.eq_ignore_ascii_case(key) {
             found = Some(value);
         }
-        rest = ows(tail);
-        if !rest.is_empty() && !rest.starts_with(',') {
-            return None;
+        // Only a comma goes on to the next parameter.
+        if !tail.starts_with(',') {
+            break;
         }
+        rest = tail;
     }
+    found
 }
 
 // `http` for a localhost registry (matching Docker's insecure-localhost default), `https`
@@ -2124,7 +2136,13 @@ mod tests {
             (r#"Bearer realm="x", realm="r""#, Some("r")),
             (r#"Bearer realm="""#, Some("")),
             (r#"Bearer service="s""#, None),
-            (r#"Bearer realm="x" service="s""#, None),
+            // A malformed tail keeps the realm before it, as before TASK-560.
+            (r#"Bearer realm="x" service="s""#, Some("x")),
+            (r#"Bearer realm="r";"#, Some("r")),
+            (r#"Bearer realm="r")"#, Some("r")),
+            (r#"Bearer realm="r"=service"#, Some("r")),
+            (r#"Bearer realm="r", service="open"#, Some("r")),
+            (r#"Bearer service="s"; realm="r""#, None),
             (r#"Bearer realm="x"#, None),
             (r#"Bearer realm="x\"#, None),
             ("Bearer realm=", None),

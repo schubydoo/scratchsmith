@@ -140,6 +140,7 @@ printf 'golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b' > "$spec_
 auth_seed="$(mktemp -d)"
 printf 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:o/i:pull"' > "$auth_seed/bearer.txt"
 printf 'Basic realm="registry", Bearer realm="https://auth.example/token",service="example"' > "$auth_seed/basic-bearer.txt"
+printf 'Bearer REALM = tok, realm="a\\"b",Service = "s"' > "$auth_seed/forms.txt" # key case, spaces, escape
 
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
