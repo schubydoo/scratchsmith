@@ -91,15 +91,13 @@ fn keys_of<T: for<'de> Deserialize<'de>>() -> Vec<&'static str> {
     fields.0
 }
 
-#[test]
-fn every_config_key_has_a_row_in_the_configuration_table() {
-    let doc = read("docs/configuration.md");
-    // A nested table's keys get a row each, written as a dotted key such as `fetch.source`.
+/// Every `scratchsmith.toml` key, a nested table's keys written dotted, such as `fetch.source`.
+fn config_keys() -> Vec<String> {
     let nested = [
         ("fetch", keys_of::<scratchsmith::config::Fetch>()),
         ("hooks", keys_of::<scratchsmith::config::Hooks>()),
     ];
-    let missing: Vec<_> = keys_of::<scratchsmith::config::Config>()
+    keys_of::<scratchsmith::config::Config>()
         .into_iter()
         // `[profile.<name>]` tables have their own section, not a table row.
         .filter(|key| *key != "profile")
@@ -107,6 +105,14 @@ fn every_config_key_has_a_row_in_the_configuration_table() {
             Some((table, keys)) => keys.iter().map(|k| format!("{table}.{k}")).collect(),
             None => vec![key.to_string()],
         })
+        .collect()
+}
+
+#[test]
+fn every_config_key_has_a_row_in_the_configuration_table() {
+    let doc = read("docs/configuration.md");
+    let missing: Vec<_> = config_keys()
+        .into_iter()
         .filter(|key| !doc.contains(&format!("\n| `{key}` |")))
         .collect();
     assert!(
@@ -117,6 +123,78 @@ fn every_config_key_has_a_row_in_the_configuration_table() {
         doc.contains("## Profiles"),
         "docs/configuration.md lost its Profiles section"
     );
+}
+
+#[test]
+fn every_config_key_parses_the_same_in_the_base_and_in_a_profile() {
+    use scratchsmith::config::Config;
+    // One key per line, dotted for the nested tables, so the body stays valid under a
+    // `[profile.x]` header. Every value differs from its default, which the loop below checks.
+    const BODY: &str = r#"
+binary = "/usr/bin/tool"
+fetch.ecosystem = "go"
+fetch.source = "github.com/o/r@v1.0.0"
+fetch.cgo = true
+entrypoint = "/usr/bin/tool"
+cmd = ["--serve"]
+env = ["FOO=bar"]
+workdir = "/work"
+user = "1000:1000"
+label = ["role=api"]
+healthcheck = ["/usr/bin/tool", "--health"]
+strip = true
+upx = true
+smoke = true
+sbom = true
+sbom-file = "out.json"
+sbom-format = "spdx-json"
+scan = true
+scan-fail-on = "high"
+ca-certs = true
+tz = true
+tmp = true
+init = true
+add-file = ["./app.conf:/etc/app.conf"]
+add-binary = ["/usr/bin/bash:/bin/bash"]
+locale = ["en_US.UTF-8"]
+symlinks = "preserve"
+include = ["libfoo.so"]
+sysroot = "/srv/glibc-root"
+nss = ["files"]
+packages = ["image"]
+deny = ["libssl.so.3"]
+require = ["libc.so.6"]
+sign = true
+push-untagged = true
+push = "ghcr.io/me/tool:latest"
+max-size = "12MB"
+runtime = "podman"
+hooks.pre-pack = [["true"]]
+hooks.post-pack = [["./notify.sh"]]
+hooks.timeout-secs = 60
+hooks.enabled = false
+"#;
+    let lines: Vec<&str> = BODY.lines().filter(|l| !l.is_empty()).collect();
+    let mut set: Vec<&str> = lines
+        .iter()
+        .map(|l| l.split(" = ").next().unwrap())
+        .collect();
+    let mut keys = config_keys();
+    set.sort_unstable();
+    keys.sort_unstable();
+    assert_eq!(set, keys, "the body must set every config key once");
+    let base: Config = toml::from_str(BODY).unwrap();
+    // Dropping any one line changes the parse, so no value equals its default and a key that
+    // the profile layering drops shows below.
+    for line in &lines {
+        let without = BODY.replace(&format!("\n{line}\n"), "\n");
+        let changed = toml::from_str::<Config>(&without).map_or(true, |c| c != base);
+        assert!(changed, "{line} sets the default value");
+    }
+    let file: Config = toml::from_str(&format!("[profile.x]{BODY}")).unwrap();
+    assert_eq!(file.profile["x"], base);
+    // Layered over an empty base, the profile gives back the same config.
+    assert_eq!(file.select_profile("x").unwrap(), base);
 }
 
 // The names under a top-level `inputs:` or `outputs:` map of action.yml.
