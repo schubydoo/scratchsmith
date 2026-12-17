@@ -303,6 +303,8 @@ fn a_reused_pid_counts_as_gone_and_a_surviving_hook_does_not() {
     );
     assert!(common::gone_since(None, "777"));
     assert!(common::gone_since(Some(&line("Z", "777")), "777"));
+    assert!(common::gone_since(Some(&line("X", "777")), "777"));
+    assert!(common::gone_since(Some(&line("x", "777")), "777"));
     assert!(common::gone_since(Some(&line("S", "778")), "777"));
     assert!(!common::gone_since(Some(&line("S", "777")), "777"));
 

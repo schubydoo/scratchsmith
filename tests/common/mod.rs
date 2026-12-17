@@ -321,16 +321,18 @@ pub fn start_time(stat: &str) -> Option<String> {
 }
 
 /// Is the process that started at `start` gone, given the stat line of its pid (`None` when
-/// the pid is free)? A zombie counts as gone, and so does a later process on the same pid.
+/// the pid is free)? A zombie or a dead task (state X, which the reaper shows between Z and
+/// freeing the pid) counts as gone, and so does a later process on the same pid.
 pub fn gone_since(stat: Option<&str>, start: &str) -> bool {
     let Some(f) = stat.map(stat_fields) else {
         return true;
     };
-    f.first().is_some_and(|s| s.starts_with('Z')) || f.get(19) != Some(&start)
+    f.first().is_some_and(|s| s.starts_with(['Z', 'X', 'x'])) || f.get(19) != Some(&start)
 }
 
 /// Read `stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
-/// answer. A second read after the loop could see a new process on the reaped pid.
+/// answer, taken from the same read the loop judged, so no later read can contradict it.
+/// Either cause of the old flake, a reused pid or a task in the dead state (X), counts as gone.
 pub fn waits_gone(stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     loop {
