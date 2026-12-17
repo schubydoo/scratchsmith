@@ -391,13 +391,14 @@ mod tests {
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success());
-        if host_has_strip {
-            let strip = statuses.iter().find(|s| s.name == "strip").unwrap();
-            assert!(
-                strip.version.is_some(),
-                "strip is on PATH but probe missed it"
-            );
+        if !host_has_strip {
+            return crate::test_support::skip_optional("strip is not on PATH");
         }
+        let strip = statuses.iter().find(|s| s.name == "strip").unwrap();
+        assert!(
+            strip.version.is_some(),
+            "strip is on PATH but probe missed it"
+        );
     }
 
     #[test]

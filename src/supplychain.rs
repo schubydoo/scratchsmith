@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn spdx_format_switches_the_syft_name() {
         let args = syft_args(Path::new("/r"), SbomFormat::SpdxJson, Path::new("/o"), None);
-        assert!(args.iter().any(|a| a == "spdx-json=/o"));
+        assert_eq!(args, ["dir:/r", "-o", "spdx-json=/o"].map(OsString::from));
     }
 
     #[test]
@@ -525,10 +525,19 @@ mod tests {
     #[test]
     fn cosign_attest_args_are_well_formed() {
         let args = cosign_attest_args("reg/img@sha256:abc", Path::new("/s.json"), "cyclonedx");
-        assert_eq!(args[0], "attest");
-        assert!(args.iter().any(|a| a == "--type"));
-        assert!(args.iter().any(|a| a == "cyclonedx"));
-        assert!(args.iter().any(|a| a == "reg/img@sha256:abc"));
+        assert_eq!(
+            args,
+            [
+                "attest",
+                "--yes",
+                "--type",
+                "cyclonedx",
+                "--predicate",
+                "/s.json",
+                "reg/img@sha256:abc",
+            ]
+            .map(OsString::from)
+        );
     }
 
     #[test]

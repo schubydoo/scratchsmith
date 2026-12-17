@@ -429,7 +429,9 @@ mod tests {
     #[test]
     fn unknown_keys_are_rejected() {
         let err = toml::from_str::<Config>("bogus_key = 1").unwrap_err();
-        assert!(err.to_string().contains("bogus_key") || err.to_string().contains("unknown"));
+        let msg = err.to_string();
+        assert!(msg.contains("unknown field"), "got: {msg}");
+        assert!(msg.contains("bogus_key"), "got: {msg}");
     }
 
     #[test]
