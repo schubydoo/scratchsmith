@@ -201,25 +201,6 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
 
 // The config of the one image in an OCI archive.
 fn oci_config(archive: &Path) -> serde_json::Value {
-    let mut blobs = std::collections::HashMap::new();
-    let mut ar = tar::Archive::new(std::fs::File::open(archive).unwrap());
-    for entry in ar.entries().unwrap() {
-        let mut entry = entry.unwrap();
-        let path = entry.path().unwrap().to_string_lossy().into_owned();
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
-        blobs.insert(path.trim_start_matches("./").to_owned(), bytes);
-    }
-    let json = |name: &str| -> serde_json::Value {
-        serde_json::from_slice(blobs.get(name).unwrap_or_else(|| panic!("no {name}"))).unwrap()
-    };
-    let blob = |digest: &serde_json::Value| {
-        json(&format!(
-            "blobs/{}",
-            digest.as_str().unwrap().replacen(':', "/", 1)
-        ))
-    };
-    let index = json("index.json");
-    let manifest = blob(&index["manifests"][0]["digest"]);
-    blob(&manifest["config"]["digest"])
+    let (blobs, manifest) = common::read_oci_archive(archive);
+    common::oci_blob(&blobs, &manifest["config"]["digest"])
 }

@@ -280,38 +280,12 @@ fn a_killed_pack_stops_the_running_hook() {
         "[hooks]\npre-pack = [[\"sh\", \"-c\", \"echo $$ > pid.tmp; mv pid.tmp pid; exec sleep 60\"]]\n",
     )
     .unwrap();
-    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+    let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
         .arg(fixture)
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let pidfile = tmp.path().join("pid");
-    let until = Instant::now() + Duration::from_secs(20);
-    while !pidfile.exists() {
-        assert!(Instant::now() < until, "the hook never started");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let pid: i32 = std::fs::read_to_string(&pidfile)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    pack.kill().unwrap();
-    pack.wait().unwrap();
-    // Gone, or a zombie that init has yet to reap.
-    let gone = || {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
-            .unwrap_or(true)
-    };
-    let until = Instant::now() + Duration::from_secs(10);
-    while !gone() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        gone(),
-        "the hook {pid} still runs after scratchsmith was killed"
-    );
+    common::killing_scratchsmith_stops(pack, &tmp.path().join("pid"), "hook");
 }

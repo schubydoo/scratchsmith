@@ -6,7 +6,10 @@ use std::process::{Command, Output};
 
 mod common;
 use common::small_fixture_str as small_fixture;
-use common::{fake_rpm, fake_tools, skip_required, FAKE_SYFT, RPM_ROW};
+use common::{
+    cc, cc_available, fake_rpm, fake_tools, gone, sha256_hex, skip_required, walk_contains,
+    FAKE_SYFT, RPM_ROW,
+};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -1112,45 +1115,39 @@ fn pack_deny_and_require_see_a_library_added_with_add_binary() {
         skip_required("no id binary to pack");
         return;
     };
+    if !cc_available() {
+        skip_required("no cc");
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     std::fs::write(dir.join("bar.c"), "void bar(void){}").unwrap();
+    let source = dir.join("bar.c");
+    let source = source.to_str().unwrap();
     let lib = dir.join("libbar.so.1.0");
-    let cc = Command::new("cc")
-        .args(["-shared", "-fPIC", "-Wl,-soname,libbar.so.1", "-o"])
-        .arg(&lib)
-        .arg(dir.join("bar.c"))
-        .output();
-    let Ok(cc) = cc else {
-        skip_required("no cc");
-        return;
-    };
-    assert!(
-        cc.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cc.stderr)
-    );
+    cc(&[
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libbar.so.1",
+        "-o",
+        lib.to_str().unwrap(),
+        source,
+    ]);
     // TASK-427: a library with a DT_SONAME and no `.so` in its file name, and one with a `.so`
     // name and no DT_SONAME, each count as a shared library too.
     let plugin = dir.join("barplugin");
     let unnamed = dir.join("libnosoname.so");
     for (out, soname) in [(&plugin, Some("libplug.so.1")), (&unnamed, None)] {
-        let mut cc = Command::new("cc");
-        cc.args(["-shared", "-fPIC"]);
+        let mut args = vec!["-shared".to_string(), "-fPIC".to_string()];
         if let Some(soname) = soname {
-            cc.arg(format!("-Wl,-soname,{soname}"));
+            args.push(format!("-Wl,-soname,{soname}"));
         }
-        let built = cc
-            .arg("-o")
-            .arg(out)
-            .arg(dir.join("bar.c"))
-            .output()
-            .unwrap();
-        assert!(
-            built.status.success(),
-            "{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
+        args.extend([
+            "-o".to_string(),
+            out.display().to_string(),
+            source.to_string(),
+        ]);
+        cc(&args);
     }
     let pack = |lib: &std::path::Path, gate: &str, name: &str, out: &str| {
         run(&[
@@ -1191,14 +1188,6 @@ fn pack_deny_and_require_see_a_library_added_with_add_binary() {
     }
 }
 
-// Whether any file under `root` is named `name`.
-fn tree_has(root: &std::path::Path, name: &str) -> bool {
-    walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .any(|e| e.file_name().to_string_lossy() == name)
-}
-
 #[test]
 fn unpack_round_trips_an_oci_archive() {
     // Pack daemonlessly to an OCI archive, then unpack it and confirm the rootfs is back.
@@ -1222,11 +1211,11 @@ fn unpack_round_trips_an_oci_archive() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        tree_has(&dest, "id"),
+        walk_contains(&dest, "id"),
         "packed binary missing from unpacked rootfs"
     );
     assert!(
-        tree_has(&dest, "libc.so.6"),
+        walk_contains(&dest, "libc.so.6"),
         "libc missing from unpacked rootfs"
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("unpacked"));
@@ -1246,7 +1235,6 @@ fn unpack_round_trips_an_oci_archive() {
 #[test]
 fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
     // TASK-240. The warning goes to stderr, so `--format json` on stdout stays as it was.
-    use sha2::{Digest, Sha256};
     fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut ar = tar::Builder::new(Vec::new());
         for (name, body) in entries {
@@ -1257,21 +1245,15 @@ fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
         }
         ar.into_inner().unwrap()
     }
-    let hex = |b: &[u8]| {
-        Sha256::digest(b)
-            .iter()
-            .map(|x| format!("{x:02x}"))
-            .collect::<String>()
-    };
     let layer = tar_of(&[("a", b"x")]);
     let manifest = serde_json::to_vec(&serde_json::json!({
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(&layer)),
+            "digest": format!("sha256:{}", sha256_hex(&layer)),
         }],
     }))
     .unwrap();
-    let digest = hex(&manifest);
+    let digest = sha256_hex(&manifest);
     let index = serde_json::to_vec(&serde_json::json!({ "manifests": [
         { "digest": format!("sha256:{digest}"),
           "platform": { "os": "linux", "architecture": "amd64" } },
@@ -1281,7 +1263,7 @@ fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
     .unwrap();
     let names = [
         format!("blobs/sha256/{digest}"),
-        format!("blobs/sha256/{}", hex(&layer)),
+        format!("blobs/sha256/{}", sha256_hex(&layer)),
     ];
     let tmp = tempfile::tempdir().unwrap();
     let archive = tmp.path().join("multi.oci.tar");
@@ -4037,12 +4019,7 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     // The pid file is in `tmp`, which this function drops: read it now.
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
         let pid = pid.trim();
-        let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        let running = state
-            .split(") ")
-            .nth(1)
-            .is_some_and(|f| !f.starts_with('Z'));
-        assert!(!running, "rpmdb {pid} still runs after the pack ended");
+        assert!(gone(pid), "rpmdb {pid} still runs after the pack ended");
     }
     (out, took)
 }

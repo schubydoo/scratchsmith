@@ -35,7 +35,7 @@ use std::process::{Command, Output};
 
 mod common;
 use common::differential::{chroot_available, env_u64, in_rootfs, run, text, Rng};
-use common::skip_required;
+use common::{musl_gcc, skip_required};
 
 const DEFAULT_SEED: u64 = 0x5eed_3000;
 // About 140 ms a case. The nightly `differential` workflow runs thousands from a fresh seed.
@@ -330,18 +330,6 @@ fn total(layout: &Layout, object: usize) -> u64 {
         .map(|l| total(layout, l.index + 1))
         .sum();
     own + children
-}
-
-fn musl_gcc(args: &[String]) {
-    let out = Command::new("musl-gcc")
-        .args(args)
-        .output()
-        .expect("run musl-gcc");
-    assert!(
-        out.status.success(),
-        "musl-gcc {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 fn s(p: &Path) -> String {

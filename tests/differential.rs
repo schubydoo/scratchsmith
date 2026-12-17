@@ -24,7 +24,7 @@ use std::process::{Command, Output};
 
 mod common;
 use common::differential::{chroot_available, env_u64, in_rootfs, run, text, Rng};
-use common::{cc_available, skip_required};
+use common::{cc, cc_available, skip_required};
 
 const DEFAULT_SEED: u64 = 0x5eed_2000;
 // About 85 ms a case. The nightly `differential` workflow runs thousands from a fresh seed.
@@ -248,15 +248,6 @@ fn total(layout: &Layout, object: usize) -> u64 {
         .map(|l| total(layout, l.index + 1))
         .sum();
     own + children
-}
-
-fn cc(args: &[String]) {
-    let out = Command::new("cc").args(args).output().expect("run cc");
-    assert!(
-        out.status.success(),
-        "cc {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 fn s(p: &Path) -> String {

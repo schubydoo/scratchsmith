@@ -1683,17 +1683,10 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 // As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
 // `Location`, as AWS ECR does.
 fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    use sha2::Digest;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
-    // wiremock serves from a thread of its own, so the CLI child process reaches it while
-    // this runtime sits idle.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let server = rt.block_on(async {
-        let server = wiremock::MockServer::start().await;
+    let (rt, server) = common::mock_server();
+    rt.block_on(async {
         let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
         for (verb, at, status) in [
             ("POST", "/v2/app/blobs/uploads/", 202),
@@ -1709,11 +1702,7 @@ fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::Moc
         Mock::given(method("PUT"))
             .and(path_regex("^/v2/app/manifests/"))
             .respond_with(move |req: &wiremock::Request| {
-                let hex: String = sha2::Sha256::digest(&req.body)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                let digest = format!("sha256:{hex}");
+                let digest = format!("sha256:{}", common::sha256_hex(&req.body));
                 let created = ResponseTemplate::new(201);
                 if location {
                     created
@@ -1724,7 +1713,6 @@ fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::Moc
             })
             .mount(&server)
             .await;
-        server
     });
     (rt, server)
 }

@@ -2,7 +2,6 @@
 //! A real cosign check needs a keyless signature from a live identity, so it runs in
 //! `push-auth-smoke.yml` instead.
 
-use sha2::Digest;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -16,11 +15,7 @@ const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const PATTERN: &str = r"^https://github\.com/you/app/\.github/workflows/release\.yml@";
 
 fn digest_of(body: &str) -> String {
-    let hex: String = sha2::Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("sha256:{hex}")
+    format!("sha256:{}", common::sha256_hex(body.as_bytes()))
 }
 
 // A registry for repository `app` that serves the image manifest at tag `1` and the index at
@@ -28,14 +23,8 @@ fn digest_of(body: &str) -> String {
 fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
-    // wiremock serves from a thread of its own, so the CLI child process reaches it while
-    // this runtime sits idle.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let server = rt.block_on(async {
-        let server = wiremock::MockServer::start().await;
+    let (rt, server) = common::mock_server();
+    rt.block_on(async {
         Mock::given(method("GET"))
             .and(path("/v2/"))
             .respond_with(ResponseTemplate::new(200))
@@ -67,7 +56,6 @@ fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
                     .await;
             }
         }
-        server
     });
     (rt, server)
 }
