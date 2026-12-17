@@ -273,9 +273,10 @@ impl SonameBytes for [u8] {
     }
 }
 
-// The most blocks `BlockBytes` holds. Its reads move forward through the file (the header, the
-// program headers, the dynamic entries, then each run of names), so a few recent blocks serve
-// them, and the memory stays fixed however long a run is (TASK-584).
+// The most blocks `BlockBytes` holds. Each pass reads forward through one region (the program
+// headers, the dynamic entries, a run of names), so a few recent blocks serve it, and the block
+// cache stays this size however long a run is (TASK-584). The lists of entries and name starts
+// still grow with the file.
 const BLOCKS_HELD: usize = 8;
 
 // The blocks read last, by block number, so the cost follows the blocks touched. After a failed
@@ -312,18 +313,26 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
         let (index, offset) = (at / self.block, at % self.block);
         let mut blocks = self.blocks.borrow_mut();
         if let Some(i) = blocks.iter().position(|(held, _)| *held == index) {
-            blocks.make_contiguous()[..=i].rotate_right(1);
+            if i > 0 {
+                blocks.make_contiguous()[..=i].rotate_right(1);
+            }
             return blocks[0].1.get(offset as usize).copied();
         }
         let start = at - offset;
+        // With every slot taken, the oldest block's buffer is reused: `read` fills all of it.
+        let mut buf = if blocks.len() >= BLOCKS_HELD {
+            blocks.pop_back().map(|(_, buf)| buf)
+        } else {
+            None
+        }
+        .unwrap_or_default();
         // At most `block`, which came from a `usize`.
-        let mut buf = vec![0; self.block.min(self.size - start) as usize];
+        buf.resize(self.block.min(self.size - start) as usize, 0);
         if let Err(err) = (self.read)(&mut buf, start) {
             *self.error.borrow_mut() = Some(err);
             return None;
         }
         let byte = buf.get(offset as usize).copied();
-        blocks.truncate(BLOCKS_HELD - 1);
         blocks.push_front((index, buf));
         byte
     }
@@ -1036,7 +1045,7 @@ pub(crate) mod tests {
     }
 
     // TASK-584: the path `pack` runs, read in blocks, over the long run above. It holds at most
-    // `BLOCKS_HELD` blocks of a file of many more, and reads each block a few times at most.
+    // `BLOCKS_HELD` blocks of a file of many more, and reads each block about twice at most.
     #[test]
     fn a_long_run_read_in_blocks_holds_a_fixed_number_of_blocks() {
         for strings in [
@@ -1058,8 +1067,8 @@ pub(crate) mod tests {
                 let held = bytes.blocks.borrow().len();
                 assert!(held <= BLOCKS_HELD, "{held} blocks held, block {block}");
                 assert!(
-                    reads.get() <= 4 * blocks,
-                    "{} reads of {blocks} blocks",
+                    reads.get() <= 2 * blocks + 8,
+                    "{} reads of {blocks} blocks, block {block}",
                     reads.get()
                 );
             }
@@ -1247,6 +1256,28 @@ pub(crate) mod tests {
         }
     }
 
+    // A file marked big-endian whose fields are little-endian: ldconfig on a little-endian host
+    // reads them in its own order, finds the `..` name and would link it, so it is refused.
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn a_file_read_in_the_host_order_is_refused_whatever_its_mark() {
+        for wide in [false, true] {
+            let class = if wide { 2 } else { 1 };
+            let mut file = elf(class, 1, &[plain(wide, 0x100, b"../x.so")]);
+            file[5] = 2; // ELFDATA2MSB
+            assert_eq!(
+                climbing_soname(&file),
+                Some(b"../x.so".to_vec()),
+                "wide {wide}"
+            );
+            let read = climbing_soname_read(file.len() as u64, 16, |buf, at| {
+                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                Ok(())
+            });
+            assert_eq!(read.unwrap(), Some(b"../x.so".to_vec()), "wide {wide}");
+        }
+    }
+
     #[test]
     fn raw_sonames_takes_the_load_address_from_the_first_pt_load_only() {
         // The first PT_LOAD has an offset and an address that differ from each other, and
@@ -1273,12 +1304,22 @@ pub(crate) mod tests {
             whole[..whole.len() - 1].to_vec(),
             elf(2, 1, &[plain(true, 0x100, b"libonly.so")]),
             elf(3, 1, &[plain(false, 0x100, b"libc32.so")]),
+            // Both widths, and on a little-endian host both orders: up to four passes.
+            elf(
+                3,
+                2,
+                &[
+                    plain(false, 0x100, b"lib32.so"),
+                    plain(true, 0x400, b"lib64.so"),
+                ],
+            ),
             b"not an ELF".to_vec(),
         ];
         inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
         for bytes in &inputs {
             let want = climbing_soname(bytes);
-            for block in [1, 3, 7, 64, 4096] {
+            // The last size splits the file into eight blocks.
+            for block in [1, 3, 7, 64, 256, 4096, bytes.len().div_ceil(8).max(1)] {
                 let reads = std::cell::Cell::new(0);
                 let got = climbing_soname_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
@@ -1286,13 +1327,22 @@ pub(crate) mod tests {
                     Ok(())
                 });
                 assert_eq!(got.unwrap(), want, "block {block}");
-                // Each block is read a few times at most, however often a field in it is.
+                // Each block is read twice at most, however often a field in it is.
                 let blocks = bytes.len().div_ceil(block);
                 assert!(
-                    reads.get() <= 4 * blocks,
+                    reads.get() <= 2 * blocks + 8,
                     "{} reads of {blocks} blocks",
                     reads.get()
                 );
+                // A file of up to eight blocks fits in those held: it is read once, however many
+                // passes read it.
+                if blocks <= 8 {
+                    assert!(
+                        reads.get() <= blocks,
+                        "{} reads of {blocks} blocks, block {block}",
+                        reads.get()
+                    );
+                }
             }
         }
         assert_eq!(climbing_soname(&whole), Some(b"../x.so".to_vec()));
