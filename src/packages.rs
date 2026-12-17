@@ -516,8 +516,9 @@ fn dpkg_owners(
 // A merged-/usr host can know a file under either spelling: the resolver hands over the real
 // path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So each path under
 // /usr is asked under its short spelling too, in the same call, since each call loads the
-// whole file database. Only a list too long for one exec is split (`proc::exec_runs`), and
-// then the two spellings of a path can land in different calls.
+// whole file database. Only a list past `proc::exec_args_budget()` (half of what ARG_MAX
+// leaves after the environment) is split, by `proc::exec_runs`, and then the two spellings of
+// a path can land in different calls.
 //
 // `-S` reads each argument as a GLOB PATTERN, not a path: `/usr/bin/i?` answers for both
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
