@@ -106,7 +106,7 @@ fn check_lib_policy(
     }
     // The default-includes report also carries nsswitch/passwd/group; keep shared objects.
     for path in staged_includes {
-        if path.to_string_lossy().contains(".so") {
+        if stager::is_shared_object_name(path) {
             if let Some(name) = path.file_name() {
                 present.insert(name.to_string_lossy().into_owned());
             }
@@ -392,7 +392,11 @@ fn add_binary_libs(
             .flatten()
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
-        if info.soname.is_some() || files.iter().any(|f| f.contains(".so")) {
+        if info.soname.is_some()
+            || files
+                .iter()
+                .any(|f| stager::is_shared_object_name(Path::new(f)))
+        {
             names.extend(files);
             names.extend(info.soname.clone());
         }
@@ -877,7 +881,7 @@ fn bundled_files(
     files.extend(
         staged_includes
             .iter()
-            .filter(|p| p.to_string_lossy().contains(".so"))
+            .filter(|p| stager::is_shared_object_name(p))
             .map(|p| (p.clone(), resolution.image_path(p))),
     );
     files
@@ -3020,6 +3024,29 @@ mod tests {
         assert!(check_lib_policy(&res, &staged, &[], &["libresolv.so.2".into()], &[]).is_ok());
         // A non-`.so` staged file is not a library target.
         assert!(check_lib_policy(&res, &staged, &[], &["nsswitch.conf".into()], &[]).is_err());
+    }
+
+    #[test]
+    fn a_directory_named_like_a_library_does_not_make_its_files_libraries() {
+        // TASK-496: only the file name decides, so `x.sources/` marks nothing inside it.
+        let res = resolution(&["libc.so.6"]);
+        let staged = vec![PathBuf::from("/x.sources/etc/passwd")];
+        let err = check_lib_policy(&res, &staged, &[], &["passwd".into()], &[]).unwrap_err();
+        assert!(
+            err.to_string().contains("required library missing"),
+            "{err}"
+        );
+        let tree = StagedTree {
+            root: PathBuf::from("/staged"),
+            entrypoint: PathBuf::from("/app"),
+            loader: None,
+            machine: None,
+        };
+        let files = bundled_files(Path::new("/app"), &tree, &res, &staged);
+        assert!(
+            !files.iter().any(|(host, _)| host == &staged[0]),
+            "{files:?}"
+        );
     }
 
     #[test]

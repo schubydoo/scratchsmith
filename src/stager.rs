@@ -1297,10 +1297,7 @@ pub fn strip_and_measure_with(
     }
     let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
     for module in extra {
-        let shared = module
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().contains(".so"));
-        if shared && !is_lib(module) {
+        if is_shared_object_name(module) && !is_lib(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
             targets.push((staged, display_image_path(dest, &under(dest, &image))));
@@ -1954,6 +1951,14 @@ fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A shared object by its file name: the name holds `.so`, as the NSS modules count. Only
+/// the file name counts, so a whole path is safe to pass: a directory such as `x.sources/`
+/// does not match. A path with no file name is not one.
+pub(crate) fn is_shared_object_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(".so"))
+}
+
 // Whether `lib` is the loader itself, found again by its real path (libc's DT_NEEDED on a
 // merged-/usr host). `stage_files` links it and the size report skips it; both ask here.
 fn is_loader_alias(resolution: &Resolution, lib: &ResolvedLib) -> bool {
@@ -2261,6 +2266,16 @@ mod tests {
     use crate::resolver::{ResolvedInterp, ResolvedLib};
     use crate::test_support::{optional, required};
     use std::fs;
+
+    #[test]
+    fn a_shared_object_is_named_by_its_file_name() {
+        for name in ["libnss_files.so.2", "libfoo.so"] {
+            assert!(is_shared_object_name(Path::new(name)), "{name}");
+        }
+        for name in ["nsswitch.conf", "passwd", "/x.sources/etc/passwd"] {
+            assert!(!is_shared_object_name(Path::new(name)), "{name}");
+        }
+    }
 
     // TASK-427: a failed create of /tmp, other than one that finds it there, names the create.
     #[test]
