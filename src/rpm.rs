@@ -267,6 +267,16 @@ fn in_parallel<J: Sync, A: Send>(
     jobs: &[J],
     query: impl Fn(&J) -> Result<A> + Sync,
 ) -> Result<Vec<A>> {
+    in_parallel_with(jobs, query, || Ok(std::thread::Builder::new()))
+}
+
+// `in_parallel` with each helper thread's builder from `new_thread`, so a test can refuse
+// threads the way the OS does.
+fn in_parallel_with<J: Sync, A: Send>(
+    jobs: &[J],
+    query: impl Fn(&J) -> Result<A> + Sync,
+    mut new_thread: impl FnMut() -> std::io::Result<std::thread::Builder>,
+) -> Result<Vec<A>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     let threads = QUERIES_AT_ONCE.min(jobs.len());
     let next = AtomicUsize::new(0);
@@ -289,7 +299,7 @@ fn in_parallel<J: Sync, A: Send>(
         // RLIMIT_NPROC) is not an error: the workers that did start do its share. The same
         // limit can still refuse an rpm fork, which fails the lookup with "running rpm".
         let helpers: Vec<_> = (1..threads)
-            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .map_while(|_| new_thread().and_then(|b| b.spawn_scoped(scope, work)).ok())
             .collect();
         let mut done = vec![work()];
         for helper in helpers {
@@ -735,6 +745,91 @@ mod tests {
         assert_eq!(err.to_string(), "job 7 failed");
         let ran = ran.load(SeqCst);
         assert!(ran >= 8 && ran < many.len(), "{ran} ran");
+    }
+
+    #[test]
+    fn a_refused_helper_thread_leaves_its_share_to_the_others() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
+        // Starts k helper threads, then refuses one, as a pids cgroup or RLIMIT_NPROC does.
+        fn refusing_after(
+            k: usize,
+            asked: &AtomicUsize,
+        ) -> impl FnMut() -> std::io::Result<std::thread::Builder> + '_ {
+            move || {
+                if asked.fetch_add(1, SeqCst) < k {
+                    Ok(std::thread::Builder::new())
+                } else {
+                    Err(std::io::Error::other("refused"))
+                }
+            }
+        }
+        for k in [0, 3] {
+            let asked = AtomicUsize::new(0);
+            let (workers, all_in) = (Mutex::new(HashSet::new()), Condvar::new());
+            let jobs: Vec<usize> = (0..20).collect();
+            let answers = in_parallel_with(
+                &jobs,
+                |&j| {
+                    let mut seen = workers.lock().unwrap();
+                    seen.insert(std::thread::current().id());
+                    all_in.notify_all();
+                    // Jobs 0..=k hold their worker until k + 1 workers have each taken one, so
+                    // every worker that started gets a job, at any pace. The timeout turns a
+                    // missing worker into a failed count below, not a hang.
+                    if j <= k {
+                        let wait = Duration::from_secs(10);
+                        let short = |seen: &mut HashSet<_>| seen.len() <= k;
+                        seen = all_in.wait_timeout_while(seen, wait, short).unwrap().0;
+                    }
+                    drop(seen);
+                    // Low numbers sleep longer, so the jobs finish out of order.
+                    std::thread::sleep(Duration::from_millis(5 + (20 - j as u64)));
+                    Ok(j * 2)
+                },
+                refusing_after(k, &asked),
+            )
+            .unwrap();
+            assert_eq!(answers, jobs.iter().map(|j| j * 2).collect::<Vec<_>>());
+            assert_eq!(asked.load(SeqCst), k + 1, "asked again after a refusal");
+            let workers = workers.into_inner().unwrap();
+            assert_eq!(workers.len(), k + 1, "k = {k}");
+            assert!(
+                workers.contains(&std::thread::current().id()),
+                "the calling thread is a worker"
+            );
+
+            // Jobs 7 and 30 fail: the error is job 7's, the first in order, whichever failed
+            // first. With no helper the calling thread is a plain loop and stops at job 7. With
+            // helpers every job up to 7 ran, and workers stop taking jobs after a failure, so
+            // the last job is never reached.
+            let ran = Mutex::new(Vec::new());
+            let many: Vec<usize> = (0..100).collect();
+            let err = in_parallel_with(
+                &many,
+                |&j| {
+                    std::thread::sleep(Duration::from_millis(if j == 7 { 100 } else { 10 }));
+                    ran.lock().unwrap().push(j);
+                    match j {
+                        7 | 30 => bail!("job {j} failed"),
+                        _ => Ok(j),
+                    }
+                },
+                refusing_after(k, &AtomicUsize::new(0)),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), "job 7 failed", "k = {k}");
+            let mut ran = ran.into_inner().unwrap();
+            ran.sort_unstable();
+            if k == 0 {
+                assert_eq!(ran, (0..=7).collect::<Vec<_>>());
+            } else {
+                assert!(ran.starts_with(&(0..=7).collect::<Vec<_>>()), "{ran:?}");
+                assert!(!ran.contains(&99), "{} ran", ran.len());
+            }
+        }
     }
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
