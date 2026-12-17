@@ -8,14 +8,15 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `ready_for_review` joins the default types. A draft PR runs no job of this
-    # file: each job, the aggregator too, has
-    # `github.event.pull_request.draft != true`. The test is `!= true`, not
-    # `== false`, because the field is null on a push to main.
-    # A job skipped by its `if:` reports a skipped check run, so the required
-    # context does not hang on a draft, and a draft cannot merge. Flipping the PR
-    # ready starts the whole run on its head. This lets a batch of draft PRs wait
-    # and get CI one at a time.
+    # `ready_for_review` joins the default types. On a draft PR every job but
+    # the aggregator skips: each has `github.event.pull_request.draft != true`.
+    # The test is `!= true`, not `== false`, because the field is null on a
+    # push to main. The aggregator still runs on a draft and fails. A skipped
+    # required check counts as passing, and the run after the flip creates its
+    # aggregator check only when the other jobs end, so a skipped one would let
+    # the PR merge with no CI result in that time. Flipping the PR ready starts
+    # the whole run on its head. This lets a batch of draft PRs wait and get CI
+    # one at a time. A PR converted back to draft keeps its running run.
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Least privilege by default (OpenSSF Scorecard Token-Permissions).
@@ -771,11 +772,17 @@ jobs:
     # The single status branch protection requires. Add new required jobs to needs.
     # `semver` is intentionally excluded — it is informational (see its comment above).
     name: ci required checks passed
-    if: always() && github.event.pull_request.draft != true
+    # No draft guard here on purpose: see the pull_request trigger comment above.
+    if: always()
     needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:
+      - name: Fail on a draft PR
+        if: github.event.pull_request.draft == true
+        run: |
+          echo "::error::Draft PR: CI did not run. Mark the PR ready for review to start it."
+          exit 1
       - name: Check required jobs passed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}

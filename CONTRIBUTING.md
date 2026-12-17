@@ -155,8 +155,9 @@ A change that breaks one of these is wrong, even with every test green:
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
    `required!`/`optional!` macros in unit tests). The secret scan, workflow audit and CodeQL gates
    run too.
-   A draft PR runs only the cheap checks: the PR title, the changeset note, the secret scan,
-   the workflow audits and CodeQL. Mark it ready for review to start the rest of CI.
+   A draft PR runs only these checks: the PR title, the changeset note, the secret scan, the
+   workflow audits and CodeQL. `ci required checks passed` fails on a draft on purpose. Mark
+   the PR ready for review to start the rest of CI.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
 3. **Add a changeset** for any user-facing change (see below).
