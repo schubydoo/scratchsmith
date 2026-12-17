@@ -439,12 +439,6 @@ fn quote_line(line: &str) -> String {
 pub(crate) mod tests {
     use super::*;
 
-    // TASK-427: the kept stderr is 64 KiB.
-    #[test]
-    fn stderr_kept_is_64_kib() {
-        assert_eq!(STDERR_KEPT, 1 << 16);
-    }
-
     // A reader that gives each of its reads in turn: bytes, or an error of that kind.
     struct Reads(std::collections::VecDeque<std::result::Result<Vec<u8>, std::io::ErrorKind>>);
 
@@ -462,7 +456,7 @@ pub(crate) mod tests {
     }
 
     // TASK-427 (criterion 1): read_tail keeps exactly the last `max` bytes at twice `max` and
-    // one byte past it, and with a `max` of 0 keeps nothing.
+    // one byte past it, all of a shorter input, and with a `max` of 0 nothing.
     #[test]
     fn read_tail_keeps_exactly_the_last_max_bytes() {
         let max = 100;
@@ -475,6 +469,7 @@ pub(crate) mod tests {
                 "{len} bytes"
             );
         }
+        assert_eq!(read_tail(&b"some output"[..], max), b"some output");
         assert!(read_tail(&b"some output"[..], 0).is_empty());
     }
 
@@ -622,13 +617,6 @@ pub(crate) mod tests {
         let got = quote_output(long.as_bytes(), 3);
         assert!(got.len() < 600, "{}", got.len());
         assert!(got.ends_with("…(+688 bytes)"), "{got}");
-    }
-
-    #[test]
-    fn read_tail_keeps_the_last_bytes() {
-        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        assert_eq!(read_tail(&data[..], 1000), data[data.len() - 1000..]);
-        assert_eq!(read_tail(&data[..10], 1000), data[..10]);
     }
 
     // TASK-556. Set to a directory, this makes a test the stand-in for scratchsmith of

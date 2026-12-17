@@ -2118,6 +2118,32 @@ fn path_component(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
+    use crate::test_support::required;
+
+    const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
+
+    // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch
+    // a real glibc program read only this.
+    fn glibc_id() -> Option<&'static Path> {
+        let id = Path::new("/usr/bin/id");
+        let info = resolver::read_elf_info(id).ok()?;
+        (info.uses_libc() == Some(Libc::Glibc)).then_some(id)
+    }
+
+    // A dynamic glibc program for this host's machine, built in code.
+    fn glibc_program() -> resolver::ElfInfo {
+        let machine = resolver::host_machine();
+        let loader = if machine == goblin::elf::header::EM_AARCH64 {
+            "/lib/ld-linux-aarch64.so.1"
+        } else {
+            "/lib64/ld-linux-x86-64.so.2"
+        };
+        resolver::ElfInfo {
+            machine,
+            needed: vec!["libc.so.6".into()],
+            ..program(loader)
+        }
+    }
 
     // Runs between a `--sysroot` binary's or `--add-binary` file's `locate` and its read
     // (TASK-563).
@@ -2144,10 +2170,7 @@ mod tests {
     #[test]
     fn an_added_programs_library_swapped_after_resolution_ships_what_was_read() {
         use resolver::LinkInfoSource;
-        let bin = Path::new("/usr/bin/id");
-        if !bin.exists() {
-            return crate::test_support::skip_required("no /usr/bin/id to pack");
-        }
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
         let mut into = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
         let libc = into.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
         let loader = into.interpreter.as_ref().unwrap().source.clone();
@@ -2342,7 +2365,7 @@ mod tests {
     #[test]
     fn a_foreign_strip_takes_the_target_strip_then_llvm_strip_then_refuses() {
         use goblin::elf::header::{EM_AARCH64, EM_X86_64};
-        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let main = glibc_program();
         let app = Path::new("/app");
         let host = strip_program(app, &main, true, |_| false).unwrap();
         assert_eq!(host, "strip");
@@ -2374,7 +2397,7 @@ mod tests {
     // `--sysroot` refuses what it does not cover, as a usage error that names the cause.
     #[test]
     fn a_sysroot_pack_refuses_musl_and_an_unsupported_architecture() {
-        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let main = glibc_program();
         let root = Path::new("/srv/root");
         let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, root);
         assert!(refuse(&main).is_ok());
@@ -2412,10 +2435,9 @@ mod tests {
 
     #[test]
     fn an_added_binary_must_match_the_packed_binarys_loader_and_machine() {
-        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
-        let fits = |added: &resolver::ElfInfo| {
-            added_binary_fits(Path::new("/usr/bin/id"), &main, added, "/x")
-        };
+        let main = glibc_program();
+        let fits =
+            |added: &resolver::ElfInfo| added_binary_fits(Path::new("/app"), &main, added, "/x");
         assert!(fits(&main).is_ok());
         // A static ELF, or a shared library, names no loader and fits any image.
         let static_elf = resolver::ElfInfo {
@@ -2454,8 +2476,8 @@ mod tests {
         };
         assert_eq!(
             format!("{:#}", fits(&musl).unwrap_err()),
-            "--add-binary /x uses musl, and /usr/bin/id uses glibc. Pack programs of one libc \
-             in one image."
+            "--add-binary /x uses musl, and /app uses glibc. Pack programs of one libc in one \
+             image."
         );
         let err = added_binary_fits(Path::new("/app"), &musl, &main, "/x").unwrap_err();
         assert_eq!(
@@ -2479,7 +2501,7 @@ mod tests {
             src: src.clone(),
             dst: dst.to_path_buf(),
         };
-        let plain = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let plain = glibc_program();
         let moved = add(Path::new("/usr/local/bin/tool"));
         // No `$ORIGIN`: any destination works.
         assert!(origin_fits(&plain, &moved, &src, "t").is_ok());
@@ -2514,10 +2536,10 @@ mod tests {
         let empty = tmp.path().join("empty");
         std::fs::write(&empty, b"").unwrap();
         assert!(is_readable_non_elf(Path::new("/"), &empty));
-        assert!(!is_readable_non_elf(
-            Path::new("/"),
-            Path::new("/usr/bin/id")
-        ));
+        let elf = tmp.path().join("elf");
+        let bytes = crate::test_support::dso_bytes(resolver::host_machine(), [], vec![0]);
+        std::fs::write(&elf, bytes).unwrap();
+        assert!(!is_readable_non_elf(Path::new("/"), &elf));
         assert!(!is_readable_non_elf(
             Path::new("/"),
             &tmp.path().join("missing")
@@ -2597,9 +2619,10 @@ mod tests {
 
     #[test]
     fn a_binary_built_for_this_hosts_glibc_packs_with_no_version_warning() {
-        let resolution = resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
         assert_eq!(
-            glibc_version_warnings(Path::new("/usr/bin/id"), &[], &resolution),
+            glibc_version_warnings(id, &[], &resolution),
             Vec::<String>::new()
         );
     }
@@ -2608,11 +2631,12 @@ mod tests {
     fn a_binary_that_needs_a_newer_glibc_than_the_staged_one_is_named() {
         // /usr/bin/id with one needed `GLIBC_2.x` name rewritten to `GLIBC_2.99`, in place
         // and at the same length, so only the version it needs changes.
-        let bytes = id_needing_glibc_2_99();
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let bytes = id_needing_glibc_2_99(id);
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
-        let resolution = resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
         let warnings = glibc_version_warnings(&binary, &[], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         // From libc.so.6 on most hosts, but the loader is the other glibc object it can name.
@@ -2763,8 +2787,12 @@ mod tests {
             (&push, &smoke, true, true, Some(Conflict::WatchPush)),
             (&archive, &smoke, true, true, Some(Conflict::WatchJson)),
         ];
-        for (sink, opts, watch, json, want) in cases {
-            assert_eq!(sink.conflict(opts, watch, json), want);
+        for (i, (sink, opts, watch, json, want)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                sink.conflict(opts, watch, json),
+                want,
+                "case {i}: watch {watch}, json {json}"
+            );
         }
     }
 
@@ -3503,10 +3531,7 @@ mod tests {
     // starts from that one fd, so none of them looks the root's path up again during the pack.
     #[test]
     fn a_sysroot_pack_opens_its_root_once() {
-        let bin = Path::new("/usr/bin/id");
-        if !bin.exists() {
-            return crate::test_support::skip_required("no /usr/bin/id to pack");
-        }
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         let root = base.join("root");
@@ -3571,9 +3596,9 @@ mod tests {
         assert_not_found(&err);
     }
 
-    // /usr/bin/id, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
-    fn id_needing_glibc_2_99() -> Vec<u8> {
-        let mut bytes = std::fs::read("/usr/bin/id").unwrap();
+    // `id`, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
+    fn id_needing_glibc_2_99(id: &Path) -> Vec<u8> {
+        let mut bytes = std::fs::read(id).unwrap();
         let at = bytes
             .windows(11)
             .position(|w| {
@@ -3587,13 +3612,13 @@ mod tests {
     // TASK-563. The glibc version check reads the binary inside the root.
     #[test]
     fn the_glibc_version_check_reads_the_binary_in_the_root() {
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
         let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99();
+        let id = id_needing_glibc_2_99(bin);
         std::fs::write(host.join("id"), &id).unwrap();
         std::fs::create_dir_all(root.join("in")).unwrap();
         std::fs::write(root.join("in/id"), &id).unwrap();
-        let mut resolution =
-            resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
         resolution.sysroot = root.clone();
         let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -3604,12 +3629,13 @@ mod tests {
     // TASK-563. The musl check of an --add-binary file reads it inside the root.
     #[test]
     fn the_added_file_libc_check_reads_it_in_the_root() {
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
         let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = std::fs::read("/usr/bin/id").unwrap();
+        let id = std::fs::read(bin).unwrap();
         std::fs::write(host.join("lib.so"), &id).unwrap();
         std::fs::create_dir_all(root.join("in")).unwrap();
         std::fs::write(root.join("in/lib.so"), &id).unwrap();
-        let mut main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let mut main = resolver::read_elf_info(bin).unwrap();
         main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
         let theirs = resolver::Resolution {
             sysroot: root.clone(),
@@ -3654,11 +3680,12 @@ mod tests {
     // swapped for a host link after `locate` found it.
     #[test]
     fn a_sysroot_binary_dir_swapped_after_locate_reads_no_host_byte() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         let root = base.join("root");
         std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::copy("/usr/bin/id", root.join("app/exe")).unwrap();
+        std::fs::copy(id, root.join("app/exe")).unwrap();
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/exe"), b"HOST SECRET").unwrap();
         let opts = PackOptions {
@@ -3677,14 +3704,15 @@ mod tests {
     // there too.
     #[test]
     fn an_add_binary_dir_swapped_after_locate_reads_no_host_byte() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         let root = base.join("root");
         std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::copy("/usr/bin/id", root.join("app/tool")).unwrap();
+        std::fs::copy(id, root.join("app/tool")).unwrap();
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
-        let main = resolver::read_elf_info(Path::new("/usr/bin/id")).unwrap();
+        let main = resolver::read_elf_info(id).unwrap();
         let added = [AddFile {
             src: root.join("app/tool"),
             dst: PathBuf::from("/tool"),
@@ -3710,14 +3738,14 @@ mod tests {
     // TASK-563. The glibc version check finds an added file inside the root.
     #[test]
     fn the_glibc_version_check_finds_an_added_file_in_the_root() {
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
         let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99();
+        let id = id_needing_glibc_2_99(bin);
         std::fs::write(host.join("id"), &id).unwrap();
         std::fs::create_dir_all(root.join("in")).unwrap();
         std::fs::write(root.join("in/id"), &id).unwrap();
-        std::fs::copy("/usr/bin/id", root.join("in/plain")).unwrap();
-        let mut resolution =
-            resolver::resolve(Path::new("/usr/bin/id"), &Sysroot::new("/")).unwrap();
+        std::fs::copy(bin, root.join("in/plain")).unwrap();
+        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
         resolution.sysroot = root.clone();
         let warn = |added: &str| {
             let added = [AddFile {
