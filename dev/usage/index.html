@@ -1449,6 +1449,12 @@ configuration file that cannot be read or parsed counts as no login, with no war
 credential helper fails, the command stops and names the registry.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.</p>
+<p>A blob that the registry already has is not uploaded again, such as an unchanged layer on a
+re-run or a new tag. Scratchsmith asks the registry for each blob before it uploads it, and that
+check is a pull. When that check fails, every blob is uploaded. It fails with a login that can push
+but not pull, with an anonymous push to a registry whose token server gives no pull token without a login,
+and with a registry that does not answer the check (405). Add <code>--verbose</code> to see the answer for
+each blob.</p>
 <p>Add <code>--sign</code> to cosign-sign the pushed image by digest (keyless), and <code>--sbom --sign</code> to attach
 the SBOM as a signed attestation:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
@@ -2512,6 +2518,7 @@ or after the subcommand:</p>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
   it writes)</li>
+<li>for <code>pack --push</code>: whether the registry has each blob, and so whether it is uploaded</li>
 </ul>
 <p>Standard output and every other line stay as they are without the flag, so <code>--format json</code> still prints only
 JSON. The wording of the <code>verbose:</code> lines is for reading, not parsing, and can change in any
