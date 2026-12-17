@@ -380,20 +380,18 @@ fn version_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::required;
 
     #[test]
     fn probe_reports_every_known_tool() {
         let statuses = probe();
         assert_eq!(statuses.len(), TOOLS.len());
-        // strip is optional; when the host does have it, probe() must report it —
-        // a regression signal on capable hosts (incl. CI), without requiring the tool.
+        // CI guarantees strip (test_support), so a missing one fails there instead of passing.
         let host_has_strip = Command::new("strip")
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success());
-        if !host_has_strip {
-            return crate::test_support::skip_optional("strip is not on PATH");
-        }
+        required!(host_has_strip.then_some(()), "no strip");
         let strip = statuses.iter().find(|s| s.name == "strip").unwrap();
         assert!(
             strip.version.is_some(),
