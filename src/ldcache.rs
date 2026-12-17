@@ -4,7 +4,7 @@
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack keeps the host's `ldconfig`.
 
-use crate::resolver::{canonical_in, printable};
+use crate::resolver::{canonical_in, is_dso, printable};
 use anyhow::{Context, Result};
 use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
 use std::cmp::Ordering;
@@ -536,14 +536,6 @@ fn dso_soname(bytes: &[u8], machine: u16) -> Option<Option<Vec<u8>>> {
         return None;
     }
     Some(elf.soname.map(|s| s.as_bytes().to_vec()))
-}
-
-// `_dl_is_dso`: lib*.so*, ld-*.so*, ld.so.*, ld64.so.*.
-fn is_dso(name: &[u8]) -> bool {
-    let has_so = name.windows(3).any(|w| w == b".so");
-    ((name.starts_with(b"lib") || name.starts_with(b"ld-")) && has_so)
-        || name.starts_with(b"ld.so.")
-        || name.starts_with(b"ld64.so.")
 }
 
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
@@ -1480,19 +1472,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dso_names_and_temporary_files() {
-        for name in [
-            "libc.so.6",
-            "ld-linux.so.2",
-            "ld.so.1",
-            "ld64.so.2",
-            "libx.so",
-        ] {
-            assert!(is_dso(name.as_bytes()), "{name}");
-        }
-        for name in ["c.so.6", "libc.a", "ld-linux", "notes.txt"] {
-            assert!(!is_dso(name.as_bytes()), "{name}");
-        }
+    fn temporary_files() {
         for name in [
             "libx.so.1.#prelink#",
             "libx.so.1.#prelink#.Ab12Cd",
