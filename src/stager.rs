@@ -3183,21 +3183,11 @@ mod tests {
         let loader = make_file(&src.join("real-ld.so"), b"LOADER");
 
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
             }),
-            libs: vec![],
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
 
@@ -3741,21 +3731,11 @@ mod tests {
         let real = make_file(&src.join("libfoo.so.1.2.3"), b"FOO");
 
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
-            interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libfoo.so.1".into(),
                 path: real.clone(),
             }],
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
 
@@ -4626,18 +4606,8 @@ mod tests {
         let binary = make_file(&tmp.path().join("app"), b"binary");
 
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
-            interpreter: None,
-            libs: vec![],
             missing: vec!["libmissing.so".into()],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         let err = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap_err();
         assert!(err.to_string().contains("libmissing.so"));
@@ -4655,21 +4625,11 @@ mod tests {
         }
 
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
-            interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
                 path: libc,
             }],
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
 
@@ -5054,21 +5014,11 @@ mod tests {
         let libc = make_file(&tmp.path().join("usr/lib/libc.so.6"), &tiny_so(62));
 
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
-            interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
                 path: libc,
             }],
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
 
@@ -5089,21 +5039,11 @@ mod tests {
             make_file(&libdir.join(m), &tiny_so(62));
         }
         let res = Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
-            interpreter: None,
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
                 path: libc,
             }],
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..Resolution::default()
         };
         (tmp, res, dest)
     }
