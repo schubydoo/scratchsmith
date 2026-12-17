@@ -2238,6 +2238,9 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+// The most bytes of a refused soname, before escaping, that its error shows.
+const SONAME_SHOWN_MAX: usize = 256;
+
 // The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
 // does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
 // the root, but a `..` in the name still puts it anywhere in the image, over a link staged
@@ -2281,12 +2284,18 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         .with_context(reading)?;
         if let Some(soname) = climbing {
             let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
+            // A name with no NUL runs to the end of the file, so only its start is shown.
+            let kept = soname.len().min(SONAME_SHOWN_MAX);
+            let cut = match soname.len() - kept {
+                0 => String::new(),
+                n => format!("…(+{n} bytes)"),
+            };
             bail!(
-                "{} has the soname {}, and its `..` would have ldconfig make a link outside the \
-                 library's directory. Refusing it, because the name comes from the file. \
+                "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
+                 the library's directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
                 crate::resolver::printable(&image),
-                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname))
+                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname[..kept]))
             );
         }
     }
@@ -4961,7 +4970,20 @@ mod tests {
         let whole = tiny_dso_bytes(62, Some(b"../../ESCAPED.so"));
         make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
         let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
-        assert!(err.contains("has the soname ../../ESCAPED.so"), "{err}");
+        assert!(err.contains("has the soname ../../ESCAPED.so,"), "{err}");
+        // A long soname shows only its first SONAME_SHOWN_MAX bytes, then what was cut.
+        let _ = fs::remove_dir_all(&dest);
+        let long = [&b"../"[..], &[b'a'; 100_000]].concat();
+        let whole = tiny_dso_bytes(62, Some(&long));
+        make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
+        let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
+        let shown = format!(
+            "has the soname ../{}…(+{} bytes), and",
+            "a".repeat(SONAME_SHOWN_MAX - 3),
+            long.len() - SONAME_SHOWN_MAX
+        );
+        assert!(err.contains(&shown), "{err}");
+        assert!(err.len() < 1024, "{err}");
         // A plain soname, and one that holds `/` but no `..`, still build the cache.
         for soname in [&b"libfoo.so.1"[..], b"/opt/lib/libfoo.so.1"] {
             let _ = fs::remove_dir_all(&dest);
