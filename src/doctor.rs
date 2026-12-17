@@ -188,7 +188,7 @@ fn probe_tool(tool: &Tool) -> ToolStatus {
             let Ok(out) = run_limited(rpmdb, PROBE_LIMIT) else {
                 return Some(RPMDB_NO_ANSWER);
             };
-            // Either stream: the same fallback as `run_version`.
+            // Both streams joined, stdout then stderr: the help text can come on either.
             let help = out.map(|out| [out.stdout, out.stderr].concat());
             rpm_records_limit(help.as_ref().map(|text| String::from_utf8_lossy(text)))
         })

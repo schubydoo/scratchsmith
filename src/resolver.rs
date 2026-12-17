@@ -444,13 +444,13 @@ pub struct Sysroot {
 }
 
 impl Sysroot {
-    /// Build a sysroot rooted at `root`. Default dirs cover the glibc lib
-    /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
     /// The root every absolute path is read under.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// Build a sysroot rooted at `root`. Default dirs cover the glibc lib
+    /// locations for the arches Scratchsmith targets; non-existent dirs are simply skipped.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         let rel = [
@@ -2656,12 +2656,12 @@ fn resolve_musl(
     Ok((resolution, MuslLoaded { by_name, by_file }))
 }
 
-// The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
-// Both backends stage it, so both refuse the same files here.
 // The loader's real path, what it read as, and what was kept of it: the file held open or its
 // digest.
 type FoundLoader = (PathBuf, ElfInfo, Option<Pin>);
 
+// The loader that PT_INTERP names, with its parsed facts, or `None` when the sysroot lacks it.
+// Both backends stage it, so both refuse the same files here.
 fn find_loader(
     sysroot: &Sysroot,
     interp: &str,

@@ -383,15 +383,15 @@ impl DepGraphReport {
     }
 }
 
-// Render `node`'s children as an indented subtree: resolved `needs` first, then the
-// unresolved `missing` sonames. `seen` guards repeats: an object shown before is printed
-// as `(*)` and not expanded, so diamonds and cycles terminate.
 // Names, ids and the interpreter in the graph tree come out of the packed binary and its
 // search paths, so a line break in one would forge a line of the tree.
 fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     crate::resolver::escape_if_line_breaking(text)
 }
 
+// Render `node`'s children as an indented subtree: resolved `needs` first, then the
+// unresolved `missing` sonames. `seen` guards repeats: an object shown before is printed
+// as `(*)` and not expanded, so diamonds and cycles terminate.
 fn render_children<'a>(
     node: &'a DepNode,
     by_id: &std::collections::HashMap<&'a str, &'a DepNode>,

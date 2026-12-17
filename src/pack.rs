@@ -887,27 +887,6 @@ fn bundled_files(
     files
 }
 
-// Ask the host which package owns each bundled file. `None` means "not known": the lookup
-// is off, the host has no package database, or the lookup failed.
-//
-// How a host that cannot answer is treated depends on what was asked:
-// - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
-//   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm;
-// - an explicit `report` gets a warning, and the report says `null`;
-// - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
-//   carries the package data, and shipping one without it would look the same from outside;
-// - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
-//   and the lookup runs again without records, so the report still names the owners.
-//   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
-//   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
-//   same reason. A write error in the output tree still fails the pack.
-//
-// `manager` is a parameter so each of those is testable on any host. It is a function, so
-// `--packages none` probes nothing: "looks nothing up" includes the probe.
-//
-// Returns the selection the rest of the pack goes by, beside the owners: the retry above can
-// turn `sbom` off, and the records staged later must follow that.
 // On an Alpine host the database is apk's, which `--packages` cannot read yet. Saying so
 // beats "this host has neither", which reads as a host with no package manager.
 fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
@@ -955,7 +934,29 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
     }
 }
 
+// Ask the host which package owns each bundled file. `None` means "not known": the lookup
+// is off, the host has no package database, or the lookup failed.
+//
+// How a host that cannot answer is treated depends on what was asked:
+// - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
+//   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
+//   neither dpkg nor rpm;
+// - an explicit `report` gets a warning, and the report says `null`;
+// - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
+//   carries the package data, and shipping one without it would look the same from outside;
+// - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
+//   and the lookup runs again without records, so the report still names the owners.
+//   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
+//   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
+//   same reason. A write error in the output tree still fails the pack.
+//
 // `root` is where the database is read: the host's `/`, or the `--sysroot` root.
+//
+// `manager` is a parameter so each of those is testable on any host. It is a function, so
+// `--packages none` probes nothing: "looks nothing up" includes the probe.
+//
+// Returns the selection the rest of the pack goes by, beside the owners: the retry above can
+// turn `sbom` off, and the records staged later must follow that.
 fn lookup_owners(
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
