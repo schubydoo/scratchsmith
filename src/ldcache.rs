@@ -663,7 +663,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{dso_bytes, required};
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -675,52 +675,13 @@ pub(crate) mod tests {
 
     // `tiny_dso` with a DT_SONAME of any bytes.
     pub(crate) fn tiny_dso_bytes(machine: u16, soname: Option<&[u8]>) -> Vec<u8> {
-        let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
-        if soname.is_some() {
-            dynamic.push((14, 1)); // DT_SONAME at string offset 1
-        }
-        dynamic.push((0, 0));
-        let dyn_off = 64 + 2 * 56;
-        let str_off = dyn_off + dynamic.len() * 16;
         let mut strtab = vec![0u8];
         if let Some(s) = soname {
             strtab.extend_from_slice(s);
             strtab.push(0);
         }
-        dynamic[0].1 = str_off as u64;
-        dynamic[1].1 = strtab.len() as u64;
-        let total = (str_off + strtab.len()) as u64;
-
-        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
-        b.resize(16, 0);
-        b.extend(3u16.to_le_bytes()); // ET_DYN
-        b.extend(machine.to_le_bytes());
-        b.extend(1u32.to_le_bytes());
-        b.extend(0u64.to_le_bytes()); // e_entry
-        b.extend(64u64.to_le_bytes()); // e_phoff
-        b.extend(0u64.to_le_bytes()); // e_shoff
-        b.extend(0u32.to_le_bytes());
-        for half in [64u16, 56, 2, 64, 0, 0] {
-            b.extend(half.to_le_bytes());
-        }
-        b.extend(1u32.to_le_bytes()); // PT_LOAD
-        b.extend(5u32.to_le_bytes());
-        for word in [0, 0, 0, total, total, 0x1000] {
-            b.extend(word.to_le_bytes());
-        }
-        let dyn_len = (dynamic.len() * 16) as u64;
-        let d = dyn_off as u64;
-        b.extend(2u32.to_le_bytes()); // PT_DYNAMIC
-        b.extend(6u32.to_le_bytes());
-        for word in [d, d, d, dyn_len, dyn_len, 8] {
-            b.extend(word.to_le_bytes());
-        }
-        for (tag, val) in dynamic {
-            b.extend(tag.to_le_bytes());
-            b.extend(val.to_le_bytes());
-        }
-        b.extend(strtab);
-        b
+        // DT_SONAME at string offset 1
+        dso_bytes(machine, soname.map(|_| (14, 1)), strtab)
     }
 
     fn put(root: &Path, image: &str, bytes: &[u8]) {
@@ -1021,35 +982,8 @@ pub(crate) mod tests {
     // TASK-579: an ELF64 whose dynamic section holds `starts.len()` DT_SONAME entries, one at
     // each of `starts` into the string table `strings`, which runs to the end of the file.
     fn sonames_into(strings: &[u8], starts: impl IntoIterator<Item = u64>) -> Vec<u8> {
-        let starts: Vec<u64> = starts.into_iter().collect();
-        let entries = starts.len() + 2;
-        let dyn_off = 64 + 2 * 56;
-        let str_off = dyn_off + entries * 16;
-        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
-        b.resize(64, 0);
-        b[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
-        b[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
-        let header = |b: &mut Vec<u8>, kind: u32, offset: u64, size: u64| {
-            let at = b.len();
-            b.resize(at + 56, 0);
-            b[at..at + 4].copy_from_slice(&kind.to_le_bytes());
-            b[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
-            b[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
-        };
-        header(&mut b, 1, 0, 0); // PT_LOAD at address 0
-        header(&mut b, 2, dyn_off as u64, entries as u64 * 16); // PT_DYNAMIC
-        let entry = |b: &mut Vec<u8>, tag: u64, val: u64| {
-            b.extend(tag.to_le_bytes());
-            b.extend(val.to_le_bytes());
-        };
-        entry(&mut b, 5, str_off as u64); // DT_STRTAB
-        for start in starts {
-            entry(&mut b, 14, start);
-        }
-        entry(&mut b, 0, 0);
-        assert_eq!(b.len(), str_off);
-        b.extend_from_slice(strings);
-        b
+        let sonames = starts.into_iter().map(|start| (14, start)); // DT_SONAME
+        dso_bytes(EM_X86_64, sonames, strings.to_vec())
     }
 
     fn climbs(name: &[u8]) -> bool {

@@ -4,7 +4,7 @@
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
-//! the check that a stopped process is gone.
+//! the check that a stopped process is gone, and `dso_bytes`, the unit tests' ELF builder.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -126,6 +126,55 @@ fn env_truthy(name: &str) -> bool {
         ),
         Err(_) => false,
     }
+}
+
+/// A minimal little-endian ELF64 `ET_DYN` for `machine`: one `PT_LOAD` over the file, then a
+/// `PT_DYNAMIC` of DT_STRTAB, DT_STRSZ, `entries` (tag, offset into `strtab`) and DT_NULL, then
+/// `strtab` to the end of the file. Tests patch these offsets, so the layout is fixed.
+pub fn dso_bytes(
+    machine: u16,
+    entries: impl IntoIterator<Item = (u64, u64)>,
+    strtab: Vec<u8>,
+) -> Vec<u8> {
+    let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
+    dynamic.extend(entries);
+    dynamic.push((0, 0));
+    let dyn_off = 64 + 2 * 56;
+    let str_off = dyn_off + dynamic.len() * 16;
+    dynamic[0].1 = str_off as u64;
+    dynamic[1].1 = strtab.len() as u64;
+    let total = (str_off + strtab.len()) as u64;
+
+    let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+    b.resize(16, 0);
+    b.extend(3u16.to_le_bytes()); // ET_DYN
+    b.extend(machine.to_le_bytes());
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes()); // e_entry
+    b.extend(64u64.to_le_bytes()); // e_phoff
+    b.extend(0u64.to_le_bytes()); // e_shoff
+    b.extend(0u32.to_le_bytes());
+    for half in [64u16, 56, 2, 64, 0, 0] {
+        b.extend(half.to_le_bytes());
+    }
+    b.extend(1u32.to_le_bytes()); // PT_LOAD
+    b.extend(5u32.to_le_bytes());
+    for word in [0, 0, 0, total, total, 0x1000] {
+        b.extend(word.to_le_bytes());
+    }
+    let dyn_len = (dynamic.len() * 16) as u64;
+    let d = dyn_off as u64;
+    b.extend(2u32.to_le_bytes()); // PT_DYNAMIC
+    b.extend(6u32.to_le_bytes());
+    for word in [d, d, d, dyn_len, dyn_len, 8] {
+        b.extend(word.to_le_bytes());
+    }
+    for (tag, val) in dynamic {
+        b.extend(tag.to_le_bytes());
+        b.extend(val.to_le_bytes());
+    }
+    b.extend(strtab);
+    b
 }
 
 /// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
