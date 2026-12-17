@@ -792,7 +792,11 @@ fn init_without_tini_fails_clearly() {
         ..Default::default()
     };
     let err = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap_err();
-    assert!(err.to_string().contains("tini"), "got: {err}");
+    assert!(
+        err.to_string()
+            .contains("--init: tini not found; install tini"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -1360,7 +1364,12 @@ fn smoke_with_oci_archive_is_rejected() {
         scratchsmith::pack::Sink::OciArchive(tmp.path().join("x.tar")),
     )
     .unwrap_err();
-    assert!(err.to_string().contains("smoke"), "got: {err}");
+    assert!(scratchsmith::cli::is_usage(&err), "got: {err}");
+    assert!(
+        err.to_string()
+            .contains("isn't supported with --oci-archive"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -1658,7 +1667,11 @@ fn smoke_with_push_is_rejected() {
         scratchsmith::pack::Sink::Push("localhost:5000/x:v1".into()),
     )
     .unwrap_err();
-    assert!(err.to_string().contains("smoke"), "got: {err}");
+    assert!(scratchsmith::cli::is_usage(&err), "got: {err}");
+    assert!(
+        err.to_string().contains("isn't supported with --push"),
+        "got: {err}"
+    );
 }
 
 // A PATH whose cosign logs its arguments to $ASKED, and whose syft writes an empty SBOM.
