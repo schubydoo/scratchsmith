@@ -1244,8 +1244,9 @@ pub struct PackOptions {
     pub push_untagged: bool,
     /// Fail the pack if the fully-staged rootfs exceeds this many bytes (`--max-size`).
     pub max_size: Option<u64>,
-    /// Container engine for the docker-load sink and `--smoke` run (`--runtime`). Ignored by
-    /// the daemonless sinks (`--oci-archive`, `--push`), which never invoke a runtime.
+    /// Container engine (docker, podman or nerdctl) for the default sink and `--smoke` run
+    /// (`--runtime`). Ignored by the daemonless sinks (`--oci-archive`, `--push`), which never
+    /// invoke a runtime.
     pub runtime: crate::image::Runtime,
     /// Where the owning-package data for the bundled files goes (`--packages`).
     pub packages: PackagesSelection,
@@ -1278,8 +1279,9 @@ impl PackOptions {
 pub enum Sink {
     /// Stage the rootfs into this directory and build no image (`--no-build --output`).
     Rootfs(PathBuf),
-    /// Build the image and load it into the local Docker daemon (the default sink).
-    DockerLoad,
+    /// Build the image and load it into the local container engine (docker, podman or
+    /// nerdctl; the default sink).
+    EngineLoad,
     /// Write a daemonless OCI-archive tarball to this path (`--oci-archive`).
     OciArchive(PathBuf),
     /// Push the image straight to this registry reference, daemonless (`--push`).
@@ -1360,7 +1362,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     let _root = opts.sysroot.as_deref().map(resolver::hold_root);
     let (delivered, common) = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
-        Sink::DockerLoad => to_docker(binary, opts),
+        Sink::EngineLoad => to_engine(binary, opts),
         Sink::OciArchive(out) => to_oci_archive(binary, opts, &out),
         Sink::Push(reference) => to_push(binary, opts, &reference),
     }?;
@@ -1381,7 +1383,7 @@ enum Delivered {
     },
     /// `smoked` is true when the smoke-run started the binary. A failed smoke-run is an error,
     /// so the report's `smoke_ok` is never `Some(false)`.
-    DockerLoad {
+    EngineLoad {
         tag: String,
         smoked: bool,
     },
@@ -1419,7 +1421,7 @@ fn report(
     let (mut smoke_ok, mut signed) = (None, None);
     match delivered {
         Delivered::Rootfs { staged_dir: dir } => staged_dir = Some(dir),
-        Delivered::DockerLoad { tag: t, smoked } => {
+        Delivered::EngineLoad { tag: t, smoked } => {
             tag = Some(t);
             smoke_ok = smoked.then_some(true);
         }
@@ -1865,16 +1867,16 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     })
 }
 
-/// Pack `binary` into a scratch image loaded in the local Docker daemon. With
+/// Pack `binary` into a scratch image loaded in the local container engine. With
 /// `opts.smoke`, run the image once afterwards and fail if the dynamic loader could
 /// not start it — the guard against a silently broken image.
 pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
-    pack(binary, opts, Sink::DockerLoad)
+    pack(binary, opts, Sink::EngineLoad)
 }
 
-fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
+fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let mut s = stage_for_image(binary, opts)?;
-    let ((), ms) = timed(|| image::load_into_docker(&s.tree, &s.tag, &s.cfg, opts.runtime))?;
+    let ((), ms) = timed(|| image::load_into_engine(&s.tree, &s.tag, &s.cfg, opts.runtime))?;
     s.clock.timings.deliver_ms = Some(ms);
 
     let mut smoked = false;
@@ -1902,7 +1904,7 @@ fn to_docker(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
         smoked = true;
     }
     let tag = s.tag.clone();
-    Ok((Delivered::DockerLoad { tag, smoked }, s.into_common()))
+    Ok((Delivered::EngineLoad { tag, smoked }, s.into_common()))
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
@@ -2676,12 +2678,12 @@ mod tests {
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
-            let docker = Delivered::DockerLoad {
+            let engine = Delivered::EngineLoad {
                 tag: "app:1".into(),
                 smoked,
             };
             assert_eq!(
-                fields(report(docker, common(), None, None)),
+                fields(report(engine, common(), None, None)),
                 (s("app:1"), None, None, None, smoke_ok, None)
             );
         }
@@ -2743,9 +2745,9 @@ mod tests {
                 Some(Conflict::SmokeOciArchive),
             ),
             (&push, &smoke, false, false, Some(Conflict::SmokePush)),
-            (&Sink::DockerLoad, &smoke, false, false, None),
+            (&Sink::EngineLoad, &smoke, false, false, None),
             (
-                &Sink::DockerLoad,
+                &Sink::EngineLoad,
                 &sign,
                 false,
                 false,

@@ -1525,7 +1525,7 @@ fn a_uid_of_only_whitespace_is_deprecated() {
 }
 
 #[test]
-fn docker_load_sink_via_pack() {
+fn engine_load_sink_via_pack() {
     if !docker_available() {
         skip_required("no Docker daemon");
         return;
@@ -1538,9 +1538,9 @@ fn docker_load_sink_via_pack() {
     let tag = scratchsmith::pack::pack(
         bin,
         &PackOptions::default(),
-        scratchsmith::pack::Sink::DockerLoad,
+        scratchsmith::pack::Sink::EngineLoad,
     )
-    .expect("docker-load sink")
+    .expect("engine-load sink")
     .tag
     .expect("an image tag");
     let _image = DockerCleanup::image(&tag);
@@ -1568,7 +1568,7 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
     std::os::unix::fs::symlink(busybox, &id).unwrap();
     let run = |opts: &PackOptions| {
         let report =
-            scratchsmith::pack::pack(&id, opts, scratchsmith::pack::Sink::DockerLoad).unwrap();
+            scratchsmith::pack::pack(&id, opts, scratchsmith::pack::Sink::EngineLoad).unwrap();
         let tag = report.tag.clone().expect("an image tag");
         let _image = DockerCleanup::image(&tag);
         let out = Command::new("docker")
