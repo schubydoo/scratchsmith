@@ -403,14 +403,14 @@ fn render_children<'a>(
     let mut idx = 0usize;
     for child_id in &node.needs {
         idx += 1;
-        let (last, branch) = branch(idx, total);
+        let (last, glyph) = branch(idx, total);
         let child_prefix = if last { "    " } else { "│   " };
         if let Some(child) = by_id.get(child_id.as_str()) {
             if seen.contains(child_id.as_str()) {
-                out.push_str(&format!("{prefix}{branch}{} (*)\n", shown(&child.name)));
+                out.push_str(&format!("{prefix}{glyph}{} (*)\n", shown(&child.name)));
             } else {
                 out.push_str(&format!(
-                    "{prefix}{branch}{} ({})\n",
+                    "{prefix}{glyph}{} ({})\n",
                     shown(&child.name),
                     shown(&child.id)
                 ));
@@ -421,10 +421,10 @@ fn render_children<'a>(
     }
     for soname in &node.missing {
         idx += 1;
-        let (_, branch) = branch(idx, total);
+        let (_, glyph) = branch(idx, total);
         // A raw DT_NEEDED string from the binary: escaped, or it could forge a line here.
         out.push_str(&format!(
-            "{prefix}{branch}{} (missing)\n",
+            "{prefix}{glyph}{} (missing)\n",
             crate::resolver::escape_for_display(soname)
         ));
     }
@@ -618,6 +618,19 @@ mod tests {
         assert!(text.contains("libC.so (/libC)"), "{text}");
         assert!(text.contains("libC.so (*)"), "diamond not marked: {text}");
         assert!(text.contains("libghost.so (missing)"), "{text}");
+        // The exact tree: glyphs, nesting and the last child.
+        let tree: Vec<&str> = text.lines().filter(|l| l.contains("── ")).collect();
+        assert_eq!(
+            tree,
+            [
+                "├── libA.so (/libA)",
+                "│   └── libC.so (/libC)",
+                "├── libB.so (/libB)",
+                "│   └── libC.so (*)",
+                "└── libghost.so (missing)",
+            ],
+            "{text}"
+        );
 
         assert!(text.contains("interpreter: /lib64/ld.so"), "{text}");
 
