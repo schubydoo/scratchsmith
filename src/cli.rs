@@ -1140,6 +1140,9 @@ fn dispatch(cli: Cli) -> Result<()> {
             exit_code,
             format,
         } => {
+            for warning in crate::diff::warnings(&before, &after) {
+                eprintln!("warning: {warning}");
+            }
             let report = crate::diff::build(&before, &after)?;
             match format {
                 Format::Text => println!("{}", report.to_text()),

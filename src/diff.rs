@@ -81,7 +81,8 @@ fn scan(root: &Path) -> Result<Tree> {
             anyhow::anyhow!("{}", crate::resolver::escape_for_display(&chain))
         })?;
         if meta.file_type().is_symlink() {
-            let target = std::fs::read_link(entry.path())?;
+            let target = std::fs::read_link(entry.path())
+                .with_context(|| format!("reading {}", shown(entry.path())))?;
             tree.files.insert(
                 rel,
                 Entry {
@@ -122,6 +123,12 @@ fn not_a_directory(path: &Path) -> Option<String> {
             crate::resolver::escape_for_display(&path.to_string_lossy())
         )
     })
+}
+
+/// The deprecation warnings for `build`'s arguments, for the caller to print before it runs
+/// `build`, so they still show when the walk fails.
+pub fn warnings(a: &Path, b: &Path) -> Vec<String> {
+    [a, b].into_iter().filter_map(not_a_directory).collect()
 }
 
 fn shown(path: &Path) -> String {
@@ -220,9 +227,6 @@ fn report_path(path: &OsStr) -> String {
 /// `a`, and changed between them, the files and directories whose mode changed, the empty
 /// directories in only one tree, plus each side's total file size.
 pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
-    for warning in [a, b].into_iter().filter_map(not_a_directory) {
-        eprintln!("warning: {warning}");
-    }
     let old_tree = scan(a)?;
     let new_tree = scan(b)?;
     let (old, new) = (&old_tree.files, &new_tree.files);
