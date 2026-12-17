@@ -3336,7 +3336,8 @@ fn cache_miss(
     source: &dyn LinkInfoSource,
     root: &Path,
 ) -> Option<String> {
-    if !ldconfig_caches_name(soname) {
+    // Restates `is_dso` in words; keep the two in step.
+    if !is_dso(soname.as_bytes()) {
         return Some(
             "it caches only names that start with `lib` or `ld-` and hold `.so`, or start with \
              `ld.so.` or `ld64.so.`"
@@ -3361,10 +3362,12 @@ fn cache_miss(
 }
 
 // glibc's `_dl_is_dso` (elf/dl-is_dso.h, 2.41): the file names ldconfig puts in the cache.
-fn ldconfig_caches_name(name: &str) -> bool {
-    ((name.starts_with("lib") || name.starts_with("ld-")) && name.contains(".so"))
-        || name.starts_with("ld.so.")
-        || name.starts_with("ld64.so.")
+// Bytes, because `ldcache` feeds it raw directory entries.
+pub(crate) fn is_dso(name: &[u8]) -> bool {
+    let has_so = name.windows(3).any(|w| w == b".so");
+    ((name.starts_with(b"lib") || name.starts_with(b"ld-")) && has_so)
+        || name.starts_with(b"ld.so.")
+        || name.starts_with(b"ld64.so.")
 }
 
 // One search-path entry as a concrete directory.
@@ -7141,6 +7144,33 @@ pub(crate) mod tests {
             (canonical(&lib), lib_info),
         ]);
         resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap()
+    }
+
+    #[test]
+    fn is_dso_is_the_names_ldconfig_caches() {
+        for name in [
+            "libc.so.6",
+            "libx.so",
+            "libfoo.sox",
+            "libfoo-2.0.so",
+            "ld-linux.so.2",
+            "ld-2.12.so",
+            "ld.so.1",
+            "ld64.so.2",
+        ] {
+            assert!(is_dso(name.as_bytes()), "{name}");
+        }
+        for name in [
+            "c.so.6",
+            "foo.so",
+            "libc.a",
+            "ld-linux",
+            "ld.so",
+            "ld64.so",
+            "notes.txt",
+        ] {
+            assert!(!is_dso(name.as_bytes()), "{name}");
+        }
     }
 
     #[test]
