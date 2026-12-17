@@ -59,7 +59,7 @@ impl Neutraliser {
         }
     }
 
-    // The writer ended the line itself, so what follows starts a new one for the runner.
+    // A line ended, in the stream or by the writer, so what follows is a new line for the runner.
     fn break_line(&mut self) {
         self.start = true;
         self.mask = false;
@@ -85,8 +85,7 @@ impl Neutraliser {
             if first == b'\r' || first == b'\n' {
                 out.push(first);
                 self.held.remove(0);
-                self.start = true;
-                self.mask = false;
+                self.break_line();
                 continue;
             }
             if self.mask {
