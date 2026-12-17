@@ -1297,10 +1297,7 @@ pub fn strip_and_measure_with(
     }
     let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
     for module in extra {
-        let shared = module
-            .file_name()
-            .is_some_and(|n| is_shared_object_name(&n.to_string_lossy()));
-        if shared && !is_lib(module) {
+        if is_shared_object_name(module) && !is_lib(module) {
             let image = resolution.image_path(module);
             let staged = staged_path(dest, &image, false)?;
             targets.push((staged, display_image_path(dest, &under(dest, &image))));
@@ -1954,10 +1951,12 @@ fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// A shared object by its file name: the name holds `.so`, as the NSS modules count. Never
-/// pass a whole path, since a directory such as `x.sources/` would match.
-pub(crate) fn is_shared_object_name(file_name: &str) -> bool {
-    file_name.contains(".so")
+/// A shared object by its file name: the name holds `.so`, as the NSS modules count. Only
+/// the file name counts, so a whole path is safe to pass: a directory such as `x.sources/`
+/// does not match. A path with no file name is not one.
+pub(crate) fn is_shared_object_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(".so"))
 }
 
 // Whether `lib` is the loader itself, found again by its real path (libc's DT_NEEDED on a
@@ -2271,10 +2270,10 @@ mod tests {
     #[test]
     fn a_shared_object_is_named_by_its_file_name() {
         for name in ["libnss_files.so.2", "libfoo.so"] {
-            assert!(is_shared_object_name(name), "{name}");
+            assert!(is_shared_object_name(Path::new(name)), "{name}");
         }
-        for name in ["nsswitch.conf", "passwd"] {
-            assert!(!is_shared_object_name(name), "{name}");
+        for name in ["nsswitch.conf", "passwd", "/x.sources/etc/passwd"] {
+            assert!(!is_shared_object_name(Path::new(name)), "{name}");
         }
     }
 

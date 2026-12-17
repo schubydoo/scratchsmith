@@ -106,9 +106,9 @@ fn check_lib_policy(
     }
     // The default-includes report also carries nsswitch/passwd/group; keep shared objects.
     for path in staged_includes {
-        if let Some(name) = path.file_name().map(|n| n.to_string_lossy()) {
-            if stager::is_shared_object_name(&name) {
-                present.insert(name.into_owned());
+        if stager::is_shared_object_name(path) {
+            if let Some(name) = path.file_name() {
+                present.insert(name.to_string_lossy().into_owned());
             }
         }
     }
@@ -392,7 +392,11 @@ fn add_binary_libs(
             .flatten()
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
-        if info.soname.is_some() || files.iter().any(|f| stager::is_shared_object_name(f)) {
+        if info.soname.is_some()
+            || files
+                .iter()
+                .any(|f| stager::is_shared_object_name(Path::new(f)))
+        {
             names.extend(files);
             names.extend(info.soname.clone());
         }
@@ -877,10 +881,7 @@ fn bundled_files(
     files.extend(
         staged_includes
             .iter()
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| stager::is_shared_object_name(&n.to_string_lossy()))
-            })
+            .filter(|p| stager::is_shared_object_name(p))
             .map(|p| (p.clone(), resolution.image_path(p))),
     );
     files
