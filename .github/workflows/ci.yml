@@ -16,7 +16,8 @@ on:
     # aggregator check only when the other jobs end, so a skipped one would let
     # the PR merge with no CI result in that time. Flipping the PR ready starts
     # the whole run on its head. This lets a batch of draft PRs wait and get CI
-    # one at a time. A PR converted back to draft keeps its running run.
+    # one at a time. A PR converted back to draft keeps its running run until
+    # its next push, which cancels it.
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Least privilege by default (OpenSSF Scorecard Token-Permissions).
@@ -789,7 +790,7 @@ jobs:
         run: |
           failing=$(echo "$NEEDS_JSON" | jq -r '
             to_entries[]
-            | select(.value.result != "success" and .value.result != "skipped")
+            | select(.value.result != "success")
             | "\(.key): \(.value.result)"
           ')
           if [ -n "$failing" ]; then
