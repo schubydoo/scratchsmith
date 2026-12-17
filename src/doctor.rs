@@ -157,7 +157,7 @@ fn probe_with(run: Runner) -> Vec<ToolStatus> {
 
 /// Print the report. `doctor` itself always exits 0; missing tools are informational.
 pub fn run() -> Result<()> {
-    // Panics like the old println! did, so a closed stdout keeps its old exit code.
+    // Panics like the old println! did, so a full or broken stdout keeps its old exit code.
     render(&probe(), &mut std::io::stdout().lock())
         .unwrap_or_else(|e| panic!("failed printing to stdout: {e}"));
     Ok(())

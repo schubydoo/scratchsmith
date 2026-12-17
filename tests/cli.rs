@@ -523,12 +523,14 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
         .write(true)
         .open("/dev/full")
         .expect("open /dev/full");
+    // Under Actions, main routes stdout through a pipe whose pump drops the write error.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
+        .env_remove("GITHUB_ACTIONS")
         .stdout(full)
         .output()
         .expect("failed to run scratchsmith binary");
-    // The old println! panicked here (exit 101); render() keeps that exit code.
+    // The old println! panicked here: exit 101 in the dev profile (release aborts instead).
     assert_eq!(out.status.code(), Some(101));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("failed printing to stdout"), "{stderr}");
