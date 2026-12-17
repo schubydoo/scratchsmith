@@ -3726,7 +3726,7 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{dso_bytes, required};
 
     thread_local! {
         // TASK-563: a swap of a directory for a link, armed for one helper's read.
@@ -4190,30 +4190,15 @@ pub(crate) mod tests {
         assert!(symbol_versions(b"not an elf").is_err());
     }
 
-    fn info(interpreter: Option<&str>, needed: &[&str]) -> ElfInfo {
-        ElfInfo {
-            interpreter: interpreter.map(str::to_owned),
-            needed: needed.iter().map(|s| s.to_string()).collect(),
-            rpaths: vec![],
-            runpaths: vec![],
-            soname: None,
-            is_64: true,
-            machine: goblin::elf::header::EM_X86_64,
-            uses_dlopen: false,
-            e_type: goblin::elf::header::ET_DYN,
-            libc: None,
-        }
-    }
-
     #[test]
     fn no_interpreter_and_no_needed_is_static() {
-        assert_eq!(info(None, &[]).linking(), Linking::Static);
+        assert_eq!(elf(&[], &[], &[], None).linking(), Linking::Static);
     }
 
     #[test]
     fn an_interpreter_means_dynamic() {
         assert_eq!(
-            info(Some("/lib64/ld-linux-x86-64.so.2"), &[]).linking(),
+            elf(&[], &[], &[], Some("/lib64/ld-linux-x86-64.so.2")).linking(),
             Linking::Dynamic
         );
     }
@@ -4221,7 +4206,10 @@ pub(crate) mod tests {
     #[test]
     fn needed_libs_mean_dynamic_even_without_an_interpreter() {
         // A shared object has DT_NEEDED but no PT_INTERP; it still needs resolution.
-        assert_eq!(info(None, &["libc.so.6"]).linking(), Linking::Dynamic);
+        assert_eq!(
+            elf(&["libc.so.6"], &[], &[], None).linking(),
+            Linking::Dynamic
+        );
     }
 
     // A 64-bit ET_DYN ELF whose dynamic section holds `needed` DT_NEEDED entries, every one
@@ -4235,49 +4223,9 @@ pub(crate) mod tests {
         let mut strtab = vec![0u8];
         strtab.extend(name.as_bytes());
         strtab.push(0);
-        elf_with_dynamic(std::iter::repeat_n((tag, 1), count), strtab) // all at string offset 1
-    }
-
-    // A 64-bit ET_DYN ELF whose dynamic section holds `entries` (tag, offset into `strtab`).
-    fn elf_with_dynamic(entries: impl IntoIterator<Item = (u64, u64)>, strtab: Vec<u8>) -> Vec<u8> {
-        let mut dynamic: Vec<(u64, u64)> = vec![(5, 0), (10, 0)]; // DT_STRTAB, DT_STRSZ
-        dynamic.extend(entries);
-        dynamic.push((0, 0));
-        let dyn_off = 64 + 2 * 56;
-        let str_off = dyn_off + dynamic.len() * 16;
-        dynamic[0].1 = str_off as u64;
-        dynamic[1].1 = strtab.len() as u64;
-        let total = (str_off + strtab.len()) as u64;
-        let mut b = b"\x7fELF\x02\x01\x01".to_vec();
-        b.resize(16, 0);
-        b.extend(3u16.to_le_bytes()); // ET_DYN
-        b.extend(goblin::elf::header::EM_X86_64.to_le_bytes());
-        b.extend(1u32.to_le_bytes());
-        b.extend(0u64.to_le_bytes()); // e_entry
-        b.extend(64u64.to_le_bytes()); // e_phoff
-        b.extend(0u64.to_le_bytes()); // e_shoff
-        b.extend(0u32.to_le_bytes());
-        for half in [64u16, 56, 2, 64, 0, 0] {
-            b.extend(half.to_le_bytes());
-        }
-        b.extend(1u32.to_le_bytes()); // PT_LOAD
-        b.extend(5u32.to_le_bytes());
-        for word in [0, 0, 0, total, total, 0x1000] {
-            b.extend(word.to_le_bytes());
-        }
-        let dyn_len = (dynamic.len() * 16) as u64;
-        let d = dyn_off as u64;
-        b.extend(2u32.to_le_bytes()); // PT_DYNAMIC
-        b.extend(6u32.to_le_bytes());
-        for word in [d, d, d, dyn_len, dyn_len, 8] {
-            b.extend(word.to_le_bytes());
-        }
-        for (tag, val) in dynamic {
-            b.extend(tag.to_le_bytes());
-            b.extend(val.to_le_bytes());
-        }
-        b.extend(strtab);
-        b
+        // All at string offset 1.
+        let entries = std::iter::repeat_n((tag, 1), count);
+        dso_bytes(goblin::elf::header::EM_X86_64, entries, strtab)
     }
 
     #[test]
@@ -4332,7 +4280,8 @@ pub(crate) mod tests {
     fn rpath_and_runpath_are_kept_distinct() {
         // One ELF with both tags, each naming its own string.
         let strtab = b"\0/opt/rpath\0/opt/runpath\0".to_vec();
-        let bytes = elf_with_dynamic([(15, 1), (29, 12)], strtab); // DT_RPATH, DT_RUNPATH
+        let entries = [(15, 1), (29, 12)]; // DT_RPATH, DT_RUNPATH
+        let bytes = dso_bytes(goblin::elf::header::EM_X86_64, entries, strtab);
         let info = parse_elf_info(&bytes).unwrap();
         assert_eq!(info.rpaths, vec!["/opt/rpath".to_string()]);
         assert_eq!(info.runpaths, vec!["/opt/runpath".to_string()]);
@@ -4419,10 +4368,10 @@ pub(crate) mod tests {
 
     #[test]
     fn musl_is_detected_and_names_its_libc() {
-        let musl = info(Some("/lib/ld-musl-x86_64.so.1"), &["libc.so"]);
+        let musl = elf(&["libc.so"], &[], &[], Some("/lib/ld-musl-x86_64.so.1"));
         assert!(musl.is_musl());
         assert_eq!(musl.uses_libc(), Some(Libc::Musl));
-        assert_eq!(info(None, &[]).uses_libc(), None);
+        assert_eq!(elf(&[], &[], &[], None).uses_libc(), None);
         assert_eq!(Libc::Musl.to_string(), "musl");
         assert_eq!(serde_json::to_string(&Libc::Glibc).unwrap(), "\"glibc\"");
     }
@@ -4432,9 +4381,11 @@ pub(crate) mod tests {
         // PT_INTERP is a raw string out of the packed binary, and main prints this error to
         // the terminal. A newline, a terminal escape, a line separator or a bidi isolate in it
         // must not let the binary forge a line of scratchsmith's own output.
-        let mut forged = info(
-            Some("/lib/ld-musl\nerror: forged\r\x1b[2J\u{2028}\u{2067}"),
+        let mut forged = elf(
             &[],
+            &[],
+            &[],
+            Some("/lib/ld-musl\nerror: forged\r\x1b[2J\u{2028}\u{2067}"),
         );
         forged.is_64 = true;
         forged.machine = goblin::elf::header::EM_X86_64;
@@ -4478,7 +4429,12 @@ pub(crate) mod tests {
 
     #[test]
     fn glibc_is_accepted() {
-        let glibc = info(Some("/lib64/ld-linux-x86-64.so.2"), &["libc.so.6"]);
+        let glibc = elf(
+            &["libc.so.6"],
+            &[],
+            &[],
+            Some("/lib64/ld-linux-x86-64.so.2"),
+        );
         assert!(!glibc.is_musl());
         assert_eq!(glibc.uses_libc(), Some(Libc::Glibc));
     }
@@ -6723,37 +6679,20 @@ pub(crate) mod tests {
         // the exe's search path, so it resolves only when that path is transitive.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let loader = root.join("lib64/ld-linux-x86-64.so.2");
-        let exe = root.join("app/exe");
-        let mid = root.join("app/libs/libmid.so");
-        let leaf = root.join("app/libs/libleaf.so");
-        for p in [&loader, &exe, &mid, &leaf] {
-            touch(p);
-        }
+        let (exe, _mid, _leaf, mut infos) = chain_fixture(root);
         let sysroot = Sysroot::new(root);
 
         // RPATH on the exe is inherited by libmid's own lookups, so libleaf resolves.
-        let mut infos = HashMap::new();
-        infos.insert(
-            canonical(&exe),
-            elf(
-                &["libmid.so"],
-                &["$ORIGIN/libs"],
-                &[],
-                Some("/lib64/ld-linux-x86-64.so.2"),
-            ),
-        );
-        infos.insert(canonical(&mid), elf(&["libleaf.so"], &[], &[], None));
-        infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
-        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
-        let res = resolve_with(&exe, &sysroot, &[], &MapSource { infos }).unwrap();
+        let source = MapSource {
+            infos: infos.clone(),
+        };
+        let res = resolve_with(&exe, &sysroot, &[], &source).unwrap();
         assert!(res.missing.is_empty(), "rpath variant: {:?}", res.missing);
         assert!(has(&res, "libleaf.so"));
         assert!(res.interpreter.is_some(), "loader should resolve");
 
         // Same graph, but the exe uses RUNPATH. It applies to libmid (the exe's own
         // NEEDED) yet must NOT carry to libmid's search for libleaf.
-        let mut infos = HashMap::new();
         infos.insert(
             canonical(&exe),
             elf(
@@ -6763,9 +6702,6 @@ pub(crate) mod tests {
                 Some("/lib64/ld-linux-x86-64.so.2"),
             ),
         );
-        infos.insert(canonical(&mid), elf(&["libleaf.so"], &[], &[], None));
-        infos.insert(canonical(&leaf), elf(&[], &[], &[], None));
-        infos.insert(canonical(&loader), elf(&[], &[], &[], None));
         let res = resolve_with(&exe, &sysroot, &[], &MapSource { infos }).unwrap();
         assert!(has(&res, "libmid.so"), "runpath resolves the direct dep");
         assert!(
@@ -9172,7 +9108,7 @@ pub(crate) mod tests {
 
     #[test]
     fn platform_maps_the_machine() {
-        let mut e = info(None, &[]);
+        let mut e = elf(&[], &[], &[], None);
         e.machine = goblin::elf::header::EM_AARCH64;
         assert_eq!(e.platform(), "aarch64");
         e.machine = goblin::elf::header::EM_X86_64;
