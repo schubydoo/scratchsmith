@@ -2205,7 +2205,7 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-// The most of a refused soname that its error shows, in bytes.
+// The most bytes of a refused soname, before escaping, that its error shows.
 const SONAME_SHOWN_MAX: usize = 256;
 
 // The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
