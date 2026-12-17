@@ -41,7 +41,8 @@
 /// - `ubuntu-latest` ships `/etc/debian_version` in `base-files`, and a timezone at
 ///   `/etc/localtime`.
 /// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
-///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests).
+///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
+///   and the resolver tests that compare `walk_in_root` with it).
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
