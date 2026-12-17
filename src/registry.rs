@@ -1123,9 +1123,8 @@ struct TokenResponse {
 /// quoted value is only text. Like oci-client, a repeated key gives its last value.
 ///
 /// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
-/// does not parse gives nothing, and the read goes on at the next comma outside a quoted string,
-/// else at the next space or tab, so a malformed parameter does not hide the realm or the
-/// service. `None` when no value for `key` can be read.
+/// does not parse gives nothing, and the read goes on after the next comma, space or tab outside
+/// a quoted string, so a malformed parameter does not hide the realm or the service. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn tchar(c: char) -> bool {
         c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
@@ -1164,20 +1163,19 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
         };
         Some((name, value, tail))
     }
-    // Past the next comma outside a quoted string, else past the next space or tab outside one.
+    // Past the next comma, space or tab outside a quoted string.
     fn resync(rest: &str) -> &str {
-        let (mut in_quotes, mut escaped, mut space) = (false, false, None);
+        let (mut in_quotes, mut escaped) = (false, false);
         for (i, c) in rest.char_indices() {
             match c {
                 _ if escaped => escaped = false,
                 '\\' if in_quotes => escaped = true,
                 '"' => in_quotes = !in_quotes,
-                ',' if !in_quotes => return &rest[i + 1..],
-                ' ' | '\t' if !in_quotes && space.is_none() => space = Some(i + 1),
+                ',' | ' ' | '\t' if !in_quotes => return &rest[i + 1..],
                 _ => {}
             }
         }
-        space.map_or("", |i| &rest[i..])
+        ""
     }
     let mut rest = challenge.trim_start().trim_start_matches(tchar);
     let mut found = None;
@@ -2182,6 +2180,12 @@ mod tests {
                 Some("r"),
                 Some("s"),
             ),
+            (
+                r#"Bearer scope=a:b realm="r", service="s""#,
+                Some("r"),
+                Some("s"),
+            ),
+            (r#"Bearer scope=a:b,realm="r""#, Some("r"), None),
             (r#"Bearer (realm="r""#, Some("r"), None),
             (
                 r#"Bearer realm="r",service=reg.example.com:5000"#,
@@ -2705,6 +2709,17 @@ mod tests {
         let (got, seen) = auth_via_challenges(password(), &BASIC_THEN_BEARER, token_ok());
         assert_eq!(bearer(got.expect("the login should succeed")), "tok");
         assert_eq!(probes(&seen), 1);
+    }
+
+    // The read is linear: a resync stops at the nearest comma, space or tab, so no character is
+    // scanned again for each bad parameter. A quadratic read of this 1 MB challenge takes minutes.
+    #[test]
+    fn a_long_run_of_bad_parameters_is_read_in_one_pass() {
+        let challenge = format!("Bearer {}realm=\"r\"", "a:b ".repeat(250_000));
+        assert_eq!(
+            extract_challenge_param(&challenge, "realm").as_deref(),
+            Some("r")
+        );
     }
 
     #[test]
