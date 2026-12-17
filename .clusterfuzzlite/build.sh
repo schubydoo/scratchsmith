@@ -135,6 +135,12 @@ printf 'github.com/owner/repo@v1.2.3' > "$spec_seed/tag.txt"
 printf 'github.com/owner/repo/v2/cmd/tool@v2.0.0-rc.1' > "$spec_seed/prerelease.txt"
 printf 'golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b' > "$spec_seed/pseudo.txt"
 
+# Text seeds for bearer_realm: a registry's Bearer challenge, and a Basic challenge before a
+# Bearer one in one line, so the engine starts with both parsers finding the realm.
+auth_seed="$(mktemp -d)"
+printf 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:o/i:pull"' > "$auth_seed/bearer.txt"
+printf 'Basic realm="registry", Bearer realm="https://auth.example/token",service="example"' > "$auth_seed/basic-bearer.txt"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -144,6 +150,7 @@ seed_dir_for() {
   rpm_headers) printf '%s' "$rpm_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
+  bearer_realm) printf '%s' "$auth_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -155,4 +162,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed" "$spec_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed" "$spec_seed" "$auth_seed"
