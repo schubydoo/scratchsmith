@@ -1200,13 +1200,14 @@ it does not check that the directory is empty. Files already there stay and mix 
 the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
 
 `unpack` does not hold the archive in memory. It keeps the archive's blobs, and the layer it applies
-once decompressed, in temporary files with no name. These files are not in `$TMPDIR`. When the
-parent directory of the target is on the same file system as the target, `unpack` tries that parent
-directory first. It finds that parent after it follows symlinks. If it cannot make a file there, it
-uses the target directory. When the target does not exist yet, the files are in its nearest existing
-parent. That file system needs room for the archive and its largest decompressed layer, as well as
-the image. When `unpack` ends, also on an error, the files are gone. If `unpack` cannot make a file
-in the last directory that it tries, it stops with a "making a spool file" error.
+once decompressed, in temporary files with no name, on the file system of the target. `unpack` does
+not use `$TMPDIR` for them. When the parent directory of the target is on the same file system as
+the target, `unpack` tries that parent directory first. It finds that parent after it follows
+symlinks. If it cannot make a file there, it uses the target directory. When the target does not
+exist yet, the files are in its nearest existing parent. The file system of the target needs room
+for the archive and its largest decompressed layer, as well as the image. When `unpack` ends, also
+on an error, the files are gone. If `unpack` cannot make a file in the last directory that it tries,
+it stops with a "making a spool file" error.
 
 Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
 a hidden file, such as `.nfs0000000000014a4b00000005`, until `unpack` ends. When the files are in
