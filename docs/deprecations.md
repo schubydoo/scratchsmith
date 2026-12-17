@@ -230,7 +230,7 @@ Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, re
 `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
-soname. Rebuild the library with a plain soname, or leave the file out of the image.
+soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain soname, or leave the file out of the image.
 
 ### An archive entry or a piped archive with no size limit
 
