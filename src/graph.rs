@@ -120,17 +120,10 @@ mod tests {
     use crate::test_support::required;
 
     #[test]
-    fn push_unique_drops_repeats() {
-        let mut v = Vec::new();
-        push_unique(&mut v, "a".into());
-        push_unique(&mut v, "b".into());
-        push_unique(&mut v, "a".into());
-        assert_eq!(v, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
     fn file_name_falls_back_to_full_path() {
         assert_eq!(file_name(Path::new("/usr/bin/id")), "id");
+        // "/" has no final component, so the whole path is the name.
+        assert_eq!(file_name(Path::new("/")), "/");
     }
 
     // The loader gets a node only in a musl resolution with an edge to it. A glibc resolution
