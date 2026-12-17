@@ -1696,12 +1696,6 @@ mod tests {
     }
 
     #[test]
-    fn doctor_runs_and_succeeds() {
-        let cli = Cli::try_parse_from(["scratchsmith", "doctor"]).unwrap();
-        assert!(dispatch(cli).is_ok(), "doctor always exits 0");
-    }
-
-    #[test]
     fn index_parses_target_sources_and_sign() {
         let cli = Cli::try_parse_from([
             "scratchsmith",

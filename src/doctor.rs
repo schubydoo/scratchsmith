@@ -2,7 +2,7 @@
 //! is for, so a user can see what will and won't work before packing.
 
 use anyhow::Result;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -139,36 +139,60 @@ pub struct ToolStatus {
     pub limit: Option<&'static str>,
 }
 
+// Runs one probe command: `run_limited` here, a fake in the probe tests, so they start no tool.
+type Runner = fn(Command) -> Result<Option<Output>, TimedOut>;
+
+fn run_for_real(command: Command) -> Result<Option<Output>, TimedOut> {
+    run_limited(command, PROBE_LIMIT)
+}
+
 /// Probe every known tool. Always succeeds — reporting absence is the job.
 pub fn probe() -> Vec<ToolStatus> {
-    TOOLS.iter().map(probe_tool).collect()
+    probe_with(run_for_real)
+}
+
+fn probe_with(run: Runner) -> Vec<ToolStatus> {
+    TOOLS.iter().map(|tool| probe_tool(tool, run)).collect()
 }
 
 /// Print the report. `doctor` itself always exits 0; missing tools are informational.
 pub fn run() -> Result<()> {
-    for status in probe() {
+    // Panics like the old println! did, so a full or broken stdout keeps its old exit code.
+    render(&probe(), &mut std::io::stdout().lock())
+        .unwrap_or_else(|e| panic!("failed printing to stdout: {e}"));
+    Ok(())
+}
+
+fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> {
+    for status in statuses {
         match &status.version {
             Some(v) => match status.limit {
-                None => println!("  ok    {:10} {}  ({})", status.name, v, status.purpose),
-                Some(limit) => println!(
+                None => writeln!(
+                    out,
+                    "  ok    {:10} {}  ({})",
+                    status.name, v, status.purpose
+                )?,
+                Some(limit) => writeln!(
+                    out,
                     "  warn  {:10} {}  ({}) — {}",
                     status.name, v, status.purpose, limit
-                ),
+                )?,
             },
-            None => println!(
+            None => writeln!(
+                out,
                 "  MISS  {:10} not found — {}; {}",
                 status.name, status.purpose, status.hint
-            ),
+            )?,
         }
     }
     Ok(())
 }
 
-fn probe_tool(tool: &Tool) -> ToolStatus {
+fn probe_tool(tool: &Tool, run: Runner) -> ToolStatus {
     if tool.name == "tini" {
-        return tini_status(tool, crate::stager::find_tini().ok());
+        return tini_status(tool, crate::stager::find_tini().ok(), run);
     }
-    let version = match locate(tool.name, tool.version_args) {
+    let version = match locate(tool.name, tool.version_args, run) {
         Ok(found) => found.map(|out| version_text(&out)),
         Err(TimedOut) => {
             return ToolStatus {
@@ -185,7 +209,7 @@ fn probe_tool(tool: &Tool) -> ToolStatus {
         .then(|| {
             let mut rpmdb = Command::new("rpmdb");
             rpmdb.arg("--help").env("LC_ALL", "C");
-            let Ok(out) = run_limited(rpmdb, PROBE_LIMIT) else {
+            let Ok(out) = run(rpmdb) else {
                 return Some(RPMDB_NO_ANSWER);
             };
             // Both streams joined, stdout then stderr: the help text can come on either.
@@ -204,12 +228,12 @@ fn probe_tool(tool: &Tool) -> ToolStatus {
 
 // tini is probed where `--init` looks, not on PATH, so `doctor` names the binary a pack would
 // stage. `picked` is `find_tini`'s answer: the path, and a warning when it is dynamic.
-fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>) -> ToolStatus {
+fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>, run: Runner) -> ToolStatus {
     let (version, limit) = match picked {
         None => (None, None),
         Some((path, warning)) => {
             // A timed-out tini row shows only the timeout, not also the dynamic-link warning.
-            let (version, limit) = match run_version(&path, tool.version_args) {
+            let (version, limit) = match run_version(&path, tool.version_args, run) {
                 Err(TimedOut) => ("no answer".to_string(), Some(NO_ANSWER)),
                 Ok(found) => (
                     found
@@ -249,7 +273,7 @@ fn rpm_records_limit(rpmdb_help: Option<impl AsRef<str>>) -> Option<&'static str
 // Try the bare name (PATH) then the system sbins where ldconfig usually lives, and return the
 // first answer to the tool's own version command. cosign takes no `--version`, only `version`.
 // With no answer, a candidate that timed out makes the whole tool a timeout.
-fn locate(name: &str, version_args: &[&str]) -> Result<Option<String>, TimedOut> {
+fn locate(name: &str, version_args: &[&str], run: Runner) -> Result<Option<String>, TimedOut> {
     let mut timed_out = false;
     for candidate in [
         name.to_string(),
@@ -259,7 +283,7 @@ fn locate(name: &str, version_args: &[&str]) -> Result<Option<String>, TimedOut>
         if candidate.contains('/') && !std::path::Path::new(&candidate).exists() {
             continue;
         }
-        match run_version(std::path::Path::new(&candidate), version_args) {
+        match run_version(std::path::Path::new(&candidate), version_args, run) {
             Ok(Some(out)) => return Ok(Some(out)),
             Ok(None) => {}
             Err(TimedOut) => timed_out = true,
@@ -272,12 +296,16 @@ fn locate(name: &str, version_args: &[&str]) -> Result<Option<String>, TimedOut>
     }
 }
 
-fn run_version(path: &std::path::Path, args: &[&str]) -> Result<Option<String>, TimedOut> {
+fn run_version(
+    path: &std::path::Path,
+    args: &[&str],
+    run: Runner,
+) -> Result<Option<String>, TimedOut> {
     // GOTOOLCHAIN=local: in a module that asks for a newer Go, `go version` would otherwise
     // download that toolchain and report it instead of the one `pack go` uses.
     let mut command = Command::new(path);
     command.args(args).env("GOTOOLCHAIN", "local");
-    let Some(out) = run_limited(command, PROBE_LIMIT)? else {
+    let Some(out) = run(command)? else {
         return Ok(None);
     };
     if !out.status.success() {
@@ -380,22 +408,147 @@ fn version_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use std::os::unix::process::ExitStatusExt;
+
+    const NEW_RPMDB_HELP: &str = "  --exportdb    export database to stdout header list\n";
+    const OLD_RPMDB_HELP: &str = "  --initdb      initialize database\n";
+
+    // A host where only strip and rpm answer, and `rpmdb --help` prints `rpmdb_help`.
+    fn fake(command: &Command, rpmdb_help: &str) -> Result<Option<Output>, TimedOut> {
+        let program = command.get_program().to_str().unwrap();
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        let stdout = match (program, &args[..]) {
+            ("strip", ["--version"]) => "GNU strip (GNU Binutils) 2.42\nCopyright\n",
+            ("rpm", ["--version"]) => "RPM version 4.18.2\n",
+            ("rpmdb", ["--help"]) => rpmdb_help,
+            _ => return Ok(None),
+        };
+        Ok(Some(Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }))
+    }
+
+    fn fake_new_rpm(command: Command) -> Result<Option<Output>, TimedOut> {
+        fake(&command, NEW_RPMDB_HELP)
+    }
+
+    fn fake_old_rpm(command: Command) -> Result<Option<Output>, TimedOut> {
+        fake(&command, OLD_RPMDB_HELP)
+    }
+
+    fn tool(name: &str) -> &'static Tool {
+        TOOLS.iter().find(|t| t.name == name).unwrap()
+    }
+
+    fn status(name: &str, version: Option<&str>, limit: Option<&'static str>) -> ToolStatus {
+        let tool = tool(name);
+        ToolStatus {
+            name: tool.name,
+            version: version.map(str::to_string),
+            purpose: tool.purpose,
+            hint: tool.hint,
+            limit,
+        }
+    }
 
     #[test]
-    fn probe_reports_every_known_tool() {
-        let statuses = probe();
-        assert_eq!(statuses.len(), TOOLS.len());
-        // CI guarantees strip (test_support), so a missing one fails there instead of passing.
-        let host_has_strip = Command::new("strip")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success());
-        required!(host_has_strip.then_some(()), "no strip");
-        let strip = statuses.iter().find(|s| s.name == "strip").unwrap();
+    fn probes_through_the_runner() {
+        assert_eq!(
+            probe_tool(tool("strip"), fake_new_rpm),
+            status("strip", Some("GNU strip (GNU Binutils) 2.42"), None)
+        );
+        assert_eq!(
+            probe_tool(tool("docker"), fake_new_rpm),
+            status("docker", None, None)
+        );
+        assert_eq!(
+            probe_tool(tool("rpm"), fake_new_rpm),
+            status("rpm", Some("RPM version 4.18.2"), None)
+        );
+        assert_eq!(
+            probe_tool(tool("rpm"), fake_old_rpm),
+            status(
+                "rpm",
+                Some("RPM version 4.18.2"),
+                rpm_records_limit(Some(OLD_RPMDB_HELP))
+            )
+        );
+        let old = probe_tool(tool("rpm"), fake_old_rpm);
         assert!(
-            strip.version.is_some(),
-            "strip is on PATH but probe missed it"
+            old.limit.is_some_and(|l| l.contains("--exportdb")),
+            "{old:?}"
+        );
+    }
+
+    fn fake_timeout(_: Command) -> Result<Option<Output>, TimedOut> {
+        Err(TimedOut)
+    }
+
+    // rpm answers, but its rpmdb hangs.
+    fn fake_rpmdb_hangs(command: Command) -> Result<Option<Output>, TimedOut> {
+        if command.get_program() == "rpmdb" {
+            return Err(TimedOut);
+        }
+        fake(&command, NEW_RPMDB_HELP)
+    }
+
+    #[test]
+    fn a_probe_that_times_out_says_no_answer() {
+        assert_eq!(
+            probe_tool(tool("docker"), fake_timeout),
+            status("docker", Some("no answer"), Some(NO_ANSWER))
+        );
+        assert_eq!(
+            probe_tool(tool("rpm"), fake_rpmdb_hangs),
+            status("rpm", Some("RPM version 4.18.2"), Some(RPMDB_NO_ANSWER))
+        );
+        let picked = (PathBuf::from("/x/tini"), Some("dynamic".to_string()));
+        let tini = tini_status(tini_tool(), Some(picked), fake_timeout);
+        assert_eq!(tini.version.as_deref(), Some("no answer (/x/tini)"));
+        assert_eq!(tini.limit, Some(NO_ANSWER));
+    }
+
+    #[test]
+    fn probe_reports_every_known_tool_in_order() {
+        let names: Vec<_> = probe_with(fake_new_rpm).iter().map(|s| s.name).collect();
+        let tools: Vec<_> = TOOLS.iter().map(|t| t.name).collect();
+        assert_eq!(names, tools);
+    }
+
+    #[test]
+    fn renders_an_ok_a_warn_and_a_miss_row() {
+        let statuses = [
+            ToolStatus {
+                name: "strip",
+                version: Some("2.42".to_string()),
+                purpose: "shrink",
+                hint: "install binutils",
+                limit: None,
+            },
+            ToolStatus {
+                name: "rpm",
+                version: Some("4.11".to_string()),
+                purpose: "records",
+                hint: "install rpm",
+                limit: Some("too old"),
+            },
+            ToolStatus {
+                name: "docker",
+                version: None,
+                purpose: "load",
+                hint: "install docker",
+                limit: None,
+            },
+        ];
+        let mut out = Vec::new();
+        render(&statuses, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "  ok    strip      2.42  (shrink)\n\
+             \x20 warn  rpm        4.11  (records) — too old\n\
+             \x20 MISS  docker     not found — load; install docker\n"
         );
     }
 
@@ -416,9 +569,9 @@ mod tests {
 
     #[test]
     fn tini_reports_the_binary_init_would_stage() {
-        // Not executable, so no version answers: the path still shows, and nothing is limited.
+        // No version answers: the path still shows, and nothing is limited.
         let picked = (PathBuf::from("/nonexistent/tini-static"), None);
-        let status = tini_status(tini_tool(), Some(picked));
+        let status = tini_status(tini_tool(), Some(picked), fake_new_rpm);
         assert_eq!(
             status.version.as_deref(),
             Some("version unknown (/nonexistent/tini-static)")
@@ -432,11 +585,11 @@ mod tests {
             PathBuf::from("/nonexistent/tini"),
             Some("dynamic".to_string()),
         );
-        let status = tini_status(tini_tool(), Some(picked));
+        let status = tini_status(tini_tool(), Some(picked), fake_new_rpm);
         assert!(status.version.is_some());
         assert!(status.limit.is_some_and(|l| l.contains("tini-static")));
 
-        let status = tini_status(tini_tool(), None);
+        let status = tini_status(tini_tool(), None, fake_new_rpm);
         assert!(status.version.is_none() && status.limit.is_none());
     }
 
@@ -516,7 +669,11 @@ mod tests {
     #[test]
     fn a_missing_tool_reports_no_version() {
         assert!(matches!(
-            locate("scratchsmith-definitely-not-a-real-tool", &["--version"]),
+            locate(
+                "scratchsmith-definitely-not-a-real-tool",
+                &["--version"],
+                run_for_real
+            ),
             Ok(None)
         ));
     }
