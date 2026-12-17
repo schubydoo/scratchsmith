@@ -247,6 +247,17 @@ headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` r
 those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
 few hundred bytes, so no image archive holds one near the limit.
 
+### An image manifest or config over 4 MiB
+
+Through 2.6.2, `unpack` read each image index, manifest and config whole into memory, up to the
+entry limit of 2 GiB plus 2 MiB. So an index that named a large layer as its manifest made
+`unpack` hold that layer in memory before it found the blob was not a manifest.
+
+Now `unpack` refuses an index, manifest or config over 4 MiB before it reads it, and exits `1`.
+The error names the blob's digest and the limit. The `distribution` registry, which Docker Hub
+grew from, refuses a manifest or index over 4 MiB, and an image config is far smaller, so no
+working image has one.
+
 ### A gzip layer of more than one member
 
 A gzip layer can hold several gzip members, one after another, as `cat a.gz b.gz` writes.
