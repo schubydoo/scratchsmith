@@ -1139,15 +1139,14 @@ pub fn stage_default_includes(
                     // (TASK-405). Any other copies from the file just checked, never opened
                     // again by name.
                     let pin = resolution.pins.get(&real);
-                    let staged = copy_pinned(
-                        &real,
-                        Some(pin.unwrap_or(&file)),
-                        root,
-                        dest,
-                        &resolution.image_path(&src),
-                    )?;
+                    let image = resolution.image_path(&src);
+                    let staged = match pin {
+                        Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
+                        None => copy_from_handle(&real, &file, None, dest, &image)?,
+                    };
                     // A write in place can still change the file after its check, so the copy
-                    // must be the bytes just checked (TASK-410).
+                    // must be the bytes just checked (TASK-410). A held module's copy is refused
+                    // by its stamp in `copy_from_handle` instead (TASK-574).
                     if pin.is_none() {
                         let digest = resolution.pins.digest(&real).unwrap_or(&read);
                         check_staged_digest(&real, &staged, Some(digest))?;
@@ -1633,7 +1632,7 @@ fn stage_files_at(
             let staged = copy_pinned(&interp.source, pin, resolution.root(), dest, &target)?;
             let digest = resolution.pins.digest(&interp.source);
             check_staged_digest(&interp.source, &staged, digest)?;
-            if pin.is_none() && digest.is_none() {
+            if !resolution.pins.holds(&interp.source) {
                 let e_type = resolution.elf_types.get(&interp.source).copied();
                 check_staged_copy(&interp.source, &staged, e_type)?;
             }
@@ -1667,7 +1666,7 @@ fn stage_files_at(
                 let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
                 let digest = resolution.pins.digest(&lib.path);
                 check_staged_digest(&lib.path, &staged, digest)?;
-                if pin.is_none() && digest.is_none() {
+                if !resolution.pins.holds(&lib.path) {
                     let e_type = resolution.elf_types.get(&lib.path).copied();
                     check_staged_copy(&lib.path, &staged, e_type)?;
                 }
@@ -2015,13 +2014,13 @@ fn copy_into(src: &Path, from: &Path, root: &Path, abs_target: &Path) -> Result<
 // opened again, so a link or file swapped in at it after the resolution cannot ship (TASK-405).
 fn copy_pinned(
     src: &Path,
-    pin: Option<&std::fs::File>,
+    pin: Option<&crate::resolver::PinnedFile>,
     from: &Path,
     root: &Path,
     abs_target: &Path,
 ) -> Result<PathBuf> {
     if let Some(pin) = pin {
-        return copy_from_handle(src, pin, root, abs_target);
+        return copy_from_handle(src, pin.file(), Some(pin.read()), root, abs_target);
     }
     // Opened inside a `--sysroot` root as the resolver's reads are, so a link swapped in after
     // the walk cannot lead to a host file (TASK-562). The open does not wait on a FIFO with no
@@ -2034,16 +2033,18 @@ fn copy_pinned(
             printable(src)
         );
     }
-    copy_from_handle(src, &file, root, abs_target)
+    copy_from_handle(src, &file, None, root, abs_target)
 }
 
 // The copy of an open file: to a sibling, renamed over the name, with the bytes and the mode
 // read from the file. A file already at the name is replaced, never written into: a read-only
 // copy (a 0444 CA bundle) would refuse the write for anyone but root, and a hard link or a
-// symlink would carry it elsewhere.
+// symlink would carry it elsewhere. With `read`, the resolver's read of a held file, a copy
+// whose stamp differs from that read is refused before it reaches the name.
 fn copy_from_handle(
     src: &Path,
     file: &std::fs::File,
+    read: Option<crate::resolver::ReadStamp>,
     root: &Path,
     abs_target: &Path,
 ) -> Result<PathBuf> {
@@ -2059,9 +2060,28 @@ fn copy_from_handle(
     let mut from = file;
     from.seek(std::io::SeekFrom::Start(0))
         .with_context(copying)?;
-    std::io::copy(&mut from, tmp.as_file_mut()).with_context(copying)?;
-    let mode = file.metadata().with_context(copying)?.permissions();
-    tmp.as_file().set_permissions(mode).with_context(copying)?;
+    let copied = std::io::copy(&mut from, tmp.as_file_mut()).with_context(copying)?;
+    let meta = file.metadata().with_context(copying)?;
+    // A held file is the inode read, but a write in place reaches it (TASK-574). The fstat
+    // already taken for the mode and the copy's count tell one, with no read of the bytes.
+    // The unpersisted copy is removed on return.
+    if let Some(read) = read {
+        let now = crate::resolver::ReadStamp::new(copied, &meta);
+        if now != read {
+            let what = match now.len == read.len {
+                true => "its modification time changed".to_string(),
+                false => format!("{} bytes read, {copied} copied", read.len),
+            };
+            bail!(
+                "{} changed in place since scratchsmith read it ({what}), so the copy is not \
+                 the file that was read. Refusing it.",
+                printable(src)
+            );
+        }
+    }
+    tmp.as_file()
+        .set_permissions(meta.permissions())
+        .with_context(copying)?;
     tmp.persist(&target)
         .with_context(|| format!("replacing {}", printable(&target)))?;
     Ok(target)
@@ -2096,10 +2116,11 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
 // the root under `--sysroot`, and a link or file swapped in between would ship whatever it names,
 // so read the copy, which sits in the private staging tree where nothing else writes, and refuse it
 // unless it is still an ELF of that type (TASK-370 F74, F110). Only a copy with no pin entry is
-// checked (TASK-451): a copy from a held file is the inode the resolver read, which no swap at the
-// path reaches (a write in place that kept the type always passed here), and a copy past `MAX_PINS`
-// already matched the digest of the bytes read. A file the resolver did not read as an ELF, such as
-// an --include'd data file, has no `e_type` and is not checked.
+// checked (TASK-451), which is a file that was not regular at the resolver's read: a copy from a
+// held file is the inode the resolver read, which no swap at the path reaches, and a write in
+// place to it is refused by its length or mtime in `copy_from_handle` (TASK-574); a copy past
+// `MAX_PINS` already matched the digest of the bytes read. A file the resolver did not read as an
+// ELF, such as an --include'd data file, has no `e_type` and is not checked.
 fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<()> {
     let Some(e_type) = e_type else {
         return Ok(());
@@ -2205,6 +2226,9 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+// The most bytes of a refused soname, before escaping, that its error shows.
+const SONAME_SHOWN_MAX: usize = 256;
+
 // The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
 // does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
 // the root, but a `..` in the name still puts it anywhere in the image, over a link staged
@@ -2248,12 +2272,18 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         .with_context(reading)?;
         if let Some(soname) = climbing {
             let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
+            // A name with no NUL runs to the end of the file, so only its start is shown.
+            let kept = soname.len().min(SONAME_SHOWN_MAX);
+            let cut = match soname.len() - kept {
+                0 => String::new(),
+                n => format!("…(+{n} bytes)"),
+            };
             bail!(
-                "{} has the soname {}, and its `..` would have ldconfig make a link outside the \
-                 library's directory. Refusing it, because the name comes from the file. \
+                "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
+                 the library's directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
                 crate::resolver::printable(&image),
-                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname))
+                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname[..kept]))
             );
         }
     }
@@ -3988,6 +4018,93 @@ mod tests {
     }
 
     #[test]
+    fn a_held_file_truncated_in_place_after_its_read_is_refused() {
+        // TASK-574. A write in place reaches the held inode, so the copy would ship it. Its
+        // length differs from the read's, and the copy is refused before it reaches the name.
+        use crate::resolver::{LinkInfoSource, Pin};
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let original = tiny_so(62);
+        for loader in [false, true] {
+            let path = tmp.path().join(format!("lib{loader}.so.1"));
+            fs::write(&path, &original).unwrap();
+            let (info, pin) = crate::resolver::GoblinSource.read_pinned(&path).unwrap();
+            let Some(Pin::Open(held)) = &pin else {
+                panic!("a regular file is held open")
+            };
+            assert_eq!(held.read().len, original.len() as u64, "the length read");
+            let mut res = if loader {
+                with_interp("/lib/ld.so", &path)
+            } else {
+                with_lib("lib.so.1", &path)
+            };
+            res.elf_types.insert(path.clone(), info.unwrap().e_type);
+            res.pins.insert(path.clone(), pin);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(16)
+                .unwrap();
+            let out = tmp.path().join(format!("out-{loader}"));
+            let err = stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("changed in place since scratchsmith read it")
+                    && msg.contains("bytes read")
+                    && msg.contains(&path.display().to_string()),
+                "loader: {loader}: {msg}"
+            );
+            let staged = if loader {
+                out.join("lib/ld.so")
+            } else {
+                under(&out, &path)
+            };
+            assert!(!staged.exists(), "loader: {loader}: the refused copy stays");
+            let left: Vec<_> = fs::read_dir(staged.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .filter(|name| name.to_string_lossy().starts_with(".scratchsmith-"))
+                .collect();
+            assert!(left.is_empty(), "loader: {loader}: {left:?} stays");
+        }
+    }
+
+    #[test]
+    fn a_held_file_rewritten_in_place_to_the_same_length_is_refused() {
+        // TASK-574. A rewrite in place that keeps the length still moves the mtime. Set apart
+        // here, so the test does not hang on the mtime's granularity.
+        use crate::resolver::LinkInfoSource;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
+        let path = tmp.path().join("lib.so.1");
+        let original = tiny_so(62);
+        fs::write(&path, &original).unwrap();
+        let (info, pin) = crate::resolver::GoblinSource.read_pinned(&path).unwrap();
+        let mut res = with_lib("lib.so.1", &path);
+        res.elf_types.insert(path.clone(), info.unwrap().e_type);
+        res.pins.insert(path.clone(), pin);
+        let mut rewritten = original.clone();
+        *rewritten.last_mut().unwrap() ^= 0xff;
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut &file, &rewritten).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30))
+            .unwrap();
+        drop(file);
+        let out = tmp.path().join("out");
+        let err = stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("changed in place since scratchsmith read it")
+                && msg.contains("modification time"),
+            "{msg}"
+        );
+        assert!(!under(&out, &path).exists(), "the refused copy stays");
+    }
+
+    #[test]
     fn a_digested_copy_swapped_for_a_secret_is_still_refused() {
         // TASK-451. With the type check skipped for a digested copy, the digest alone refuses a
         // non-ELF swapped in after the read, and removes the copy.
@@ -4840,7 +4957,20 @@ mod tests {
         let whole = tiny_dso_bytes(62, Some(b"../../ESCAPED.so"));
         make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
         let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
-        assert!(err.contains("has the soname ../../ESCAPED.so"), "{err}");
+        assert!(err.contains("has the soname ../../ESCAPED.so,"), "{err}");
+        // A long soname shows only its first SONAME_SHOWN_MAX bytes, then what was cut.
+        let _ = fs::remove_dir_all(&dest);
+        let long = [&b"../"[..], &[b'a'; 100_000]].concat();
+        let whole = tiny_dso_bytes(62, Some(&long));
+        make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
+        let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
+        let shown = format!(
+            "has the soname ../{}…(+{} bytes), and",
+            "a".repeat(SONAME_SHOWN_MAX - 3),
+            long.len() - SONAME_SHOWN_MAX
+        );
+        assert!(err.contains(&shown), "{err}");
+        assert!(err.len() < 1024, "{err}");
         // A plain soname, and one that holds `/` but no `..`, still build the cache.
         for soname in [&b"libfoo.so.1"[..], b"/opt/lib/libfoo.so.1"] {
             let _ = fs::remove_dir_all(&dest);
