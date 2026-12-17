@@ -2,7 +2,8 @@
 #
 # jactionlint (https://jactionlint.jdx.dev/) is a fork of actionlint that also runs the
 # zizmor audits. The `jactionlint` job in security.yml runs it on every pull request, on
-# push to main, and weekly, and uploads its SARIF to code scanning. To run it locally:
+# push to main, and weekly. It uploads its SARIF to code scanning, except on a draft or a
+# fork PR. To run it locally:
 #
 #   uvx --from jactionlint==2.7.1 jactionlint --strict-exit --shellcheck shellcheck
 #

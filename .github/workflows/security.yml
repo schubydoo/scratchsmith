@@ -134,10 +134,10 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       # jactionlint writes one output format per run, so it runs twice. The first run
       # writes SARIF for the Security tab. The second run is the gate, with `github`
-      # annotations on the PR diff. When the first run ran, the gate answers its online
-      # lookups from that run's cache. On a draft or a fork PR it does the lookups itself. With --online=strict, a skipped lookup fails the run (exit 3), so the
-      # online checks never pass without running. With an explicit --shellcheck, a
-      # missing shellcheck fails the run, so `run:` blocks never go silently unlinted.
+      # annotations on the PR diff. On a draft or a fork PR only the gate runs. With
+      # --online=strict, a skipped lookup fails the run (exit 3), so the online checks
+      # never pass without running. With an explicit --shellcheck, a missing shellcheck
+      # fails the run, so `run:` blocks never go silently unlinted.
       - name: Write SARIF
         id: sarif
         if: >-
