@@ -1405,6 +1405,9 @@ fn profile_selects_options_and_reports_unknown() {
         Some(2),
         "profile without config should fail"
     );
+    // The binary prints the parse error; colour codes, if any, wrap this span whole.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--config <FILE>"), "got: {stderr}");
     // The parser names the missing flag; clap's stderr can carry colour codes.
     use clap::error::{ContextKind, ErrorKind};
     use clap::Parser;
