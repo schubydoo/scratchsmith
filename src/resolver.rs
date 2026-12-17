@@ -5920,7 +5920,20 @@ pub(crate) mod tests {
         assert_eq!(opens(), before + 1);
     }
 
-    // What `walk_in_root` and openat2 read at `rel` under `root`, in that order.
+    // `Some` where openat2 answers under `root`. Without it (before Linux 5.6, or blocked by
+    // seccomp) the walk has nothing to be compared with. CI guarantees it, so `required!`
+    // fails the test there. One expression, so the skip is no missed line of its own.
+    fn openat2_answers(root: &Path) -> Option<()> {
+        let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC;
+        both_ways(root, Path::new("."), flags, drop)
+            .unwrap()
+            .map(drop)
+    }
+
+    const NO_OPENAT2: &str = "openat2 is unavailable, so the walk is not compared with it";
+
+    // What `walk_in_root` and openat2 read at `rel` under `root`, in that order. The caller
+    // checked `openat2_answers` first.
     fn read_both_ways(root: &Path, rel: &str) -> [rustix::io::Result<Vec<u8>>; 2] {
         use rustix::fs::OFlags;
         use std::io::Read;
@@ -5930,24 +5943,9 @@ pub(crate) mod tests {
             bytes
         };
         let flags = OFlags::RDONLY | OFlags::CLOEXEC;
-        match both_ways(root, Path::new(rel), flags, read).unwrap() {
-            Some(both) => both,
-            // Without openat2 (before Linux 5.6, or blocked by seccomp), only the walk's own
-            // result is checked: it stands in for the kernel's, so the comparison is skipped.
-            // CI guarantees openat2, so there the skip fails the test.
-            None => {
-                crate::test_support::skip_required(
-                    "openat2 is unavailable, so the walk is not compared with it",
-                );
-                let dir = rustix::fs::open(
-                    root,
-                    OFlags::PATH | OFlags::CLOEXEC,
-                    rustix::fs::Mode::empty(),
-                );
-                let walked = walk_in_root(dir.unwrap(), Path::new(rel), flags).map(read);
-                [walked.clone(), walked]
-            }
-        }
+        both_ways(root, Path::new(rel), flags, read)
+            .unwrap()
+            .expect("openat2 answered the probe")
     }
 
     #[test]
@@ -5956,6 +5954,7 @@ pub(crate) mod tests {
         let base = canonical(tmp.path());
         let root = base.join("root");
         fs::create_dir_all(root.join("a/b")).unwrap();
+        required!(openat2_answers(&root), NO_OPENAT2);
         fs::write(base.join("f"), b"HOST").unwrap();
         fs::write(root.join("f"), b"ROOT").unwrap();
         let link = |at: &str, to: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
@@ -5981,6 +5980,7 @@ pub(crate) mod tests {
         use rustix::io::Errno;
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical(tmp.path());
+        required!(openat2_answers(&root), NO_OPENAT2);
         fs::create_dir_all(root.join("d")).unwrap();
         fs::write(root.join("d/f"), b"ROOT").unwrap();
         for (at, to) in [("slash", "d/f/"), ("dot", "d/f/."), ("dir", "d/.")] {
@@ -5999,13 +5999,11 @@ pub(crate) mod tests {
         // The root itself, opened both ways.
         let root_ino = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&root).unwrap());
         for rel in [".", "/", "d/.."] {
-            match open_both_ways(&root, Path::new(rel), true).unwrap() {
-                Some([walked, kernel]) => {
-                    assert_eq!(walked.map(|(_, ino)| ino), Ok(root_ino), "{rel}");
-                    assert_eq!(walked, kernel, "{rel}");
-                }
-                None => crate::test_support::skip_required("openat2 is unavailable"),
-            }
+            let [walked, kernel] = open_both_ways(&root, Path::new(rel), true)
+                .unwrap()
+                .expect("openat2 answered the probe");
+            assert_eq!(walked.map(|(_, ino)| ino), Ok(root_ino), "{rel}");
+            assert_eq!(walked, kernel, "{rel}");
         }
         let [walked, kernel] = read_both_ways(&root, "");
         assert_eq!(walked, Err(Errno::NOENT));
@@ -6099,6 +6097,7 @@ pub(crate) mod tests {
     fn the_walk_in_the_root_follows_40_links_and_fails_the_41st_with_eloop() {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical(tmp.path());
+        required!(openat2_answers(&root), NO_OPENAT2);
         fs::write(root.join("f"), b"END").unwrap();
         // l0 -> l1 -> ... -> l40 -> f: from l(41-n), the read follows n links.
         for i in 0..=40 {
