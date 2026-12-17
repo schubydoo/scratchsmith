@@ -1446,6 +1446,11 @@ mod tests {
             format!("{err:#}").contains(&format!("reading {root}'s os-release")),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn in_db_finds_no_path_outside_the_root_and_any_path_under_the_host_root() {
+        let tmp = tempfile::tempdir().unwrap();
         assert!(in_db(tmp.path(), Path::new("/usr/bin/id")).is_none());
         assert_eq!(
             in_db(Path::new("/"), Path::new("/usr/bin/id")),
@@ -1605,7 +1610,10 @@ mod tests {
             .map(|r| r.0)
             .collect();
         assert_eq!(names, ["a", "a:i386"]);
+    }
 
+    #[test]
+    fn is_pattern_spots_each_glob_character_and_passes_a_plain_path() {
         for pattern in ["/usr/bin/i?", "/usr/lib/*", "/opt/[ab]/x", "/a\\b"] {
             assert!(is_pattern(pattern), "{pattern}");
         }
@@ -1651,10 +1659,15 @@ mod tests {
         }
     }
 
+    // One dpkg record, for libc6.
+    fn libc6_records() -> Records {
+        Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())])
+    }
+
     #[test]
     fn staged_records_are_removed_on_drop_and_kept_on_keep() {
         let owners = Owners {
-            records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
+            records: libc6_records(),
             ..Owners::default()
         };
         let tmp = tempfile::tempdir().unwrap();
@@ -1780,7 +1793,7 @@ mod tests {
     fn a_directory_on_a_record_path_stays_and_a_dangling_os_release_is_left_alone() {
         // A directory where a record must go makes the write fail after status.d exists.
         let owners = Owners {
-            records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
+            records: libc6_records(),
             ..Owners::default()
         };
         let tmp = tempfile::tempdir().unwrap();
@@ -1810,7 +1823,7 @@ mod tests {
     #[test]
     fn a_record_never_replaces_a_file_the_user_added() {
         let owners = Owners {
-            records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
+            records: libc6_records(),
             ..Owners::default()
         };
         let tmp = tempfile::tempdir().unwrap();
@@ -1836,7 +1849,7 @@ mod tests {
     #[test]
     fn records_never_follow_a_symlink_out_of_the_rootfs() {
         let owners = Owners {
-            records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
+            records: libc6_records(),
             ..Owners::default()
         };
         let tmp = tempfile::tempdir().unwrap();
@@ -1873,7 +1886,7 @@ mod tests {
         // even the default selection fails on it.
         use std::os::unix::fs::PermissionsExt;
         let owners = Owners {
-            records: Records::Dpkg(vec![("libc6".into(), "Package: libc6\n".into())]),
+            records: libc6_records(),
             ..Owners::default()
         };
         let tmp = tempfile::tempdir().unwrap();
@@ -2049,9 +2062,6 @@ mod tests {
 
     #[test]
     fn a_short_spelling_needs_both_spellings_to_be_one_file() {
-        // The short spelling strips the `/usr/` component, never the bare letters.
-        assert_eq!("/usrlocal/x".strip_prefix("/usr/"), None);
-
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("real");
         let link = tmp.path().join("link");

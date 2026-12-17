@@ -2977,10 +2977,6 @@ mod tests {
 
     fn resolution(sonames: &[&str]) -> resolver::Resolution {
         resolver::Resolution {
-            sysroot: PathBuf::new(),
-            elf_types: Default::default(),
-            pins: Default::default(),
-            objects: Default::default(),
             interpreter: Some(resolver::ResolvedInterp {
                 image_path: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: std::path::PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
@@ -2992,12 +2988,7 @@ mod tests {
                     path: std::path::PathBuf::from(format!("/lib/{s}")),
                 })
                 .collect(),
-            missing: vec![],
-            edges: vec![],
-            hints: vec![],
-            notes: vec![],
-            arch_warnings: vec![],
-            musl: None,
+            ..resolver::Resolution::default()
         }
     }
 
