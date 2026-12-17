@@ -1351,7 +1351,7 @@ const STRIP_ARG_BYTES: usize = 64 * 1024;
 /// A call that exits non-zero and leaves nothing new beside its targets is rerun one file at a
 /// time, in order, so the error names the file that broke, exactly as a per-file run did. A
 /// spawn failure is final: no rerun. So is a call killed by a signal, or one that leaves a new
-/// entry beside a target, as strip's temp file.
+/// entry beside a target, such as strip's temp file.
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
     let mut rest = paths;
     while !rest.is_empty() {
