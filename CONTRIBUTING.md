@@ -87,7 +87,7 @@ for the SBOM, so in CI a missing `syft` fails them.
 
 `tests/differential.rs` uses the real glibc loader as the reference. It compiles random library
 layouts with `cc`, packs each one, and runs the packed rootfs in a chroot. If `pack` exits 0, the
-program must start. Every PR runs 64 fixed cases, and the nightly `differential.yml` workflow
+program must start. Every PR that is ready for review runs 64 fixed cases, and the nightly `differential.yml` workflow
 runs thousands from a new seed. A failure prints the seed of each broken case. To repeat one,
 set `SCRATCHSMITH_DIFF_SEED=<seed>` and `SCRATCHSMITH_DIFF_CASES=1`.
 
@@ -155,8 +155,8 @@ A change that breaks one of these is wrong, even with every test green:
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
    `required!`/`optional!` macros in unit tests). The secret scan, workflow audit and CodeQL gates
    run too.
-   A draft PR runs only these checks: the PR title, the changeset note, the secret scan, the
-   workflow audits and CodeQL. `ci required checks passed` fails on a draft on purpose. Mark
+   On a draft PR, only the PR title, changeset note, secret scan, workflow audit and CodeQL
+   checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
@@ -199,7 +199,8 @@ the **`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is gene
 
 ## Review
 
-Every PR runs CI. To request a second-opinion pass, comment `@claude review`
+Every PR that is ready for review runs CI (a draft runs only the checks listed under
+"Keep it green"). To request a second-opinion pass, comment `@claude review`
 (maintainer-only). Merge does **not** require an approving review
 (`required_approving_review_count: 0`, because this is a solo project). Merge **does**
 require all review threads resolved and the required checks green. Be kind, and see the
