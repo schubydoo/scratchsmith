@@ -4683,7 +4683,7 @@ pub(crate) mod tests {
         // `pack` failed only later, at the stager's copy of the same file, naming a copy
         // rather than the read.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, mid, leaf, infos) = chain_fixture(root);
         let sysroot = Sysroot::new(root);
 
@@ -4738,7 +4738,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unparsable_elf_library_fails_and_a_data_file_fails() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, mid, _leaf, mut infos) = chain_fixture(root);
         // No scripted facts for libmid, and `touch` wrote the ELF magic into it: an ELF by
         // its own claim that does not parse. Its DT_NEEDED entries are unknown.
@@ -4788,7 +4788,7 @@ pub(crate) mod tests {
     #[test]
     fn a_needed_path_to_a_data_file_fails_the_resolution() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         touch(&exe);
         let secret = secret(root);
@@ -4829,7 +4829,7 @@ pub(crate) mod tests {
         // TASK-231. A/lib/libbar.so -> ../../B/libbar.so has RUNPATH $ORIGIN/deps, and
         // libdep.so is in A/lib/deps. glibc names A/lib, the directory it found the link in.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("A/bin/app");
         let real_bar = root.join("B/libbar.so");
         let dep = root.join("A/lib/deps/libdep.so");
@@ -4859,7 +4859,7 @@ pub(crate) mod tests {
     fn a_cpu_copy_beside_a_symlinked_library_is_noted_from_the_links_directory() {
         // The `$PLATFORM` probes take `$ORIGIN` from the link's directory too, as the search does.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("A/bin/app");
         let real_bar = root.join("B/libbar.so");
         let dep = root.join("A/lib/x86_64/libdep.so");
@@ -4927,7 +4927,7 @@ pub(crate) mod tests {
     fn a_needed_elf_that_is_not_a_shared_object_fails_but_an_include_stays() {
         use goblin::elf::header::{ET_CORE, ET_EXEC, ET_REL};
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, mid, _leaf, base) = chain_fixture(root);
         for (e_type, what) in [
             (ET_CORE, "a core dump (ET_CORE)"),
@@ -4972,7 +4972,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pt_interp_the_kernel_cannot_load_fails() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, _mid, _leaf, mut infos) = chain_fixture(root);
         let loader = canonical(&root.join("lib64/ld-linux-x86-64.so.2"));
         let mut core = elf(&[], &[], &[], None);
@@ -5004,7 +5004,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pt_interp_that_does_not_parse_fails() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, _mid, _leaf, mut infos) = chain_fixture(root);
         let loader = canonical(&root.join("lib64/ld-linux-x86-64.so.2"));
         infos.remove(&loader);
@@ -5065,7 +5065,7 @@ pub(crate) mod tests {
     #[test]
     fn the_interpreter_must_be_a_regular_elf_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         touch(&exe);
         secret(root);
@@ -5122,7 +5122,7 @@ pub(crate) mod tests {
     fn a_dotdot_path_to_a_real_elf_still_resolves() {
         // `..` reads nothing an absolute path cannot, so content is the only thing checked.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let loader = root.join("lib64/ld-linux-x86-64.so.2");
         let lib = root.join("lib/libfoo.so");
@@ -6612,7 +6612,7 @@ pub(crate) mod tests {
     #[test]
     fn a_platform_token_fails_only_where_it_has_no_value() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         touch(&exe);
         // `Err` carries the error text, `Ok` a resolution that went through.
@@ -6755,7 +6755,7 @@ pub(crate) mod tests {
         // Graph: exe (RPATH app/libs) -> libmid (RUNPATH elsewhere) -> libleaf.
         // glibc skips every RPATH, the ancestors' included, for an object that has RUNPATH.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let mid = root.join("app/libs/libmid.so");
         let rpath_leaf = root.join("app/libs/libleaf.so");
@@ -6775,10 +6775,7 @@ pub(crate) mod tests {
                 ),
                 // Both copies are plain parsable leaves, wherever they are found.
                 (canonical(&rpath_leaf), elf(&[], &[], &[], None)),
-                (
-                    canonical(root).join("usr/lib/libleaf.so"),
-                    elf(&[], &[], &[], None),
-                ),
+                (root.join("usr/lib/libleaf.so"), elf(&[], &[], &[], None)),
             ])
         };
         let resolve = |infos| resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos });
@@ -6799,7 +6796,7 @@ pub(crate) mod tests {
         // One hint names the cause and the fix: the dir, the object, RUNPATH.
         assert_eq!(res.hints.len(), 1, "{:?}", res.hints);
         let hint = &res.hints[0];
-        let libs_dir = canonical(root).join("app/libs").display().to_string();
+        let libs_dir = root.join("app/libs").display().to_string();
         assert!(
             hint.contains("`libleaf.so`")
                 && hint.contains(&format!("is in {libs_dir},"))
@@ -6829,7 +6826,7 @@ pub(crate) mod tests {
         // -> libleaf, only in app/libs. RUNPATH stops RPATH for libmid's own lookups only:
         // glibc walks libchild's loader chain past libmid to the exe's RPATH.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let mid = root.join("usr/lib/libmid.so");
         let child = root.join("usr/lib/libchild.so");
@@ -6881,7 +6878,7 @@ pub(crate) mod tests {
         // ld joins several -rpath flags into one string, and ld.so splits it on ':'
         // (`decompose_rpath`). A missing first entry does not hide a later one.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let a = root.join("app/a/libfoo.so");
         touch(&a);
         for list in [
@@ -6928,7 +6925,7 @@ pub(crate) mod tests {
         // directory the program starts in, which a build cannot know. So it is skipped, and
         // in particular it does not stand for the object's own directory.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let beside = root.join("app/libfoo.so");
         touch(&beside);
         for list in [":/opt/none", "/opt/none:", "/opt/none::/x", ":"] {
@@ -6987,7 +6984,7 @@ pub(crate) mod tests {
         // The child searches the split list it inherits. With RUNPATH on libmid it searches
         // none of it, and the hint names the one directory that holds the library.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let mid = root.join("app/libs/libmid.so");
         let leaf = root.join("app/libs/libleaf.so");
@@ -7014,7 +7011,7 @@ pub(crate) mod tests {
 
         let res = resolve(graph(&["/opt/a:/opt/b"])).unwrap();
         assert_eq!(res.missing, ["libleaf.so"]);
-        let libs_dir = canonical(root).join("app/libs").display().to_string();
+        let libs_dir = root.join("app/libs").display().to_string();
         assert_eq!(res.hints.len(), 1, "{:?}", res.hints);
         assert!(
             res.hints[0].contains(&format!("is in {libs_dir},")),
@@ -7028,7 +7025,7 @@ pub(crate) mod tests {
         // ld.so splits `$ORIGIN/x:y` into `$ORIGIN/x` and `y`, but the image's ld.so.cache
         // lists the staged `x:y` directory, so 1.x images with it start. Keep that result.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let colon = root.join("app/x:y/libfoo.so");
         touch(&colon);
         let list = "$ORIGIN/x:y";
@@ -7131,7 +7128,8 @@ pub(crate) mod tests {
         ] {
             for rpath in [true, false] {
                 let tmp = tempfile::tempdir().unwrap();
-                let res = resolve_in_colon_dir(tmp.path(), needed, None, rpath);
+                let root = &canonical(tmp.path());
+                let res = resolve_in_colon_dir(root, needed, None, rpath);
                 assert!(
                     has(&res, needed) && res.missing.is_empty() && res.hints.is_empty(),
                     "{needed} (rpath {rpath}): {res:?}"
@@ -7151,10 +7149,11 @@ pub(crate) mod tests {
         ] {
             for rpath in [true, false] {
                 let tmp = tempfile::tempdir().unwrap();
-                let res = resolve_in_colon_dir(tmp.path(), needed, None, rpath);
+                let root = &canonical(tmp.path());
+                let res = resolve_in_colon_dir(root, needed, None, rpath);
                 assert_eq!(res.missing, [needed], "{needed} (rpath {rpath}): {res:?}");
                 assert!(res.libs.is_empty(), "{needed}: {res:?}");
-                let dir = canonical(tmp.path()).join("app/x:y").display().to_string();
+                let dir = root.join("app/x:y").display().to_string();
                 assert_eq!(res.hints.len(), 1, "{needed}: {:?}", res.hints);
                 let hint = &res.hints[0];
                 assert!(
@@ -7221,7 +7220,7 @@ pub(crate) mod tests {
     fn a_name_ldconfig_skips_in_a_colon_dir_comes_from_a_default_dir() {
         // The skipped copy does not hide a copy in a default directory, which ld.so finds.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let colon = root.join("app/x:y/foo.so");
         let default = root.join("usr/lib/foo.so");
@@ -7252,7 +7251,7 @@ pub(crate) mod tests {
         // data file, a plugin with a non-lib name and a dev name with another SONAME all
         // stage from x:y, as in 1.x, and a same-named default-dir copy does not take over.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/exe");
         let conf = root.join("app/x:y/app.conf");
         let plugin = root.join("app/x:y/plugin.so");
@@ -8479,7 +8478,7 @@ pub(crate) mod tests {
     fn a_library_of_another_class_is_skipped_and_the_search_goes_on() {
         // TASK-213. ld.so skips a 32-bit copy in `lib` and loads the 64-bit one in `lib64`.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (_, res) = resolve_with_copies(root, "libx.so.1", &[("lib", false), ("lib64", true)]);
         let lib = res.libs.iter().find(|l| l.soname == "libx.so.1").unwrap();
         assert_eq!(lib.path, canonical(&root.join("a/lib64/libx.so.1")));
@@ -8494,7 +8493,7 @@ pub(crate) mod tests {
         // TASK-213, decision: no refusal. The pick is the one copy, as before, and a warning
         // names it and says the image cannot load it.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, res) = resolve_with_copies(root, "libx.so.1", &[("lib", false)]);
         let lib = res.libs.iter().find(|l| l.soname == "libx.so.1").unwrap();
         assert_eq!(lib.path, canonical(&root.join("a/lib/libx.so.1")));
@@ -8517,7 +8516,7 @@ pub(crate) mod tests {
         // Review nit on PR 551. `lib` is relative, a gap entry. Its 32-bit copy is skipped, so
         // the pick is the 64-bit one in `$ORIGIN/lib64`, which ld.so searches: no note.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (_, res) = resolve_with_copies_on(
             root,
             "lib:$ORIGIN/lib64",
@@ -8567,7 +8566,7 @@ pub(crate) mod tests {
     #[test]
     fn a_library_of_another_class_named_by_path_stages_with_a_warning() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let path = root.join("a/lib/libx.so.1");
         let (_, res) = resolve_with_copies(
             root,
@@ -8662,7 +8661,7 @@ pub(crate) mod tests {
         // exe -> {a, b}; a -> c; b -> c. c is a single real file, so the closed set
         // must contain it exactly once (dedup by real path).
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let dir = root.join("usr/lib/x86_64-linux-gnu");
         let loader = root.join("lib64/ld-linux-x86-64.so.2");
         let (exe, a, b, c) = (
@@ -8722,7 +8721,7 @@ pub(crate) mod tests {
         copies: &[&str],
     ) -> (Option<PathBuf>, Vec<String>, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         fs::create_dir_all(root.join("usr/lib")).unwrap();
         std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
         if let Some(dir) = libc_dir {
@@ -8748,13 +8747,7 @@ pub(crate) mod tests {
             .libs
             .iter()
             .find(|l| l.soname == "libfoo.so.1")
-            .map(|found| {
-                found
-                    .path
-                    .strip_prefix(canonical(root))
-                    .unwrap()
-                    .to_path_buf()
-            });
+            .map(|found| found.path.strip_prefix(root).unwrap().to_path_buf());
         (found, res.notes, canonical(&exe))
     }
 
@@ -8861,7 +8854,7 @@ pub(crate) mod tests {
         // An aarch64 libc in usr/lib64 comes first in the default dirs, but cannot be the
         // x86_64 binary's glibc.
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let foreign = root.join("usr/lib64/libc.so.6");
         let native = root.join("usr/lib/x86_64-linux-gnu/libc.so.6");
         let exe = root.join("opt/app/bin/exe");
@@ -8901,7 +8894,7 @@ pub(crate) mod tests {
     #[test]
     fn a_soname_already_loaded_resolves_without_a_search() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let (exe, bar, foo) = app_layout(root);
         let mut infos = HashMap::new();
         infos.insert(
@@ -8965,7 +8958,7 @@ pub(crate) mod tests {
     #[test]
     fn a_loaded_object_matches_by_its_dt_soname() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/bin/exe");
         let bar = root.join("app/lib/libbar.so.1");
         let foo = root.join("app/lib/libfoo.so");
@@ -9003,7 +8996,7 @@ pub(crate) mod tests {
     #[test]
     fn the_loader_matches_by_its_soname_and_no_host_copy_is_staged() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &canonical(tmp.path());
         let exe = root.join("app/bin/exe");
         let loader = root.join("opt/glibc/lib/ld-linux-x86-64.so.2");
         let libdir = root.join("usr/lib/x86_64-linux-gnu");
@@ -9686,7 +9679,7 @@ pub(crate) mod tests {
             }
 
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             // A file of a reserved name on the search path is never reached. A glibc linker
             // script named libc.so is what Debian has there.
@@ -9718,7 +9711,7 @@ pub(crate) mod tests {
         #[test]
         fn runpath_wins_over_rpath_and_is_inherited_by_every_dependency_below() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("opt/run/liba.so.1"));
             touch(&root.join("opt/rpath/liba.so.1"));
@@ -9755,7 +9748,7 @@ pub(crate) mod tests {
         #[test]
         fn origin_expands_and_any_other_token_drops_the_whole_search_path() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("app/libs/liba.so.1"));
             touch(&root.join("app/more/libb.so.1"));
@@ -9822,7 +9815,7 @@ pub(crate) mod tests {
         #[test]
         fn the_path_file_sets_the_system_dirs_and_records_the_ones_used() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             fs::create_dir_all(root.join("etc")).unwrap();
             fs::write(
@@ -9860,7 +9853,7 @@ pub(crate) mod tests {
         fn a_found_path_away_from_the_real_file_is_recorded() {
             use std::os::unix::fs::symlink;
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             fs::create_dir_all(root.join("etc")).unwrap();
             fs::write(root.join("etc/ld-musl-x86_64.path"), b"/usr/lib64\n/lib\n").unwrap();
@@ -9935,7 +9928,7 @@ pub(crate) mod tests {
         #[test]
         fn a_loaded_file_name_is_not_searched_again_and_the_soname_is_never_read() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("app/libs/libz.so.1"));
             touch(&root.join("lib/libz.so.1"));
@@ -9973,7 +9966,7 @@ pub(crate) mod tests {
         #[test]
         fn the_same_file_under_two_names_is_one_object() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("lib/libz.so.1"));
             fs::hard_link(root.join("lib/libz.so.1"), root.join("lib/libz-alias.so")).unwrap();
@@ -9994,7 +9987,7 @@ pub(crate) mod tests {
         #[test]
         fn a_glibc_libc_fails_and_a_musl_libc_is_the_loader() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("lib/libg.so.6"));
             let mut glibc = elf(&[], &[], &[], None);
@@ -10050,7 +10043,7 @@ pub(crate) mod tests {
         #[test]
         fn the_first_file_of_a_name_is_used_even_of_another_class() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             touch(&root.join("lib/libz.so.1"));
             touch(&root.join("usr/lib/libz.so.1"));
@@ -10078,7 +10071,7 @@ pub(crate) mod tests {
         #[test]
         fn only_x86_64_musl_is_resolved() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = root.join("app/exe");
             touch(&exe);
             let err = |info: ElfInfo| {
@@ -10127,7 +10120,7 @@ pub(crate) mod tests {
         #[test]
         fn a_needed_name_that_reaches_a_data_file_is_refused() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path();
+            let root = &canonical(tmp.path());
             let exe = setup(root);
             let secret = secret(root);
             let infos = HashMap::from([(
