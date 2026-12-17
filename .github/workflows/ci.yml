@@ -8,6 +8,18 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `ready_for_review` joins the default types. On a draft PR every job but
+    # the aggregator skips: each has `github.event.pull_request.draft != true`.
+    # The test is `!= true`, not `== false`, because the field is null on a
+    # push to main. The aggregator still runs on a draft and fails. A skipped
+    # required check counts as passing, and the run after the flip creates its
+    # aggregator check only when the other jobs end, so a skipped one would let
+    # the PR merge with no CI result in that time. Flipping the PR ready starts
+    # the whole run on its head. This lets a batch of draft PRs wait and get CI
+    # one at a time. A PR converted back to draft keeps its running run until
+    # its next push, which cancels it. Do not re-run a run from the draft time:
+    # it replays draft: true and fails again. Flip the PR or push instead.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Least privilege by default (OpenSSF Scorecard Token-Permissions).
 permissions:
@@ -23,6 +35,7 @@ env:
 jobs:
   lint:
     name: fmt · clippy · docs · typos
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~40s; 10-minute floor
     steps:
@@ -70,6 +83,7 @@ jobs:
     # Prove the crate still builds on its declared MSRV, not just latest stable.
     # scratchsmith pins MSRV 1.96 (unlike the sibling repos, which track stable).
     name: build (MSRV 1.96)
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~30s; 10-minute floor
     steps:
@@ -95,6 +109,7 @@ jobs:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests
     # need ldconfig / the ELF loader / Docker, which don't exist on macOS/Windows.
     name: test
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 15 # about 3x the slowest of 12 green runs (~4.5 min)
     steps:
@@ -181,6 +196,7 @@ jobs:
 
   coverage:
     name: coverage
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20 # about 3x the slowest of 12 green runs (~6 min)
     steps:
@@ -239,6 +255,7 @@ jobs:
 
   supply-chain:
     name: audit · deny
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~25s; 10-minute floor
     steps:
@@ -270,6 +287,7 @@ jobs:
     # path with curl and, with curl hidden, with wget; a wrapper logs every call either tool
     # makes, and none may go to api.github.com. Then a pinned VERSION without its `v`.
     name: install.sh
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # three small downloads; 10-minute floor, as for the other jobs
     steps:
@@ -337,6 +355,7 @@ jobs:
     # Generate the shell completion scripts and prove each one sources cleanly
     # under its own shell. bash ships on the runner; install zsh/fish.
     name: shell completions
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~1 min; 10-minute floor
     steps:
@@ -382,6 +401,7 @@ jobs:
     # rustls + aws-lc-rs. amd64 is enough to catch a link/TLS regression (same crates
     # + features as arm64); the release still builds both arches.
     name: build (static musl)
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~1 min; 10-minute floor
     steps:
@@ -435,6 +455,7 @@ jobs:
     # fail the pack if it ran (TASK-302), and a Go program with `pack go`, with and without
     # --cgo (TASK-304).
     name: pack on Alpine (musl)
+    if: github.event.pull_request.draft != true
     needs: musl
     runs-on: ubuntu-latest
     timeout-minutes: 10 # the oracle, the packs and Alpine's Go and gcc install take a few minutes
@@ -510,6 +531,7 @@ jobs:
     # ClusterFuzzLite run. `cargo check` type-checks the harness so that drift fails a required
     # check. Stable is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags), not to check.
     name: fuzz harness check
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~35s; 10-minute floor
     steps:
@@ -559,6 +581,7 @@ jobs:
     # current code and the last crates.io release carry the same version, and the check
     # assumes a patch. The maintainer's local release preflight lists each failed lint.
     name: semver-checks (informational)
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~75s; 10-minute floor
     steps:
@@ -577,6 +600,7 @@ jobs:
     # It also scans a Go program with the real syft and grype (TASK-301). A missing tool fails
     # here, where the suite's fake-tool tests prove only the wiring.
     name: pack real tools
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20 # the packs take under a minute; grype's database download takes the rest
     steps:
@@ -750,22 +774,30 @@ jobs:
     # The single status branch protection requires. Add new required jobs to needs.
     # `semver` is intentionally excluded — it is informational (see its comment above).
     name: ci required checks passed
+    # No draft guard here on purpose: see the pull_request trigger comment above.
     if: always()
     needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:
+      - name: Fail on a draft PR
+        if: github.event.pull_request.draft == true
+        run: |
+          echo "::error::Draft PR: CI did not run. Mark the PR ready for review to start it."
+          exit 1
       - name: Check required jobs passed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
+          # Only "success" passes. Every job above can skip on a draft, so a
+          # skipped need must fail here too, or an all-skipped run would pass.
           failing=$(echo "$NEEDS_JSON" | jq -r '
             to_entries[]
-            | select(.value.result != "success" and .value.result != "skipped")
+            | select(.value.result != "success")
             | "\(.key): \(.value.result)"
           ')
           if [ -n "$failing" ]; then
-            echo "Failed or cancelled jobs:"
+            echo "Jobs that did not succeed:"
             echo "$failing"
             exit 1
           fi
