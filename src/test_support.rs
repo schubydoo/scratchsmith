@@ -180,14 +180,33 @@ pub fn dso_bytes(
 /// Whether process `pid` ends within 10 seconds. A killed process may linger as a zombie of
 /// init for a moment, so this polls its state.
 pub fn ended(pid: i32) -> bool {
-    let gone = || {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
-            .unwrap_or(true)
-    };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !gone() && std::time::Instant::now() < until {
+    settles(
+        || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|stat| dead(&stat))
+                .unwrap_or(true)
+        },
+        std::time::Duration::from_secs(10),
+    )
+}
+
+/// Whether `gone` turns true within `within`, polled every 50 ms. Returns the last poll's own
+/// answer: a fresh look after it can see a reaped zombie as `X`, or its pid reused.
+pub fn settles(mut gone: impl FnMut() -> bool, within: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + within;
+    loop {
+        let gone = gone();
+        if gone || std::time::Instant::now() >= until {
+            return gone;
+        }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    gone()
+}
+
+/// Whether a `/proc/<pid>/stat` line shows a dead task: `Z` (zombie) or `X` (being reaped,
+/// seen for a moment between `Z` and the pid's release). The name in parentheses may hold
+/// `") "` itself, so the state follows the last one.
+pub fn dead(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X']))
 }

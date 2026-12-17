@@ -585,6 +585,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_zombie_and_a_reaped_task_count_as_ended() {
+        // TASK-569: under load a killed grandchild read Z, then X a moment later, and `ended`
+        // reported it still running.
+        use crate::test_support::{dead, settles};
+        assert!(dead("42 (sleep) Z 1 42 42 0 -1"));
+        assert!(dead("42 (sleep) X 1 42 42 0 -1"));
+        assert!(!dead("42 (sleep) R 1 42 42 0 -1"));
+        assert!(!dead("42 (a) Z b) S 1 42 42 0 -1"));
+        assert!(!dead("garbage"));
+        // The poll that sees it gone is the answer, whatever a later look would show.
+        let mut polls = [false, true, false].into_iter();
+        assert!(settles(|| polls.next().unwrap(), Duration::from_secs(10)));
+        assert_eq!(polls.next(), Some(false));
+        let started = Instant::now();
+        assert!(!settles(|| false, Duration::from_millis(120)));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+    }
+
+    #[test]
     fn limit_text_reads_naturally() {
         assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
