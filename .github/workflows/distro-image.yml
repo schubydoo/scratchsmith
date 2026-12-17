@@ -23,6 +23,8 @@ jobs:
       group: ${{ github.workflow }}
       cancel-in-progress: true
     steps:
+      - name: Deliberate lint failure (TASK-419 criterion 6, reverted next)
+        run: echo $HOME
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
