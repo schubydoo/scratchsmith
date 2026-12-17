@@ -34,7 +34,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::differential::{chroot_available, env_u64, in_rootfs, run, text, Rng};
+use common::differential::{
+    chroot_available, dir_of, in_rootfs, needs, run, run_cases, s, text, total, Node, Rng,
+};
 use common::{musl_gcc, skip_required};
 
 const DEFAULT_SEED: u64 = 0x5eed_3000;
@@ -126,8 +128,20 @@ impl Lib {
             _ => format!("{}/{}", self.dir, self.needed()),
         }
     }
-    fn value(&self) -> u64 {
-        self.index as u64 + 1
+}
+
+impl Node for Lib {
+    fn index(&self) -> usize {
+        self.index
+    }
+    fn dir(&self) -> &'static str {
+        self.dir
+    }
+    fn parent(&self) -> Option<usize> {
+        self.parent
+    }
+    fn also(&self) -> Option<usize> {
+        self.also
     }
 }
 
@@ -162,14 +176,6 @@ struct Layout {
     // Set when the program dlopen's library 0 from this path instead of linking it. pack gets
     // it with --add-binary, at its own path.
     plugin: Option<PathBuf>,
-}
-
-fn dir_of(layout: &Layout, object: usize) -> &'static str {
-    if object == 0 {
-        "bin"
-    } else {
-        layout.libs[object - 1].dir
-    }
 }
 
 // A search-path entry from `from` to `to`, both relative to `root`. `lib/sub` is sometimes
@@ -263,7 +269,7 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
             6..=8 => ancestor(&layout, needer, rng),
             _ => continue,
         };
-        let from = dir_of(&layout, holder);
+        let from = dir_of(&layout.libs, holder);
         let e = entry(rng, root, from, layout.libs[i].dir);
         layout.paths[holder].push(e);
     }
@@ -280,7 +286,7 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
     }
     for object in 0..objects {
         if matches!(layout.tags[object], Tags::Both) {
-            let e = entry(rng, root, dir_of(&layout, object), SHADOW);
+            let e = entry(rng, root, dir_of(&layout.libs, object), SHADOW);
             layout.decoys[object].push(e);
         }
     }
@@ -313,36 +319,13 @@ fn ancestor(layout: &Layout, object: usize, rng: &mut Rng) -> usize {
     rng.pick(&chain)
 }
 
-fn needs(lib: &Lib, object: usize) -> bool {
-    lib.parent.map_or(0, |p| p + 1) == object || lib.also == Some(object)
-}
-
-fn total(layout: &Layout, object: usize) -> u64 {
-    let own = if object == 0 {
-        0
-    } else {
-        layout.libs[object - 1].value()
-    };
-    let children: u64 = layout
-        .libs
-        .iter()
-        .filter(|l| needs(l, object))
-        .map(|l| total(layout, l.index + 1))
-        .sum();
-    own + children
-}
-
-fn s(p: &Path) -> String {
-    p.display().to_string()
-}
-
 // Whether `object` links library `lib`. The program dlopen's library 0 when it is the plugin.
 fn links(layout: &Layout, lib: &Lib, object: usize) -> bool {
     needs(lib, object) && !(object == 0 && lib.index == 0 && layout.plugin.is_some())
 }
 
 fn source(layout: &Layout, object: usize) -> String {
-    let children: Vec<&Lib> = layout.libs.iter().filter(|l| needs(l, object)).collect();
+    let children: Vec<&Lib> = layout.libs.iter().filter(|l| needs(*l, object)).collect();
     let mut src = String::new();
     for c in &children {
         if links(layout, c, object) {
@@ -364,7 +347,7 @@ fn source(layout: &Layout, object: usize) -> String {
         .map(|c| format!(" + f{}()", c.index))
         .collect();
     if object == 0 {
-        let expect = total(layout, 0);
+        let expect = total(&layout.libs, 0);
         writeln!(
             src,
             "int main(void){{ return (0{sum}) == {expect} ? 0 : 3; }}"
@@ -660,31 +643,5 @@ fn every_packed_musl_image_runs_like_the_musl_loader_says() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }
-    let first = env_u64("SCRATCHSMITH_DIFF_SEED", DEFAULT_SEED);
-    let cases = env_u64("SCRATCHSMITH_DIFF_CASES", DEFAULT_CASES);
-    let mut failures = Vec::new();
-    let mut packed = 0;
-    for seed in first..first + cases {
-        match check(seed) {
-            Ok(true) => packed += 1,
-            Ok(false) => {}
-            Err(e) => failures.push(e),
-        }
-    }
-    eprintln!(
-        "{cases} musl cases from seed {first:#x}: {packed} packed and ran, {} refused, {} failed",
-        cases - packed - failures.len() as u64,
-        failures.len()
-    );
-    assert!(
-        failures.is_empty(),
-        "{} of {cases} musl cases broke an invariant. Repeat one with \
-         SCRATCHSMITH_DIFF_SEED=<seed> SCRATCHSMITH_DIFF_CASES=1.\n\n{}",
-        failures.len(),
-        failures.join("\n\n")
-    );
-    assert!(
-        cases < 8 || packed > 0,
-        "no case packed: the generator is broken"
-    );
+    run_cases("musl", DEFAULT_SEED, DEFAULT_CASES, check);
 }

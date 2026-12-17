@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
-use common::differential::{chroot_available, env_u64, in_rootfs, run, text, Rng};
+use common::differential::{
+    chroot_available, dir_of, in_rootfs, needs, run, run_cases, s, text, total, Node, Rng,
+};
 use common::{cc, cc_available, skip_required};
 
 const DEFAULT_SEED: u64 = 0x5eed_2000;
@@ -92,8 +94,20 @@ impl Lib {
             _ => self.needed(),
         }
     }
-    fn value(&self) -> u64 {
-        self.index as u64 + 1
+}
+
+impl Node for Lib {
+    fn index(&self) -> usize {
+        self.index
+    }
+    fn dir(&self) -> &'static str {
+        self.dir
+    }
+    fn parent(&self) -> Option<usize> {
+        self.parent
+    }
+    fn also(&self) -> Option<usize> {
+        self.also
     }
 }
 
@@ -118,15 +132,6 @@ struct Layout {
     // Search-path entries and dtags per object: index 0 is the program, i + 1 is library i.
     paths: Vec<Vec<String>>,
     tags: Vec<Tags>,
-}
-
-// The directory an object sits in, relative to the case root.
-fn dir_of(layout: &Layout, object: usize) -> &'static str {
-    if object == 0 {
-        "bin"
-    } else {
-        layout.libs[object - 1].dir
-    }
 }
 
 // A search-path entry from `from` (an object's directory) to `to`, both under `root`.
@@ -206,7 +211,7 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
             7 | 8 => 0,
             _ => continue,
         };
-        let from = dir_of(&layout, holder);
+        let from = dir_of(&layout.libs, holder);
         let e = entry(rng, root, from, layout.libs[i].dir);
         layout.paths[holder].push(e);
     }
@@ -229,34 +234,9 @@ fn generate(rng: &mut Rng, root: &Path) -> Layout {
     layout
 }
 
-// Does `object` (0 the program, j + 1 library j) name `lib` in its DT_NEEDED?
-fn needs(lib: &Lib, object: usize) -> bool {
-    lib.parent.map_or(0, |p| p + 1) == object || lib.also == Some(object)
-}
-
-// What `object`'s function returns: its own value plus each child's, once per needer.
-fn total(layout: &Layout, object: usize) -> u64 {
-    let own = if object == 0 {
-        0
-    } else {
-        layout.libs[object - 1].value()
-    };
-    let children: u64 = layout
-        .libs
-        .iter()
-        .filter(|l| needs(l, object))
-        .map(|l| total(layout, l.index + 1))
-        .sum();
-    own + children
-}
-
-fn s(p: &Path) -> String {
-    p.display().to_string()
-}
-
 // The C source of one object: its own value plus the values of what it needs.
 fn source(layout: &Layout, object: usize) -> String {
-    let children: Vec<&Lib> = layout.libs.iter().filter(|l| needs(l, object)).collect();
+    let children: Vec<&Lib> = layout.libs.iter().filter(|l| needs(*l, object)).collect();
     let mut src = String::new();
     for c in &children {
         writeln!(src, "extern int f{}(void);", c.index).unwrap();
@@ -266,7 +246,7 @@ fn source(layout: &Layout, object: usize) -> String {
         .map(|c| format!(" + f{}()", c.index))
         .collect();
     if object == 0 {
-        let expect = total(layout, 0);
+        let expect = total(&layout.libs, 0);
         writeln!(
             src,
             "int main(void){{ return (0{sum}) == {expect} ? 0 : 3; }}"
@@ -408,32 +388,5 @@ fn every_packed_image_runs_like_the_real_loader_says() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }
-    let first = env_u64("SCRATCHSMITH_DIFF_SEED", DEFAULT_SEED);
-    let cases = env_u64("SCRATCHSMITH_DIFF_CASES", DEFAULT_CASES);
-    let mut failures = Vec::new();
-    let mut packed = 0;
-    for seed in first..first + cases {
-        match check(seed) {
-            Ok(true) => packed += 1,
-            Ok(false) => {}
-            Err(e) => failures.push(e),
-        }
-    }
-    eprintln!(
-        "{cases} cases from seed {first:#x}: {packed} packed and ran, {} refused, {} failed",
-        cases - packed - failures.len() as u64,
-        failures.len()
-    );
-    assert!(
-        failures.is_empty(),
-        "{} of {cases} cases broke an invariant. Repeat one with \
-         SCRATCHSMITH_DIFF_SEED=<seed> SCRATCHSMITH_DIFF_CASES=1.\n\n{}",
-        failures.len(),
-        failures.join("\n\n")
-    );
-    // Without a packed case, the run proved nothing about the images.
-    assert!(
-        cases < 8 || packed > 0,
-        "no case packed: the generator is broken"
-    );
+    run_cases("glibc", DEFAULT_SEED, DEFAULT_CASES, check);
 }

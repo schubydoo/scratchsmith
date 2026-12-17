@@ -1,6 +1,9 @@
 //! Helpers shared by the differential pack-and-run tests, `tests/differential.rs` (glibc) and
-//! `tests/differential_musl.rs` (musl), so a fix to the seed parsing or the chroot run reaches
-//! both.
+//! `tests/differential_musl.rs` (musl), so a fix to the seed loop, the layout sums or the chroot
+//! run reaches both. `tests/fixtures.rs` uses `in_rootfs` and `chroot_available` too.
+//!
+//! Each file keeps its own `Lib`, generator and build, so a change to one cannot shift the
+//! other's seeds.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -28,6 +31,92 @@ impl Rng {
     pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
         items[self.below(items.len())]
     }
+}
+
+/// The library of a case layout, as the shared helpers read it. Objects are numbered 0 for the
+/// program and j + 1 for library j.
+pub trait Node {
+    fn index(&self) -> usize;
+    fn dir(&self) -> &'static str;
+    /// None: the program needs it. Some(j): library j needs it.
+    fn parent(&self) -> Option<usize>;
+    /// A second needer, as an object number.
+    fn also(&self) -> Option<usize>;
+    fn value(&self) -> u64 {
+        self.index() as u64 + 1
+    }
+}
+
+/// The directory an object sits in, relative to the case root.
+pub fn dir_of<L: Node>(libs: &[L], object: usize) -> &'static str {
+    if object == 0 {
+        "bin"
+    } else {
+        libs[object - 1].dir()
+    }
+}
+
+/// Does `object` name `lib` in its DT_NEEDED?
+pub fn needs<L: Node>(lib: &L, object: usize) -> bool {
+    lib.parent().map_or(0, |p| p + 1) == object || lib.also() == Some(object)
+}
+
+/// What `object`'s function returns: its own value plus each child's, once per needer.
+pub fn total<L: Node>(libs: &[L], object: usize) -> u64 {
+    let own = if object == 0 {
+        0
+    } else {
+        libs[object - 1].value()
+    };
+    let children: u64 = libs
+        .iter()
+        .filter(|l| needs(*l, object))
+        .map(|l| total(libs, l.index() + 1))
+        .sum();
+    own + children
+}
+
+pub fn s(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// Run `check` on each seed from `SCRATCHSMITH_DIFF_SEED` for `SCRATCHSMITH_DIFF_CASES` cases,
+/// then fail with every broken case. `check` returns whether pack succeeded, or the report of
+/// the broken invariant, which starts `seed 0x...: ` for the nightly sweep's summary.
+pub fn run_cases(
+    label: &str,
+    default_seed: u64,
+    default_cases: u64,
+    check: impl Fn(u64) -> Result<bool, String>,
+) {
+    let first = env_u64("SCRATCHSMITH_DIFF_SEED", default_seed);
+    let cases = env_u64("SCRATCHSMITH_DIFF_CASES", default_cases);
+    let mut failures = Vec::new();
+    let mut packed = 0;
+    for seed in first..first + cases {
+        match check(seed) {
+            Ok(true) => packed += 1,
+            Ok(false) => {}
+            Err(e) => failures.push(e),
+        }
+    }
+    eprintln!(
+        "{cases} {label} cases from seed {first:#x}: {packed} packed and ran, {} refused, {} failed",
+        cases - packed - failures.len() as u64,
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{} of {cases} {label} cases broke an invariant. Repeat one with \
+         SCRATCHSMITH_DIFF_SEED=<seed> SCRATCHSMITH_DIFF_CASES=1.\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+    // Without a packed case, the run proved nothing about the images.
+    assert!(
+        cases < 8 || packed > 0,
+        "no case packed: the generator is broken"
+    );
 }
 
 /// Run `cmd` with the loader's environment overrides cleared, so the host's own settings
