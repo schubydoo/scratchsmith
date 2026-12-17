@@ -204,12 +204,15 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let kept = keep_wanted(&mut headers, wanted);
     // Closing the pipe ends an export that is still writing.
     let ended = headers.ended;
-    drop(headers);
     // On an early error the rest of the export is not read, so rpmdb is stopped, unless it has
-    // already exited by itself. At the end of the stream it is ending by itself, but it gets
-    // only `EXIT_AFTER_EXPORT` for that. Its own exit status is the one to report.
-    let stopped = if kept.is_err() && !ended {
-        matches!(child.try_wait(), Ok(None))
+    // already exited by itself. That is checked before the close: an rpmdb that the close ends
+    // by SIGPIPE did not fail by itself. At the end of the stream it is ending by itself, but
+    // it gets only `EXIT_AFTER_EXPORT` for that. Its own exit status is the one to report.
+    let early_error = kept.is_err() && !ended;
+    let exited_first = early_error && !matches!(child.try_wait(), Ok(None));
+    drop(headers);
+    let stopped = if early_error {
+        !exited_first
     } else {
         !exited_within(&mut child, EXIT_AFTER_EXPORT)
     };
@@ -347,9 +350,10 @@ fn in_parallel_with<J: Sync, A: Send>(
 // Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
 // it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
 // stale Berkeley DB locks. `rpmdb --exportdb` stays unwatched for the same lock reason.
-// Nor is it spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL is the same
-// lock risk, and once scratchsmith is gone its next write to the closed pipe ends it anyway.
-// Ctrl-C reaches them through the process group.
+// Ctrl-C reaches the queries and rpmdb through the process group.
+// Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL is the
+// same lock risk. Once scratchsmith is gone, the next write to the closed pipe ends an rpmdb
+// that is still writing; one past its output is left to that Ctrl-C.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must

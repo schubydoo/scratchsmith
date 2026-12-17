@@ -4064,6 +4064,10 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
         let _ = Command::new("kill")
             .args(["-KILL", &pid.to_string()])
             .status();
+        // The fake rpmdb may loop for ever: leave no orphan behind.
+        if let Ok(rpmdb) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
+            let _ = Command::new("kill").args(["-KILL", rpmdb.trim()]).status();
+        }
         panic!("the pack still ran after 60 s");
     };
     let out = out.unwrap();
