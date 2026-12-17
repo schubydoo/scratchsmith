@@ -121,7 +121,9 @@ pub struct Config {
     /// Commands to run before and after the pack (`[hooks]`).
     #[serde(default)]
     pub hooks: Hooks,
-    /// Named profiles — `[profile.<name>]` sections that layer over the base config.
+    /// Named profiles — `[profile.<name>]` sections that layer over the base config. A profile
+    /// reuses this type, so every key works in both places, and `Config::load` rejects a nested
+    /// profile table (`reject_nested_profiles`) that this shape would otherwise accept.
     #[serde(default)]
     pub profile: HashMap<String, Config>,
 }
