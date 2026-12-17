@@ -307,8 +307,43 @@ pub fn gone(pid: impl std::fmt::Display) -> bool {
         .unwrap_or(true)
 }
 
+// The fields after `(comm)` of a /proc/<pid>/stat line: the state (field 3) at index 0, the
+// start time (field 22) at index 19. comm may hold ") ", so split at the last one.
+fn stat_fields(stat: &str) -> Vec<&str> {
+    stat.rsplit_once(") ")
+        .map_or(Vec::new(), |(_, f)| f.split(' ').collect())
+}
+
+/// The start time of the process that `stat` (a /proc/<pid>/stat line) describes. A pid is
+/// reused, but a pid and its start time name one process.
+pub fn start_time(stat: &str) -> Option<String> {
+    stat_fields(stat).get(19).map(|t| t.to_string())
+}
+
+/// Is the process that started at `start` gone, given the stat line of its pid (`None` when
+/// the pid is free)? A zombie counts as gone, and so does a later process on the same pid.
+pub fn gone_since(stat: Option<&str>, start: &str) -> bool {
+    let Some(f) = stat.map(stat_fields) else {
+        return true;
+    };
+    f.first().is_some_and(|s| s.starts_with('Z')) || f.get(19) != Some(&start)
+}
+
+/// Read `stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
+/// answer. A second read after the loop could see a new process on the reaped pid.
+pub fn waits_gone(stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        let gone = gone_since(stat().as_deref(), start);
+        if gone || Instant::now() >= until {
+            return gone;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Wait up to 20 s for the `label` process to write its pid to `pidfile`, kill `scratchsmith`
-/// and reap it within 10 s, then assert that process is `gone` within 10 s.
+/// and reap it within 10 s, then assert that process is gone within 10 s (`waits_gone`).
 pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label: &str) {
     let until = Instant::now() + Duration::from_secs(20);
     while !pidfile.exists() {
@@ -320,6 +355,12 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         .trim()
         .parse()
         .unwrap();
+    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+    // Read before the kill, while the pid is surely still the `label` process's own.
+    let start = stat()
+        .as_deref()
+        .and_then(start_time)
+        .unwrap_or_else(|| panic!("the {label} {pid} ended before the kill"));
     scratchsmith.kill().unwrap();
     // Bounded, so a kill that never lands fails here instead of waiting out the child.
     let until = Instant::now() + Duration::from_secs(10);
@@ -330,12 +371,8 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let until = Instant::now() + Duration::from_secs(10);
-    while !gone(pid) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
     assert!(
-        gone(pid),
+        waits_gone(stat, &start, Duration::from_secs(10)),
         "the {label} {pid} still runs after scratchsmith was killed"
     );
 }

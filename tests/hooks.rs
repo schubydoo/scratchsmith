@@ -289,3 +289,41 @@ fn a_killed_pack_stops_the_running_hook() {
         .unwrap();
     common::killing_scratchsmith_stops(pack, &tmp.path().join("pid"), "hook");
 }
+
+// The check behind the test above. A reaped hook's pid can go to another test's process, so
+// a process on the pid counts as the hook only with the hook's start time (field 22).
+#[test]
+fn a_reused_pid_counts_as_gone_and_a_surviving_hook_does_not() {
+    let line = |state: &str, start: &str| {
+        format!("4242 (a) b) {state} 1 4242 4242 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 {start} 1 1")
+    };
+    assert_eq!(
+        common::start_time(&line("S", "777")).as_deref(),
+        Some("777")
+    );
+    assert!(common::gone_since(None, "777"));
+    assert!(common::gone_since(Some(&line("Z", "777")), "777"));
+    assert!(common::gone_since(Some(&line("S", "778")), "777"));
+    assert!(!common::gone_since(Some(&line("S", "777")), "777"));
+
+    // A stub pid that another process took: gone at the first read, with no second read.
+    let reads = std::cell::Cell::new(0);
+    let reused = || {
+        reads.set(reads.get() + 1);
+        Some(line("S", "900"))
+    };
+    assert!(common::waits_gone(reused, "777", Duration::from_secs(10)));
+    assert_eq!(reads.get(), 1);
+    // A hook that survives is still not gone when the time runs out.
+    let survivor = || Some(line("S", "777"));
+    assert!(!common::waits_gone(
+        survivor,
+        "777",
+        Duration::from_millis(200)
+    ));
+
+    // The real stat line of this process agrees on the field.
+    let own = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let start = common::start_time(&own).unwrap();
+    assert!(!common::gone_since(Some(&own), &start));
+}
