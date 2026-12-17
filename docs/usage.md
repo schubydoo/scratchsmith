@@ -1354,6 +1354,7 @@ bug.
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry | 1 MiB |
 | Every byte read from the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
 | One archive entry | 2 GiB plus 2 MiB |
+| `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
 
 A layer that the manifest lists twice counts twice. Each listing counts at least the stored size
 of the layer. So a gzip layer that inflates to less still counts what `unpack` reads.

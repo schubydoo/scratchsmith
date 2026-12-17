@@ -1261,8 +1261,17 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
+    // Look only for this process's smoke containers (smoke_run names them
+    // scratchsmith-smoke-<pid>-<nanos>). The image is reproducible, so an ancestor filter also
+    // matched a parallel run of this test from another checkout, and its `rm -f` killed that
+    // run's container before its limit: exit 137 there, "a container was left" here (TASK-568).
     let left = Command::new("docker")
-        .args(["ps", "-aq", "--filter", &format!("ancestor={tag}")])
+        .args([
+            "ps",
+            "-aq",
+            "--filter",
+            &format!("name=scratchsmith-smoke-{}-", std::process::id()),
+        ])
         .output()
         .unwrap();
     let left = String::from_utf8_lossy(&left.stdout).trim().to_string();

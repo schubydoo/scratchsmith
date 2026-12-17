@@ -237,21 +237,15 @@ pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
 /// [`climbing_soname`] over a file of `size` bytes, read in blocks of `block` bytes, and only the
 /// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
 /// `FileExt::read_exact_at` does. The same function reads the bytes, so the answer is the one
-/// `climbing_soname` gives for the whole file. A failed read fails the call: no name is judged
-/// with a block missing. A `block` of 0 counts as 1.
+/// `climbing_soname` gives for the whole file. At most a few blocks are held at a time, so a
+/// block can be read again, a small, fixed number of times at most. A failed read fails the
+/// call: no name is judged with a block missing. A `block` of 0 counts as 1.
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
     read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
 ) -> std::io::Result<Option<Vec<u8>>> {
-    let bytes = BlockBytes {
-        read,
-        size,
-        block: block.max(1) as u64,
-        blocks: Default::default(),
-        last: Default::default(),
-        error: Default::default(),
-    };
+    let bytes = BlockBytes::new(size, block, read);
     let name = climbing_soname_in(&bytes);
     match bytes.error.into_inner() {
         Some(err) => Err(err),
@@ -279,16 +273,33 @@ impl SonameBytes for [u8] {
     }
 }
 
-// The blocks read so far, keyed by block number, so the cost follows the blocks touched. After a
-// failed read every byte reads as missing, and `climbing_soname_read` returns the error.
+// The most blocks `BlockBytes` holds. Each pass reads forward through one region (the program
+// headers, the dynamic entries, a run of names), so a few recent blocks serve it, and the block
+// cache stays this size however long a run is (TASK-584). The lists of entries and name starts
+// still grow with the file.
+const BLOCKS_HELD: usize = 8;
+
+// The blocks read last, by block number, so the cost follows the blocks touched. After a failed
+// read every byte reads as missing, and `climbing_soname_read` returns the error.
 struct BlockBytes<F> {
     read: F,
     size: u64,
     block: u64,
-    blocks: std::cell::RefCell<std::collections::BTreeMap<u64, std::rc::Rc<[u8]>>>,
-    // The block read last, checked before the map: most reads are next to the one before.
-    last: std::cell::RefCell<Option<(u64, std::rc::Rc<[u8]>)>>,
+    // Most recent first, at most `BLOCKS_HELD`.
+    blocks: std::cell::RefCell<std::collections::VecDeque<(u64, Vec<u8>)>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
+}
+
+impl<F> BlockBytes<F> {
+    fn new(size: u64, block: usize, read: F) -> Self {
+        BlockBytes {
+            read,
+            size,
+            block: block.max(1) as u64,
+            blocks: Default::default(),
+            error: Default::default(),
+        }
+    }
 }
 
 impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F> {
@@ -300,34 +311,35 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
             return None;
         }
         let (index, offset) = (at / self.block, at % self.block);
-        if let Some((last, block)) = &*self.last.borrow() {
-            if *last == index {
-                return block.get(offset as usize).copied();
+        let mut blocks = self.blocks.borrow_mut();
+        if let Some(i) = blocks.iter().position(|(held, _)| *held == index) {
+            if i > 0 {
+                blocks.make_contiguous()[..=i].rotate_right(1);
             }
+            return blocks[0].1.get(offset as usize).copied();
         }
-        let cached = self.blocks.borrow().get(&index).cloned();
-        let block = match cached {
-            Some(block) => block,
-            None => {
-                let start = at - offset;
-                // At most `block`, which came from a `usize`.
-                let mut buf = vec![0; self.block.min(self.size - start) as usize];
-                if let Err(err) = (self.read)(&mut buf, start) {
-                    *self.error.borrow_mut() = Some(err);
-                    return None;
-                }
-                let block: std::rc::Rc<[u8]> = buf.into();
-                self.blocks.borrow_mut().insert(index, block.clone());
-                block
-            }
-        };
-        let byte = block.get(offset as usize).copied();
-        *self.last.borrow_mut() = Some((index, block));
+        let start = at - offset;
+        // With every slot taken, the oldest block's buffer is reused: `read` fills all of it.
+        let mut buf = if blocks.len() >= BLOCKS_HELD {
+            blocks.pop_back().map(|(_, buf)| buf)
+        } else {
+            None
+        }
+        .unwrap_or_default();
+        // At most `block`, which came from a `usize`.
+        buf.resize(self.block.min(self.size - start) as usize, 0);
+        if let Err(err) = (self.read)(&mut buf, start) {
+            *self.error.borrow_mut() = Some(err);
+            return None;
+        }
+        let byte = buf.get(offset as usize).copied();
+        blocks.push_front((index, buf));
         byte
     }
 }
 
-// Where each name that `raw_sonames` reads starts, once each, in the order they are found.
+// Where each name that `raw_sonames` reads starts, in the order they are found. An offset that
+// two readings find is listed twice: both callers take a repeat.
 fn name_starts<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<u64> {
     let mut starts = Vec::new();
     if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
@@ -341,14 +353,15 @@ fn name_starts<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<u64> {
         _ => &[false, true],
     };
     let file_le = bytes.at(5) != Some(2);
-    let mut seen = std::collections::HashSet::new();
+    let host_le = cfg!(target_endian = "little");
+    let orders: &[bool] = if file_le == host_le {
+        &[file_le]
+    } else {
+        &[file_le, host_le]
+    };
     for &wide in widths {
-        for le in [file_le, cfg!(target_endian = "little")] {
-            for start in soname_starts(bytes, wide, le) {
-                if seen.insert(start) {
-                    starts.push(start);
-                }
-            }
+        for &le in orders {
+            starts.extend(soname_starts(bytes, wide, le));
         }
     }
     starts
@@ -1031,6 +1044,37 @@ pub(crate) mod tests {
         }
     }
 
+    // TASK-584: the path `pack` runs, read in blocks, over the long run above. It holds at most
+    // `BLOCKS_HELD` blocks of a file of many more, and reads each block about twice at most.
+    #[test]
+    fn a_long_run_read_in_blocks_holds_a_fixed_number_of_blocks() {
+        for strings in [
+            vec![b'a'; 1 << 16],
+            [vec![b'a'; 1 << 16], b"/..".to_vec()].concat(),
+        ] {
+            let file = sonames_into(&strings, 0..4096);
+            for block in [64, 4096] {
+                let reads = std::cell::Cell::new(0);
+                let bytes = BlockBytes::new(file.len() as u64, block, |buf: &mut [u8], at| {
+                    reads.set(reads.get() + 1);
+                    buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                    Ok(())
+                });
+                let found = climbing_soname_in(&bytes);
+                assert_eq!(found.is_some(), strings.ends_with(b"/.."));
+                let blocks = file.len().div_ceil(block);
+                assert!(blocks > 4 * BLOCKS_HELD, "{blocks} blocks");
+                let held = bytes.blocks.borrow().len();
+                assert!(held <= BLOCKS_HELD, "{held} blocks held, block {block}");
+                assert!(
+                    reads.get() <= 2 * blocks + 8,
+                    "{} reads of {blocks} blocks, block {block}",
+                    reads.get()
+                );
+            }
+        }
+    }
+
     // `climbing_soname` returns the first name, by offset, that `raw_sonames` reads with a `..`
     // part: every string of up to 6 bytes over `.`, `/`, `a` and NUL, with a name at each offset.
     #[test]
@@ -1212,6 +1256,28 @@ pub(crate) mod tests {
         }
     }
 
+    // A file marked big-endian whose fields are little-endian: ldconfig on a little-endian host
+    // reads them in its own order, finds the `..` name and would link it, so it is refused.
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn a_file_read_in_the_host_order_is_refused_whatever_its_mark() {
+        for wide in [false, true] {
+            let class = if wide { 2 } else { 1 };
+            let mut file = elf(class, 1, &[plain(wide, 0x100, b"../x.so")]);
+            file[5] = 2; // ELFDATA2MSB
+            assert_eq!(
+                climbing_soname(&file),
+                Some(b"../x.so".to_vec()),
+                "wide {wide}"
+            );
+            let read = climbing_soname_read(file.len() as u64, 16, |buf, at| {
+                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                Ok(())
+            });
+            assert_eq!(read.unwrap(), Some(b"../x.so".to_vec()), "wide {wide}");
+        }
+    }
+
     #[test]
     fn raw_sonames_takes_the_load_address_from_the_first_pt_load_only() {
         // The first PT_LOAD has an offset and an address that differ from each other, and
@@ -1238,12 +1304,22 @@ pub(crate) mod tests {
             whole[..whole.len() - 1].to_vec(),
             elf(2, 1, &[plain(true, 0x100, b"libonly.so")]),
             elf(3, 1, &[plain(false, 0x100, b"libc32.so")]),
+            // Both widths, and on a little-endian host both orders: up to four passes.
+            elf(
+                3,
+                2,
+                &[
+                    plain(false, 0x100, b"lib32.so"),
+                    plain(true, 0x400, b"lib64.so"),
+                ],
+            ),
             b"not an ELF".to_vec(),
         ];
         inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
         for bytes in &inputs {
             let want = climbing_soname(bytes);
-            for block in [1, 3, 7, 64, 4096] {
+            // The last size splits the file into eight blocks.
+            for block in [1, 3, 7, 64, 256, 4096, bytes.len().div_ceil(8).max(1)] {
                 let reads = std::cell::Cell::new(0);
                 let got = climbing_soname_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
@@ -1251,8 +1327,22 @@ pub(crate) mod tests {
                     Ok(())
                 });
                 assert_eq!(got.unwrap(), want, "block {block}");
-                // Each block is read once, however often a field in it is.
-                assert!(reads.get() <= bytes.len().div_ceil(block));
+                // Each block is read twice at most, however often a field in it is.
+                let blocks = bytes.len().div_ceil(block);
+                assert!(
+                    reads.get() <= 2 * blocks + 8,
+                    "{} reads of {blocks} blocks",
+                    reads.get()
+                );
+                // A file of up to eight blocks fits in those held: it is read once, however many
+                // passes read it.
+                if blocks <= 8 {
+                    assert!(
+                        reads.get() <= blocks,
+                        "{} reads of {blocks} blocks, block {block}",
+                        reads.get()
+                    );
+                }
             }
         }
         assert_eq!(climbing_soname(&whole), Some(b"../x.so".to_vec()));

@@ -1352,20 +1352,7 @@ const STRIP_ARG_BYTES: usize = 64 * 1024;
 /// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun. So is a
 /// call killed by a signal, which can leave strip's temp file beside a target.
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
-    let mut rest = paths;
-    while !rest.is_empty() {
-        // Each argument costs its bytes, its NUL and its pointer in argv.
-        let mut used = 0;
-        let fits = rest
-            .iter()
-            .position(|p| {
-                used += p.as_os_str().len() + 1 + std::mem::size_of::<usize>();
-                used > budget
-            })
-            .unwrap_or(rest.len())
-            .max(1);
-        let (chunk, tail) = rest.split_at(fits);
-        rest = tail;
+    for chunk in crate::proc::exec_runs(paths, budget) {
         let out = Command::new(program)
             .arg("--strip-unneeded")
             .args(chunk)
@@ -2199,7 +2186,8 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
 // lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
 // (`ldcache`) makes no link for a name with `/`.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
-// touches (TASK-554), each block once, and in time linear in the file size, however many
+// touches (TASK-554), with at most a few blocks held at a time (TASK-584; the lists of entries
+// and name starts still grow with the file), and in time linear in the file size, however many
 // DT_SONAME entries share a string (TASK-579).
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
