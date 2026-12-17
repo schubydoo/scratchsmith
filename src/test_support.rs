@@ -181,13 +181,22 @@ pub fn dso_bytes(
 /// init for a moment, so this polls its state.
 pub fn ended(pid: i32) -> bool {
     settles(
-        || {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .map(|stat| dead(&stat))
-                .unwrap_or(true)
-        },
+        || stat_gone(std::fs::read(format!("/proc/{pid}/stat"))),
         std::time::Duration::from_secs(10),
     )
+}
+
+/// Whether a read of `/proc/<pid>/stat` shows the task gone. Only a missing entry or ESRCH (a
+/// task mid-release) counts: another error, such as running out of file descriptors, says
+/// nothing about the task, so it panics rather than pass a live one. Bytes, as a name need
+/// not be UTF-8.
+pub fn stat_gone(read: std::io::Result<Vec<u8>>) -> bool {
+    match read {
+        Ok(stat) => dead(&String::from_utf8_lossy(&stat)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => true,
+        Err(e) => panic!("cannot read a process's state: {e}"),
+    }
 }
 
 /// Whether `gone` turns true within `within`, polled every 50 ms. Returns the last poll's own

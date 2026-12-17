@@ -604,6 +604,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_missing_task_reads_as_gone() {
+        use crate::test_support::stat_gone;
+        use std::io::{Error, ErrorKind};
+        assert!(!stat_gone(Ok(b"42 (sl\xffp) R 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sl\xffp) Z 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sleep) X 1".to_vec())));
+        assert!(stat_gone(Err(ErrorKind::NotFound.into())));
+        assert!(stat_gone(Err(Error::from_raw_os_error(libc::ESRCH))));
+        let other =
+            std::panic::catch_unwind(|| stat_gone(Err(Error::from_raw_os_error(libc::EMFILE))));
+        let text = other.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            text.starts_with("cannot read a process's state: "),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn limit_text_reads_naturally() {
         assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
