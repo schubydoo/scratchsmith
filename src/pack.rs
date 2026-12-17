@@ -2678,12 +2678,12 @@ mod tests {
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
-            let docker = Delivered::EngineLoad {
+            let engine = Delivered::EngineLoad {
                 tag: "app:1".into(),
                 smoked,
             };
             assert_eq!(
-                fields(report(docker, common(), None, None)),
+                fields(report(engine, common(), None, None)),
                 (s("app:1"), None, None, None, smoke_ok, None)
             );
         }

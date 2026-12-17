@@ -77,7 +77,7 @@ pub struct Timings {
 /// gate CI.
 #[derive(Debug, Clone, Serialize)]
 pub struct PackReport {
-    /// Image tag when an image was built (loaded into Docker).
+    /// Image tag when an image was built (loaded into the container engine).
     pub tag: Option<String>,
     /// Path of the OCI archive when `--oci-archive` was used (daemonless).
     pub archive: Option<String>,
