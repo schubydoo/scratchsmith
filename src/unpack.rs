@@ -90,12 +90,14 @@ fn run_within(
     platform: Option<&Platform>,
     total: u64,
 ) -> Result<UnpackReport> {
-    let spool = spool_dir(dest);
+    // A missing archive is named as such, not as a spool file a read-only directory refused.
+    std::fs::metadata(archive).with_context(|| format!("opening {}", printable(archive)))?;
+    let (first, spool) = spool_for(dest)?;
     let Layout {
         blobs,
         index,
         docker_manifest,
-    } = read_archive(archive, &spool)?;
+    } = read_archive(archive, first)?;
 
     let mut warnings = Vec::new();
     let manifest = match platform {
@@ -612,9 +614,9 @@ struct Layout {
 
 // Read every blob, index.json and manifest.json out of the OCI-layout tarball, verifying each
 // blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
-// extracting. Each blob is hashed as it streams to a spool file in `spool`, so no layer is held
+// extracting. Each blob is hashed as it streams to the spool file `spool`, so no layer is held
 // in memory.
-fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
+fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
     let file =
         std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
     let meta = file
@@ -624,7 +626,7 @@ fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
     let pipe = !meta.is_file();
     let mut ar = tar::Archive::new(TarGuard::new(file, budget, pipe));
     let mut blobs = Blobs {
-        spool: spool_file(spool)?,
+        spool,
         at: HashMap::new(),
     };
     let mut end = 0u64;
@@ -2705,21 +2707,67 @@ fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
 // The read size for spool files.
 const SPOOL_BUF: usize = 64 * 1024;
 
-// Where `unpack` spools blobs and inflated layers: the nearest directory at or above `dest`, so
-// the spool is on the file system that must hold the layers anyway, not on a `$TMPDIR` that may
-// be RAM or small. The path is the caller's, never archive text.
-fn spool_dir(dest: &Path) -> PathBuf {
-    dest.ancestors()
-        .map(|a| {
-            if a.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                a
-            }
-        })
+// Where `unpack` may spool blobs and inflated layers, best first: the nearest directory at or
+// above `dest`, so the spool is on the file system that must hold the layers anyway, not on a
+// `$TMPDIR` that may be RAM or small. The paths are the caller's, never archive text.
+//
+// Without O_TMPFILE (NFS), the spool file keeps a name (`.nfsXXXX`) until it is closed, so an
+// existing `dest` first tries its parent on the same file system: no spool name then sits in the
+// tree being extracted (TASK-570). The parent is of the canonical `dest`, as the lexical one of
+// `.`, `x/..` or a symlink to an ancestor is inside the tree.
+fn spool_dirs(dest: &Path) -> Vec<PathBuf> {
+    let nearest = dest
+        .ancestors()
+        .map(or_dot)
         .find(|a| a.is_dir())
-        .unwrap_or(Path::new("."))
-        .to_path_buf()
+        .unwrap_or(Path::new("."));
+    let mut dirs = vec![nearest.to_path_buf()];
+    if nearest == dest {
+        if let Some(parent) = std::fs::canonicalize(dest)
+            .ok()
+            .and_then(|d| d.parent().map(Path::to_path_buf))
+        {
+            if same_dev(&parent, dest) {
+                dirs.insert(0, parent);
+            }
+        }
+    }
+    dirs
+}
+
+// The first spool file for `dest`, and the directory that `unpack` spools in.
+fn spool_for(dest: &Path) -> Result<(std::fs::File, PathBuf)> {
+    first_spool(&spool_dirs(dest))
+}
+
+// The first spool file, in the first of `dirs` that takes one, and that directory for the
+// later ones. Tried, not predicted: a sandbox such as Landlock refuses a create that access()
+// allows.
+fn first_spool(dirs: &[PathBuf]) -> Result<(std::fs::File, PathBuf)> {
+    let (last, better) = dirs.split_last().context("no directory to spool in")?;
+    for dir in better {
+        if let Ok(file) = spool_file(dir) {
+            return Ok((file, dir.clone()));
+        }
+    }
+    Ok((spool_file(last)?, last.clone()))
+}
+
+// An empty relative path, as `Path::parent` gives for a bare name, means the working directory.
+fn or_dot(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    }
+}
+
+fn same_dev(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!(
+        (std::fs::metadata(a), std::fs::metadata(b)),
+        (Ok(a), Ok(b)) if a.dev() == b.dev()
+    )
 }
 
 // An unnamed file in `dir` (O_TMPFILE, or where the file system lacks it, a random name unlinked
@@ -2927,7 +2975,7 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::required;
+    use crate::test_support::{optional, required};
     use std::io::Cursor;
 
     // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
@@ -5127,13 +5175,13 @@ mod tests {
             ("index.json", b"{}"),
         ];
         std::fs::write(&path, tar_of(&entries)).unwrap();
-        let Layout { blobs, .. } = read_archive(&path, tmp.path()).unwrap();
+        let Layout { blobs, .. } = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap();
         assert_eq!(blobs.spool.metadata().unwrap().len(), body.len() as u64);
         assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
 
         let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
         std::fs::write(&path, tar_of(&entries)).unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(
             err.to_string().contains("does not match its content"),
             "{err}"
@@ -5163,7 +5211,7 @@ mod tests {
             tar_of(&[("blobs/sha256/deadbeef", b"not-that-hash")]),
         )
         .unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(
             err.to_string().contains("does not match its content"),
             "{err}"
@@ -5174,7 +5222,10 @@ mod tests {
     fn an_archive_or_dir_you_typed_is_escaped_in_its_error() {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("John's\nimage.tar");
-        let err = format!("{:#}", read_archive(&missing, tmp.path()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            read_archive(&missing, spool_file(tmp.path()).unwrap()).unwrap_err()
+        );
         assert!(
             err.contains("opening ") && err.contains("John\\'s\\nimage.tar"),
             "{err}"
@@ -5230,7 +5281,8 @@ mod tests {
             blobs,
             index: _index,
             ..
-        } = read_archive(&path, tmp.path()).expect("a directory entry must not fail the archive");
+        } = read_archive(&path, spool_file(tmp.path()).unwrap())
+            .expect("a directory entry must not fail the archive");
         assert!(blobs.contains_key(&digest), "the real blob is still read");
     }
 
@@ -5270,8 +5322,8 @@ mod tests {
             ar.append(&h, data).unwrap();
         }
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let Layout { blobs, index, .. } =
-            read_archive(&path, tmp.path()).expect("a ./ prefix names the same file");
+        let Layout { blobs, index, .. } = read_archive(&path, spool_file(tmp.path()).unwrap())
+            .expect("a ./ prefix names the same file");
         assert!(blobs.contains_key(&digest));
         assert_eq!(index, serde_json::json!({}));
     }
@@ -5283,7 +5335,7 @@ mod tests {
         let mut ar = tar::Builder::new(Vec::new());
         append_sparse(&mut ar, "index.json", 64 << 30);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(
             err.to_string()
                 .contains("\"index.json\" in the OCI archive"),
@@ -5300,7 +5352,7 @@ mod tests {
             tar_of(&[("index.json", b"{}"), ("index.json", b"{\"a\":1}")]),
         )
         .unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("second index.json"), "{err}");
     }
 
@@ -5313,7 +5365,7 @@ mod tests {
             tar_of_raw_names(&[("index.json", b"{}"), ("./index.json", b"{}")]),
         )
         .unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         // The error quotes the name as stored, so the reader can find the entry.
         assert!(
             err.to_string()
@@ -5327,7 +5379,7 @@ mod tests {
                 tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
             )
             .unwrap();
-            let err = read_archive(&path, tmp.path()).unwrap_err();
+            let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
             assert!(
                 err.to_string().contains("second index.json"),
                 "{twin}: {err}"
@@ -5355,14 +5407,15 @@ mod tests {
             blobs,
             index: _index,
             ..
-        } = read_archive(&path, tmp.path()).expect("unused entries are skipped");
+        } = read_archive(&path, spool_file(tmp.path()).unwrap())
+            .expect("unused entries are skipped");
         assert!(blobs.contains_key(&digest));
 
         // At a blob's name it is refused, still unread: reading it expands 64 GiB.
         let mut ar = tar::Builder::new(Vec::new());
         append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
         std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("is not one"), "{err}");
     }
 
@@ -5482,8 +5535,8 @@ mod tests {
         // `metadata` does not open the FIFO, so the writer still meets the read below.
         let meta = std::fs::metadata(&fifo).unwrap();
         assert_eq!(archive_budget(&meta), MAX_PIPE_BYTES);
-        let Layout { blobs, .. } =
-            read_archive(&fifo, tmp.path()).expect("an honest pipe still unpacks");
+        let Layout { blobs, .. } = read_archive(&fifo, spool_file(tmp.path()).unwrap())
+            .expect("an honest pipe still unpacks");
         assert!(blobs.contains_key(&digest));
     }
 
@@ -6433,7 +6486,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("bad.tar");
         std::fs::write(&path, tar_of(&[(&format!("blobs/sha256/{EVIL}"), b"x")])).unwrap();
-        assert_escaped(&read_archive(&path, tmp.path()).unwrap_err());
+        assert_escaped(&read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err());
 
         // tar itself quotes a malformed header field, and the entry path, in its error.
         let mut h = tar::Header::new_gnu();
@@ -6442,7 +6495,7 @@ mod tests {
         let mut bytes = h.as_bytes().to_vec();
         bytes.resize(bytes.len() + 1024, 0);
         std::fs::write(&path, bytes).unwrap();
-        assert_escaped(&read_archive(&path, tmp.path()).unwrap_err());
+        assert_escaped(&read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err());
     }
 
     #[test]
@@ -6537,7 +6590,7 @@ mod tests {
             ),
         ] {
             std::fs::write(&path, archive_with_long_name(before, &name, kind)).unwrap();
-            let err = read_archive(&path, tmp.path()).unwrap_err();
+            let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
             assert!(err.to_string().contains(words), "{words}");
             bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
         }
@@ -6576,7 +6629,10 @@ mod tests {
         let path = tmp.path().join("forged.tar");
         let climbs = format!("../{forged}");
         std::fs::write(&path, tar_of_raw_names(&[(&climbs, b"")])).unwrap();
-        let err = format!("{:#}", read_archive(&path, tmp.path()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err()
+        );
         assert!(
             err.starts_with(&format!(
                 "refusing \"{climbs}\" in the OCI archive: the name climbs"
@@ -6603,7 +6659,10 @@ mod tests {
         let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
         let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
         std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
-        let err = format!("{:#}", read_archive(&path, tmp.path()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err()
+        );
         assert!(
             err.starts_with(&format!(
                 "refusing \"../{escaped}\" in the OCI archive: the name climbs"
@@ -6689,7 +6748,7 @@ mod tests {
     const GZIP_LAYER: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
     // TASK-449: an archive refused after its blobs or a layer were spooled leaves no file, with
-    // `dest` there before (the spool is in it) or not (the spool is in its parent).
+    // `dest` there before or not (the spool is in its parent either way).
     #[test]
     fn a_refused_archive_leaves_no_spool_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6731,6 +6790,103 @@ mod tests {
                 std::fs::remove_dir_all(&work).unwrap();
             }
         }
+    }
+
+    // TASK-570: an existing `dest` spools first in the parent of its canonical path, so a spool
+    // file that keeps a name (NFS has no O_TMPFILE) is not in the tree being extracted; a missing
+    // one in its nearest ancestor.
+    #[test]
+    fn the_spool_is_outside_the_target_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let above = root.parent().unwrap().to_path_buf();
+        let dest = tmp.path().join("out");
+        assert_eq!(spool_dirs(&dest.join("a/b")), [tmp.path()]);
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(spool_dirs(&dest), [root.clone(), dest.clone()]);
+        assert_eq!(spool_dirs(&dest.join("a")), std::slice::from_ref(&dest));
+        // A relative `dest` with no existing ancestor spools in the working directory.
+        assert_eq!(
+            spool_dirs(Path::new("no-such-dir-570/out")),
+            [Path::new(".")]
+        );
+        // `x/..`, `.` and a symlink to an ancestor name the tree itself, not a directory in it.
+        let up = dest.join("..");
+        assert_eq!(spool_dirs(&up), [above.clone(), up]);
+        let cwd = std::env::current_dir().unwrap();
+        match cwd.parent().filter(|p| same_dev(&cwd, p)) {
+            Some(parent) => assert_eq!(spool_dirs(Path::new("."))[0], parent),
+            // A working directory that is a mount root, or `/`, spools in itself.
+            None => assert_eq!(spool_dirs(Path::new(".")), [Path::new(".")]),
+        }
+        let link = dest.join("link");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        assert_eq!(spool_dirs(&link), [above, link]);
+        // The root has no parent.
+        assert_eq!(spool_dirs(Path::new("/")), [Path::new("/")]);
+    }
+
+    // TASK-570: the spool goes to the first directory that takes a file, and stays there.
+    #[test]
+    fn the_spool_falls_back_to_a_directory_that_takes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        let (_, dir) = first_spool(&[missing.clone(), tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(dir, tmp.path());
+        // Of two that take it, the first.
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let (_, dir) = first_spool(&[other.clone(), tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(dir, other);
+        // `run` spools an existing `dest` in its writable parent on the same file system.
+        let (_, dir) = spool_for(&other).unwrap();
+        assert_eq!(dir, std::fs::canonicalize(tmp.path()).unwrap());
+        let err = format!("{:#}", first_spool(&[missing]).unwrap_err());
+        assert!(err.contains("making a spool file in"), "{err}");
+    }
+
+    // TASK-570: a missing archive is named as such, even where no spool file can be made.
+    #[test]
+    fn a_missing_archive_is_named_before_the_spool_is_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        // proc takes no file, not even from root.
+        let dest = Path::new("/proc/no-such-dir-570/out");
+        let err = format!("{:#}", run(&tmp.path().join("nope.tar"), dest).unwrap_err());
+        assert!(err.contains("opening") && err.contains("nope.tar"), "{err}");
+    }
+
+    // TASK-570: a parent that refuses the spool leaves it in `dest`, for the blobs and for each
+    // inflated layer, as in 2.6.2.
+    #[test]
+    fn the_spool_is_in_the_target_when_its_parent_refuses_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        if rustix::process::getuid().is_root() {
+            return crate::test_support::skip_required("root writes into a read-only directory");
+        }
+        let archive = one_layer_archive(tmp.path(), GZIP_LAYER, &gzip_of(&tar_of(&[("a", b"x")])));
+        let parent = tmp.path().join("ro");
+        let dest = parent.join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = run(&archive, &dest);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(std::fs::read(dest.join("a")).unwrap(), b"x");
+    }
+
+    // TASK-570: a `dest` on another file system than its parent spools in `dest`, the file
+    // system that must hold the layers anyway.
+    #[test]
+    fn the_spool_is_in_the_target_when_its_parent_is_another_file_system() {
+        let shm = Path::new("/dev/shm");
+        optional!(
+            shm.is_dir()
+                .then_some(())
+                .filter(|()| !same_dev(shm, Path::new("/dev"))),
+            "no /dev/shm mounted apart from /dev"
+        );
+        assert_eq!(spool_dirs(shm), [shm]);
     }
 
     #[test]
@@ -6990,14 +7146,14 @@ mod tests {
                 tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
             )
             .unwrap();
-            let err = read_archive(&path, tmp.path()).unwrap_err();
+            let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
             assert!(
                 err.to_string().contains("second index.json"),
                 "{twin}: {err}"
             );
         }
         std::fs::write(&path, tar_of_raw_names(&[("../x", b"")])).unwrap();
-        let err = read_archive(&path, tmp.path()).unwrap_err();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("climbs above"), "{err}");
     }
 
@@ -7015,7 +7171,7 @@ mod tests {
             ("blobs", tar::EntryType::Symlink),
         ] {
             std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
-            let err = read_archive(&path, tmp.path()).unwrap_err();
+            let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
             assert!(err.to_string().contains("is not one"), "{name}: {err}");
         }
     }
@@ -7938,7 +8094,11 @@ mod tests {
     #[test]
     fn read_archive_reads_a_file_past_its_length_as_one_that_grew() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = read_archive(Path::new("/proc/self/status"), tmp.path()).unwrap_err();
+        let err = read_archive(
+            Path::new("/proc/self/status"),
+            spool_file(tmp.path()).unwrap(),
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("the OCI archive grew while unpack read it"),
             "{err:#}"
@@ -7975,7 +8135,7 @@ mod tests {
                 .open(&writer)
                 .and_then(|mut w| w.write_all(&data));
         });
-        let err = read_archive(&fifo, tmp.path()).unwrap_err();
+        let err = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing a GNU long name"),
             "{err:#}"
