@@ -1400,7 +1400,26 @@ fn profile_selects_options_and_reports_unknown() {
 
     // --profile requires --config (clap).
     let out = run(&["pack", bin, "--profile", "ci"]);
-    assert!(!out.status.success(), "profile without config should fail");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "profile without config should fail"
+    );
+    // The binary prints the parse error; colour codes, if any, wrap this span whole.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--config <FILE>"), "got: {stderr}");
+    // The parser names the missing flag; clap's stderr can carry colour codes.
+    use clap::error::{ContextKind, ErrorKind};
+    use clap::Parser;
+    let err =
+        scratchsmith::cli::Cli::try_parse_from(["scratchsmith", "pack", bin, "--profile", "ci"])
+            .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    let missing = err.get(ContextKind::InvalidArg).map(ToString::to_string);
+    assert!(
+        missing.as_deref().is_some_and(|m| m.contains("--config")),
+        "got: {missing:?}"
+    );
 
     // An undefined profile is a clear error naming the defined ones.
     let out = run(&[
@@ -1410,10 +1429,10 @@ fn profile_selects_options_and_reports_unknown() {
         "--profile",
         "prod",
     ]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("prod") && stderr.contains("ci"),
+        stderr.contains("unknown --profile 'prod'; defined profiles: ci\n"),
         "got: {stderr}"
     );
 
@@ -1458,12 +1477,15 @@ fn profile_sign_without_a_push_target_errors() {
         "--oci-archive",
         archive.to_str().unwrap(),
     ]);
-    assert!(!out.status.success(), "sign without push should fail");
+    assert_eq!(out.status.code(), Some(2), "sign without push should fail");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("sign") && stderr.contains("push"),
-        "got: {stderr}"
+    let want = format!(
+        "--sign needs a push target, and --oci-archive on the command line takes the place of \
+         any `push` in the config. Drop --oci-archive, and pass --push, or turn signing off: \
+         `sign = true` is set in {} [profile.p]: remove it there",
+        scratchsmith::resolver::printable(&cfg)
     );
+    assert!(stderr.contains(&want), "got: {stderr}");
 }
 
 #[test]
@@ -1525,15 +1547,18 @@ fn config_smoke_with_no_build_fails_loud() {
         "-o",
         rootfs.to_str().unwrap(),
     ]);
-    assert!(
-        !out.status.success(),
+    assert_eq!(
+        out.status.code(),
+        Some(2),
         "config smoke + --no-build should fail"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("smoke") && stderr.contains("no-build"),
-        "got: {stderr}"
+    let want = format!(
+        "--smoke needs a built image, so it isn't supported with --no-build. `smoke = true` is \
+         set in {} [profile.p]: remove it there, or drop --no-build and -o",
+        scratchsmith::resolver::printable(&cfg)
     );
+    assert!(stderr.contains(&want), "got: {stderr}");
 }
 
 #[test]
