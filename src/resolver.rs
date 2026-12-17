@@ -10215,7 +10215,11 @@ pub(crate) mod tests {
                 read_elf_info(Path::new(glibc)).unwrap().libc,
                 Some(Libc::Glibc)
             );
-            assert_eq!(read_elf_info(Path::new("/usr/bin/id")).unwrap().libc, None);
+            let id = required!(
+                read_elf_info(Path::new("/usr/bin/id")).ok(),
+                "no /usr/bin/id"
+            );
+            assert_eq!(id.libc, None);
             let musl = Path::new("/usr/lib/x86_64-linux-musl/libc.so");
             required!(musl.is_file().then_some(()), "musl-tools is not installed");
             assert_eq!(read_elf_info(musl).unwrap().libc, Some(Libc::Musl));

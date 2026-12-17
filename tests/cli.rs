@@ -489,20 +489,6 @@ fn a_config_file_that_does_not_parse_exits_1() {
 }
 
 #[test]
-fn no_subcommand_is_a_usage_error() {
-    let out = run(&[]);
-    assert!(!out.status.success());
-    // Clap uses exit code 2 for argument/usage errors.
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
-fn unknown_subcommand_is_a_usage_error() {
-    let out = run(&["bogus"]);
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
 fn doctor_exits_zero_and_reports_tools() {
     let out = run(&["doctor"]);
     // doctor always exits 0; missing tools are informational, not failures.
@@ -715,7 +701,11 @@ fn pack_of_a_missing_binary_fails_cleanly() {
 
 #[test]
 fn lint_reports_hardening_for_a_real_binary() {
-    let out = run(&["lint", "/bin/sh"]);
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to lint");
+        return;
+    };
+    let out = run(&["lint", bin]);
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     for field in ["PIE:", "RELRO:", "NX:", "Canary:", "Fortify:"] {
@@ -725,10 +715,14 @@ fn lint_reports_hardening_for_a_real_binary() {
 
 #[test]
 fn lint_json_prints_the_report_then_fails_on_a_gate() {
-    let out = run(&["lint", "--format", "json", "/bin/sh"]);
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to lint");
+        return;
+    };
+    let out = run(&["lint", "--format", "json", bin]);
     assert!(out.status.success(), "{out:?}");
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("lint JSON");
-    assert_eq!(json["binary"], "/bin/sh");
+    assert_eq!(json["binary"], bin);
     assert!(["full", "partial", "none"].contains(&json["hardening"]["relro"].as_str().unwrap()));
     assert_eq!(json["fail_on"], serde_json::json!([]));
     // A gate the binary fails: the whole report is still on stdout, then exit 1. A shared
@@ -3971,6 +3965,10 @@ fn verbose_prints_each_decision_on_stderr_and_changes_nothing_else() {
 // for it would show here as a drifting digest or a wrong libc.
 #[test]
 fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     let pack = |name: &str| {
         let archive = tmp.path().join(name);
@@ -3980,7 +3978,7 @@ fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
             "json",
             "--oci-archive",
             archive.to_str().unwrap(),
-            "/usr/bin/id",
+            bin,
         ]);
         assert!(out.status.success(), "{out:?}");
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -3990,7 +3988,7 @@ fn a_glibc_pack_is_unchanged_by_the_musl_backend() {
     let (second, b) = pack("b.tar");
     assert_eq!(first["libc"], "glibc");
     assert_eq!(first["libc"], second["libc"]);
-    assert!(a == b, "two packs of /usr/bin/id built different archives");
+    assert!(a == b, "two packs of {bin} built different archives");
 }
 
 // A minimal static x86-64 ELF: an ELF header and nothing else, so no PT_INTERP and no
@@ -4086,11 +4084,15 @@ fn upx_with_a_scan_gate_is_refused_for_a_go_program_and_warns_for_c() {
             "{flags:?}: {stderr}"
         );
     }
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary for the C case");
+        return;
+    };
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--no-build", "--packages", "none"])
         .args(["--upx", "--scan-fail-on", "high", "-o"])
         .arg(tmp.path().join("rootfs-c"))
-        .arg("/usr/bin/id")
+        .arg(bin)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);

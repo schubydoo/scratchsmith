@@ -45,6 +45,19 @@ pub fn small_fixture_str() -> Option<&'static str> {
     small_fixture().and_then(Path::to_str)
 }
 
+/// `small_fixture_str` and its loader (`PT_INTERP`), when it is a dynamic glibc program.
+///
+/// The `/bin/id` fallback is musl busybox on Alpine, so a test that needs a glibc pack (the
+/// `libc` field, an `ldconfig` run, the glibc loader) asks for this one instead.
+pub fn glibc_fixture() -> Option<(&'static str, String)> {
+    let bin = small_fixture_str()?;
+    let info = scratchsmith::resolver::read_elf_info(Path::new(bin)).ok()?;
+    match info.uses_libc() {
+        Some(scratchsmith::resolver::Libc::Glibc) => Some((bin, info.interpreter?)),
+        _ => None,
+    }
+}
+
 /// Is a C compiler on PATH? The fixture builders need one to compile real ELFs at test time.
 pub fn cc_available() -> bool {
     tool_available("cc")
