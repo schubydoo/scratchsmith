@@ -73,16 +73,18 @@ jobs:
     # jactionlint (https://jactionlint.jdx.dev/) is a fork of actionlint that also runs
     # the zizmor audits. So this one job runs the actionlint checks and the zizmor audits.
     # The actionlint checks cover the schema, `${{ }}` expression types, and shellcheck on
-    # every `run:` block, also in the composite actions under .github/actions and the root action.yml. The job
-    # FAILS on a finding, and it is in the `needs:` of "security required checks passed"
-    # below. The rules are in .github/jactionlint.yaml. The job is cheap, so it runs on
-    # drafts too. Only its SARIF steps skip a draft.
+    # every `run:` block, also in the composite actions under .github/actions and the
+    # root action.yml. The job FAILS on a finding, and it is in the `needs:` of "security
+    # required checks passed" below. The rules are in .github/jactionlint.yaml. The job is
+    # cheap, so it runs on drafts too. Only its SARIF steps skip a draft.
     runs-on: ubuntu-latest
     timeout-minutes: 10 # its green runs take well under a minute; 10-minute floor, as in ci.yml
     permissions:
-      # The job token only reads. The SARIF upload uses a minted App token, so the job
-      # token never holds security-events: write.
+      # The job token only reads. The SARIF upload runs in the next job, so no token with
+      # a write scope ever exists in the job that runs the binary.
       contents: read
+    outputs:
+      sarif: ${{ steps.sarif.outputs.written }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,19 +159,47 @@ jobs:
             echo "::error title=jactionlint SARIF::jactionlint exited $rc"
             exit "$rc"
           fi
+          echo "written=true" >> "$GITHUB_OUTPUT"
       - name: Run jactionlint
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
         run: >-
           jactionlint --format github --strict-exit --online=strict --online-token-env GH_TOKEN
           --shellcheck shellcheck
-      # Upload also when the gate failed, because a run with findings is the one worth
-      # sending to the Security tab. Skip the upload after a cancel (a newer push), and
-      # after a skipped or failed `Write SARIF` (a draft or a fork PR). The composite mints
-      # its security-events: write token here, after both jactionlint runs, so no token
-      # with a write scope exists while the third-party binary runs.
-      - name: Upload SARIF
+      # Keep the SARIF also when the gate failed, because a run with findings is the one
+      # worth sending to the Security tab. Skip it after a cancel (a newer push), and after
+      # a skipped or failed `Write SARIF` (a draft or a fork PR).
+      - name: Keep the SARIF for the upload job
         if: ${{ !cancelled() && steps.sarif.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jactionlint-sarif
+          path: jactionlint.sarif
+          if-no-files-found: error
+          retention-days: 1
+
+  jactionlint-sarif:
+    name: workflow lint SARIF upload
+    # A separate job, so the security-events: write token never shares a job with the
+    # jactionlint binary. In one job, the binary could put a fake `gh` or `jq` in a
+    # folder on PATH and catch the token in a later step. This job never installs or
+    # runs the binary. It only uploads the SARIF that the lint job kept. It is not in the
+    # `needs:` of "security required checks passed": the lint job is the gate.
+    needs: jactionlint
+    if: ${{ !cancelled() && needs.jactionlint.outputs.sarif == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # an upload and up to 150 s of polling; 10-minute floor, as in ci.yml
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jactionlint-sarif
+      # The composite mints its security-events: write App token here.
+      - name: Upload SARIF
         uses: $/.github/actions/upload-sarif
         with:
           sarif-file: jactionlint.sarif
