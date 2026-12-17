@@ -516,7 +516,7 @@ fn dpkg_owners(
 // A merged-/usr host can know a file under either spelling: the resolver hands over the real
 // path (/usr/lib/...), and an older package lists it as shipped (/lib/...). So each path under
 // /usr is asked under its short spelling too, in the same call, since each call loads the
-// whole file database. Only a list too long for one exec is split (`exec_runs`).
+// whole file database. Only a list too long for one exec is split (`proc::exec_runs`).
 //
 // `-S` reads each argument as a GLOB PATTERN, not a path: `/usr/bin/i?` answers for both
 // /usr/bin/id and /usr/bin/ip. A path with a pattern character is therefore not asked at
@@ -529,36 +529,11 @@ fn search(root: &Path, host_paths: &[PathBuf]) -> Result<Vec<(String, String)>> 
     // dpkg answers each argument on its own lines, so the answers of several calls, joined
     // in order, read as the answer of one.
     let mut out = String::new();
-    for run in exec_runs(&args, EXEC_ARGS_BUDGET) {
+    for run in crate::proc::exec_runs(&args, crate::proc::exec_args_budget()) {
         // Exit 1 is normal: one path with no owner, and every found owner is still printed.
         out.push_str(&dpkg_query(root, &["-S"], run, &[0, 1])?);
     }
     Ok(credit(&parse_search(&out), &asked, &shorts))
-}
-
-// The most argument bytes one `dpkg-query -S` exec gets. The kernel refuses an exec whose
-// arguments and environment pass ARG_MAX (E2BIG), and ARG_MAX can be as low as 128 KiB, so
-// half of that is left for the environment. Each call loads the whole file database, so a
-// run stays as long as it safely can.
-const EXEC_ARGS_BUDGET: usize = 64 * 1024;
-
-// `args` in order, in runs that each take at most `budget` bytes to exec: each argument's
-// bytes, its NUL and its pointer. An argument over the budget alone still gets a run.
-fn exec_runs<'a>(args: &'a [&'a str], budget: usize) -> Vec<&'a [&'a str]> {
-    let mut runs = Vec::new();
-    let (mut start, mut used) = (0, 0);
-    for (i, arg) in args.iter().enumerate() {
-        let size = arg.len() + 1 + std::mem::size_of::<usize>();
-        if i > start && used + size > budget {
-            runs.push(&args[start..i]);
-            (start, used) = (i, 0);
-        }
-        used += size;
-    }
-    if start < args.len() {
-        runs.push(&args[start..]);
-    }
-    runs
 }
 
 // The paths to ask about: each once, and none that dpkg would read as a pattern.
@@ -2077,25 +2052,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_long_argument_list_is_split_into_runs_that_each_fit() {
-        let args = ["/a", "/bb", "/ccc", "/dddd"];
-        let size = |run: &[&str]| -> usize {
-            run.iter()
-                .map(|a| a.len() + 1 + std::mem::size_of::<usize>())
-                .sum()
-        };
-        let budget = size(&args[..2]);
-        let runs = exec_runs(&args, budget);
-        assert_eq!(runs, [&args[..2], &args[2..3], &args[3..]]);
-        assert!(runs.iter().all(|run| size(run) <= budget), "{runs:?}");
-        // One argument over the budget still runs, alone; no argument runs nothing.
-        assert_eq!(exec_runs(&args[3..], 1), [&args[3..]]);
-        assert!(exec_runs(&[], budget).is_empty());
-        // A list that fits is one run.
-        assert_eq!(exec_runs(&args, size(&args)), [&args[..]]);
-    }
-
     // TASK-578. More `-S` paths than one exec can take (E2BIG): the owners are the same as
     // for the owned path asked alone.
     #[test]
@@ -2111,8 +2067,11 @@ mod tests {
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
         );
-        // SAFETY: sysconf reads a constant and touches no memory of ours.
+        // SAFETY: sysconf takes no pointer and touches no memory of ours.
         let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
+        // The kernel caps the exec limit at 6 MiB, and glibc reports about 2^62 under
+        // `ulimit -s unlimited`.
+        let arg_max = arg_max.min(6 << 20);
         // Unowned paths past ARG_MAX, the owned one in the middle. Not under /usr, so no
         // short spelling is looked up for them.
         let pad = "x".repeat(200);
@@ -2122,6 +2081,16 @@ mod tests {
         let bytes: usize = host.iter().map(|p| p.as_os_str().len() + 1).sum();
         assert!(bytes > arg_max, "{bytes} bytes fit ARG_MAX {arg_max}");
         host.insert(host.len() / 2, owned);
+        // The split is needed: one exec of the whole list is refused.
+        let one = Command::new("dpkg-query")
+            .arg("-S")
+            .arg("--")
+            .args(&host)
+            .output();
+        assert_eq!(
+            one.map(|_| ()).map_err(|e| e.raw_os_error()),
+            Err(Some(libc::E2BIG))
+        );
         assert_eq!(search(&root, &host).unwrap(), alone);
     }
 
