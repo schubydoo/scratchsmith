@@ -1352,20 +1352,7 @@ const STRIP_ARG_BYTES: usize = 64 * 1024;
 /// file that broke, exactly as a per-file run did. A spawn failure is final: no rerun. So is a
 /// call killed by a signal, which can leave strip's temp file beside a target.
 fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
-    let mut rest = paths;
-    while !rest.is_empty() {
-        // Each argument costs its bytes, its NUL and its pointer in argv.
-        let mut used = 0;
-        let fits = rest
-            .iter()
-            .position(|p| {
-                used += p.as_os_str().len() + 1 + std::mem::size_of::<usize>();
-                used > budget
-            })
-            .unwrap_or(rest.len())
-            .max(1);
-        let (chunk, tail) = rest.split_at(fits);
-        rest = tail;
+    for chunk in crate::proc::exec_runs(paths, budget) {
         let out = Command::new(program)
             .arg("--strip-unneeded")
             .args(chunk)
