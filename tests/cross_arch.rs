@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
-use common::{docker_available, skip_required, tool_available};
+use common::{docker_available, skip_required, tool_available, DockerCleanup};
 
 const CROSS_ROOT: &str = "/usr/aarch64-linux-gnu";
 const CROSS_CC: &str = "aarch64-linux-gnu-gcc";
@@ -177,13 +177,15 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
         ..opts()
     };
     let emulated = Path::new("/proc/sys/fs/binfmt_misc/qemu-aarch64").exists();
+    // The tag is derived from the binary's name. A failed smoke run returns an error with the
+    // image already loaded, so the guard exists before the pack.
+    let tag = "scratchsmith/greet:packed";
+    let _image = DockerCleanup::image(tag);
     match scratchsmith::pack::run(&built.greet, &opts) {
         Ok(report) => {
             assert!(emulated, "ran with no emulator registered");
+            assert_eq!(report.tag.as_deref(), Some(tag));
             assert_eq!(report.smoke_ok, Some(true));
-            if let Some(tag) = report.tag {
-                let _ = Command::new("docker").args(["rmi", "-f", &tag]).output();
-            }
         }
         Err(err) => {
             let text = format!("{err:#}");

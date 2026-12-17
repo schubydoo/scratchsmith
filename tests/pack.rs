@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 mod common;
 use common::{
-    docker_available, fake_tools, grype_available, skip_optional, skip_required, small_fixture,
-    strip_available, syft_available, upx_available, FAKE_SYFT,
+    docker_args, docker_available, fake_tools, grype_available, skip_optional, skip_required,
+    small_fixture, strip_available, syft_available, upx_available, DockerCleanup, FAKE_SYFT,
 };
 
 // Docker tests pack the same binary into the same derived tag, so they must not run
@@ -21,10 +21,6 @@ static DOCKER: Mutex<()> = Mutex::new(());
 
 fn docker_lock() -> std::sync::MutexGuard<'static, ()> {
     DOCKER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn rmi(tag: &str) {
-    let _ = Command::new("docker").args(["rmi", "-f", tag]).output();
 }
 
 fn find_tini_exists() -> bool {
@@ -676,6 +672,7 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         .expect("pack --init")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     // Entrypoint is wrapped so tini is pid 1.
     let ep = Command::new("docker")
@@ -692,7 +689,6 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         .unwrap();
     assert!(run.status.success(), "tini-wrapped run failed: {run:?}");
     assert!(String::from_utf8_lossy(&run.stdout).contains("scratchsmith"));
-    rmi(&tag);
 }
 
 #[test]
@@ -721,12 +717,12 @@ fn a_tmp_image_lets_the_default_user_create_a_file_in_tmp() {
             .expect("pack touch")
             .tag
             .unwrap();
+        let _image = DockerCleanup::image(&tag);
         // No --tmpfs and no --user: the image's own /tmp, as the default non-root user.
         let run = Command::new("docker")
             .args(["run", "--rm", &tag, "/tmp/ok"])
             .output()
             .unwrap();
-        rmi(&tag);
         run
     };
     let with = touch_in_tmp(true);
@@ -761,6 +757,7 @@ fn an_added_bash_runs_in_the_image_with_no_include() {
         .expect("pack id with bash added")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
     let run = Command::new("docker")
         .args([
             "run",
@@ -773,7 +770,6 @@ fn an_added_bash_runs_in_the_image_with_no_include() {
         ])
         .output()
         .unwrap();
-    rmi(&tag);
     assert!(run.status.success(), "bash -c in the image: {run:?}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
 }
@@ -837,6 +833,7 @@ fn packs_a_binary_that_runs_in_docker() {
         .expect("pack should succeed")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     let run = Command::new("docker")
         .args(["run", "--rm", &tag, "--version"])
@@ -860,7 +857,6 @@ fn packs_a_binary_that_runs_in_docker() {
         .output()
         .unwrap();
     assert!(!shell.status.success(), "scratch image must have no shell");
-    rmi(&tag);
 }
 
 #[test]
@@ -882,13 +878,13 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
         .expect("pack should succeed")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     let run = Command::new("docker")
         .args(["run", "--rm", "--network", "none", "--read-only", &tag])
         .args(["index", "127.0.0.1:1/x/y:1", "127.0.0.1:1/x/y:1-amd64"])
         .output()
         .unwrap();
-    rmi(&tag);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert_eq!(
         run.status.code(),
@@ -1072,10 +1068,14 @@ fn upx_packed_image_smoke_runs() {
         smoke: true,
         ..Default::default()
     };
+    // The tag is derived from the binary's name, so the guard exists before the pack: a
+    // failed smoke run returns an error with the image already loaded.
+    let tag = "scratchsmith/id:packed";
+    let _image = DockerCleanup::image(tag);
     let report = scratchsmith::pack::run(bin, &opts).expect("upx pack + smoke-run should succeed");
+    assert_eq!(report.tag.as_deref(), Some(tag));
     assert_eq!(report.smoke_ok, Some(true));
     assert!(report.size.upx, "size report should flag upx");
-    rmi(report.tag.as_deref().unwrap_or(""));
 }
 
 #[test]
@@ -1108,6 +1108,7 @@ fn image_config_is_reflected_in_docker_inspect() {
     .expect("pack")
     .tag
     .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     let inspect = |fmt: &str| {
         let out = Command::new("docker")
@@ -1124,7 +1125,6 @@ fn image_config_is_reflected_in_docker_inspect() {
     // Labels + healthcheck (exec form) reach the image config.
     assert!(inspect("{{index .Config.Labels \"role\"}}").contains("api"));
     assert!(inspect("{{json .Config.Healthcheck.Test}}").contains("/health"));
-    rmi(&tag);
 }
 
 #[test]
@@ -1149,7 +1149,9 @@ fn config_file_applies_and_cli_overrides_it() {
     )
     .unwrap();
 
-    // Config only: values come from the file.
+    // Config only: values come from the file. The guard exists before the pack, so a failed
+    // pack or assertion still removes the image.
+    let first = DockerCleanup::image(tag);
     let ok = Command::new(bin)
         .args(["pack", "--config", toml.to_str().unwrap(), packed])
         .status()
@@ -1177,9 +1179,10 @@ fn config_file_applies_and_cli_overrides_it() {
     assert!(out.contains("CFGONLY=1"), "config env not applied: {out}");
     assert!(out.contains("cfgrole"), "config label not applied: {out}");
     assert!(out.contains("/id"), "config healthcheck not applied: {out}");
-    rmi(tag);
+    drop(first);
 
     // CLI --user and --label override the config values (a non-empty CLI list replaces).
+    let _second = DockerCleanup::image(tag);
     let cli = Command::new(bin)
         .args([
             "pack",
@@ -1207,7 +1210,6 @@ fn config_file_applies_and_cli_overrides_it() {
         out.contains("clirole") && !out.contains("cfgrole"),
         "CLI label should replace the config label: {out}"
     );
-    rmi(tag);
 }
 
 #[test]
@@ -1225,6 +1227,7 @@ fn smoke_run_passes_for_a_plain_binary() {
         .expect("pack")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary.
     let outcome = smoke_run(Runtime::Docker, &tag, None, &[], 15).expect("smoke run");
@@ -1234,7 +1237,6 @@ fn smoke_run_passes_for_a_plain_binary() {
         outcome.stderr
     );
     assert!(outcome.stdout.contains("uid="), "got: {}", outcome.stdout);
-    rmi(&tag);
 }
 
 #[test]
@@ -1255,6 +1257,7 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
         .expect("pack sleep")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
@@ -1266,7 +1269,6 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
     if !left.is_empty() {
         let _ = Command::new("docker").args(["rm", "-f", &left]).output();
     }
-    rmi(&tag);
     assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
     assert_eq!(outcome.code, None, "{outcome:?}");
     assert!(!outcome.loader_failed(), "{outcome:?}");
@@ -1292,6 +1294,7 @@ fn smoke_run_proves_nss_lookups_work_in_image() {
         .expect("pack getent")
         .tag
         .unwrap();
+    let _image = DockerCleanup::image(&tag);
 
     let outcome =
         smoke_run(Runtime::Docker, &tag, None, &["hosts", "localhost"], 15).expect("smoke run");
@@ -1306,7 +1309,6 @@ fn smoke_run_proves_nss_lookups_work_in_image() {
         outcome.stdout,
         outcome.stderr
     );
-    rmi(&tag);
 }
 
 // --- Sink dispatch. The OCI-archive and rootfs sinks need no Docker daemon. ---
@@ -1541,7 +1543,7 @@ fn docker_load_sink_via_pack() {
     .expect("docker-load sink")
     .tag
     .expect("an image tag");
-    rmi(&tag);
+    let _image = DockerCleanup::image(&tag);
 }
 
 // TASK-564: a link to busybox named `id`. busybox picks its applet from the name it runs as, so
@@ -1568,11 +1570,11 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
         let report =
             scratchsmith::pack::pack(&id, opts, scratchsmith::pack::Sink::DockerLoad).unwrap();
         let tag = report.tag.clone().expect("an image tag");
+        let _image = DockerCleanup::image(&tag);
         let out = Command::new("docker")
             .args(["run", "--rm", &tag])
             .output()
             .unwrap();
-        rmi(&tag);
         (
             report.warnings,
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1648,22 +1650,6 @@ fn smoke_with_push_is_rejected() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("smoke"), "got: {err}");
-}
-
-// Runs `docker <args>` for each entry on drop, so a failed assertion (a panic) still removes
-// the test registry and its loopback port binding.
-struct DockerCleanup(Vec<Vec<String>>);
-
-impl Drop for DockerCleanup {
-    fn drop(&mut self) {
-        for args in &self.0 {
-            let _ = Command::new("docker").args(args).output();
-        }
-    }
-}
-
-fn docker_args(what: &[&str]) -> Vec<String> {
-    what.iter().map(|s| s.to_string()).collect()
 }
 
 // A PATH whose cosign logs its arguments to $ASKED, and whose syft writes an empty SBOM.
@@ -1904,7 +1890,9 @@ const REGISTRY: &str =
 // `docker run` (the pull needs the network) skips the test, and a registry that never serves
 // panics. Call it with `docker_lock()` held, so the guard runs before the lock is released.
 fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
-    let _ = Command::new("docker").args(["rm", "-f", name]).output();
+    let _ = Command::new("docker")
+        .args(["rm", "-f", "-v", name])
+        .output();
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
     // registry serves the tag the test later pulls and runs.
     let publish = format!("127.0.0.1:{port}:5000");
@@ -1916,7 +1904,7 @@ fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
         skip_optional("could not start registry:2");
         return None;
     }
-    let cleanup = DockerCleanup(vec![docker_args(&["rm", "-f", name])]);
+    let cleanup = DockerCleanup::container(name);
     for _ in 0..40 {
         if registry_serves(port) {
             return Some(cleanup);
