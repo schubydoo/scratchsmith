@@ -9,12 +9,13 @@
 //! backend the host uses, so nothing here knows the on-disk format.
 
 use crate::packages::Package;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// True when this host has an rpm database that can answer.
 ///
@@ -201,26 +202,40 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         .context("rpmdb --exportdb has no stdout")?;
     let mut headers = Headers::new(stdout);
     let kept = keep_wanted(&mut headers, wanted);
-    // Closing the pipe ends an export that is still writing.
     let ended = headers.ended;
+    // Closing the pipe ends an export that is still writing.
     drop(headers);
     // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
-    // the stream it is ending by itself, and its own exit status is the one to report.
-    let stopped = kept.is_err() && !ended;
-    if stopped {
+    // the stream it is ending by itself, but it gets only `EXIT_AFTER_EXPORT` for that.
+    let early_error = kept.is_err() && !ended;
+    let signalled = if early_error {
+        matches!(child.try_wait(), Ok(None))
+    } else {
+        !exited_within(&mut child, EXIT_AFTER_EXPORT)
+    };
+    if signalled {
         stop(&mut child);
     }
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
-    // When this code stopped rpmdb, its status says nothing: rpm 4.14 and 4.16 catch SIGTERM
-    // and exit 143. The bad output is the cause, and rpmdb's words go with it.
+    // rpmdb can exit by itself between the check and the signal, so only the reaped status
+    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe.
+    let stopped = (signalled && ended_by(status, &[libc::SIGTERM, libc::SIGKILL]))
+        || (early_error && ended_by(status, &[libc::SIGPIPE]));
+    // When this code stopped rpmdb, its status says nothing. The bad output, or the wait, is
+    // the cause, and rpmdb's words go with it.
     if stopped {
-        if let Err(e) = kept {
-            bail!(
-                "{e:#}. scratchsmith stopped rpmdb --exportdb there ({status}). Its messages:{}",
-                crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
-            );
-        }
+        let cause = match kept {
+            Err(e) => e,
+            Ok(_) => anyhow!(
+                "rpmdb --exportdb ended its output but did not exit within {}",
+                crate::proc::limit_text(EXIT_AFTER_EXPORT)
+            ),
+        };
+        bail!(
+            "{cause:#}. scratchsmith stopped rpmdb --exportdb there ({status}). Its messages:{}",
+            crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
+        );
     }
     // A failure rpmdb reports itself wins over what its cut-short output looks like.
     if !status.success() {
@@ -239,20 +254,42 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     Ok(kept)
 }
 
+// Whether `status` is an end by one of `signals`, or by the exit code 128 + signal that rpm
+// 4.14 and 4.16 give when they catch it (143 for SIGTERM).
+fn ended_by(status: std::process::ExitStatus, signals: &[i32]) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    signals
+        .iter()
+        .any(|&s| status.signal() == Some(s) || status.code() == Some(128 + s))
+}
+
+// rpmdb's stdout closes as it exits, so past this an rpmdb at the end of its export is stuck.
+const EXIT_AFTER_EXPORT: Duration = Duration::from_secs(5);
+
 // Stop an rpmdb whose output is no longer read: SIGTERM first, since a SIGKILL to an rpm that
-// reads a Berkeley DB can leave stale locks, then SIGKILL after a grace. The caller reaps it.
+// reads a Berkeley DB can leave stale locks, then SIGKILL after proc's grace. The caller reaps
+// it.
 fn stop(child: &mut std::process::Child) {
     if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
         let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
     }
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while std::time::Instant::now() < until {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    if !exited_within(child, crate::proc::GRACE) {
+        let _ = child.kill();
     }
-    let _ = child.kill();
+}
+
+// Whether `child` exits within `limit`. A failed check counts as exited: the reap reports it.
+fn exited_within(child: &mut std::process::Child, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 // At most this many rpm queries run at once. Each one opens the database read-only.
@@ -323,7 +360,10 @@ fn in_parallel_with<J: Sync, A: Send>(
 // Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
 // it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
 // stale Berkeley DB locks. `rpmdb --exportdb` stays unwatched for the same lock reason.
-// Ctrl-C reaches them through the process group.
+// Ctrl-C reaches the queries and rpmdb through the process group.
+// Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL is the
+// same lock risk. Once scratchsmith is gone, the next write to the closed pipe ends an rpmdb
+// that is still writing; one past its output is left to that Ctrl-C.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must
@@ -422,9 +462,9 @@ const MAX_HEADER_DATA: usize = 0x0fff_ffff;
 /// A header is the magic, an entry count, a data length, that many 16-byte index entries,
 /// and the data. The counts are checked against rpm's limits before the body is read, and the
 /// body grows only as its bytes arrive. So a damaged or hostile list allocates little ahead of
-/// its bytes: a read buffer of at most 64 KiB, kept from one header to the next, plus at most
-/// about twice the bytes sent for the header, as a `Vec` grows. A list that ends inside a
-/// header, or is not a header list, is an error.
+/// its bytes: a read buffer of at most 64 KiB, kept from one header to the next, and the
+/// header's `Vec`, which can hold up to about twice the bytes sent for it as it grows. A list
+/// that ends inside a header, or is not a header list, is an error.
 struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.
@@ -479,8 +519,11 @@ impl<R: std::io::Read> Headers<R> {
         let mut header = lead.to_vec();
         // One buffer for every header, grown to the largest read so far.
         let mut chunk = std::mem::take(&mut self.chunk);
-        if chunk.len() < body.min(64 * 1024) {
-            chunk.resize(body.min(64 * 1024), 0);
+        let want = body.min(64 * 1024);
+        if chunk.len() < want {
+            // Exact, or growing from an earlier, smaller header could double it past 64 KiB.
+            chunk.reserve_exact(want - chunk.len());
+            chunk.resize(want, 0);
         }
         let read = self.read_body(&mut header, 16 + body, &mut chunk);
         self.chunk = chunk;
@@ -976,6 +1019,21 @@ mod tests {
             headers.from.1 <= 64 * 1024,
             "one read asked for {}",
             headers.from.1
+        );
+        // The read buffer stays at 64 KiB when a smaller header sized it first (TASK-580).
+        let list = [
+            lead(0, 40_000),
+            vec![0; 40_000],
+            lead(0, 70_000),
+            vec![0; 70_000],
+        ]
+        .concat();
+        let mut headers = Headers::new(&list[..]);
+        while headers.next_header().unwrap().is_some() {}
+        assert!(
+            headers.chunk.capacity() <= 64 * 1024,
+            "the read buffer holds {}",
+            headers.chunk.capacity()
         );
         // A header cut short inside its body, and one cut inside its lead.
         let good = header("a", None, "1", "1", "x");

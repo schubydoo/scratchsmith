@@ -140,7 +140,7 @@ static WATCHED: Mutex<Vec<rustix::process::Pid>> = Mutex::new(Vec::new());
 // Set by `end_by`: scratchsmith is ending by a signal, so no wait returns any more.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 // How long the children have to handle the signal before SIGKILL.
-const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 fn watched() -> MutexGuard<'static, Vec<rustix::process::Pid>> {
     WATCHED.lock().unwrap_or_else(|e| e.into_inner())
