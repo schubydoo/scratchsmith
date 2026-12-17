@@ -3609,6 +3609,64 @@ fn a_file_dpkg_would_read_as_a_pattern_is_named_as_not_looked_up() {
 }
 
 #[test]
+fn a_file_dpkg_would_read_as_a_pattern_never_reaches_dpkg_query() {
+    // TASK-561. The answer for a pattern is dropped later anyway (only asked paths keep an
+    // owner), so an empty answer cannot show the pattern was never asked. A wrapper on PATH
+    // logs every `-S` argument before the real dpkg-query runs.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("dpkg-query"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let wrapper = format!(
+        r#"[ "$1" = -S ] && printf '%s\n' "$@" >> "$ASKED"
+exec '{}' "$@""#,
+        real.display()
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper)]);
+    let odd = tmp.path().join("we*rd.conf");
+    let plain = tmp.path().join("plain.conf");
+    std::fs::write(&odd, "x\n").unwrap();
+    std::fs::write(&plain, "x\n").unwrap();
+    let log = tmp.path().join("asked");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "report", "-n", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .arg("--add-file")
+        .arg(format!("{}:/etc/weird.conf", odd.display()))
+        .arg("--add-file")
+        .arg(format!("{}:/etc/plain.conf", plain.display()))
+        .arg(bin)
+        .env("PATH", &tools)
+        .env("ASKED", &log)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let asked = std::fs::read_to_string(&log).unwrap();
+    // The plain sibling is asked, so the log does see what the pack asks dpkg about.
+    assert!(
+        asked.lines().any(|a| std::path::Path::new(a) == plain),
+        "{asked}"
+    );
+    assert!(
+        !asked.lines().any(|a| a.contains(['*', '?', '[', '\\'])),
+        "{asked}"
+    );
+}
+
+#[test]
 fn the_documented_full_config_passes_every_sink_check() {
     // The first toml block in docs/configuration.md is the "full config file" readers copy. Run
     // both documented commands on it from an empty directory: with no binary there, the pack
