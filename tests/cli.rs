@@ -1405,10 +1405,17 @@ fn profile_selects_options_and_reports_unknown() {
         Some(2),
         "profile without config should fail"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The parser names the missing flag; clap's stderr can carry colour codes.
+    use clap::error::{ContextKind, ErrorKind};
+    use clap::Parser;
+    let err =
+        scratchsmith::cli::Cli::try_parse_from(["scratchsmith", "pack", bin, "--profile", "ci"])
+            .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    let missing = err.get(ContextKind::InvalidArg).map(ToString::to_string);
     assert!(
-        stderr.contains("the following required arguments were not provided:\n  --config <FILE>"),
-        "got: {stderr}"
+        missing.as_deref().is_some_and(|m| m.contains("--config")),
+        "got: {missing:?}"
     );
 
     // An undefined profile is a clear error naming the defined ones.
@@ -1473,7 +1480,7 @@ fn profile_sign_without_a_push_target_errors() {
         "--sign needs a push target, and --oci-archive on the command line takes the place of \
          any `push` in the config. Drop --oci-archive, and pass --push, or turn signing off: \
          `sign = true` is set in {} [profile.p]: remove it there",
-        cfg.display()
+        scratchsmith::resolver::printable(&cfg)
     );
     assert!(stderr.contains(&want), "got: {stderr}");
 }
@@ -1546,7 +1553,7 @@ fn config_smoke_with_no_build_fails_loud() {
     let want = format!(
         "--smoke needs a built image, so it isn't supported with --no-build. `smoke = true` is \
          set in {} [profile.p]: remove it there, or drop --no-build and -o",
-        cfg.display()
+        scratchsmith::resolver::printable(&cfg)
     );
     assert!(stderr.contains(&want), "got: {stderr}");
 }
