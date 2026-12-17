@@ -1122,9 +1122,10 @@ struct TokenResponse {
 /// `=`, a token or a quoted string with its escapes undone, so a comma or a `key="` inside a
 /// quoted value is only text. Like oci-client, a repeated key gives its last value.
 ///
-/// The challenge comes from the registry, so it is untrusted: this never panics. The read stops
-/// at the first parameter that does not parse, and keeps the value it has, so a malformed tail
-/// after the realm does not refuse a login. `None` when no value for `key` can be read.
+/// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
+/// does not parse gives nothing, and the read goes on at the next comma outside a quoted string,
+/// else at the next space or tab, so a malformed parameter does not hide the realm or the
+/// service. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn tchar(c: char) -> bool {
         c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
@@ -1132,43 +1133,74 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn ows(s: &str) -> &str {
         s.trim_start_matches([' ', '\t'])
     }
+    // A quoted string's value with its escapes undone, and the text after its closing quote.
+    // `s` starts after the opening quote.
+    fn quoted(s: &str) -> Option<(String, &str)> {
+        let mut value = String::new();
+        let mut chars = s.char_indices();
+        loop {
+            match chars.next()? {
+                (i, '"') => return Some((value, &s[i + 1..])),
+                (_, '\\') => value.push(chars.next()?.1),
+                (_, c) => value.push(c),
+            }
+        }
+    }
     // The `key=value` at the start of `rest`: its key, its value, and the text after it.
+    // A token value must end at a space, a tab, a comma or the end, or it was cut short.
     fn param(rest: &str) -> Option<(&str, String, &str)> {
         let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
         let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
-        let (value, tail) = if let Some(quoted) = after.strip_prefix('"') {
-            let mut value = String::new();
-            let mut chars = quoted.char_indices();
-            let end = loop {
-                match chars.next()? {
-                    (i, '"') => break i + 1,
-                    (_, '\\') => value.push(chars.next()?.1),
-                    (_, c) => value.push(c),
+        let (value, tail) = match after.strip_prefix('"') {
+            Some(q) => quoted(q)?,
+            None => {
+                let (value, tail) =
+                    after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
+                if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
+                    return None;
                 }
-            };
-            (value, &quoted[end..])
-        } else {
-            let n = after.find(|c| !tchar(c)).unwrap_or(after.len());
-            if n == 0 {
-                return None;
+                (value.to_string(), tail)
             }
-            (after[..n].to_string(), &after[n..])
         };
-        (!name.is_empty()).then_some((name, value, ows(tail)))
+        Some((name, value, tail))
+    }
+    // Past the next comma outside a quoted string, else past the next space or tab outside one.
+    fn resync(rest: &str) -> &str {
+        let (mut in_quotes, mut escaped, mut space) = (false, false, None);
+        for (i, c) in rest.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_quotes => escaped = true,
+                '"' => in_quotes = !in_quotes,
+                ',' if !in_quotes => return &rest[i + 1..],
+                ' ' | '\t' if !in_quotes && space.is_none() => space = Some(i + 1),
+                _ => {}
+            }
+        }
+        space.map_or("", |i| &rest[i..])
     }
     let mut rest = challenge.trim_start().trim_start_matches(tchar);
     let mut found = None;
-    while let Some((name, value, tail)) = param(rest.trim_start_matches([' ', '\t', ','])) {
-        if name.eq_ignore_ascii_case(key) {
-            found = Some(value);
-        }
-        // Only a comma goes on to the next parameter.
-        if !tail.starts_with(',') {
-            break;
-        }
-        rest = tail;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', ',']);
+        let Some(first) = rest.chars().next() else {
+            return found;
+        };
+        rest = if !tchar(first) {
+            // Not a key: step over the character, or over the whole quoted string it opens.
+            match rest.strip_prefix('"') {
+                Some(q) => quoted(q).map_or("", |(_, tail)| tail),
+                None => &rest[first.len_utf8()..],
+            }
+        } else if let Some((name, value, tail)) = param(rest) {
+            if name.eq_ignore_ascii_case(key) {
+                found = Some(value);
+            }
+            tail
+        } else {
+            resync(rest)
+        };
     }
-    found
 }
 
 // `http` for a localhost registry (matching Docker's insecure-localhost default), `https`
@@ -2121,45 +2153,64 @@ mod tests {
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.
+    // The first rows differ from 2.6.2 on purpose: new forms, escapes, a `realm=` inside another
+    // key or value, and a repeated key.
     #[test]
     fn extract_challenge_param_reads_params_as_http_auth_does() {
-        for (challenge, want) in [
-            (r#"Bearer realm = "z""#, Some("z")),
-            ("Bearer realm=tok,service=s", Some("tok")),
-            (r#"Bearer REALM="x""#, Some("x")),
-            (r#"Bearer realm="a\"b\\c""#, Some(r#"a"b\c"#)),
+        for (challenge, realm, service) in [
+            (r#"Bearer realm = "z""#, Some("z"), None),
+            ("Bearer realm=tok,service=s", Some("tok"), Some("s")),
+            (r#"Bearer REALM="x""#, Some("x"), None),
+            (r#"Bearer realm="a\"b\\c""#, Some(r#"a"b\c"#), None),
             (
                 r#"Bearer service="realm=\"x\", realm=\"y", realm="r""#,
                 Some("r"),
+                Some(r#"realm="x", realm="y"#),
             ),
-            (r#"Bearer xrealm="x", realm="r""#, Some("r")),
-            (r#"Bearer realm="x", realm="r""#, Some("r")),
-            (r#"Bearer realm="""#, Some("")),
-            (r#"Bearer service="s""#, None),
-            // A malformed tail keeps the realm before it, as before TASK-560.
-            (r#"Bearer realm="x" service="s""#, Some("x")),
-            (r#"Bearer realm="r";"#, Some("r")),
-            (r#"Bearer realm="r")"#, Some("r")),
-            (r#"Bearer realm="r"=service"#, Some("r")),
-            (r#"Bearer realm="r", service="open"#, Some("r")),
-            (r#"Bearer service="s"; realm="r""#, None),
-            (r#"Bearer realm="x"#, None),
-            (r#"Bearer realm="x\"#, None),
-            ("Bearer realm=", None),
-            ("Bearer realm=,", None),
-            (r#"Bearer ="x""#, None),
-            ("Bearer realm", None),
+            (r#"Bearer xrealm="x", realm="r""#, Some("r"), None),
+            (r#"Bearer realm="x", realm="r""#, Some("r"), None),
+            (r#"Bearer realm="""#, Some(""), None),
+            // Each row from here reads what 2.6.2 read.
+            (r#"Bearer service="s""#, None, Some("s")),
+            (r#"Bearer realm="x" service="s""#, Some("x"), Some("s")),
+            (r#"Bearer realm="r"; service="s""#, Some("r"), Some("s")),
+            (r#"Bearer service="s"; realm="r""#, Some("r"), Some("s")),
+            (r#"Bearer service="s" realm="r""#, Some("r"), Some("s")),
+            (r#"Bearer error="invalid_token" realm="r""#, Some("r"), None),
+            (
+                r#"Bearer scope=repository:a/b:pull,realm="r",service="s""#,
+                Some("r"),
+                Some("s"),
+            ),
+            (r#"Bearer (realm="r""#, Some("r"), None),
+            (
+                r#"Bearer realm="r",service=reg.example.com:5000"#,
+                Some("r"),
+                None,
+            ),
+            ("Bearer realm=https://a/t", None, None),
+            (r#"Bearer realm="r";"#, Some("r"), None),
+            (r#"Bearer realm="r")"#, Some("r"), None),
+            (r#"Bearer realm="r"=service"#, Some("r"), None),
+            (r#"Bearer realm="r", service="open"#, Some("r"), None),
+            (r#"Bearer realm="x"#, None, None),
+            (r#"Bearer realm="x\"#, None, None),
+            ("Bearer realm=", None, None),
+            ("Bearer realm=,", None, None),
+            (r#"Bearer ="x""#, None, None),
+            ("Bearer realm", None, None),
         ] {
             assert_eq!(
                 extract_challenge_param(challenge, "realm").as_deref(),
-                want,
+                realm,
+                "{challenge}"
+            );
+            assert_eq!(
+                extract_challenge_param(challenge, "service").as_deref(),
+                service,
                 "{challenge}"
             );
         }
-        assert_eq!(
-            extract_challenge_param("Bearer realm=tok,service=s", "service").as_deref(),
-            Some("s")
-        );
     }
 
     #[test]

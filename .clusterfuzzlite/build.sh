@@ -135,8 +135,9 @@ printf 'github.com/owner/repo@v1.2.3' > "$spec_seed/tag.txt"
 printf 'github.com/owner/repo/v2/cmd/tool@v2.0.0-rc.1' > "$spec_seed/prerelease.txt"
 printf 'golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b' > "$spec_seed/pseudo.txt"
 
-# Text seeds for bearer_realm: a registry's Bearer challenge, and a Basic challenge before a
-# Bearer one in one line, so the engine starts with both parsers finding the realm.
+# Text seeds for bearer_realm: a registry's Bearer challenge, a Basic challenge before a Bearer
+# one in one line, and forms.txt, with a key in capitals, spaces around "=" and an escaped quote,
+# so the engine starts with both parsers finding the realm.
 auth_seed="$(mktemp -d)"
 printf 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:o/i:pull"' > "$auth_seed/bearer.txt"
 printf 'Basic realm="registry", Bearer realm="https://auth.example/token",service="example"' > "$auth_seed/basic-bearer.txt"

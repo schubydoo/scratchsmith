@@ -1,10 +1,10 @@
 #![no_main]
 //! Differential check of `registry::bearer_in` and `registry::extract_challenge_param` against
-//! the parser oci-client uses (http-auth). Where oci-client finds a Bearer challenge with a realm in
-//! a `WWW-Authenticate` line, scratchsmith must find a Bearer challenge with the same realm and
-//! service. A line
-//! where it found none sent a password login through oci-client, which asks that realm for a token
-//! with no https check. An oci-client or http-auth bump that changes the grammar fails here.
+//! the parser oci-client uses (http-auth). Where oci-client finds a Bearer challenge with a realm
+//! in a `WWW-Authenticate` line, scratchsmith must find a Bearer challenge with the same realm and
+//! service. A line where it found none sent a password login through oci-client, which asks that
+//! realm for a token with no https check. An oci-client or http-auth bump that changes the grammar
+//! fails here.
 
 use http_auth::parser::ChallengeParser;
 use libfuzzer_sys::fuzz_target;
