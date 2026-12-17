@@ -658,6 +658,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_zombie_and_a_reaped_task_count_as_ended() {
+        // TASK-569: under load a killed grandchild read Z, then X a moment later, and `ended`
+        // reported it still running.
+        use crate::test_support::{dead, settles};
+        assert!(dead("42 (sleep) Z 1 42 42 0 -1"));
+        assert!(dead("42 (sleep) X 1 42 42 0 -1"));
+        assert!(!dead("42 (sleep) R 1 42 42 0 -1"));
+        assert!(!dead("42 (a) Z b) S 1 42 42 0 -1"));
+        assert!(!dead("garbage"));
+        // The poll that sees it gone is the answer, whatever a later look would show.
+        let mut polls = [false, true, false].into_iter();
+        assert!(settles(|| polls.next().unwrap(), Duration::from_secs(10)));
+        assert_eq!(polls.next(), Some(false));
+        let started = Instant::now();
+        assert!(!settles(|| false, Duration::from_millis(120)));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+    }
+
+    #[test]
+    fn only_a_missing_task_reads_as_gone() {
+        use crate::test_support::stat_gone;
+        use std::io::{Error, ErrorKind};
+        assert!(!stat_gone(Ok(b"42 (sl\xffp) R 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sl\xffp) Z 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sleep) X 1".to_vec())));
+        assert!(stat_gone(Err(ErrorKind::NotFound.into())));
+        assert!(stat_gone(Err(Error::from_raw_os_error(libc::ESRCH))));
+        let other =
+            std::panic::catch_unwind(|| stat_gone(Err(Error::from_raw_os_error(libc::EMFILE))));
+        let text = other.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            text.starts_with("cannot read a process's state: "),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn limit_text_reads_naturally() {
         assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");

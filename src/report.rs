@@ -587,6 +587,13 @@ impl UnpackReport {
 mod tests {
     use super::*;
 
+    // An object's keys, sorted: the `--format json` key-set tests pin these.
+    fn sorted_keys(v: &serde_json::Value) -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    }
+
     fn node(id: &str, name: &str, needs: &[&str], missing: &[&str]) -> DepNode {
         DepNode {
             id: id.into(),
@@ -736,11 +743,6 @@ mod tests {
 
         // Pin the key sets too, not just the values: the value assertions above catch a
         // rename or a removal, but an ADDED field would pass them silently.
-        let sorted_keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
         assert_eq!(
             sorted_keys(&v),
             ["interpreter", "libc", "missing", "nodes", "root", "sysroot"]
@@ -1072,11 +1074,6 @@ mod tests {
         }];
         let json = serde_json::to_value(&r).unwrap();
 
-        let sorted_keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
         assert_eq!(
             sorted_keys(&json),
             [
@@ -1204,29 +1201,8 @@ mod tests {
     #[test]
     fn text_report_renders_a_pushed_reference() {
         let report = PackReport {
-            sysroot: "/".into(),
-            source: None,
-            tag: None,
-            archive: None,
             pushed: Some("ghcr.io/you/app:latest".into()),
-            staged_dir: None,
-            entrypoint: "/opt/app".into(),
-            interpreter: Some("/lib64/ld-linux-x86-64.so.2".into()),
-            libc: Some(crate::resolver::Libc::Glibc),
-            size: SizeReport {
-                entries: vec![],
-                total_before: 10,
-                total_after: 10,
-                stripped: false,
-                upx: false,
-            },
-            warnings: vec![],
-            smoke_ok: None,
-            sbom: None,
-            scan: None,
-            signed: None,
-            timings: Timings::default(),
-            packages: None,
+            ..sample_report()
         };
         assert!(report.to_text().contains("pushed ghcr.io/you/app:latest"));
     }
@@ -1294,29 +1270,8 @@ mod tests {
     #[test]
     fn text_report_renders_a_staged_dir() {
         let report = PackReport {
-            sysroot: "/".into(),
-            source: None,
-            tag: None,
-            archive: None,
-            pushed: None,
             staged_dir: Some("/out/rootfs".into()),
-            entrypoint: "/opt/app".into(),
-            interpreter: Some("/lib64/ld-linux-x86-64.so.2".into()),
-            libc: Some(crate::resolver::Libc::Glibc),
-            size: SizeReport {
-                entries: vec![],
-                total_before: 1,
-                total_after: 1,
-                stripped: false,
-                upx: false,
-            },
-            warnings: vec![],
-            smoke_ok: None,
-            sbom: None,
-            scan: None,
-            signed: None,
-            timings: Timings::default(),
-            packages: None,
+            ..sample_report()
         };
         assert!(report.to_text().contains("staged to /out/rootfs"));
     }
@@ -1428,11 +1383,6 @@ mod tests {
             warnings: vec![],
         };
         let json = serde_json::to_value(&report).unwrap();
-        let sorted_keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
         assert_eq!(
             sorted_keys(&json),
             ["manifests", "pushed", "signed", "warnings"]
@@ -1459,10 +1409,8 @@ mod tests {
             tag_digest: Some("sha256:aaa".into()),
         };
         let json = serde_json::to_value(&report).unwrap();
-        let mut keys: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
         assert_eq!(
-            keys,
+            sorted_keys(&json),
             [
                 "attestation",
                 "identity",
@@ -1522,11 +1470,6 @@ mod tests {
             fortify_detectable: true,
         };
         let json = serde_json::to_value(&report).unwrap();
-        let sorted_keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
         assert_eq!(
             sorted_keys(&json),
             [
@@ -1566,11 +1509,6 @@ mod tests {
             ..Default::default()
         };
         let json = serde_json::to_value(&report).unwrap();
-        let sorted_keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
         assert_eq!(
             sorted_keys(&json),
             [
@@ -1634,8 +1572,9 @@ mod tests {
             warnings: vec!["not in the JSON".into()],
         };
         let json = serde_json::to_value(&report).unwrap();
-        let mut keys: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["dir", "files", "layers", "source", "stripped_setid"]);
+        assert_eq!(
+            sorted_keys(&json),
+            ["dir", "files", "layers", "source", "stripped_setid"]
+        );
     }
 }
