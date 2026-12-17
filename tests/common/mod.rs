@@ -316,11 +316,9 @@ fn oci_json(blobs: &HashMap<String, Vec<u8>>, name: &str) -> serde_json::Value {
     serde_json::from_slice(blobs.get(name).unwrap_or_else(|| panic!("no {name}"))).unwrap()
 }
 
-/// Is process `pid` gone, or a zombie that init has yet to reap?
+/// Is process `pid` gone, or dead and not yet reaped (`test_support::stat_gone`)?
 pub fn gone(pid: impl std::fmt::Display) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
-        .unwrap_or(true)
+    test_support::stat_gone(std::fs::read(format!("/proc/{pid}/stat")))
 }
 
 // The fields after `(comm)` of a /proc/<pid>/stat line: the state (field 3) at index 0, the
