@@ -73,7 +73,7 @@ jobs:
     # jactionlint (https://jactionlint.jdx.dev/) is a fork of actionlint that also runs
     # the zizmor audits. So this one job runs the actionlint checks and the zizmor audits.
     # The actionlint checks cover the schema, `${{ }}` expression types, and shellcheck on
-    # every `run:` block, also in the composite actions under .github/actions. The job
+    # every `run:` block, also in the composite actions under .github/actions and the root action.yml. The job
     # FAILS on a finding, and it is in the `needs:` of "security required checks passed"
     # below. The rules are in .github/jactionlint.yaml. The job is cheap, so it runs on
     # drafts too. Only its SARIF steps skip a draft.
