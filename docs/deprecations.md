@@ -247,6 +247,20 @@ headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` r
 those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
 few hundred bytes, so no image archive holds one near the limit.
 
+### An image manifest or config over 4 MiB
+
+Through 2.6.2, `unpack` read `index.json`, `manifest.json` and each image index, manifest and
+config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
+pad one of these files, or name a large layer as its manifest, and make `unpack` hold it all in
+memory.
+
+Now `unpack` refuses any of these over 4 MiB, and exits `1`. It stops reading the file at the
+limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
+digest, and the limit. The `distribution` registry refuses a manifest or index over 4 MiB, and an
+image config is far smaller, so no working image has one. An `index.json` or `manifest.json`
+takes a few hundred bytes for each image, so it needs thousands of images in one archive to
+reach the limit.
+
 ### A gzip layer of more than one member
 
 A gzip layer can hold several gzip members, one after another, as `cat a.gz b.gz` writes.

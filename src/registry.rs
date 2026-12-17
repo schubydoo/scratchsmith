@@ -2024,14 +2024,7 @@ mod tests {
         let (server, _) = index_registry(&sources);
         let challenge = format!(r#"Bearer realm="{}/token",service="test""#, server.uri());
         block_on(async {
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(
-                    ResponseTemplate::new(401)
-                        .insert_header("WWW-Authenticate", challenge.as_str()),
-                )
-                .mount(&server)
-                .await;
+            mount_v2(&server, 401, &[&challenge]).await;
             Mock::given(method("GET"))
                 .and(path("/token"))
                 .respond_with(
@@ -2119,6 +2112,20 @@ mod tests {
         }
     }
 
+    // Mount the `GET /v2/` probe: `status`, with one `WWW-Authenticate` header per entry of
+    // `challenges`, each sent as given.
+    async fn mount_v2(server: &MockServer, status: u16, challenges: &[&str]) {
+        let mut v2 = ResponseTemplate::new(status);
+        for c in challenges {
+            v2 = v2.append_header("WWW-Authenticate", *c);
+        }
+        Mock::given(method("GET"))
+            .and(path("/v2/"))
+            .respond_with(v2)
+            .mount(server)
+            .await;
+    }
+
     // Drive the full identity-token path (`resolve_auth` -> `exchange_identity_token`) against a
     // mock registry: `/v2/` hands back the given Bearer challenge (realm pointed at the same
     // server), and the realm answers with `token_response`. `challenge` is `None` to omit the
@@ -2131,15 +2138,8 @@ mod tests {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
-            let mut v2 = ResponseTemplate::new(401);
-            if let Some(c) = challenge {
-                v2 = v2.insert_header("WWW-Authenticate", c.replace("{realm}", &realm).as_str());
-            }
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(v2)
-                .mount(&server)
-                .await;
+            let challenge = challenge.map(|c| c.replace("{realm}", &realm));
+            mount_v2(&server, 401, challenge.as_deref().as_slice()).await;
             Mock::given(method("POST"))
                 .and(path("/token"))
                 .respond_with(token_response)
@@ -2202,14 +2202,12 @@ mod tests {
     fn an_http_realm_never_receives_the_refresh_token() {
         let err = block_on(async {
             let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(ResponseTemplate::new(401).insert_header(
-                    "WWW-Authenticate",
-                    r#"Bearer realm="http://auth.example.com/token",service="mock""#,
-                ))
-                .mount(&server)
-                .await;
+            mount_v2(
+                &server,
+                401,
+                &[r#"Bearer realm="http://auth.example.com/token",service="mock""#],
+            )
+            .await;
             let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
             resolve_auth(
                 CredentialPlan::IdentityToken("refresh-xyz".into()),
@@ -2229,14 +2227,8 @@ mod tests {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(ResponseTemplate::new(401).insert_header(
-                    "WWW-Authenticate",
-                    format!(r#"Bearer realm="{realm}",service="mock""#).as_str(),
-                ))
-                .mount(&server)
-                .await;
+            let challenge = format!(r#"Bearer realm="{realm}",service="mock""#);
+            mount_v2(&server, 401, &[&challenge]).await;
             Mock::given(method("POST"))
                 .and(path("/token"))
                 .respond_with(
@@ -2284,17 +2276,11 @@ mod tests {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
-            let v2 = match challenge {
-                Some("") => ResponseTemplate::new(200),
-                Some(c) => ResponseTemplate::new(401)
-                    .insert_header("WWW-Authenticate", c.replace("{realm}", &realm).as_str()),
-                None => ResponseTemplate::new(401),
-            };
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(v2)
-                .mount(&server)
-                .await;
+            match challenge {
+                Some("") => mount_v2(&server, 200, &[]).await,
+                Some(c) => mount_v2(&server, 401, &[&c.replace("{realm}", &realm)]).await,
+                None => mount_v2(&server, 401, &[]).await,
+            }
             Mock::given(method("GET"))
                 .and(path("/token"))
                 .respond_with(token)
@@ -2355,14 +2341,7 @@ mod tests {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
             let endpoint = server.uri().strip_prefix("http://").unwrap().to_string();
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(ResponseTemplate::new(401).insert_header(
-                    "WWW-Authenticate",
-                    format!(r#"Bearer realm="{realm}""#).as_str(),
-                ))
-                .mount(&server)
-                .await;
+            mount_v2(&server, 401, &[&format!(r#"Bearer realm="{realm}""#)]).await;
             Mock::given(method("GET"))
                 .and(path("/token"))
                 .and(header("authorization", "Basic dTpzM2NyZXQ="))
@@ -2397,14 +2376,8 @@ mod tests {
         let got = block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(ResponseTemplate::new(401).insert_header(
-                    "WWW-Authenticate",
-                    format!(r#"Bearer realm="{realm}",service="reg""#).as_str(),
-                ))
-                .mount(&server)
-                .await;
+            let challenge = format!(r#"Bearer realm="{realm}",service="reg""#);
+            mount_v2(&server, 401, &[&challenge]).await;
             Mock::given(method("GET"))
                 .and(path("/token"))
                 .and(query_param("scope", "repository:owner/img:pull"))
@@ -2497,15 +2470,12 @@ mod tests {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
-            let mut v2 = ResponseTemplate::new(401);
-            for c in challenges {
-                v2 = v2.append_header("WWW-Authenticate", c.replace("{realm}", &realm).as_str());
-            }
-            Mock::given(method("GET"))
-                .and(path("/v2/"))
-                .respond_with(v2)
-                .mount(&server)
-                .await;
+            let challenges: Vec<String> = challenges
+                .iter()
+                .map(|c| c.replace("{realm}", &realm))
+                .collect();
+            let challenges: Vec<&str> = challenges.iter().map(String::as_str).collect();
+            mount_v2(&server, 401, &challenges).await;
             Mock::given(path("/token"))
                 .respond_with(token)
                 .mount(&server)

@@ -423,6 +423,45 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
+/// The argument bytes one exec may carry: half of what ARG_MAX leaves after this process's
+/// environment, which the child inherits. The kernel refuses an exec past ARG_MAX (E2BIG).
+pub(crate) fn exec_args_budget() -> usize {
+    // SAFETY: sysconf takes no pointer and touches no memory of ours.
+    let arg_max = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
+    // The kernel's limit is never under 128 KiB or over 6 MiB, while glibc reports -1 when
+    // it cannot tell and about 2^62 under `ulimit -s unlimited`.
+    let arg_max = usize::try_from(arg_max)
+        .unwrap_or(0)
+        .clamp(128 << 10, 6 << 20);
+    arg_max.saturating_sub(env_bytes()) / 2
+}
+
+// The environment's exec size: `KEY=VALUE`, its NUL and its pointer per variable.
+fn env_bytes() -> usize {
+    std::env::vars_os()
+        .map(|(k, v)| k.len() + v.len() + 2 + std::mem::size_of::<usize>())
+        .sum()
+}
+
+/// `args` in order, in runs that each take at most `budget` bytes to exec: each argument's
+/// bytes, its NUL and its pointer. An argument over the budget alone still gets a run.
+pub(crate) fn exec_runs<T: AsRef<std::ffi::OsStr>>(args: &[T], budget: usize) -> Vec<&[T]> {
+    let mut runs = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (i, arg) in args.iter().enumerate() {
+        let size = arg.as_ref().len() + 1 + std::mem::size_of::<usize>();
+        if i > start && used + size > budget {
+            runs.push(&args[start..i]);
+            (start, used) = (i, 0);
+        }
+        used += size;
+    }
+    if start < args.len() {
+        runs.push(&args[start..]);
+    }
+    runs
+}
+
 fn quote_line(line: &str) -> String {
     let mut end = line.len().min(QUOTED_LINE_MAX);
     while !line.is_char_boundary(end) {
@@ -438,6 +477,40 @@ fn quote_line(line: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_argument_list_is_split_into_runs_that_each_fit() {
+        let args = ["/a", "/bb", "/ccc", "/dddd"];
+        let size = |run: &[&str]| -> usize {
+            run.iter()
+                .map(|a| a.len() + 1 + std::mem::size_of::<usize>())
+                .sum()
+        };
+        let budget = size(&args[..2]);
+        let runs = exec_runs(&args, budget);
+        assert_eq!(runs, [&args[..2], &args[2..3], &args[3..]]);
+        assert!(runs.iter().all(|run| size(run) <= budget), "{runs:?}");
+        // One argument over the budget still runs, alone; no argument runs nothing.
+        assert_eq!(exec_runs(&args[3..], 1), [&args[3..]]);
+        assert!(exec_runs::<&str>(&[], budget).is_empty());
+        // A list that fits is one run.
+        assert_eq!(exec_runs(&args, size(&args)), [&args[..]]);
+    }
+
+    #[test]
+    fn the_exec_budget_leaves_room_for_the_environment_and_more() {
+        // SAFETY: sysconf takes no pointer and touches no memory of ours.
+        let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
+        let arg_max = arg_max.clamp(128 << 10, 6 << 20);
+        let (budget, env) = (exec_args_budget(), env_bytes());
+        assert!(env > 0);
+        assert!(2 * budget + env <= arg_max, "{budget} + {env} of {arg_max}");
+        // At the usual 2 MiB a pack's file list, about 100 bytes a path, fits one call
+        // well past 600 paths.
+        if arg_max >= 2 << 20 && env < 64 << 10 {
+            assert!(budget > 900 << 10, "{budget}");
+        }
+    }
 
     // A reader that gives each of its reads in turn: bytes, or an error of that kind.
     struct Reads(std::collections::VecDeque<std::result::Result<Vec<u8>, std::io::ErrorKind>>);
@@ -581,6 +654,43 @@ pub(crate) mod tests {
         assert!(
             crate::test_support::ended(pid),
             "the grandchild {pid} is still running"
+        );
+    }
+
+    #[test]
+    fn a_zombie_and_a_reaped_task_count_as_ended() {
+        // TASK-569: under load a killed grandchild read Z, then X a moment later, and `ended`
+        // reported it still running.
+        use crate::test_support::{dead, settles};
+        assert!(dead("42 (sleep) Z 1 42 42 0 -1"));
+        assert!(dead("42 (sleep) X 1 42 42 0 -1"));
+        assert!(!dead("42 (sleep) R 1 42 42 0 -1"));
+        assert!(!dead("42 (a) Z b) S 1 42 42 0 -1"));
+        assert!(!dead("garbage"));
+        // The poll that sees it gone is the answer, whatever a later look would show.
+        let mut polls = [false, true, false].into_iter();
+        assert!(settles(|| polls.next().unwrap(), Duration::from_secs(10)));
+        assert_eq!(polls.next(), Some(false));
+        let started = Instant::now();
+        assert!(!settles(|| false, Duration::from_millis(120)));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+    }
+
+    #[test]
+    fn only_a_missing_task_reads_as_gone() {
+        use crate::test_support::stat_gone;
+        use std::io::{Error, ErrorKind};
+        assert!(!stat_gone(Ok(b"42 (sl\xffp) R 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sl\xffp) Z 1".to_vec())));
+        assert!(stat_gone(Ok(b"42 (sleep) X 1".to_vec())));
+        assert!(stat_gone(Err(ErrorKind::NotFound.into())));
+        assert!(stat_gone(Err(Error::from_raw_os_error(libc::ESRCH))));
+        let other =
+            std::panic::catch_unwind(|| stat_gone(Err(Error::from_raw_os_error(libc::EMFILE))));
+        let text = other.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            text.starts_with("cannot read a process's state: "),
+            "{text}"
         );
     }
 
