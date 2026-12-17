@@ -7,6 +7,7 @@ name: Action self-test
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - action.yml
       - .github/workflows/action-selftest.yml
@@ -21,6 +22,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: github.event.pull_request.draft != true # a draft skips this; ready_for_review re-fires it (see ci.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

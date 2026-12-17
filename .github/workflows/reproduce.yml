@@ -19,6 +19,7 @@ on:
     tags: ["v*"]
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/actions/release-build/**
       - .github/workflows/reproduce.yml
@@ -37,6 +38,7 @@ concurrency:
 jobs:
   reproduce:
     name: Reproduce ${{ matrix.name }} binary
+    if: github.event.pull_request.draft != true # a draft skips this; ready_for_review re-fires it (see ci.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 30 # a release build takes ~2 min; the PR check builds twice
     permissions:

@@ -25,6 +25,7 @@ on:
     branches: [main]
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       # README.md is the source of the capability table that docs/index.md includes via
       # pymdownx.snippets. Without it here, a PR touching only README could delete the section
@@ -55,6 +56,7 @@ concurrency:
 jobs:
   build:
     name: build (strict)
+    if: github.event.pull_request.draft != true # a draft skips this; ready_for_review re-fires it (see ci.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
