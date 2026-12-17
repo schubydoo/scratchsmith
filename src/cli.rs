@@ -491,13 +491,6 @@ pub enum Command {
     },
 }
 
-/// Parse process arguments and run the chosen subcommand.
-///
-/// Clap handles `--help`/`--version` by printing and exiting before dispatch.
-pub fn run() -> Result<()> {
-    dispatch(Cli::parse())
-}
-
 /// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
 /// or a parse error, happens before the output is routed through a filter it would bypass.
 pub fn run_parsed(cli: Cli) -> Result<()> {
@@ -512,7 +505,7 @@ fn write_completions<W: std::io::Write>(shell: Shell, out: &mut W) {
     generate(shell.generator(), &mut cmd, name, out);
 }
 
-// Split from `run` so tests drive dispatch directly on a parsed `Cli`, without
+// Split from `run_parsed` so tests drive dispatch directly on a parsed `Cli`, without
 // touching argv or spawning a process.
 fn dispatch(cli: Cli) -> Result<()> {
     crate::verbose::set(cli.verbose);
