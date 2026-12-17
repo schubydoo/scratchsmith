@@ -6,7 +6,9 @@
 
 use crate::resolver::{canonical_in, is_dso, printable};
 use anyhow::{Context, Result};
+use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
+use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::os::unix::ffi::OsStrExt;
@@ -462,12 +464,12 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
         let Some(ph) = i.checked_mul(phsize).and_then(|o| phoff.checked_add(o)) else {
             break;
         };
-        match field(ph, 4) {
-            1 if loadaddr == mask => {
+        match u32::try_from(field(ph, 4)) {
+            Ok(PT_LOAD) if loadaddr == mask => {
                 loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask
             }
             // glibc keeps this offset in an `unsigned int`, so a 64-bit one loses its high half.
-            2 => {
+            Ok(PT_DYNAMIC) => {
                 let at = field(ph + off_at, addr) & u64::from(u32::MAX);
                 dynamic = Some((at, field(ph + filesz_at, addr)));
             }
@@ -488,7 +490,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
     let mut at = dyn_at;
     while at <= len {
         let tag = field(at, addr);
-        if tag == 0 {
+        if tag == DT_NULL {
             break;
         }
         entries.push((tag, field(at + addr, addr)));
@@ -498,7 +500,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
     // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
     // ldconfig's `check_ptr` refuses a table outside the file, but a name's offset can wrap back
     // in, so the table is not bounded here: only each name is, which errs wide.
-    let Some(strings) = entries.iter().find(|e| e.0 == 5).and_then(|e| {
+    let Some(strings) = entries.iter().find(|e| e.0 == DT_STRTAB).and_then(|e| {
         if wide {
             Some(e.1.wrapping_sub(loadaddr))
         } else {
@@ -509,7 +511,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
     };
     let mut starts = Vec::new();
     for &(tag, val) in &entries {
-        if tag != 1 && tag != 14 {
+        if tag != DT_SONAME {
             continue;
         }
         // `dynamic_strings + d_val` wraps too. ldconfig skips a library with a name outside the
@@ -519,9 +521,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
         if start > len {
             continue;
         }
-        if tag == 14 {
-            starts.push(start);
-        }
+        starts.push(start);
     }
     starts
 }
@@ -1346,6 +1346,25 @@ pub(crate) mod tests {
             ..plain(true, 0x100, b"libonly.so")
         };
         assert_eq!(raw_sonames(&elf(2, 1, &[l])), vec![b"libonly.so".to_vec()]);
+    }
+
+    #[test]
+    fn raw_sonames_reads_past_a_dt_needed_outside_the_file() {
+        // A DT_NEEDED that points past the end costs the DT_SONAME after it nothing.
+        let mut b = elf(
+            2,
+            1,
+            &[Layout {
+                tags: &[(1, b"libneeded.so")],
+                ..plain(true, 0x100, b"libonly.so")
+            }],
+        );
+        // Two program headers of 56 bytes, then DT_STRTAB, then DT_NEEDED's value.
+        let needed = 0x100 + 2 * 56 + 16;
+        assert_eq!(b[needed..needed + 8], 1u64.to_le_bytes());
+        let len = u64::try_from(b.len()).unwrap();
+        put_word(&mut b, needed + 8, 8, true, 2 * len);
+        assert_eq!(raw_sonames(&b), vec![b"libonly.so".to_vec()]);
     }
 
     #[test]
