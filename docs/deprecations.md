@@ -140,6 +140,11 @@ instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS modu
 the file that its check read. Its copy must match the hash of that read, so a change in place is
 refused the same way.
 
+Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
+a held file that was rewritten or truncated in place after the first read shipped as it was at
+the copy. Now `pack` refuses a copy whose length or modification time differs from the first
+read, names the file and exits `1`.
+
 A refused copy: such a swap needs someone else who can write the directory while `pack` runs, so
 no working pack depends on it. The refused copy is removed, so an `--output` tree keeps no part
 of it.

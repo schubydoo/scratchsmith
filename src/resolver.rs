@@ -580,10 +580,38 @@ pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// A read of a regular file: how many bytes it took, and the mtime fstat gave before it. A write
+/// in place since changes one of them (TASK-574), except a rewrite to the same length within the
+/// mtime's granularity, a writer that sets the mtime back, or a write through a shared mmap whose
+/// mtime update has not landed yet. Not the ctime: an unlink or a rename over the name moves it,
+/// and a file swapped in at the path leaves the held one as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadStamp {
+    /// How many bytes were read.
+    pub len: u64,
+    /// The mtime, seconds and nanoseconds.
+    pub mtime: (i64, i64),
+}
+
+impl ReadStamp {
+    /// `len` bytes read, and the mtime in `meta`.
+    pub fn new(len: u64, meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len,
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+        }
+    }
+}
+
+// A regular file the resolver read, still open, and its read.
+type Held = (std::fs::File, ReadStamp);
+
 /// A regular file the resolver read, held open. Dropping the last handle closes it.
 #[derive(Debug)]
 pub struct PinnedFile {
     file: std::fs::File,
+    read: ReadStamp,
     // The count this file takes a slot in: `LIVE_PINS`, or a test's own, so a test of the
     // cap does not race the other tests' pins.
     live: &'static std::sync::atomic::AtomicUsize,
@@ -591,13 +619,13 @@ pub struct PinnedFile {
 
 impl PinnedFile {
     // A slot under `cap` (`MAX_PINS`) for this file, or `None` and the file closes.
-    fn hold(file: std::fs::File, cap: usize) -> Option<std::sync::Arc<Self>> {
-        Self::hold_in(&LIVE_PINS, file, cap)
+    fn hold(held: Held, cap: usize) -> Option<std::sync::Arc<Self>> {
+        Self::hold_in(&LIVE_PINS, held, cap)
     }
 
     fn hold_in(
         live: &'static std::sync::atomic::AtomicUsize,
-        file: std::fs::File,
+        (file, read): Held,
         cap: usize,
     ) -> Option<std::sync::Arc<Self>> {
         use std::sync::atomic::Ordering;
@@ -606,7 +634,7 @@ impl PinnedFile {
         let mut n = live.load(Ordering::Acquire);
         while n < cap {
             match live.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Some(std::sync::Arc::new(Self { file, live })),
+                Ok(_) => return Some(std::sync::Arc::new(Self { file, read, live })),
                 Err(seen) => n = seen,
             }
         }
@@ -616,6 +644,11 @@ impl PinnedFile {
     /// The open file.
     pub fn file(&self) -> &std::fs::File {
         &self.file
+    }
+
+    /// The file as the resolver read it.
+    pub fn read(&self) -> ReadStamp {
+        self.read
     }
 }
 
@@ -642,9 +675,9 @@ pub struct Pins(std::collections::BTreeMap<PathBuf, Pin>);
 
 impl Pins {
     /// The open file read at `path`, if one is held.
-    pub fn get(&self, path: &Path) -> Option<&std::fs::File> {
+    pub fn get(&self, path: &Path) -> Option<&PinnedFile> {
         match self.0.get(path)? {
-            Pin::Open(pin) => Some(pin.file()),
+            Pin::Open(pin) => Some(pin),
             Pin::Digest(_) => None,
         }
     }
@@ -831,7 +864,7 @@ impl GoblinSource {
         root: &Path,
         path: &Path,
         regular_only: bool,
-    ) -> Result<(Option<ElfInfo>, Vec<u8>, Option<std::fs::File>)> {
+    ) -> Result<(Option<ElfInfo>, Vec<u8>, Option<Held>)> {
         // Decide from the bytes already read, not a second open: a FIFO cannot be read twice,
         // and an IO error on a re-read would let a corrupt ELF pass as a data file.
         let (bytes, file) = read_bounded_open(root, path, regular_only, DEVICE_READ_CAP)?;
@@ -871,7 +904,7 @@ impl LinkInfoSource for GoblinSource {
         // A FIFO or a device has nothing left to copy, so only a regular file is kept: held open
         // under the cap, else by the digest of what was read (TASK-410).
         let regular = file.is_some();
-        let pin = file.map(|file| keep(file, &bytes, pin_cap()));
+        let pin = file.map(|held| keep(held, &bytes, pin_cap()));
         Ok(ObjectRead {
             info,
             pin,
@@ -913,8 +946,8 @@ fn object_of(
 }
 
 // The file held open while fewer than `cap` are, else the digest of `bytes`, what was read.
-fn keep(file: std::fs::File, bytes: &[u8], cap: usize) -> Pin {
-    match PinnedFile::hold(file, cap) {
+fn keep(held: Held, bytes: &[u8], cap: usize) -> Pin {
+    match PinnedFile::hold(held, cap) {
         Some(pin) => Pin::Open(pin),
         None => {
             #[cfg(test)]
@@ -976,14 +1009,15 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // when its writer closes, so an operator can still pipe a real library into `graph`
 // (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one: `resolve_with` refuses a FIFO that
 // a name out of an ELF resolves to, and PT_INTERP must be a regular file.
-// Returns the file too, still open, when it is a regular file. With `regular_only`, any other
-// file reads as no bytes, and a FIFO is opened without waiting for a writer.
+// Returns the file too, still open, when it is a regular file, with the stamp of the read.
+// With `regular_only`, any other file reads as no bytes, and a FIFO is opened without waiting
+// for a writer.
 fn read_bounded_open(
     root: &Path,
     path: &Path,
     regular_only: bool,
     device_cap: u64,
-) -> Result<(Vec<u8>, Option<std::fs::File>)> {
+) -> Result<(Vec<u8>, Option<Held>)> {
     use std::io::Read;
 
     let reading = || format!("reading {}", printable(path));
@@ -1012,7 +1046,9 @@ fn read_bounded_open(
                 printable(path)
             );
         }
-        return Ok((bytes, Some(file)));
+        // The mtime from before the read, so a write during it shows too.
+        let read = ReadStamp::new(bytes.len() as u64, &meta);
+        return Ok((bytes, Some((file, read))));
     } else {
         // A device or a FIFO: its size is no length to reserve, so grow as bytes arrive.
         file.take(device_cap.saturating_add(1))
@@ -3962,7 +3998,11 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("lib.so");
         fs::write(&path, b"\x7fELF").unwrap();
-        let open = || fs::File::open(&path).unwrap();
+        let open = || {
+            let file = fs::File::open(&path).unwrap();
+            let read = ReadStamp::new(4, &file.metadata().unwrap());
+            (file, read)
+        };
         let first = PinnedFile::hold_in(&LIVE, open(), 2).expect("a slot is free");
         let second = PinnedFile::hold_in(&LIVE, open(), 2).expect("a slot is free");
         assert_eq!(LIVE.load(Ordering::Acquire), 2);
@@ -4109,13 +4149,16 @@ pub(crate) mod tests {
         // TASK-410. With no slot free the file closes and its bytes' SHA-256 is kept.
         let exe = std::env::current_exe().unwrap();
         let bytes = std::fs::read(&exe).unwrap();
-        let file = std::fs::File::open(&exe).unwrap();
-        match keep(file, &bytes, 0) {
+        let held = || {
+            let file = std::fs::File::open(&exe).unwrap();
+            let read = ReadStamp::new(bytes.len() as u64, &file.metadata().unwrap());
+            (file, read)
+        };
+        match keep(held(), &bytes, 0) {
             Pin::Digest(digest) => assert_eq!(digest, sha256(&bytes)),
             Pin::Open(_) => panic!("a file past the cap is held open"),
         }
-        let file = std::fs::File::open(&exe).unwrap();
-        assert!(matches!(keep(file, &bytes, usize::MAX), Pin::Open(_)));
+        assert!(matches!(keep(held(), &bytes, usize::MAX), Pin::Open(_)));
         let mut pins = Pins::default();
         pins.insert(exe.clone(), Some(Pin::Digest(sha256(&bytes))));
         assert!(pins.get(&exe).is_none(), "a digest is no file to copy from");
