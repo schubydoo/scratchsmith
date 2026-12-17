@@ -5934,8 +5934,9 @@ pub(crate) mod tests {
             Some(both) => both,
             // Without openat2 (before Linux 5.6, or blocked by seccomp), only the walk's own
             // result is checked: it stands in for the kernel's, so the comparison is skipped.
+            // CI guarantees openat2, so there the skip fails the test.
             None => {
-                crate::test_support::skip_optional(
+                crate::test_support::skip_required(
                     "openat2 is unavailable, so the walk is not compared with it",
                 );
                 let dir = rustix::fs::open(
@@ -6003,7 +6004,7 @@ pub(crate) mod tests {
                     assert_eq!(walked.map(|(_, ino)| ino), Ok(root_ino), "{rel}");
                     assert_eq!(walked, kernel, "{rel}");
                 }
-                None => crate::test_support::skip_optional("openat2 is unavailable"),
+                None => crate::test_support::skip_required("openat2 is unavailable"),
             }
         }
         let [walked, kernel] = read_both_ways(&root, "");
