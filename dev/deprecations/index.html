@@ -1708,6 +1708,10 @@ is also one of those libraries, such as <code>libresolv.so.2</code>, is copied f
 instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is copied from
 the file that its check read. Its copy must match the hash of that read, so a change in place is
 refused the same way.</p>
+<p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
+a held file that was rewritten or truncated in place after the first read shipped as it was at
+the copy. Now <code>pack</code> refuses a copy whose length or modification time differs from the first
+read, names the file and exits <code>1</code>.</p>
 <p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
 no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
 of it.</p>
