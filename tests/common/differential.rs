@@ -62,11 +62,13 @@ pub fn in_rootfs(rootfs: &Path, program: &Path) -> Command {
     cmd
 }
 
-/// Can this host run `in_rootfs`?
+/// Can this host run `in_rootfs`? False, not a panic, when `unshare` cannot be spawned.
 pub fn chroot_available() -> bool {
-    run(&mut in_rootfs(Path::new("/"), Path::new("/bin/true")))
-        .status
-        .success()
+    in_rootfs(Path::new("/"), Path::new("/bin/true"))
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// `name` from the environment as decimal or `0x` hex, or `default` when unset.

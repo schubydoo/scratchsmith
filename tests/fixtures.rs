@@ -9,16 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
-use common::{cc_available, skip_optional, skip_required, tool_available, walk_contains};
-
-fn cc(args: &[&str]) {
-    let out = Command::new("cc").args(args).output().expect("run cc");
-    assert!(
-        out.status.success(),
-        "cc {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use common::differential::{chroot_available, in_rootfs};
+use common::{
+    cc, cc_available, musl_gcc, skip_optional, skip_required, tool_available, walk_contains,
+};
 
 // Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
 // that needs it, linked with the given dtag flag so RPATH or RUNPATH is emitted.
@@ -113,30 +107,6 @@ fn resolves_a_real_binary_via_origin_rpath_and_versioned_soname() {
     );
 }
 
-fn musl_gcc(args: &[&str]) {
-    let out = Command::new("musl-gcc")
-        .args(args)
-        .output()
-        .expect("run musl-gcc");
-    assert!(
-        out.status.success(),
-        "musl-gcc {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-// Run `program` inside `rootfs` as an unprivileged root, with a fresh /proc, as
-// `tests/differential.rs` does. musl reads /proc/self/exe to expand the program's `$ORIGIN`.
-fn in_rootfs(rootfs: &Path, program: &Path) -> Command {
-    let mut cmd = Command::new("unshare");
-    cmd.args(["-r", "-m", "-p", "-f"])
-        .arg(format!("--mount-proc={}", rootfs.join("proc").display()))
-        .arg("chroot")
-        .arg(rootfs)
-        .arg(program);
-    cmd
-}
-
 // Build `dir/musl_app`, a dynamic musl program that prints 42 from `dir/libfoo.so.1`, which
 // it finds through an `$ORIGIN` RUNPATH.
 fn build_musl_app(dir: &Path) -> PathBuf {
@@ -205,8 +175,7 @@ fn a_musl_program_packs_and_runs() {
         assert!(rootfs.join(present).is_file(), "{present} is missing");
     }
 
-    let probe = in_rootfs(Path::new("/"), Path::new("/bin/true")).output();
-    if !probe.is_ok_and(|out| out.status.success()) {
+    if !chroot_available() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }
@@ -236,20 +205,12 @@ fn dlopen_use_is_detected() {
     )
     .unwrap();
     let dl = tmp.path().join("dluser");
-    let out = Command::new("cc")
-        .args([
-            tmp.path().join("dl.c").to_str().unwrap(),
-            "-o",
-            dl.to_str().unwrap(),
-            "-ldl",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "cc: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    cc(&[
+        tmp.path().join("dl.c").to_str().unwrap(),
+        "-o",
+        dl.to_str().unwrap(),
+        "-ldl",
+    ]);
     assert!(
         read_elf_info(&dl).unwrap().uses_dlopen,
         "dlopen user should be flagged"
@@ -1276,17 +1237,13 @@ fn a_glibc_library_added_to_a_musl_image_is_refused() {
     )
     .unwrap();
     let lib = dir.join("libbar.so");
-    let cc = Command::new("cc")
-        .args(["-shared", "-fPIC", "-o"])
-        .arg(&lib)
-        .arg(dir.join("bar.c"))
-        .output()
-        .expect("run cc");
-    assert!(
-        cc.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cc.stderr)
-    );
+    cc(&[
+        "-shared",
+        "-fPIC",
+        "-o",
+        lib.to_str().unwrap(),
+        dir.join("bar.c").to_str().unwrap(),
+    ]);
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "-n", "-o"])
         .arg(dir.join("out"))
@@ -1387,8 +1344,7 @@ fn a_library_added_to_a_musl_image_resolves_by_musl_rules_and_loads() {
         "the added library's dependency should be staged"
     );
 
-    let probe = in_rootfs(Path::new("/"), Path::new("/bin/true")).output();
-    if !probe.is_ok_and(|out| out.status.success()) {
+    if !chroot_available() {
         skip_required("no unprivileged user namespace for `unshare -r chroot`");
         return;
     }

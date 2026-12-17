@@ -5,7 +5,7 @@ use scratchsmith::lint::{analyze, Relro};
 use std::path::Path;
 use std::process::Command;
 mod common;
-use common::{cc_available, skip_required};
+use common::{cc, cc_available, skip_required};
 
 fn compile(dir: &Path, name: &str, extra: &[&str]) -> std::path::PathBuf {
     let src = dir.join("m.c");
@@ -22,12 +22,7 @@ fn compile(dir: &Path, name: &str, extra: &[&str]) -> std::path::PathBuf {
         out.to_string_lossy().into(),
     ];
     args.extend(extra.iter().map(|s| s.to_string()));
-    let status = Command::new("cc").args(&args).output().expect("run cc");
-    assert!(
-        status.status.success(),
-        "cc failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    cc(&args);
     out
 }
 

@@ -496,59 +496,18 @@ fn a_killed_pack_stops_the_build() {
         dir.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut pack = scratchsmith()
+    let pack = scratchsmith()
         .args(["pack", "go", "example.com/m@v1.0.0"])
         .env("PATH", &path)
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !pidfile.exists() {
-        assert!(
-            std::time::Instant::now() < until,
-            "the fake go never started"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let pid: i32 = std::fs::read_to_string(&pidfile)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    pack.kill().unwrap();
-    pack.wait().unwrap();
-    // Gone, or a zombie that init has yet to reap.
-    let gone = || {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
-            .unwrap_or(true)
-    };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !gone() && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    assert!(
-        gone(),
-        "the build {pid} still runs after scratchsmith was killed"
-    );
+    common::killing_scratchsmith_stops(pack, &pidfile, "build");
 }
 
 // The layer digests of an OCI archive's first image, in order.
 fn layer_digests(archive: &Path) -> Vec<String> {
-    let mut blobs = std::collections::HashMap::new();
-    let mut tar = tar::Archive::new(std::fs::File::open(archive).unwrap());
-    for entry in tar.entries().unwrap() {
-        let mut entry = entry.unwrap();
-        let name = entry.path().unwrap().to_string_lossy().into_owned();
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
-        blobs.insert(name.trim_start_matches("./").to_string(), bytes);
-    }
-    let json = |name: &str| -> serde_json::Value { serde_json::from_slice(&blobs[name]).unwrap() };
-    let blob = |digest: &serde_json::Value| {
-        format!("blobs/{}", digest.as_str().unwrap().replacen(':', "/", 1))
-    };
-    let manifest = json(&blob(&json("index.json")["manifests"][0]["digest"]));
+    let (_, manifest) = common::read_oci_archive(archive);
     manifest["layers"]
         .as_array()
         .unwrap()

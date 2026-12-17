@@ -11,8 +11,12 @@
 //! build.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fmt::Debug;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Output};
+use std::time::{Duration, Instant};
 
 pub mod differential;
 
@@ -236,6 +240,108 @@ pub fn walk_contains(root: &Path, name: &str) -> bool {
         }
     }
     false
+}
+
+/// Compile with `cc`, and panic with its stderr when it fails.
+pub fn cc<S: AsRef<OsStr> + Debug>(args: &[S]) {
+    let out = Command::new("cc").args(args).output().expect("run cc");
+    compiled("cc", args, &out);
+}
+
+/// Compile with `musl-gcc`, and panic with its stderr when it fails.
+pub fn musl_gcc<S: AsRef<OsStr> + Debug>(args: &[S]) {
+    let out = Command::new("musl-gcc")
+        .args(args)
+        .output()
+        .expect("run musl-gcc");
+    compiled("musl-gcc", args, &out);
+}
+
+fn compiled<S: Debug>(compiler: &str, args: &[S], out: &Output) {
+    assert!(
+        out.status.success(),
+        "{compiler} {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An OCI archive's files by path, and the manifest of its first image.
+pub fn read_oci_archive(archive: &Path) -> (HashMap<String, Vec<u8>>, serde_json::Value) {
+    let mut blobs = HashMap::new();
+    let mut ar = tar::Archive::new(std::fs::File::open(archive).unwrap());
+    for entry in ar.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let path = entry.path().unwrap().to_string_lossy().into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        blobs.insert(path.trim_start_matches("./").to_owned(), bytes);
+    }
+    let index = oci_json(&blobs, "index.json");
+    let manifest = oci_blob(&blobs, &index["manifests"][0]["digest"]);
+    (blobs, manifest)
+}
+
+/// The JSON blob that `digest` names, from `read_oci_archive`'s files.
+pub fn oci_blob(blobs: &HashMap<String, Vec<u8>>, digest: &serde_json::Value) -> serde_json::Value {
+    let name = format!("blobs/{}", digest.as_str().unwrap().replacen(':', "/", 1));
+    oci_json(blobs, &name)
+}
+
+fn oci_json(blobs: &HashMap<String, Vec<u8>>, name: &str) -> serde_json::Value {
+    serde_json::from_slice(blobs.get(name).unwrap_or_else(|| panic!("no {name}"))).unwrap()
+}
+
+/// Is process `pid` gone, or a zombie that init has yet to reap?
+pub fn gone(pid: impl std::fmt::Display) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|s| s.split(") ").nth(1).is_some_and(|f| f.starts_with('Z')))
+        .unwrap_or(true)
+}
+
+/// Wait up to 20 s for the `label` process to write its pid to `pidfile`, kill and reap
+/// `scratchsmith`, then assert that process is `gone` within 10 s.
+pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !pidfile.exists() {
+        assert!(Instant::now() < until, "the {label} never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid: i32 = std::fs::read_to_string(pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    scratchsmith.kill().unwrap();
+    scratchsmith.wait().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !gone(pid) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        gone(pid),
+        "the {label} {pid} still runs after scratchsmith was killed"
+    );
+}
+
+/// A current-thread runtime and a `MockServer` started on it; mount routes with `block_on`.
+/// wiremock serves from a thread of its own, so a CLI child process reaches it while this
+/// runtime sits idle.
+pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = rt.block_on(wiremock::MockServer::start());
+    (rt, server)
 }
 
 /// Does `tool` answer `--version`? The generic probe, for a tool with no named helper here.
