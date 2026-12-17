@@ -30,6 +30,11 @@ const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 // decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room.
 const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
 
+// The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
+// reads each whole into memory. The distribution registry refuses a manifest or index over 4 MiB,
+// and a config is far smaller.
+const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
 // The most all of an image's layers may hold together once decompressed. Each layer stops at
 // MAX_LAYER_BYTES, but a manifest can list one small gzip bomb many times, and each listing
 // inflates again and is written to the target.
@@ -703,15 +708,9 @@ fn read_archive(archive: &Path, spool: &Path) -> Result<Layout> {
             }
             continue;
         }
+        // Read whole into memory, so held to the JSON limit, not the entry limit.
         let mut buf = Vec::new();
-        read_bounded(
-            &mut e,
-            &mut budget,
-            MAX_ENTRY_BYTES,
-            pipe,
-            &stored,
-            &mut buf,
-        )?;
+        read_bounded(&mut e, &mut budget, MAX_JSON_BYTES, pipe, &stored, &mut buf)?;
         if path == "index.json" {
             index_bytes = Some(buf);
         } else {
@@ -2683,10 +2682,19 @@ fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
     Ok(subdirs)
 }
 
-// A JSON blob (index, manifest, config), read back into memory. `read_archive` capped each entry
-// at MAX_ENTRY_BYTES, as when every blob was held in memory.
+// A JSON blob (index, manifest, config), read back into memory. Refused over MAX_JSON_BYTES before
+// any read, so a hostile index cannot name a 2 GiB layer as its manifest (TASK-573).
 fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
     let mut reader = blobs.reader(digest)?;
+    // The digest names a blob the archive holds, so it is hex.
+    if reader.len > MAX_JSON_BYTES {
+        bail!(
+            "blob sha256:{digest} is {} bytes, over the limit of {MAX_JSON_BYTES} bytes ({} MiB) \
+             for an image index, manifest or config; refusing",
+            reader.len,
+            MAX_JSON_BYTES >> 20
+        );
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(reader.len).unwrap_or(0));
     reader
         .read_to_end(&mut bytes)
@@ -8100,5 +8108,200 @@ mod tests {
             "{err:#}"
         );
         apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
+    }
+
+    // TASK-573: `bytes` with whitespace after it, so it is still valid JSON and `len` long.
+    fn padded(mut bytes: Vec<u8>, len: u64) -> Vec<u8> {
+        bytes.resize(usize::try_from(len).unwrap(), b' ');
+        bytes
+    }
+
+    // TASK-573: a manifest the index names is refused over MAX_JSON_BYTES, before it is read, and
+    // the error names its digest and the limit. One of exactly MAX_JSON_BYTES still unpacks.
+    #[test]
+    fn a_manifest_over_the_json_limit_is_refused_before_it_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = test_image("amd64", "me");
+        for (len, refused) in [(MAX_JSON_BYTES, false), (MAX_JSON_BYTES + 1, true)] {
+            let manifest = padded(image.manifest.clone(), len);
+            let index = serde_json::json!({ "manifests": [{ "digest": digest_of(&manifest) }] });
+            let archive = oci_archive(
+                tmp.path(),
+                &index,
+                &[&manifest, &image.config, &image.layer],
+            );
+            let dest = tmp.path().join(format!("out{len}"));
+            let result = run(&archive, &dest);
+            if !refused {
+                result.unwrap();
+                continue;
+            }
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(err.contains(&digest_of(&manifest)), "{err}");
+            assert!(
+                err.contains("over the limit of 4194304 bytes (4 MiB)"),
+                "{err}"
+            );
+            assert!(!dest.exists(), "{err}");
+        }
+    }
+
+    // TASK-573: with --platform, `manifest_for` refuses an oversized manifest, and an oversized
+    // config it reads for a descriptor with no platform.
+    #[test]
+    fn manifest_for_refuses_a_manifest_or_config_over_the_json_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let amd64: Platform = "linux/amd64".parse().unwrap();
+        let image = test_image("amd64", "me");
+        let big_manifest = padded(image.manifest.clone(), MAX_JSON_BYTES + 1);
+        let big_config = padded(image.config.clone(), MAX_JSON_BYTES + 1);
+        let config_named = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": digest_of(&big_config) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": digest_of(&image.layer),
+            }],
+        }))
+        .unwrap();
+        // Each is a whole image apart from the one blob over the limit.
+        let cases: [(&Vec<u8>, &Vec<u8>, &Vec<u8>); 2] = [
+            (&big_manifest, &image.config, &big_manifest),
+            (&config_named, &big_config, &big_config),
+        ];
+        for (manifest, config, too_big) in cases {
+            let index = serde_json::json!({ "manifests": [{ "digest": digest_of(manifest) }] });
+            let archive = oci_archive(tmp.path(), &index, &[manifest, config, &image.layer]);
+            let err = run_for(&archive, &tmp.path().join("out"), Some(&amd64)).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains(&digest_of(too_big)), "{err}");
+            assert!(err.contains("over the limit of 4194304 bytes"), "{err}");
+        }
+    }
+
+    // TASK-573: with a manifest.json, `images_in` refuses an oversized manifest that only the
+    // index lists.
+    #[test]
+    fn images_in_refuses_a_manifest_over_the_json_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = test_image("amd64", "us");
+        let other = test_image("arm64", "them");
+        let big_other = TestImage {
+            manifest: padded(other.manifest.clone(), MAX_JSON_BYTES + 1),
+            config: other.config.clone(),
+            layer: other.layer.clone(),
+        };
+        let archive = docker_save(
+            tmp.path(),
+            &[&ours, &big_other],
+            &serde_json::json!([loads(&ours)]),
+            &[],
+        );
+        let err = format!("{:#}", run(&archive, &tmp.path().join("a")).unwrap_err());
+        assert!(err.contains(&digest_of(&big_other.manifest)), "{err}");
+        assert!(err.contains("over the limit of 4194304 bytes"), "{err}");
+    }
+
+    // TASK-573: with a manifest.json, `docker_manifest_agrees` refuses an oversized config of the
+    // image it applies.
+    #[test]
+    fn docker_manifest_agrees_refuses_a_config_over_the_json_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = test_image("amd64", "us");
+        let config = padded(ours.config.clone(), MAX_JSON_BYTES + 1);
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": digest_of(&config) },
+            "layers": [{
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": digest_of(&ours.layer),
+            }],
+        }))
+        .unwrap();
+        let big_config = TestImage {
+            manifest,
+            config,
+            layer: ours.layer.clone(),
+        };
+        let archive = docker_save(
+            tmp.path(),
+            &[&big_config],
+            &serde_json::json!([loads(&big_config)]),
+            &[],
+        );
+        let err = format!("{:#}", run(&archive, &tmp.path().join("b")).unwrap_err());
+        assert!(err.contains(&digest_of(&big_config.config)), "{err}");
+        assert!(err.contains("over the limit of 4194304 bytes"), "{err}");
+    }
+
+    // TASK-573: an archive of `image` with `index_json` and, if given, `manifest_json` as they are.
+    fn archive_with_json_files(
+        dir: &Path,
+        index_json: &[u8],
+        manifest_json: Option<&[u8]>,
+        image: &TestImage,
+    ) -> PathBuf {
+        let mut entries: Vec<(String, &[u8])> = vec![("index.json".into(), index_json)];
+        if let Some(m) = manifest_json {
+            entries.push(("manifest.json".into(), m));
+        }
+        for blob in [&image.manifest, &image.config, &image.layer] {
+            entries.push((blob_path(blob), blob));
+        }
+        let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        let path = dir.join("json.tar");
+        std::fs::write(&path, tar_of(&refs)).unwrap();
+        path
+    }
+
+    // TASK-573: index.json is refused over MAX_JSON_BYTES, naming the entry and the limit, and one
+    // of exactly MAX_JSON_BYTES still unpacks.
+    #[test]
+    fn an_index_json_over_the_json_limit_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = test_image("amd64", "me");
+        let index = serde_json::to_vec(
+            &serde_json::json!({ "manifests": [{ "digest": digest_of(&image.manifest) }] }),
+        )
+        .unwrap();
+        for (len, refused) in [(MAX_JSON_BYTES, false), (MAX_JSON_BYTES + 1, true)] {
+            let archive =
+                archive_with_json_files(tmp.path(), &padded(index.clone(), len), None, &image);
+            let result = run(&archive, &tmp.path().join(format!("out{len}")));
+            if !refused {
+                result.unwrap();
+                continue;
+            }
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(
+                err.contains("OCI archive entry \"index.json\" is larger than 4194304 bytes"),
+                "{err}"
+            );
+        }
+    }
+
+    // TASK-573: docker save's manifest.json is refused over MAX_JSON_BYTES, naming the entry and the
+    // limit, and one of exactly MAX_JSON_BYTES still unpacks.
+    #[test]
+    fn a_manifest_json_over_the_json_limit_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = test_image("amd64", "me");
+        let index = serde_json::to_vec(
+            &serde_json::json!({ "manifests": [{ "digest": digest_of(&image.manifest) }] }),
+        )
+        .unwrap();
+        let loaded = serde_json::to_vec(&serde_json::json!([loads(&image)])).unwrap();
+        for (len, refused) in [(MAX_JSON_BYTES, false), (MAX_JSON_BYTES + 1, true)] {
+            let loaded = padded(loaded.clone(), len);
+            let archive = archive_with_json_files(tmp.path(), &index, Some(&loaded), &image);
+            let result = run(&archive, &tmp.path().join(format!("out{len}")));
+            if !refused {
+                result.unwrap();
+                continue;
+            }
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(
+                err.contains("OCI archive entry \"manifest.json\" is larger than 4194304 bytes"),
+                "{err}"
+            );
+        }
     }
 }
