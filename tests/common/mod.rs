@@ -79,18 +79,34 @@ pub fn docker_available() -> bool {
 /// The stub `syft` for `fake_tools`: it writes `{}` to the path after `=` in its `-o` argument.
 pub const FAKE_SYFT: &str = r#"for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done"#;
 
-/// A `PATH` whose first directory holds one executable script per `(name, body)`, made under
-/// `dir`. The host `PATH` follows, so a fake shadows the real tool and everything else stays.
-pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
+/// The directory, made under `dir`, that holds one executable script per `(name, body)`. As a
+/// `PATH` on its own it hides every host tool.
+///
+/// A child writes each script, so this process never holds a write fd to it. Another test
+/// thread that forks while such an fd is open keeps a copy until its exec, and an exec of
+/// the script in that window fails with ETXTBSY (Text file busy).
+pub fn fake_tools_dir(dir: &Path, tools: &[(&str, &str)]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("tools");
     std::fs::create_dir_all(&bin).unwrap();
     for (name, body) in tools {
         let path = bin.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "writing {}: {status}", path.display());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let mut path = bin.into_os_string();
+    bin
+}
+
+/// A `PATH` whose first directory is `fake_tools_dir`. The host `PATH` follows, so a fake
+/// shadows the real tool and everything else stays.
+pub fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> std::ffi::OsString {
+    let mut path = fake_tools_dir(dir, tools).into_os_string();
     if let Some(host) = std::env::var_os("PATH") {
         path.push(":");
         path.push(host);
@@ -142,7 +158,7 @@ esac"#
 }
 
 pub fn fake_rpm(dir: &Path) -> FakeRpm {
-    fake_tools(
+    let tools = fake_tools_dir(
         dir,
         &[
             ("rpm", &rpm_script("")),
@@ -159,7 +175,7 @@ pub fn fake_rpm(dir: &Path) -> FakeRpm {
     }
     header.extend(b"a\x001\x001\x00x\x00");
     let fake = FakeRpm {
-        tools: dir.join("tools"),
+        tools,
         db: dir.join("db"),
         headers: dir.join("headers"),
         log: dir.join("rpm.log"),

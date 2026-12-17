@@ -475,27 +475,14 @@ fn tool_available_go() -> bool {
 fn a_killed_pack_stops_the_build() {
     let dir = tempfile::tempdir().unwrap();
     let pidfile = dir.path().join("pid");
-    let go = dir.path().join("go");
-    std::fs::write(
-        &go,
-        format!(
-            "#!/bin/sh\n\
-             case \"$1\" in\n\
-             env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
-             install) echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; exec sleep 60 ;;\n\
-             esac\n",
-            pid = pidfile.display()
-        ),
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&go).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&go, perms).unwrap();
-    let path = format!(
-        "{}:{}",
-        dir.path().display(),
-        std::env::var("PATH").unwrap_or_default()
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+         install) echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; exec sleep 60 ;;\n\
+         esac",
+        pid = pidfile.display()
     );
+    let path = fake_tools(dir.path(), &[("go", &go)]);
     let pack = scratchsmith()
         .args(["pack", "go", "example.com/m@v1.0.0"])
         .env("PATH", &path)

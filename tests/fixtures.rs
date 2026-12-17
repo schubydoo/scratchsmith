@@ -11,7 +11,8 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs};
 use common::{
-    cc, cc_available, musl_gcc, skip_optional, skip_required, tool_available, walk_contains,
+    cc, cc_available, fake_tools, musl_gcc, skip_optional, skip_required, tool_available,
+    walk_contains,
 };
 
 // Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
@@ -1379,17 +1380,7 @@ fn a_musl_pack_refuses_glibc_only_options_and_runs_no_ldconfig() {
     )
     .unwrap();
     let cfg = config.to_str().unwrap();
-    let fake = dir.join("bin");
-    std::fs::create_dir(&fake).unwrap();
-    let ldconfig = fake.join("ldconfig");
-    std::fs::write(&ldconfig, "#!/bin/sh\necho fake ldconfig ran >&2\nexit 1\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ldconfig, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        fake.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = fake_tools(&dir, &[("ldconfig", "echo fake ldconfig ran >&2\nexit 1")]);
     let mut n = 0;
     let mut pack = |extra: &[&str]| {
         n += 1;
