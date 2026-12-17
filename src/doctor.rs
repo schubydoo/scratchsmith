@@ -139,7 +139,7 @@ pub struct ToolStatus {
     pub limit: Option<&'static str>,
 }
 
-// Runs one probe command: `run_limited` here, a fake in the unit tests, so they start no tool.
+// Runs one probe command: `run_limited` here, a fake in the probe tests, so they start no tool.
 type Runner = fn(Command) -> Result<Option<Output>, TimedOut>;
 
 fn run_for_real(command: Command) -> Result<Option<Output>, TimedOut> {
@@ -475,6 +475,39 @@ mod tests {
                 rpm_records_limit(Some(OLD_RPMDB_HELP))
             )
         );
+        let old = probe_tool(tool("rpm"), fake_old_rpm);
+        assert!(
+            old.limit.is_some_and(|l| l.contains("--exportdb")),
+            "{old:?}"
+        );
+    }
+
+    fn fake_timeout(_: Command) -> Result<Option<Output>, TimedOut> {
+        Err(TimedOut)
+    }
+
+    // rpm answers, but its rpmdb hangs.
+    fn fake_rpmdb_hangs(command: Command) -> Result<Option<Output>, TimedOut> {
+        if command.get_program() == "rpmdb" {
+            return Err(TimedOut);
+        }
+        fake(&command, NEW_RPMDB_HELP)
+    }
+
+    #[test]
+    fn a_probe_that_times_out_says_no_answer() {
+        assert_eq!(
+            probe_tool(tool("docker"), fake_timeout),
+            status("docker", Some("no answer"), Some(NO_ANSWER))
+        );
+        assert_eq!(
+            probe_tool(tool("rpm"), fake_rpmdb_hangs),
+            status("rpm", Some("RPM version 4.18.2"), Some(RPMDB_NO_ANSWER))
+        );
+        let picked = (PathBuf::from("/x/tini"), Some("dynamic".to_string()));
+        let tini = tini_status(tini_tool(), Some(picked), fake_timeout);
+        assert_eq!(tini.version.as_deref(), Some("no answer (/x/tini)"));
+        assert_eq!(tini.limit, Some(NO_ANSWER));
     }
 
     #[test]

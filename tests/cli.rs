@@ -518,6 +518,23 @@ fn doctor_exits_zero_and_reports_tools() {
 }
 
 #[test]
+fn doctor_panics_on_a_full_stdout_as_println_did() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .stdout(full)
+        .output()
+        .expect("failed to run scratchsmith binary");
+    // The old println! panicked here (exit 101); render() keeps that exit code.
+    assert_eq!(out.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("failed printing to stdout"), "{stderr}");
+}
+
+#[test]
 fn doctor_asks_each_tool_its_own_version_command() {
     use std::os::unix::fs::PermissionsExt;
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
