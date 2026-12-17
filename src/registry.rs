@@ -1612,6 +1612,15 @@ mod tests {
         Tag,
     }
 
+    // The name of a `PushedDigest` variant, so a table can state the one each case expects.
+    fn variant(digest: &PushedDigest) -> &'static str {
+        match digest {
+            PushedDigest::Confirmed(_) => "Confirmed",
+            PushedDigest::Unreported(_) => "Unreported",
+            PushedDigest::Mismatch(_) => "Mismatch",
+        }
+    }
+
     fn sha256_of(bytes: &[u8]) -> String {
         format!("sha256:{}", image::hex(Sha256::digest(bytes)))
     }
@@ -1829,15 +1838,13 @@ mod tests {
             (got, host, received_manifest_digest(&server))
         };
         // A tag-based `Location` names no digest, so the bytes put are signed (TASK-232).
-        for answer in [
-            ManifestAnswer::Honest,
-            ManifestAnswer::NoLocation,
-            ManifestAnswer::Tag,
+        for (answer, want) in [
+            (ManifestAnswer::Honest, "Confirmed"),
+            (ManifestAnswer::NoLocation, "Confirmed"),
+            (ManifestAnswer::Tag, "Unreported"),
         ] {
             let (got, host, put) = push(answer);
-            if matches!(answer, ManifestAnswer::Tag) {
-                assert!(matches!(got, PushedDigest::Unreported(_)), "{got:?}");
-            }
+            assert_eq!(variant(&got), want, "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
         let (got, _, put) = push(ManifestAnswer::Names(EVIL));
@@ -1885,15 +1892,13 @@ mod tests {
             (outcome.digest_ref, host, received_manifest_digest(&server))
         };
         // A tag-based `Location` names no digest, so the bytes put are signed (TASK-232).
-        for answer in [
-            ManifestAnswer::Honest,
-            ManifestAnswer::NoLocation,
-            ManifestAnswer::Tag,
+        for (answer, want) in [
+            (ManifestAnswer::Honest, "Confirmed"),
+            (ManifestAnswer::NoLocation, "Confirmed"),
+            (ManifestAnswer::Tag, "Unreported"),
         ] {
             let (got, host, put) = push(answer);
-            if matches!(answer, ManifestAnswer::Tag) {
-                assert!(matches!(got, PushedDigest::Unreported(_)), "{got:?}");
-            }
+            assert_eq!(variant(&got), want, "{got:?}");
             assert_eq!(got.for_signing().unwrap(), format!("{host}/app@{put}"));
         }
         let (got, _, put) = push(ManifestAnswer::Names(EVIL));
