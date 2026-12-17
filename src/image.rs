@@ -1577,7 +1577,8 @@ mod tests {
         ]);
         let limit = std::time::Duration::from_secs(30);
         let got = run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap();
-        assert_eq!(got.stderr.len(), crate::proc::STDERR_KEPT);
+        // docs/usage.md promises the last 64 KiB, so pin the number, not the constant.
+        assert_eq!(got.stderr.len(), 64 * 1024);
         assert!(
             got.stderr.ends_with("alast\n"),
             "{}",
