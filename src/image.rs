@@ -855,6 +855,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         }
     }
 
