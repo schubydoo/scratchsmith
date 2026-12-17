@@ -3222,12 +3222,18 @@ mod tests {
     #[test]
     fn manifest_kind_reads_each_accepted_media_type() {
         for (media_type, kind) in [
-            (crate::image::OCI_MANIFEST, ManifestKind::Image),
+            (
+                "application/vnd.oci.image.manifest.v1+json",
+                ManifestKind::Image,
+            ),
             (
                 "application/vnd.docker.distribution.manifest.v2+json",
                 ManifestKind::Image,
             ),
-            (crate::image::OCI_INDEX, ManifestKind::Index),
+            (
+                "application/vnd.oci.image.index.v1+json",
+                ManifestKind::Index,
+            ),
             (
                 "application/vnd.docker.distribution.manifest.list.v2+json",
                 ManifestKind::Index,
