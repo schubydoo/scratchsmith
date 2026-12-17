@@ -849,6 +849,15 @@ mod tests {
         tmp
     }
 
+    fn staged(tmp: &tempfile::TempDir) -> StagedTree {
+        StagedTree {
+            root: tmp.path().join("root"),
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+        }
+    }
+
     #[test]
     fn diff_id_and_layer_digest_are_distinct() {
         let tmp = tiny_rootfs();
@@ -1146,32 +1155,47 @@ mod tests {
         );
     }
 
-    #[test]
-    fn oci_archive_replaces_the_destination_in_one_step() {
+    // An empty `out` directory beside a tiny rootfs, and the tree to write from.
+    fn archive_dir() -> (tempfile::TempDir, StagedTree, std::path::PathBuf) {
         let tmp = tiny_rootfs();
-        let staged = StagedTree {
-            root: tmp.path().join("root"),
-            entrypoint: "/app".into(),
-            loader: None,
-            machine: None,
-        };
+        let staged = staged(&tmp);
         let dir = tmp.path().join("out");
         std::fs::create_dir(&dir).unwrap();
-        let out = dir.join("img.tar");
-        let write = |to: &Path| {
-            write_oci_archive(
-                &staged,
-                "scratchsmith/app:packed",
-                &ImageConfig::default(),
-                to,
-            )
-        };
+        (tmp, staged, dir)
+    }
 
+    fn write_archive(staged: &StagedTree, to: &Path) -> Result<()> {
+        write_oci_archive(
+            staged,
+            "scratchsmith/app:packed",
+            &ImageConfig::default(),
+            to,
+        )
+    }
+
+    fn names(dir: &Path) -> Vec<std::ffi::OsString> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn an_oci_archive_replace_keeps_an_open_readers_bytes_and_leaves_no_sibling() {
+        let (_tmp, staged, dir) = archive_dir();
+        let out = dir.join("img.tar");
         // A reader that opened the old archive keeps the old bytes, whole. With the old
         // truncate-then-stream write, the same open file went to zero length under it.
         std::fs::write(&out, b"the previous archive").unwrap();
         let mut reader = std::fs::File::open(&out).unwrap();
-        write(&out).unwrap();
+        write_archive(&staged, &out).unwrap();
         let mut seen = String::new();
         std::io::Read::read_to_string(&mut reader, &mut seen).unwrap();
         assert_eq!(seen, "the previous archive");
@@ -1179,45 +1203,45 @@ mod tests {
             .entries()
             .unwrap()
             .any(|e| e.unwrap().path().unwrap().as_ref() == Path::new("oci-layout")));
-        let names = |d: &Path| -> Vec<_> {
-            let mut v: Vec<_> = std::fs::read_dir(d)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect();
-            v.sort();
-            v
-        };
         assert_eq!(
             names(&dir),
             ["img.tar"],
             "the sibling file must not be left behind"
         );
+    }
 
-        // Replacing a private archive must leave it private: the mode carries over.
+    #[test]
+    fn a_replaced_private_oci_archive_stays_0600() {
         use std::os::unix::fs::PermissionsExt;
+        let (_tmp, staged, dir) = archive_dir();
+        let out = dir.join("img.tar");
+        std::fs::write(&out, b"the previous archive").unwrap();
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).unwrap();
-        write(&out).unwrap();
-        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_archive(&staged, &out).unwrap();
         assert_eq!(mode_of(&out), 0o600, "got {:o}", mode_of(&out));
-        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 
-        // A NEW archive gets the umask-default mode a plain create gives, not tempfile's 0600.
+    #[test]
+    fn a_new_oci_archive_gets_the_umask_default_mode() {
+        // What a plain create gives, not tempfile's 0600.
+        let (_tmp, staged, dir) = archive_dir();
         let fresh = dir.join("fresh.tar");
-        write(&fresh).unwrap();
+        write_archive(&staged, &fresh).unwrap();
         let plain = dir.join("plain");
         std::fs::File::create(&plain).unwrap();
         assert_eq!(mode_of(&fresh), mode_of(&plain));
-        std::fs::remove_file(&fresh).unwrap();
-        std::fs::remove_file(&plain).unwrap();
+    }
 
-        // A failed write leaves no sibling either. A non-empty directory where the
-        // destination should be takes the replace path, and the final rename fails after
-        // the whole archive is written to the sibling.
+    #[test]
+    fn a_failed_oci_archive_write_leaves_no_sibling() {
+        // A non-empty directory where the destination should be takes the replace path, and
+        // the final rename fails after the whole archive is written to the sibling.
+        let (_tmp, staged, dir) = archive_dir();
         let blocked = dir.join("blocked.tar");
         std::fs::create_dir(&blocked).unwrap();
         std::fs::write(blocked.join("keep"), b"").unwrap();
-        assert!(write(&blocked).is_err());
-        assert_eq!(names(&dir), ["blocked.tar", "img.tar"]);
+        assert!(write_archive(&staged, &blocked).is_err());
+        assert_eq!(names(&dir), ["blocked.tar"]);
     }
 
     #[test]
@@ -1225,12 +1249,7 @@ mod tests {
         // `--oci-archive /dev/stdout` and a FIFO are streams: nothing can be renamed over
         // them, so the archive is written straight in. /dev/null stands in for both.
         let tmp = tiny_rootfs();
-        let staged = StagedTree {
-            root: tmp.path().join("root"),
-            entrypoint: "/app".into(),
-            loader: None,
-            machine: None,
-        };
+        let staged = staged(&tmp);
         write_oci_archive(
             &staged,
             "scratchsmith/app:packed",
@@ -1248,12 +1267,7 @@ mod tests {
         // TASK-359: `load_into_engine` writes the whole image here, so nobody else may read it.
         use std::os::unix::fs::PermissionsExt;
         let tmp = tiny_rootfs();
-        let staged = StagedTree {
-            root: tmp.path().join("root"),
-            entrypoint: "/app".into(),
-            loader: None,
-            machine: None,
-        };
+        let staged = staged(&tmp);
         let built = build_image(&staged, &ImageConfig::default()).unwrap();
         let out = tmp.path().join("image.tar");
         write_docker_archive(&built, "scratchsmith/app:packed", &out).unwrap();
@@ -1284,12 +1298,7 @@ mod tests {
         use std::io::Read;
 
         let tmp = tiny_rootfs();
-        let staged = StagedTree {
-            root: tmp.path().join("root"),
-            entrypoint: "/app".into(),
-            loader: None,
-            machine: None,
-        };
+        let staged = staged(&tmp);
         let out = tmp.path().join("img.tar");
         write_oci_archive(
             &staged,
@@ -1568,7 +1577,8 @@ mod tests {
         ]);
         let limit = std::time::Duration::from_secs(30);
         let got = run_bounded(cmd, limit, limit, || panic!("not at the limit")).unwrap();
-        assert_eq!(got.stderr.len(), crate::proc::STDERR_KEPT);
+        // docs/usage.md promises the last 64 KiB, so pin the number, not the constant.
+        assert_eq!(got.stderr.len(), 64 * 1024);
         assert!(
             got.stderr.ends_with("alast\n"),
             "{}",
