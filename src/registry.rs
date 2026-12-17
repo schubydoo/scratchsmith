@@ -97,7 +97,9 @@ pub fn push_to_registry(
             (config.data, &manifest.config.digest),
         ];
         for (data, digest) in blobs {
-            if !matches!(client.blob_exists(&target, digest).await, Ok(true)) {
+            let present = client.blob_exists(&target, digest).await;
+            crate::verbose::line(|| blob_decision(digest, &present));
+            if !matches!(present, Ok(true)) {
                 client
                     .push_blob(&target, data, digest)
                     .await
@@ -116,6 +118,19 @@ pub fn push_to_registry(
         digest: digest_ref,
         by_digest,
     })
+}
+
+// The `--verbose` line for one blob check. A failed check is otherwise silent, so a user whose
+// pushes never skip a blob can see why.
+fn blob_decision(digest: &str, present: &Result<bool, impl std::fmt::Display>) -> String {
+    match present {
+        Ok(true) => format!("the registry has blob {digest}, so it is not uploaded again"),
+        Ok(false) => format!("the registry does not have blob {digest}, so it is uploaded"),
+        Err(e) => format!(
+            "the registry did not say whether it has blob {digest} ({e}), so it is uploaded; \
+             a login that can pull lets a push skip a blob the registry has"
+        ),
+    }
 }
 
 /// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
@@ -1848,6 +1863,114 @@ mod tests {
         }
         digests.dedup();
         assert_eq!(digests.len(), 1, "one manifest digest: {digests:?}");
+    }
+
+    // TASK-581: an anonymous push at a Bearer registry whose token server refuses a pull-only
+    // scope. oci-client asks for that scope for the HEAD, drops the refusal and sends the HEAD
+    // with no token; the 401 it gets uploads the blob. A login never reaches this: its
+    // pull,push token comes from `login_with_password` and the HEAD reuses it, so a push-only
+    // login is the 401/403 row above. This pins the fallback across an oci-client bump.
+    #[test]
+    fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+        };
+        let head = Mock::given(method("HEAD"))
+            .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
+            .respond_with(ResponseTemplate::new(401));
+        let server = mock_registry(ManifestAnswer::Honest, vec![head]);
+        block_on(async {
+            let realm = format!("{}/token", server.uri());
+            mount_v2(
+                &server,
+                401,
+                &[&format!(r#"Bearer realm="{realm}",service="reg""#)],
+            )
+            .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(query_param("scope", "repository:app:pull"))
+                .respond_with(ResponseTemplate::new(401))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(query_param("scope", "repository:app:pull,push"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "token": "push-token" })),
+                )
+                .mount(&server)
+                .await;
+        });
+        let host = server.address().to_string();
+        push_to_registry(
+            &staged,
+            &format!("{host}/app:1"),
+            &ImageConfig::default(),
+            false,
+        )
+        .expect("a refused pull token still pushes");
+        let requests = block_on(server.received_requests()).unwrap();
+        let scopes: Vec<String> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "scope"))
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert!(
+            scopes.contains(&"repository:app:pull".to_string()),
+            "the HEAD asked for a pull token: {scopes:?}"
+        );
+        let auth = |r: &wiremock::Request| {
+            r.headers
+                .get("authorization")
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        let heads: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "HEAD")
+            .map(auth)
+            .collect();
+        assert_eq!(heads, [None, None], "each HEAD went out with no token");
+        let uploads: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT" && r.url.path() == "/upload")
+            .map(auth)
+            .collect();
+        let push = Some("Bearer push-token".to_string());
+        assert_eq!(
+            uploads,
+            [push.clone(), push],
+            "both blobs went up with the push token"
+        );
+    }
+
+    #[test]
+    fn a_blob_check_says_why_a_blob_is_or_is_not_uploaded() {
+        let d = "sha256:abc";
+        let has = blob_decision(d, &Ok::<_, String>(true));
+        assert!(
+            has.contains(d) && has.contains("not uploaded again"),
+            "{has}"
+        );
+        let lacks = blob_decision(d, &Ok::<_, String>(false));
+        assert!(
+            lacks.contains("does not have") && lacks.contains("so it is uploaded"),
+            "{lacks}"
+        );
+        let failed = blob_decision(d, &Err::<bool, _>("401 Unauthorized"));
+        assert!(
+            failed.contains("(401 Unauthorized)") && failed.contains("a login that can pull"),
+            "{failed}"
+        );
     }
 
     // TASK-462: the manifest built from `build_image`'s digests is the one `build` makes from

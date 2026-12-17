@@ -1761,6 +1761,45 @@ fn a_digest_in_push_warns_and_never_panics_when_the_registry_sends_no_location()
 }
 
 #[test]
+fn verbose_says_why_a_push_uploads_a_blob() {
+    // TASK-581. A failed blob check uploads the blob in silence; --verbose names the reason.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    rt.block_on(
+        wiremock::Mock::given(wiremock::matchers::method("HEAD"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&server),
+    );
+    let reference = format!("{}/app:1", server.address());
+    let tmp = tempfile::tempdir().unwrap();
+    for verbose in [true, false] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        if verbose {
+            cmd.arg("--verbose");
+        }
+        let out = cmd
+            .args(["pack", "--packages", "none", "--push", &reference])
+            .arg(bin)
+            .env("HOME", tmp.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let said = stderr
+            .lines()
+            .filter(|l| {
+                l.starts_with("verbose: the registry did not say whether it has blob sha256:")
+                    && l.contains("401")
+            })
+            .count();
+        assert_eq!(said, if verbose { 2 } else { 0 }, "{stderr}");
+    }
+}
+
+#[test]
 fn a_missing_cosign_fails_sign_before_anything_is_pushed() {
     // TASK-232. A PATH with no cosign, and a registry that records every request.
     let Some(bin) = small_fixture() else {
