@@ -1328,9 +1328,15 @@ mod tests {
         assert!(has_layout, "missing oci-layout");
 
         let index: serde_json::Value = serde_json::from_slice(&index_bytes).unwrap();
-        assert_eq!(index["mediaType"], OCI_INDEX);
+        assert_eq!(
+            index["mediaType"],
+            "application/vnd.oci.image.index.v1+json"
+        );
         let mdesc = &index["manifests"][0];
-        assert_eq!(mdesc["mediaType"], OCI_MANIFEST);
+        assert_eq!(
+            mdesc["mediaType"],
+            "application/vnd.oci.image.manifest.v1+json"
+        );
         assert_eq!(
             mdesc["annotations"]["org.opencontainers.image.ref.name"],
             "scratchsmith/app:packed"
@@ -1356,8 +1362,14 @@ mod tests {
                 .unwrap();
         let cdig = strip(&manifest["config"]["digest"]);
         let ldig = strip(&manifest["layers"][0]["digest"]);
-        assert_eq!(manifest["config"]["mediaType"], OCI_CONFIG);
-        assert_eq!(manifest["layers"][0]["mediaType"], OCI_LAYER_GZIP);
+        assert_eq!(
+            manifest["config"]["mediaType"],
+            "application/vnd.oci.image.config.v1+json"
+        );
+        assert_eq!(
+            manifest["layers"][0]["mediaType"],
+            "application/vnd.oci.image.layer.v1.tar+gzip"
+        );
         assert_eq!(
             manifest["config"]["size"].as_u64().unwrap() as usize,
             blobs.get(&cdig).expect("config blob").len()
