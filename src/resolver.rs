@@ -580,27 +580,25 @@ pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A read of a regular file: how many bytes it took, and what fstat said before it. A write in
-/// place since changes one of them, unless it keeps the length within the mtime's granularity
-/// (TASK-574). Not the ctime: an unlink or a rename over the name moves it, and a file swapped in
-/// at the path leaves the held one as read.
+/// A read of a regular file: how many bytes it took, and the mtime fstat gave before it. A write
+/// in place since changes one of them (TASK-574), except a rewrite to the same length within the
+/// mtime's granularity, a writer that sets the mtime back, or a write through a shared mmap whose
+/// mtime update has not landed yet. Not the ctime: an unlink or a rename over the name moves it,
+/// and a file swapped in at the path leaves the held one as read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadStamp {
     /// How many bytes were read.
     pub len: u64,
-    /// The size fstat gave, apart from `len`: a procfs file reports 0 and still has content.
-    pub size: u64,
     /// The mtime, seconds and nanoseconds.
     pub mtime: (i64, i64),
 }
 
 impl ReadStamp {
-    /// `len` bytes read, and the size and mtime in `meta`.
+    /// `len` bytes read, and the mtime in `meta`.
     pub fn new(len: u64, meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
             len,
-            size: meta.len(),
             mtime: (meta.mtime(), meta.mtime_nsec()),
         }
     }

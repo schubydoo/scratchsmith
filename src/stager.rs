@@ -1145,7 +1145,8 @@ pub fn stage_default_includes(
                         None => copy_from_handle(&real, &file, None, dest, &image)?,
                     };
                     // A write in place can still change the file after its check, so the copy
-                    // must be the bytes just checked (TASK-410).
+                    // must be the bytes just checked (TASK-410). A held module's copy is refused
+                    // by its stamp in `copy_from_handle` instead (TASK-574).
                     if pin.is_none() {
                         let digest = resolution.pins.digest(&real).unwrap_or(&read);
                         check_staged_digest(&real, &staged, Some(digest))?;
@@ -2039,7 +2040,7 @@ fn copy_pinned(
 // read from the file. A file already at the name is replaced, never written into: a read-only
 // copy (a 0444 CA bundle) would refuse the write for anyone but root, and a hard link or a
 // symlink would carry it elsewhere. With `read`, the resolver's read of a held file, a copy
-// whose length or mtime differs from that read is refused before it reaches the name.
+// whose stamp differs from that read is refused before it reaches the name.
 fn copy_from_handle(
     src: &Path,
     file: &std::fs::File,
@@ -2067,13 +2068,14 @@ fn copy_from_handle(
     if let Some(read) = read {
         let now = crate::resolver::ReadStamp::new(copied, &meta);
         if now != read {
+            let what = match now.len == read.len {
+                true => "its modification time changed".to_string(),
+                false => format!("{} bytes read, {copied} copied", read.len),
+            };
             bail!(
-                "{} changed while scratchsmith packed it: it was written to after its \
-                 dependencies were resolved ({} bytes read, {} copied), so the copy is not the \
-                 file that was read. Refusing it.",
-                printable(src),
-                read.len,
-                copied
+                "{} changed in place since scratchsmith read it ({what}), so the copy is not \
+                 the file that was read. Refusing it.",
+                printable(src)
             );
         }
     }
@@ -4040,7 +4042,8 @@ mod tests {
             let err = stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err();
             let msg = format!("{err:#}");
             assert!(
-                msg.contains("changed while scratchsmith packed it")
+                msg.contains("changed in place since scratchsmith read it")
+                    && msg.contains("bytes read")
                     && msg.contains(&path.display().to_string()),
                 "loader: {loader}: {msg}"
             );
@@ -4060,33 +4063,36 @@ mod tests {
     }
 
     #[test]
-    fn a_held_copy_with_another_mtime_than_its_read_is_refused() {
-        // TASK-574. A rewrite in place that keeps the length still moves the mtime.
-        use crate::resolver::ReadStamp;
+    fn a_held_file_rewritten_in_place_to_the_same_length_is_refused() {
+        // TASK-574. A rewrite in place that keeps the length still moves the mtime. Set apart
+        // here, so the test does not hang on the mtime's granularity.
+        use crate::resolver::LinkInfoSource;
         let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::write(&bin, b"binary").unwrap();
         let path = tmp.path().join("lib.so.1");
-        let bytes = tiny_so(62);
-        fs::write(&path, &bytes).unwrap();
-        let file = fs::File::open(&path).unwrap();
-        let read = ReadStamp::new(bytes.len() as u64, &file.metadata().unwrap());
-        let root = tmp.path().join("out");
-        fs::create_dir(&root).unwrap();
-        let target = Path::new("/lib.so.1");
-        copy_from_handle(&path, &file, Some(read), &root, target).unwrap();
-        let earlier = ReadStamp {
-            mtime: (read.mtime.0 - 1, read.mtime.1),
-            ..read
-        };
-        fs::remove_file(root.join("lib.so.1")).unwrap();
-        let msg = format!(
-            "{:#}",
-            copy_from_handle(&path, &file, Some(earlier), &root, target).unwrap_err()
-        );
+        let original = tiny_so(62);
+        fs::write(&path, &original).unwrap();
+        let (info, pin) = crate::resolver::GoblinSource.read_pinned(&path).unwrap();
+        let mut res = with_lib("lib.so.1", &path);
+        res.elf_types.insert(path.clone(), info.unwrap().e_type);
+        res.pins.insert(path.clone(), pin);
+        let mut rewritten = original.clone();
+        *rewritten.last_mut().unwrap() ^= 0xff;
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut &file, &rewritten).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30))
+            .unwrap();
+        drop(file);
+        let out = tmp.path().join("out");
+        let err = stage_files(&bin, &res, &out, SymlinkMode::CopyAll).unwrap_err();
+        let msg = format!("{err:#}");
         assert!(
-            msg.contains("changed while scratchsmith packed it"),
+            msg.contains("changed in place since scratchsmith read it")
+                && msg.contains("modification time"),
             "{msg}"
         );
-        assert!(!root.join("lib.so.1").exists());
+        assert!(!under(&out, &path).exists(), "the refused copy stays");
     }
 
     #[test]
