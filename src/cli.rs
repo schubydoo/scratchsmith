@@ -505,8 +505,7 @@ fn write_completions<W: std::io::Write>(shell: Shell, out: &mut W) {
     generate(shell.generator(), &mut cmd, name, out);
 }
 
-// Split from `run_parsed` so tests drive dispatch directly on a parsed `Cli`, without
-// touching argv or spawning a process.
+// The body of `run_parsed`. Tests call it on a parsed `Cli`, without spawning a process.
 fn dispatch(cli: Cli) -> Result<()> {
     crate::verbose::set(cli.verbose);
     if let Some(shell) = cli.completions {
