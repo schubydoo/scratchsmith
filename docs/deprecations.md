@@ -257,7 +257,9 @@ memory.
 Now `unpack` refuses any of these over 4 MiB, and exits `1`. It stops reading the file at the
 limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
 digest, and the limit. The `distribution` registry refuses a manifest or index over 4 MiB, and an
-image config is far smaller, so no working image has one.
+image config is far smaller, so no working image has one. An `index.json` or `manifest.json`
+takes a few hundred bytes for each image, so it needs thousands of images in one archive to
+reach the limit.
 
 ### A gzip layer of more than one member
 
