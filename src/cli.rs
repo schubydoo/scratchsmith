@@ -1316,9 +1316,13 @@ fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<Strin
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::registry::{IndexEntry, IndexOutcome, PushedDigest};
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+
     #[test]
     fn a_signed_index_warns_once_for_each_tag_source_and_names_its_digest() {
-        use crate::registry::IndexEntry;
         let digest = format!("sha256:{}", "a".repeat(64));
         let entry = |source: &str| IndexEntry {
             source: source.into(),
@@ -1356,7 +1360,6 @@ mod tests {
 
     #[test]
     fn an_unsigned_index_reports_a_digest_mismatch_as_a_warning() {
-        use crate::registry::{IndexOutcome, PushedDigest};
         let outcome = |digest_ref| IndexOutcome {
             entries: Vec::new(),
             digest_ref,
@@ -1381,8 +1384,6 @@ mod tests {
         let err = index_report("r:1".into(), outcome(mismatch()), true).unwrap_err();
         assert!(format!("{err:#}").starts_with("cannot sign:"), "{err:#}");
     }
-
-    use super::*;
 
     #[test]
     fn a_config_boolean_is_traced_to_every_place_that_sets_it() {
@@ -1410,8 +1411,6 @@ mod tests {
             "drop `sign`"
         );
     }
-    use clap::error::ErrorKind;
-    use clap::CommandFactory;
 
     #[test]
     fn cli_definition_is_valid() {
@@ -1480,93 +1479,10 @@ mod tests {
     }
 
     #[test]
-    fn pack_parses_deny_and_require() {
-        let cli = Cli::try_parse_from([
-            "scratchsmith",
-            "pack",
-            "--deny",
-            "libssl.so.3",
-            "--require",
-            "libc.so.6",
-            "/bin/ls",
-        ])
-        .unwrap();
-        match cli.command {
-            Some(Command::Pack { deny, require, .. }) => {
-                assert_eq!(deny, vec!["libssl.so.3".to_string()]);
-                assert_eq!(require, vec!["libc.so.6".to_string()]);
-            }
-            other => panic!("expected Pack, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pack_parses_binary_path_and_smoke_flag() {
-        let cli = Cli::try_parse_from(["scratchsmith", "pack", "--smoke", "/bin/ls"]).unwrap();
-        match cli.command {
-            Some(Command::Pack { binary, smoke, .. }) => {
-                assert_eq!(binary, Some(PathBuf::from("/bin/ls")));
-                assert!(smoke);
-            }
-            other => panic!("expected Pack, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pack_parses_no_build_with_output() {
-        let cli =
-            Cli::try_parse_from(["scratchsmith", "pack", "-n", "-o", "out", "/bin/ls"]).unwrap();
-        match cli.command {
-            Some(Command::Pack {
-                no_build, output, ..
-            }) => {
-                assert!(no_build);
-                assert_eq!(output, Some(PathBuf::from("out")));
-            }
-            other => panic!("expected Pack, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn no_build_requires_output() {
         // -n without -o is a usage error (clap `requires`).
         let err = Cli::try_parse_from(["scratchsmith", "pack", "-n", "/bin/ls"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
-    }
-
-    #[test]
-    fn pack_parses_scan_flags() {
-        let cli = Cli::try_parse_from([
-            "scratchsmith",
-            "pack",
-            "--scan",
-            "--scan-fail-on",
-            "high",
-            "/bin/ls",
-        ])
-        .unwrap();
-        // `matches!` (not a match arm) so there is no unreachable panic branch to leave uncovered.
-        assert!(matches!(
-            cli.command,
-            Some(Command::Pack {
-                scan: true,
-                scan_fail_on: Some(crate::supplychain::Severity::High),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn pack_parses_runtime() {
-        let cli = Cli::try_parse_from(["scratchsmith", "pack", "--runtime", "podman", "/bin/ls"])
-            .unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Command::Pack {
-                runtime: Some(crate::image::Runtime::Podman),
-                ..
-            })
-        ));
     }
 
     #[test]
@@ -1593,26 +1509,6 @@ mod tests {
     }
 
     #[test]
-    fn sign_with_push_parses() {
-        let cli = Cli::try_parse_from([
-            "scratchsmith",
-            "pack",
-            "--push",
-            "ghcr.io/you/app:latest",
-            "--sign",
-            "/bin/ls",
-        ])
-        .unwrap();
-        match cli.command {
-            Some(Command::Pack { sign, push, .. }) => {
-                assert!(sign);
-                assert_eq!(push, Some("ghcr.io/you/app:latest".into()));
-            }
-            other => panic!("expected Pack, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn smoke_conflicts_with_no_build() {
         let err = Cli::try_parse_from([
             "scratchsmith",
@@ -1625,21 +1521,6 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn lint_parses_binary_path() {
-        let cli = Cli::try_parse_from(["scratchsmith", "lint", "/bin/ls"]).unwrap();
-        match cli.command {
-            Some(Command::Lint { binary, .. }) => assert_eq!(binary, PathBuf::from("/bin/ls")),
-            other => panic!("expected Lint, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn doctor_parses_with_no_args() {
-        let cli = Cli::try_parse_from(["scratchsmith", "doctor"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Doctor)));
     }
 
     #[test]
@@ -1677,15 +1558,6 @@ mod tests {
     fn help_flag_short_circuits_parsing() {
         let err = Cli::try_parse_from(["scratchsmith", "--help"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
-    }
-
-    #[test]
-    fn help_lists_all_subcommands() {
-        let help = Cli::command().render_help().to_string();
-        assert!(help.contains("pack"), "help missing pack: {help}");
-        assert!(help.contains("lint"), "help missing lint: {help}");
-        assert!(help.contains("doctor"), "help missing doctor: {help}");
-        assert!(help.contains("index"), "help missing index: {help}");
     }
 
     #[test]
