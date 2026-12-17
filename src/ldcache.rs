@@ -1359,7 +1359,7 @@ pub(crate) mod tests {
                 ..plain(true, 0x100, b"libonly.so")
             }],
         );
-        // Two program headers of 56 bytes, then DT_STRTAB, then DT_NEEDED's value.
+        // Two program headers of 56 bytes, then DT_STRTAB, then DT_NEEDED's tag and value.
         let needed = 0x100 + 2 * 56 + 16;
         assert_eq!(b[needed..needed + 8], 1u64.to_le_bytes());
         let len = u64::try_from(b.len()).unwrap();
