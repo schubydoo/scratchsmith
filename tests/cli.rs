@@ -7,8 +7,8 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, gone, sha256_hex, skip_required, walk_contains,
-    FAKE_SYFT, RPM_ROW,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, gone, sha256_hex, skip_required,
+    walk_contains, FAKE_SYFT, RPM_ROW,
 };
 
 fn run(args: &[&str]) -> Output {
@@ -538,28 +538,25 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
 
 #[test]
 fn doctor_asks_each_tool_its_own_version_command() {
-    use std::os::unix::fs::PermissionsExt;
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
     // output shapes: syft opens with an `Application:` line, cosign with an ASCII banner.
     let tmp = tempfile::tempdir().unwrap();
-    for (name, body) in [
-        (
-            "syft",
-            "printf 'Application:   syft\\nVersion:       1.18.1\\n'",
-        ),
-        (
-            "cosign",
-            "echo ' ______'; echo 'cosign: A tool'; echo 'GitVersion:    v2.4.1'",
-        ),
-    ] {
-        let path = tmp.path().join(name);
-        let script = format!("#!/bin/sh\n[ \"$1\" = version ] || exit 1\n{body}\n");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            (
+                "syft",
+                "[ \"$1\" = version ] || exit 1\nprintf 'Application:   syft\\nVersion:       1.18.1\\n'",
+            ),
+            (
+                "cosign",
+                "[ \"$1\" = version ] || exit 1\necho ' ______'; echo 'cosign: A tool'; echo 'GitVersion:    v2.4.1'",
+            ),
+        ],
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
-        .env("PATH", tmp.path())
+        .env("PATH", &tools)
         .output()
         .unwrap();
     assert!(out.status.success(), "doctor always exits 0");
@@ -576,22 +573,20 @@ fn doctor_asks_each_tool_its_own_version_command() {
 
 #[test]
 fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
-    use std::os::unix::fs::PermissionsExt;
     // Two scripts stand in for rpm, and PATH holds nothing else. `rpmdb --help` is the
     // question doctor asks: rpm 4.11 (CentOS 7) does not list `--exportdb` there.
     let doctor_with = |rpmdb_help: &str| {
         let tmp = tempfile::tempdir().unwrap();
-        for (name, body) in [
-            ("rpm", "echo 'RPM version 4.11.3'".to_string()),
-            ("rpmdb", format!("echo '{rpmdb_help}'")),
-        ] {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let tools = fake_tools_dir(
+            tmp.path(),
+            &[
+                ("rpm", "echo 'RPM version 4.11.3'"),
+                ("rpmdb", &format!("echo '{rpmdb_help}'")),
+            ],
+        );
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .arg("doctor")
-            .env("PATH", tmp.path())
+            .env("PATH", &tools)
             .output()
             .unwrap();
         assert!(out.status.success(), "doctor always exits 0");
@@ -617,33 +612,29 @@ fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
 
 #[test]
 fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
-    use std::os::unix::fs::PermissionsExt;
     // syft hangs. grype answers and exits, but leaves a background child holding stdout, so
     // the pipe stays open. rpm answers and `rpmdb --help` hangs. cosign answers, and its row
     // must not change.
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("grype-child.pid");
-    for (name, body) in [
-        ("syft", "sleep 30".to_string()),
-        (
-            "grype",
-            format!(
-                "sleep 30 &\necho $! > '{}'\necho 'Version: 0.1'",
-                pid_file.display()
-            ),
-        ),
-        ("cosign", "echo 'GitVersion:    v2.4.1'".to_string()),
-        ("rpm", "echo 'RPM version 4.11.3'".to_string()),
-        ("rpmdb", "sleep 30".to_string()),
-    ] {
-        let path = tmp.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let grype = format!(
+        "PATH=/usr/bin:/bin\nsleep 30 &\necho $! > '{}'\necho 'Version: 0.1'",
+        pid_file.display()
+    );
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            ("syft", "PATH=/usr/bin:/bin\nsleep 30"),
+            ("grype", &grype),
+            ("cosign", "PATH=/usr/bin:/bin\necho 'GitVersion:    v2.4.1'"),
+            ("rpm", "PATH=/usr/bin:/bin\necho 'RPM version 4.11.3'"),
+            ("rpmdb", "PATH=/usr/bin:/bin\nsleep 30"),
+        ],
+    );
     let started = std::time::Instant::now();
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
-        .env("PATH", tmp.path())
+        .env("PATH", &tools)
         .output()
         .unwrap();
     let elapsed = started.elapsed();
@@ -2035,7 +2026,6 @@ fn an_output_directory_that_cannot_be_listed_is_refused() {
 
 #[test]
 fn an_older_rpm_host_is_found_and_its_berkeley_database_warns() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -2044,37 +2034,33 @@ fn an_older_rpm_host_is_found_and_its_berkeley_database_warns() {
     // dpkg-query answers first. The real hosts (Rocky 8, openSUSE Leap 15) cannot run this
     // test binary: their glibc is older than the one it links.
     let tmp = tempfile::tempdir().unwrap();
-    let tools = tmp.path().join("tools");
     let db = tmp.path().join("db");
-    std::fs::create_dir_all(&tools).unwrap();
     std::fs::create_dir_all(&db).unwrap();
-    let script = |name: &str, body: &str| {
-        let path = tools.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    // Like openSUSE Leap 15, where the package is `rpm-ndb`: `rpm -q rpm` finds nothing, and
-    // only the question by capability has an answer.
-    script(
-        "rpm",
-        r#"case "$*" in
+    let tools = fake_tools_dir(
+        tmp.path(),
+        &[
+            // Like openSUSE Leap 15, where the package is `rpm-ndb`: `rpm -q rpm` finds nothing,
+            // and only the question by capability has an answer.
+            (
+                "rpm",
+                r#"case "$*" in
   "--eval %{_dbpath}") echo "$FAKE_DB" ;;
   *"--whatprovides rpm") echo rpm-ndb ;;
   "-qf "*) printf 'a\t0\t1\t1\tx\ta-1-1.src.rpm\n' ;;
   *) echo "package rpm is not installed"; exit 1 ;;
-esac
-"#,
-    );
-    // Like a Berkeley DB host: the import leaves the data file beside a lock file and a
-    // region file, and neither of those two belongs in an image.
-    script(
-        "rpmdb",
-        r#"case "$1" in
+esac"#,
+            ),
+            // Like a Berkeley DB host: the import leaves the data file beside a lock file and a
+            // region file, and neither of those two belongs in an image.
+            (
+                "rpmdb",
+                r#"case "$1" in
   --exportdb) /bin/cat "$FAKE_HEADERS" ;;
   --importdb) /bin/cat > /dev/null; d="$3$FAKE_DB"; /bin/mkdir -p "$d"
     : > "$d/.dbenv.lock"; echo region > "$d/__db.001"; echo data > "$d/Packages" ;;
-esac
-"#,
+esac"#,
+            ),
+        ],
     );
     // One header: the magic, 4 index entries, 8 data bytes, then NAME 1000, VERSION 1001,
     // RELEASE 1002 and ARCH 1022 as STRING (type 6) entries over the data "a", "1", "1", "x".
@@ -2203,8 +2189,7 @@ fn an_rpm_without_exportdb_still_names_the_owners_for_the_default() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("db");
     std::fs::create_dir_all(&db).unwrap();
-    // Only the fakes' own directory goes on PATH: the PATH `fake_tools` returns adds the host's.
-    fake_tools(
+    let tools = fake_tools_dir(
         tmp.path(),
         &[
             (
@@ -2220,7 +2205,6 @@ esac"#,
             ("syft", FAKE_SYFT),
         ],
     );
-    let tools = tmp.path().join("tools");
     let pack = |name: &str, extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--no-build", "--format", "json", "--sbom", "-o"])
@@ -2588,7 +2572,6 @@ fn rpm_owners_of_shared_unowned_missing_and_repeated_files_are_as_before() {
 
 #[test]
 fn a_default_text_pack_runs_no_package_lookup() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -2596,14 +2579,9 @@ fn a_default_text_pack_runs_no_package_lookup() {
     // Both package tools are scripts that write a line to a log and answer nothing, and PATH
     // holds nothing else. Any lookup, and even the probe for a database, leaves a line.
     let tmp = tempfile::tempdir().unwrap();
-    let tools = tmp.path().join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
     let log = tmp.path().join("asked");
-    for name in ["dpkg-query", "rpm"] {
-        let path = tools.join(name);
-        std::fs::write(&path, "#!/bin/sh\necho \"$0 $*\" >> \"$ASKED\"\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let ask = "echo \"$0 $*\" >> \"$ASKED\"\nexit 1";
+    let tools = fake_tools_dir(tmp.path(), &[("dpkg-query", ask), ("rpm", ask)]);
     let pack = |name: &str, extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--no-build", "-o"])

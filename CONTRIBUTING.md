@@ -42,7 +42,7 @@ and `cargo test` still passes:
   pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
-  fast-path tests
+  fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
 
 **In CI, some of those stop being optional.** A skipped test is recorded as a pass. A runner
 that loses a tool then reports a green suite having run nothing.

@@ -925,6 +925,11 @@ mod tests {
         assert_eq!(n, nevra("glibc", 0, "2.43", "9.fc44", "x86_64"));
         assert_eq!(source, "glibc");
         assert_eq!(parse_row("file /x is not owned by any package"), None);
+        assert_eq!(parse_row("a\tnot-a-number\tb\tc\td\te"), None);
+    }
+
+    #[test]
+    fn said_no_reads_exit_1_as_no_only_with_rpm_s_own_sentence() {
         // Exit 1 counts as "no" only with rpm's own sentence for it, on either stream.
         let not_owned = "is not owned by any package";
         let owned_by_none = "file /x is not owned by any package\n";
@@ -939,7 +944,6 @@ mod tests {
         assert!(!said_no("", broken, not_owned, "/x"));
         let old = "error: cannot open Packages index using db5 - No such file or directory (2)\n";
         assert!(!said_no("", old, not_owned, "/x"));
-        assert_eq!(parse_row("a\tnot-a-number\tb\tc\td\te"), None);
     }
 
     #[test]
