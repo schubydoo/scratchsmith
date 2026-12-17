@@ -892,14 +892,21 @@ async fn bearer_challenge(
     Ok(Some((url, service)))
 }
 
-// The Bearer challenge in one `WWW-Authenticate` line, from its scheme to the next challenge.
-// One line can hold several (RFC 7235), as in `Basic realm="x", Bearer realm="y"`, and the
-// realm must come from the Bearer one. A comma-separated item starts a challenge when its first
-// token is not followed by `=`. A comma inside a quoted string separates nothing.
-// Invariant: it finds a Bearer realm in every line where oci-client's http-auth parser finds one.
-// Where it missed one, a password login handed the password to oci-client, which sent it to that
-// realm with no https check. Like oci-client, it prefers the first Bearer challenge with a realm.
-fn bearer_in(line: &str) -> Option<&str> {
+/// The Bearer challenge in one `WWW-Authenticate` line, from its scheme to the next challenge.
+/// One line can hold several (RFC 7235), as in `Basic realm="x", Bearer realm="y"`, and the
+/// realm must come from the Bearer one. A comma-separated item starts a challenge when its first
+/// token is not followed by `=`. A comma inside a quoted string separates nothing.
+///
+/// The line comes from the registry, so it is untrusted: this never panics. `None` when the line
+/// holds no Bearer challenge; a Bearer challenge with no readable realm is returned, so the login
+/// fails closed with "no realm".
+///
+/// Invariant: where oci-client's http-auth parser finds a Bearer challenge with a realm, this finds
+/// a Bearer challenge, and `extract_challenge_param` reads the same realm from it. The
+/// `bearer_realm` fuzz target checks both. Where it missed one, a password login handed the
+/// password to oci-client, which sent it to that realm with no https check. Like oci-client, it
+/// prefers the first Bearer challenge with a realm.
+pub fn bearer_in(line: &str) -> Option<&str> {
     // Where each challenge starts, and whether it is Bearer.
     let mut starts = Vec::new();
     let (mut item, mut quoted, mut escaped) = (0, false, false);
@@ -1110,15 +1117,90 @@ struct TokenResponse {
     access_token: Option<String>,
 }
 
-// Pull a quoted parameter out of a `WWW-Authenticate: Bearer realm="…",service="…"` header.
-// Substring-scoped so a comma inside a later value (e.g. `scope="…:pull,push"`) can't confuse
-// it — we read only up to the closing quote of the requested key.
-fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=\"");
-    let start = challenge.find(&needle)? + needle.len();
-    let rest = &challenge[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+/// One parameter of a challenge such as `Bearer realm="…",service=…`, read as RFC 7235
+/// auth-params the way http-auth reads them for oci-client: the key in any case, spaces around
+/// `=`, a token or a quoted string with its escapes undone, so a comma or a `key="` inside a
+/// quoted value is only text. Like oci-client, a repeated key gives its last value.
+///
+/// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
+/// does not parse gives nothing, and the read goes on after the next comma, space or tab outside
+/// a quoted string. A stray character or quoted string where a key belongs is stepped over, and
+/// an unterminated quote ends the read. So a malformed parameter hides only the text up to that
+/// separator, including a `realm=` joined to it. `None` when no value for `key` can be read.
+pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
+    fn tchar(c: char) -> bool {
+        c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+    }
+    fn ows(s: &str) -> &str {
+        s.trim_start_matches([' ', '\t'])
+    }
+    // A quoted string's value with its escapes undone, and the text after its closing quote.
+    // `s` starts after the opening quote.
+    fn quoted(s: &str) -> Option<(String, &str)> {
+        let mut value = String::new();
+        let mut chars = s.char_indices();
+        loop {
+            match chars.next()? {
+                (i, '"') => return Some((value, &s[i + 1..])),
+                (_, '\\') => value.push(chars.next()?.1),
+                (_, c) => value.push(c),
+            }
+        }
+    }
+    // The `key=value` at the start of `rest`: its key, its value, and the text after it.
+    // A token value must end at a space, a tab, a comma or the end, or it was cut short.
+    fn param(rest: &str) -> Option<(&str, String, &str)> {
+        let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
+        let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
+        let (value, tail) = match after.strip_prefix('"') {
+            Some(q) => quoted(q)?,
+            None => {
+                let (value, tail) =
+                    after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
+                if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
+                    return None;
+                }
+                (value.to_string(), tail)
+            }
+        };
+        Some((name, value, tail))
+    }
+    // Past the next comma, space or tab outside a quoted string.
+    fn resync(rest: &str) -> &str {
+        let (mut in_quotes, mut escaped) = (false, false);
+        for (i, c) in rest.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_quotes => escaped = true,
+                '"' => in_quotes = !in_quotes,
+                ',' | ' ' | '\t' if !in_quotes => return &rest[i + 1..],
+                _ => {}
+            }
+        }
+        ""
+    }
+    let mut rest = challenge.trim_start().trim_start_matches(tchar);
+    let mut found = None;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', ',']);
+        let Some(first) = rest.chars().next() else {
+            return found;
+        };
+        rest = if !tchar(first) {
+            // Not a key: step over the character, or over the whole quoted string it opens.
+            match rest.strip_prefix('"') {
+                Some(q) => quoted(q).map_or("", |(_, tail)| tail),
+                None => &rest[first.len_utf8()..],
+            }
+        } else if let Some((name, value, tail)) = param(rest) {
+            if name.eq_ignore_ascii_case(key) {
+                found = Some(value);
+            }
+            tail
+        } else {
+            resync(rest)
+        };
+    }
 }
 
 // `http` for a localhost registry (matching Docker's insecure-localhost default), `https`
@@ -2070,6 +2152,73 @@ mod tests {
         assert_eq!(extract_challenge_param(c, "missing"), None);
     }
 
+    // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.
+    // The first rows differ from 2.6.2 in at least one key, on purpose: new forms, escapes, a `realm=` inside another
+    // key or value, and a repeated key.
+    #[test]
+    fn extract_challenge_param_reads_params_as_http_auth_does() {
+        for (challenge, realm, service) in [
+            (r#"Bearer realm = "z""#, Some("z"), None),
+            ("Bearer realm=tok,service=s", Some("tok"), Some("s")),
+            (r#"Bearer REALM="x""#, Some("x"), None),
+            (r#"Bearer realm="a\"b\\c""#, Some(r#"a"b\c"#), None),
+            (
+                r#"Bearer service="realm=\"x\", realm=\"y", realm="r""#,
+                Some("r"),
+                Some(r#"realm="x", realm="y"#),
+            ),
+            (r#"Bearer xrealm="x", realm="r""#, Some("r"), None),
+            (r#"Bearer realm="x", realm="r""#, Some("r"), None),
+            // Each row from here reads what 2.6.2 read.
+            (r#"Bearer realm="""#, Some(""), None),
+            (r#"Bearer service="s""#, None, Some("s")),
+            (r#"Bearer realm="x" service="s""#, Some("x"), Some("s")),
+            (r#"Bearer realm="r"; service="s""#, Some("r"), Some("s")),
+            (r#"Bearer service="s"; realm="r""#, Some("r"), Some("s")),
+            (r#"Bearer service="s" realm="r""#, Some("r"), Some("s")),
+            (r#"Bearer error="invalid_token" realm="r""#, Some("r"), None),
+            (
+                r#"Bearer scope=repository:a/b:pull,realm="r",service="s""#,
+                Some("r"),
+                Some("s"),
+            ),
+            (
+                r#"Bearer scope=a:b realm="r", service="s""#,
+                Some("r"),
+                Some("s"),
+            ),
+            (r#"Bearer scope=a:b,realm="r""#, Some("r"), None),
+            (r#"Bearer (realm="r""#, Some("r"), None),
+            (
+                r#"Bearer realm="r",service=reg.example.com:5000"#,
+                Some("r"),
+                None,
+            ),
+            ("Bearer realm=https://a/t", None, None),
+            (r#"Bearer realm="r";"#, Some("r"), None),
+            (r#"Bearer realm="r")"#, Some("r"), None),
+            (r#"Bearer realm="r"=service"#, Some("r"), None),
+            (r#"Bearer realm="r", service="open"#, Some("r"), None),
+            (r#"Bearer realm="x"#, None, None),
+            (r#"Bearer realm="x\"#, None, None),
+            ("Bearer realm=", None, None),
+            ("Bearer realm=,", None, None),
+            (r#"Bearer ="x""#, None, None),
+            ("Bearer realm", None, None),
+        ] {
+            assert_eq!(
+                extract_challenge_param(challenge, "realm").as_deref(),
+                realm,
+                "{challenge}"
+            );
+            assert_eq!(
+                extract_challenge_param(challenge, "service").as_deref(),
+                service,
+                "{challenge}"
+            );
+        }
+    }
+
     #[test]
     fn a_registry_s_error_text_cannot_forge_a_line() {
         // TASK-353 (F57). oci-client quotes the registry's error message in its own error.
@@ -2562,6 +2711,30 @@ mod tests {
         let (got, seen) = auth_via_challenges(password(), &BASIC_THEN_BEARER, token_ok());
         assert_eq!(bearer(got.expect("the login should succeed")), "tok");
         assert_eq!(probes(&seen), 1);
+    }
+
+    // The read is linear: a resync stops at the nearest comma, space or tab, so no character is
+    // scanned again for each bad parameter. A quadratic read of this 1 MB challenge takes minutes.
+    #[test]
+    fn a_long_run_of_bad_parameters_is_read_in_one_pass() {
+        let challenge = format!("Bearer {}realm=\"r\"", "a:b ".repeat(250_000));
+        assert_eq!(
+            extract_challenge_param(&challenge, "realm").as_deref(),
+            Some("r")
+        );
+    }
+
+    #[test]
+    fn a_login_skips_a_bearer_header_with_no_realm_for_a_later_one() {
+        let challenges = [
+            r#"Bearer service="mock""#,
+            r#"Bearer realm="{realm}",service="mock""#,
+        ];
+        for (what, plan) in [("identity token", identity_token()), ("login", password())] {
+            let (got, seen) = auth_via_challenges(plan, &challenges, token_ok());
+            assert_eq!(bearer(got.expect(what)), "tok", "{what}");
+            assert_eq!(probes(&seen), 1, "{what}");
+        }
     }
 
     #[test]
