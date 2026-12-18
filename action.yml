@@ -450,6 +450,6 @@ runs:
         IMAGE: ${{ steps.pack.outputs.image }}
       run: |
         set -euo pipefail
-        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded (did you set 'output', --push or --oci-archive in 'args', or push in a --config file?)"; exit 1; }
+        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded (did you set 'output', --no-build, --push or --oci-archive in 'args', or push in a --config file?)"; exit 1; }
         docker tag "$IMAGE" "$IN_PUSH"
         docker push "$IN_PUSH"
