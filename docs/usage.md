@@ -247,7 +247,7 @@ the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
-- syft, grype, `cosign verify` and `cosign verify-attestation`
+- syft, grype, `cosign version`, `cosign verify` and `cosign verify-attestation`
 - `strip`, `upx`, `ldconfig` and `localedef`
 - `dpkg-query`, `rpm` and `rpmdb`
 - the engine's `load`
@@ -257,8 +257,8 @@ A failed `--smoke` run quotes the container's messages the same way. The quote f
 rules:
 
 - It holds the last 20 lines of the messages.
-- For syft, grype, `cosign verify` or `cosign verify-attestation` stopped at its time limit, it
-  holds the last 10 lines.
+- For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
+  time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,

@@ -207,11 +207,11 @@ inputs:
   push:
     description: >-
       If set to a registry ref (e.g. `ghcr.io/you/app:tag`), tag the built image as this and
-      `docker push` it. The action then packs with `--runtime docker`, which overrides a
-      `--config` file's `runtime`. Another `--runtime` in `args` fails the step before the
-      pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`.
-      Requires a prior registry login (e.g. docker/login-action) and an image build (not
-      compatible with `output`).
+      `docker push` it. The action then packs with `--runtime docker`, which overrides a `--config`
+      file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args` fails the step before
+      the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`.
+      Requires a prior registry login (e.g. docker/login-action) and an image build (not compatible
+      with `output`).
     required: false
     default: ""
 
