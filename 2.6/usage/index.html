@@ -1449,6 +1449,12 @@ configuration file that cannot be read or parsed counts as no login, with no war
 credential helper fails, the command stops and names the registry.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.</p>
+<p>A blob that the registry already has is not uploaded again, such as an unchanged layer on a re-run
+or a new tag. Scratchsmith asks the registry about each blob before it uploads it, and that check is
+a pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a
+login that can push but not pull, with an anonymous push to a registry whose token server gives no
+pull token without a login, and with a registry that does not answer the check (405). Add
+<code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
 <p>Add <code>--sign</code> to cosign-sign the pushed image by digest (keyless), and <code>--sbom --sign</code> to attach
 the SBOM as a signed attestation:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
@@ -1604,9 +1610,9 @@ does not let it end by its own signal. Once a tool or hook has started, it exits
 the signal number instead, so 130 for SIGINT and 143 for SIGTERM.</p>
 <p>These tools quote their messages in the error when they fail:</p>
 <ul>
-<li>syft, grype and <code>cosign verify</code></li>
+<li>syft, grype, <code>cosign version</code>, <code>cosign verify</code> and <code>cosign verify-attestation</code></li>
 <li><code>strip</code>, <code>upx</code>, <code>ldconfig</code> and <code>localedef</code></li>
-<li><code>dpkg-query</code> and <code>rpm</code></li>
+<li><code>dpkg-query</code>, <code>rpm</code> and <code>rpmdb</code></li>
 <li>the engine's <code>load</code></li>
 <li><code>go env</code> and <code>go version -m</code> for <code>pack go</code></li>
 </ul>
@@ -1614,7 +1620,8 @@ the signal number instead, so 130 for SIGINT and 143 for SIGTERM.</p>
 rules:</p>
 <ul>
 <li>It holds the last 20 lines of the messages.</li>
-<li>For a tool stopped at its time limit, it holds the last 10 lines.</li>
+<li>For syft, grype, <code>cosign version</code>, <code>cosign verify</code> or <code>cosign verify-attestation</code> stopped at its
+  time limit, it holds the last 10 lines.</li>
 <li>One line stays on the error's own line. Two or more lines go on lines of their own behind <code>|</code>.</li>
 <li>Each line is cut at 512 bytes.</li>
 <li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -1667,6 +1674,10 @@ registry. A loopback address, such as <code>localhost</code>, points back to you
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an <code>https</code> realm. You can also run a
 local test registry at <code>localhost</code>.</p>
+<p>scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
+does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
+repeated realm, the two can find different realms, or only one of them finds a realm. See
+<a href="../deprecations/#a-registry-login-challenge-with-a-hidden-or-repeated-realm">Deprecations</a>.</p>
 <p>A registry that asks for Basic auth, or for none, gets the username and password directly. A
 registry that offers both Basic and Bearer gets the token exchange.</p>
 <p>A failed exchange shows at most the first 1 KiB of the token host's answer, escaped. Any other
@@ -1933,6 +1944,8 @@ advisory.</p>
   Linux 2, does not have it. On those hosts <code>report</code> works and the <code>image</code> output fails. If
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
+<li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>
@@ -2512,6 +2525,8 @@ or after the subcommand:</p>
 <li>for <code>pack</code>: each link it makes</li>
 <li>for <code>pack</code>: the directories in the image's <code>/etc/ld.so.cache</code> (for musl, the search path file
   it writes)</li>
+<li>for <code>pack --push</code>: whether the registry has each blob, or why the check failed, and so
+  whether it is uploaded</li>
 </ul>
 <p>Standard output and every other line stay as they are without the flag, so <code>--format json</code> still prints only
 JSON. The wording of the <code>verbose:</code> lines is for reading, not parsing, and can change in any
@@ -2613,13 +2628,25 @@ as zstd, stops the unpack with exit code <code>1</code>, and the message names t
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
-<p><code>unpack</code> does not hold the archive in memory. It keeps the archive's blobs, and the layer it
-applies once decompressed, in temporary files with no name. These files are on the file system of
-the target directory, not in <code>$TMPDIR</code>. When the target does not exist yet, they are on the file
-system of its nearest existing parent. That file system needs room for the archive and its
-largest decompressed layer, as well as the image. When <code>unpack</code> ends, also on an error, the files
-are gone. If you cannot write to the directory that holds these files, <code>unpack</code> stops with a
+<p><code>unpack</code> does not hold the archive in memory. It reads the blobs of an archive file where they are.
+When it uses a blob of an archive file, it checks the blob's digest again, and refuses a blob that
+changed or was cut short after the first check. <code>unpack</code> copies the layer that it applies,
+decompressed if it is gzip, to a temporary file with no name, on the file system of the target, and
+deletes that file before the next layer. An archive from a pipe cannot be read twice, so <code>unpack</code>
+also keeps its blobs in a temporary file there, and reads an uncompressed layer from that file
+without a second copy. <code>unpack</code> does not use <code>$TMPDIR</code> for these files. When the target exists and
+its parent directory is on the same file system, <code>unpack</code> tries that parent directory first. It
+finds that parent after it follows symlinks. If it cannot make a file there, it uses the target
+directory. When the target does not exist yet, the files are in its nearest existing parent. The
+file system of the target needs room for the image and for its largest layer, decompressed. For an
+archive from a pipe, it also needs room for the archive. When <code>unpack</code> ends, also on an error, the
+files are gone. If <code>unpack</code> cannot make a file in the last directory that it tries, it stops with a
 "making a spool file" error.</p>
+<p>Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
+a hidden file, such as <code>.nfs0000000000014a4b00000005</code>, until <code>unpack</code> is done with it. When the
+files are in the target directory, that name is in the extracted tree while <code>unpack</code> runs. To keep
+it out, unpack into a directory whose parent you can write to on the same file system, or into a
+new directory such as <code>out</code>.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. To pack against the root of a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
@@ -2785,12 +2812,16 @@ bug.</p>
 <td>1 MiB</td>
 </tr>
 <tr>
-<td>Every byte read from the archive, headers and skipped entries too</td>
+<td>Every byte of the first read of the archive, headers and skipped entries too</td>
 <td>the size of the archive file, or 16 GiB for an archive read from a pipe</td>
 </tr>
 <tr>
 <td>One archive entry</td>
-<td>2 GiB plus 2 MiB</td>
+<td>2 GiB plus 2 MiB (2050 MiB)</td>
+</tr>
+<tr>
+<td><code>index.json</code>, <code>manifest.json</code>, or one image index, manifest or config blob</td>
+<td>4 MiB</td>
 </tr>
 </tbody>
 </table>
@@ -2879,15 +2910,19 @@ tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it 
 is the default entrypoint. A program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>
 instead. So an <code>--entrypoint</code> or <code>--healthcheck</code> that runs the binary must name its path in the
 image. Scratchsmith does not check either one.</p>
-<p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils.
-On Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that
-runs <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another
-name. Then, with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. A versioned name, such as
-<code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
-<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps
-the link in the image and runs the program by that name. The warning also comes for a link to a
-program that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the
-warning, set <code>--entrypoint</code> to it.</p>
+<p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils. On
+Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that runs
+<code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another name. Then,
+with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. If the path needs quotes in a shell, the fix
+quotes it. A path with a character that breaks or reorders a line stays escaped in the fix, and a
+byte that is not UTF-8 shows as U+FFFD, so such a fix does not paste as it is. A versioned name,
+such as <code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
+<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps the
+link in the image and runs the program by that name. The warning also comes for a link to a program
+that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the warning, set
+<code>--entrypoint</code> to it. <code>--cmd</code> does not stop the warning. busybox, toybox and the uutils coreutils
+take the program name as the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU's single-binary
+coreutils does not, and <code>pack</code> cannot tell which program it packed.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
@@ -3060,9 +3095,9 @@ path, or run <code>pack go</code> on that host.</p>
 </code></pre></div>
 <p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.</p>
-<p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The <strong>default <code>docker load</code> sink</strong>
-needs a host engine, so mount its socket. That socket is <strong>root-equivalent on the host</strong>, so use
-it only where you trust the workflow:</p>
+<p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The <strong>default sink</strong> loads into
+a container engine on the host, so mount its socket. That socket is <strong>root-equivalent on the
+host</strong>, so use it only where you trust the workflow:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>

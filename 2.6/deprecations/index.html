@@ -544,7 +544,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped while pack runs
+        A library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -611,6 +611,28 @@
     <span class="md-ellipsis">
       
         An archive entry or a piped archive with no size limit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-image-index-manifest-or-config-over-4-mib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image index, manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-file-that-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive file that changes while unpack runs
       
     </span>
   </a>
@@ -787,6 +809,17 @@
     <span class="md-ellipsis">
       
         A registry password sent to an http realm, or across a redirect
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry login challenge with a hidden or repeated realm
       
     </span>
   </a>
@@ -1148,7 +1181,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped while pack runs
+        A library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -1215,6 +1248,28 @@
     <span class="md-ellipsis">
       
         An archive entry or a piped archive with no size limit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-image-index-manifest-or-config-over-4-mib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An image index, manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-file-that-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive file that changes while unpack runs
       
     </span>
   </a>
@@ -1398,6 +1453,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry login challenge with a hidden or repeated realm
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-sysroot-path-that-leads-out-of-the-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1538,8 +1604,8 @@ instead.</p>
 <ul>
 <li>Deprecated input shapes: these warn now, and the next major version refuses them.</li>
 <li>Tolerances: these also change only in a major version.</li>
-<li>Refused input: a minor release can refuse input that is the attack itself, or a flag pair whose
-  gate passes what it never checked.</li>
+<li>Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
+  pair whose gate passes what it never checked.</li>
 <li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.</li>
 </ul>
@@ -1675,7 +1741,7 @@ Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <cod
 that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
-<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
+<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
 that path between the two reads shipped the file it named.</p>
@@ -1686,9 +1752,17 @@ is also one of those libraries, such as <code>libresolv.so.2</code>, is copied f
 instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is copied from
 the file that its check read. Its copy must match the hash of that read, so a change in place is
 refused the same way.</p>
-<p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
-no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
-of it.</p>
+<p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
+a held file that was rewritten or truncated in place after the first read shipped as it was at
+the copy. Now, when the number of bytes it copied or the file's modification time differs
+from the first read, <code>pack</code> refuses the copy, names the file and exits <code>1</code>. This check misses
+three writes: a rewrite to the same length within the granularity of the modification time, a
+writer that sets the modification time back, and a write through a shared memory map whose time
+update has not landed yet.</p>
+<p>A refused copy: a swap needs write access to the directory while <code>pack</code> runs, and a write in
+place needs write access to the file. That can be someone else, or a build that is still writing
+the file. No working pack depends on either. After a build that was still writing, pack again
+once the write is done. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
 <p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
 the glibc version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
@@ -1753,7 +1827,8 @@ make it outside the staging directory, on the host.</p>
 <code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
 and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
-soname. Rebuild the library with a plain soname, or leave the file out of the image.</p>
+soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
+soname, or leave the file out of the image.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
@@ -1767,8 +1842,27 @@ gzipping the layer does not help, because a gzip layer stops at the same limit.<
 <p>Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
 extension blocks in the archive was read whole into memory before either limit counted it, and
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
-those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
-few hundred bytes, so no image archive holds one near the limit.</p>
+those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
+are a few hundred bytes, so no image archive holds one near the limit.</p>
+<h3 id="an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB<a class="headerlink" href="#an-image-index-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
+<p>Through 2.6.2, <code>unpack</code> read <code>index.json</code>, <code>manifest.json</code> and each image index, manifest and
+config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
+pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
+memory.</p>
+<p>Now <code>unpack</code> refuses any of these over 4 MiB, and exits <code>1</code>. It stops reading the file at the
+limit, and checks a blob's size before it reads the blob. The error names the file or the blob's
+digest, and the limit. The <code>distribution</code> registry refuses a manifest or index over 4 MiB, and an
+image config is far smaller, so no working image has one. An <code>index.json</code> or <code>manifest.json</code>
+takes a few hundred bytes for each image, so it needs thousands of images in one archive to
+reach the limit.</p>
+<h3 id="an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs<a class="headerlink" href="#an-archive-file-that-changes-while-unpack-runs" title="Permanent link">&para;</a></h3>
+<p>In 2.6.2, when <code>unpack</code> first read and verified a blob of an archive file, it copied the blob to a
+temporary file and used that copy. Now, when it uses a blob, it reads it from the archive file
+again and checks its digest again. If the blob changed, or the archive file now ends before the
+blob does, <code>unpack</code> refuses it and exits <code>1</code>. It refuses a layer before it applies any of it, and
+the layers before it are already applied. Only another writer that changes the archive while
+<code>unpack</code> runs can cause this, so no working unpack depends on it. An archive from a pipe is read
+once, as before.</p>
 <h3 id="a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member<a class="headerlink" href="#a-gzip-layer-of-more-than-one-member" title="Permanent link">&para;</a></h3>
 <p>A gzip layer can hold several gzip members, one after another, as <code>cat a.gz b.gz</code> writes.
 Docker reads every member. Through 2.0.0, <code>unpack</code> read only the first, so a second member
@@ -2005,6 +2099,44 @@ advertise an <code>https</code> realm, or run a local test registry at <code>loc
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
+<h3 id="a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm<a class="headerlink" href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" title="Permanent link">&para;</a></h3>
+<p>With a login from the Docker config, at a registry that asks for a token, <code>--push</code>, <code>index</code> and
+<code>verify</code> read the realm from the registry's Bearer challenges. The two versions read it in
+different ways:</p>
+<ul>
+<li>Through 2.6.2, they took the first Bearer challenge that held the text <code>realm="</code> with a quote
+  after it, and read from the first such text up to the next quote, with any backslash kept.</li>
+<li>Now they take the first Bearer challenge that has a <code>realm</code> parameter by RFC 7235. They match the
+  key in any case, allow spaces around <code>=</code>, read an unquoted value, undo backslash escapes, and use
+  the last value of a repeated key, as oci-client does. An unquoted value cannot hold <code>/</code> or <code>:</code>,
+  so a realm URL still needs quotes. In a challenge that is not well-formed, they skip a parameter
+  that does not parse. The skip runs from the start of that parameter to the next comma, space or
+  tab outside quotes. They read the others, also one that no comma separates from the one before
+  it.</li>
+</ul>
+<p>When the two reads differ, the login now uses another realm, finds one where 2.6.2 found none, or
+finds none. The realm check of the entries above still applies: a realm that is <code>https</code>, or <code>http</code>
+on a loopback address for a local registry, gets the login. So <code>Bearer realm="https://a",
+realm="https://b"</code> now sends the login to <code>https://b</code>, where 2.6.2 sent it to <code>https://a</code>. If the
+login finds no realm, or the realm is not a URL or fails that check, the command fails with exit
+<code>1</code>. For example:</p>
+<ul>
+<li><code>Bearer a=b/realm="https://r"</code>, <code>Bearer xrealm="https://r"</code> and <code>Bearer error="x
+  realm="https://r""</code> have no <code>realm</code> parameter. The error says that the challenge has no realm.</li>
+<li><code>Bearer xrealm="https://a", realm="http://b"</code> and <code>Bearer realm="https://a", REALM="http://b"</code>
+  now give <code>http://b</code>, which fails, where 2.6.2 used <code>https://a</code>. The same holds for the first
+  example when its <code>realm</code> parameter is in a later Bearer challenge. It holds for both examples
+  when the last parameter is written <code>realm = "http://b"</code>.</li>
+<li><code>Bearer realm="https://a\ b"</code> now gives <code>https://a b</code>, which is not a URL.</li>
+</ul>
+<p>Two readers that find different realms in one challenge can send one login to two places, so
+scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235
+allows each parameter once in a challenge. So a challenge with a repeated <code>realm</code> is not
+well-formed, and RFC 7235 does not say which value a client uses. A client that reads a well-formed
+challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
+another. So where the challenge is well-formed, the new realm read fails the login only if such a
+client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
+nothing, because it checked the realm it used.</p>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
 <p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
 2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
