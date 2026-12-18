@@ -11,12 +11,16 @@
 //! deletion, path-containment, digest verification, and media dispatch that the raw target
 //! cannot. It asserts no panic, and that no error it returns can break a line of output. A run
 //! that succeeds must have extracted every entry it was given, and must have been given no
-//! sparse or `..` entry, no bytes after a layer's end and no second `index.json`.
+//! sparse or `..` entry, no bytes after a layer's end and no second `index.json`. Some inputs
+//! go through a pipe, so `read_archive` also takes its pipe path: the blob spool, and a layer
+//! read back from it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
+use std::os::fd::AsRawFd as _;
+use std::path::{Path, PathBuf};
 
 #[derive(Arbitrary, Debug)]
 struct Spec {
@@ -47,6 +51,8 @@ struct Spec {
     // Also unpack with `--platform` (`unpack::run_for`): the index's own platform when it
     // parses as one, else `linux/amd64`, so both the match and the refusal run.
     select: bool,
+    // Feed the archive through a pipe, not a file, so the blobs go to the spool.
+    piped: bool,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -445,13 +451,49 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     (ar.into_inner().unwrap_or_default(), expect)
 }
 
+// Run `f` on a path that reads `bytes` from a pipe. Unlike a named FIFO, opening an anonymous
+// pipe through `/proc/self/fd` never waits for a writer, so a run that fails before it opens
+// the archive cannot hang. The read end held here means a write never meets a pipe with no
+// reader (SIGPIPE, which libFuzzer's process does not ignore). It drains what `f` left unread,
+// so the writer ends. A panic in `f` aborts in libfuzzer-sys's hook before any unwinding, so the
+// scope never waits on a writer blocked on a full pipe. How the bytes split across reads depends
+// on the writer thread's timing, so a crash that needs a short read may not replay exactly. A
+// refused thread or pipe skips the input, like any other setup error here, not a crash.
+fn through_pipe<R>(bytes: &[u8], f: impl FnOnce(&Path) -> R) -> std::io::Result<R> {
+    let (mut reader, mut writer) = std::io::pipe()?;
+    let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+    std::thread::scope(|s| {
+        std::thread::Builder::new().spawn_scoped(s, move || {
+            let _ = writer.write_all(bytes);
+        })?;
+        let out = f(&path);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        Ok(out)
+    })
+}
+
+// Unpack the archive from a file, or from a pipe when `piped`.
+fn unpack(
+    archive: &Path,
+    bytes: &[u8],
+    piped: bool,
+    dest: &Path,
+    platform: Option<&scratchsmith::platform::Platform>,
+) -> std::io::Result<anyhow::Result<scratchsmith::report::UnpackReport>> {
+    if piped {
+        through_pipe(bytes, |p| scratchsmith::unpack::run_for(p, dest, platform))
+    } else {
+        Ok(scratchsmith::unpack::run_for(archive, dest, platform))
+    }
+}
+
 fuzz_target!(|spec: Spec| {
     let (bytes, expect) = build_archive(&spec);
     let Ok(tmp) = tempfile::tempdir() else {
         return;
     };
     let archive = tmp.path().join("img.tar");
-    if std::fs::write(&archive, &bytes).is_err() {
+    if !spec.piped && std::fs::write(&archive, &bytes).is_err() {
         return;
     }
     // An error quotes text out of the archive (digests, media types, entry paths, tar's own
@@ -461,7 +503,10 @@ fuzz_target!(|spec: Spec| {
     // Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
     // tar quotes in its own errors.
     use scratchsmith::resolver::breaks_a_line;
-    match scratchsmith::unpack::run(&archive, &tmp.path().join("out")) {
+    let Ok(result) = unpack(&archive, &bytes, spec.piped, &tmp.path().join("out"), None) else {
+        return;
+    };
+    match result {
         Err(err) => {
             let shown = format!("{err:#}");
             assert!(
@@ -505,7 +550,16 @@ fuzz_target!(|spec: Spec| {
     let wanted = named
         .clone()
         .unwrap_or_else(|| "linux/amd64".parse().expect("a valid platform"));
-    match scratchsmith::unpack::run_for(&archive, &tmp.path().join("picked"), Some(&wanted)) {
+    let Ok(result) = unpack(
+        &archive,
+        &bytes,
+        spec.piped,
+        &tmp.path().join("picked"),
+        Some(&wanted),
+    ) else {
+        return;
+    };
+    match result {
         Err(err) => {
             let shown = format!("{err:#}");
             assert!(
