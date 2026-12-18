@@ -5,6 +5,140 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.3 (2026-12-18)
+
+### Fixes
+
+#### The action's `push` input packs with the docker runtime ([#913](https://github.com/schubydoo/scratchsmith/pull/913))
+
+Through 2.6.2, the `push` input ran `docker tag` on the fixed tag `scratchsmith/<name>:packed`
+when the runtime was podman or nerdctl, set by `--runtime` in `args` or by `runtime` in a
+`--config` file. So it failed, or it pushed an older image that docker kept under that tag. Now,
+when `push` is set, the action packs with `--runtime docker`, and `--runtime podman` or
+`--runtime nerdctl` in `args` fails the step before the pack. On a runner where `docker` is the
+podman-docker shim, drop `--runtime` from `args`.
+
+#### The error for a soname with a `..` part shows at most 256 bytes of it ([#899](https://github.com/schubydoo/scratchsmith/pull/899))
+
+Before the host's `ldconfig` runs, `pack` refuses any ELF in the image whose soname has a `..`
+part. Through 2.6.2, that error printed the whole soname, and in a crafted file the soname can run
+to the end of the file. Now the error shows the first 256 bytes of the soname and the number of
+bytes it left out.
+
+#### `--packages` handles a file list too long for one `dpkg-query` call ([#886](https://github.com/schubydoo/scratchsmith/pull/886))
+
+Through 2.6.2, on a dpkg host the package lookup asked `dpkg-query -S` about every file in one call.
+The list could pass the system's limit for arguments, and then that call failed with
+`Argument list too long`. The pack then warned and named no packages. With `--packages image`, or
+`--packages sbom` with `--sbom` or `--scan` on, it failed instead. Now scratchsmith splits such a
+list over several `dpkg-query` calls, and the packages it names do not change.
+
+#### The linked-name entrypoint warning quotes the path in its fix ([#902](https://github.com/schubydoo/scratchsmith/pull/902))
+
+In 2.6.2, when the binary you packed was a link to a file of another name, the warning named the
+fix `--symlinks copy-unsafe --entrypoint <path>`, or `--entrypoint <path>` when the image kept the
+link, with the path as it was. If the path had a space or a quote, the fix failed when you pasted
+it into a shell. Now, if the path needs quotes, the fix quotes it.
+
+#### `--verbose` says why `--push` uploads a blob ([#901](https://github.com/schubydoo/scratchsmith/pull/901))
+
+`pack --push` asks the registry for each blob before it uploads it, and skips a blob that the
+registry already has. Through 2.6.2, a failed check uploaded the blob with no trace. A push with
+a login that cannot pull, an anonymous push to a registry that gives no pull token without a
+login, or a push to a registry that does not answer the check (405) never skipped a blob and gave
+no reason. Now `--verbose` prints one line for each blob: whether the registry has it, or why the
+check failed.
+
+#### A registry login reads the Bearer challenge as RFC 7235 parameters ([#896](https://github.com/schubydoo/scratchsmith/pull/896))
+
+Through 2.6.2, a registry login read a Bearer parameter by searching the challenge for the text
+`realm="` or `service="`. Now it reads a well-formed challenge as RFC 7235 parameters, as the
+registry client oci-client does. So spaces around `=`, any case of the key, escaped quotes and
+unquoted values such as `service=ghcr.io` work. A repeated `service` gives its last value, as in
+oci-client, where 2.6.2 gave the first. A malformed parameter, such as an unquoted realm URL,
+hides the text up to the next comma, space or tab outside quotes, and the login reads on
+from there. This also changes how a login finds the realm. See the Security entry "A registry
+login no longer finds the realm by a text search" and
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
+
+#### `--packages` no longer waits forever for an `rpmdb` that ends its output but does not exit ([#893](https://github.com/schubydoo/scratchsmith/pull/893))
+
+Through 2.6.2, the pack waited with no limit for an `rpmdb --exportdb` that ended its output but did
+not exit. Now, if it has not exited 5 seconds after its output ends, scratchsmith stops it. A pack
+that needs the package records then fails and says why: `--packages image`, or `--packages sbom`
+with `--sbom` or `--scan` on. With the default `--packages`, the pack goes on without package
+records in the SBOM. When `rpmdb` prints bytes that are no header list and fails, the error now
+names both. Only an `rpmdb` that printed nothing on standard output now gets the rpm
+4.11 hint.
+
+#### `--strip` fails the pack when a failed strip call leaves a file behind ([#890](https://github.com/schubydoo/scratchsmith/pull/890))
+
+In 2.6.2, when a batch strip call exited with an error code, scratchsmith ran strip again on each
+file. A temporary file that the failed call left beside a target then shipped in the image. Now,
+when a failed call leaves a new file beside a target, the pack fails with exit code `1` and names
+that file. Through 2.6.1, which ran strip once for each file, any failed strip call failed the pack
+with exit code `1`. So the exit code `0` of 2.6.2 here was a mistake, and this fix restores the
+exit code of 2.6.1.
+
+#### `unpack` no longer copies a whole archive file to disk ([#905](https://github.com/schubydoo/scratchsmith/pull/905))
+
+`unpack` no longer needs disk room for a copy of an archive file. In 2.6.2, it copied every blob to
+a temporary file, so a sparse archive took its full apparent size. Now it reads the blobs of an
+archive file where they are, and its temporary files hold only the layer it applies. An archive
+from a pipe keeps its blobs in a temporary file, as before.
+
+#### `unpack` keeps its temporary files out of an existing target directory when it can ([#898](https://github.com/schubydoo/scratchsmith/pull/898))
+
+In 2.6.2, when the target directory existed, `unpack` kept its temporary files in that directory.
+Some file systems, such as NFS, cannot make a file with no name. There, each temporary file showed
+as `.nfsXXXX` in the extracted tree while `unpack` ran. Now, when the parent directory of the target
+is on the same file system, `unpack` tries it first. If it cannot make a file there, it uses the
+target directory, as before.
+
+### Security
+
+#### `pack` refuses a library, loader or included file written in place while it runs ([#897](https://github.com/schubydoo/scratchsmith/pull/897))
+
+Through 2.6.2, when a library, `--include`d file or the loader that `pack` held open was rewritten
+or truncated in place after scratchsmith read it, it shipped with the changed bytes. Now `pack`
+compares the number of bytes it copied and the file's modification time with that read. It refuses
+a copy that differs, names the file and exits `1`. This is a security exception in
+COMPATIBILITY.md, with no deprecation cycle.
+See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-library-loader-or-included-file-swapped-while-pack-runs).
+
+#### A registry login no longer finds the realm by a text search ([#911](https://github.com/schubydoo/scratchsmith/pull/911))
+
+Through 2.6.2, a registry login found the realm of a Bearer challenge by a text search for
+`realm="` and used the first match. Now it reads the `realm` parameter by RFC 7235. When the two
+reads differ, as they can for `Bearer xrealm="https://r"` or a repeated `realm`, the login finds
+another realm, finds one where 2.6.2 found none, or finds none. A realm that is `https`, or `http`
+on a loopback address for a local registry, gets the login. If the login finds no realm, or the
+realm is not such a URL, it fails with exit `1`.
+[PR 896](https://github.com/schubydoo/scratchsmith/pull/896) made this change. This is a security
+exception in COMPATIBILITY.md, with no deprecation cycle. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
+
+#### `unpack` refuses an image index, manifest or config over 4 MiB ([#888](https://github.com/schubydoo/scratchsmith/pull/888))
+
+Through 2.6.2, `unpack` read `index.json`, `manifest.json` and each image index, manifest and config
+blob whole into memory. A crafted archive can make one of them cost up to 2 GiB plus 2 MiB of
+memory. Now `unpack` refuses any of them over 4 MiB, names the file or blob and the limit, and exits
+`1`. The `distribution` registry refuses a manifest over 4 MiB too, and an `index.json` or
+`manifest.json` that large needs thousands of images in one archive. This is a security exception
+in COMPATIBILITY.md, with no deprecation cycle. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#an-image-index-manifest-or-config-over-4-mib).
+
+#### `unpack` refuses an archive file that changes while it runs ([#909](https://github.com/schubydoo/scratchsmith/pull/909))
+
+In 2.6.2, `unpack` used its own copy of each blob of an archive file. Now, when it uses a blob of
+an archive file, it reads the blob from the file again and checks its digest again. If the blob
+changed, or the archive file now ends before the blob does, `unpack` refuses it and exits `1`.
+[PR 905](https://github.com/schubydoo/scratchsmith/pull/905) added this check. 2.6.2 was not
+affected, because a later change to the file did not reach its copy. This is a security exception
+in COMPATIBILITY.md, with no deprecation cycle. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#an-archive-file-that-changes-while-unpack-runs).
+
 ## 2.6.2 (2026-12-16)
 
 ### Fixes
