@@ -578,8 +578,8 @@ With a login from the Docker config, at a registry that asks for a token, `--pus
 `verify` read the realm from the registry's Bearer challenges. The two versions read it in
 different ways:
 
-- Through 2.6.2, they took the first Bearer challenge that held the text `realm="`, and read
-  from the first such text up to the next quote, with any backslash kept.
+- Through 2.6.2, they took the first Bearer challenge that held the text `realm="` with a quote
+  after it, and read from that text up to the quote, with any backslash kept.
 - Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match
   the key in any case, allow spaces around `=`, undo backslash escapes, and use the last value
   of a repeated key.
@@ -591,13 +591,14 @@ the realm fails the rules above, the command fails with exit `1`. For example:
   `Bearer error="x realm="https://r""` have no `realm` parameter. The error says that the
   challenge has no realm.
 - `Bearer xrealm="https://a", realm="http://b"` and `Bearer realm="https://a", REALM="http://b"`
-  now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds when the
-  `realm` parameter is in another Bearer challenge, or is written `realm = "http://b"`.
+  now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds for the first
+  when its `realm` parameter is in a later Bearer challenge, and for both when it is written
+  `realm = "http://b"`.
 - `Bearer realm="https://a\ b"` now gives `https://a b`, which is not a URL.
 
-A client that reads the challenge by RFC 7235 finds the realm that scratchsmith now uses, and a
-text search can find another. So no working login depends on a challenge that the two read in
-different ways. 2.6.2 leaked nothing, because it checked the realm it used.
+A client that reads a well-formed challenge by RFC 7235 finds the realm that scratchsmith now
+uses, and a text search can find another. So a registry that works with clients that read RFC 7235
+is not affected. 2.6.2 leaked nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 
