@@ -574,19 +574,20 @@ the same rules. An `http` realm there, or a redirect from it, fails the command 
 
 ### A registry login challenge with a hidden or repeated realm
 
-At a registry that asks for a token, `--push`, `index` and `verify` read the realm from the
-registry's Bearer challenge. Through 2.6.2, they found it by a search for the text `realm="` and
-used the first match. Now they read the challenge as RFC 7235 parameters, and two challenges fail
-the command with exit `1`:
+With a login from the Docker config, at a registry that asks for a token, `--push`, `index` and
+`verify` read the realm from the registry's Bearer challenge. Through 2.6.2, they found it by a
+search for the text `realm="` and used the first match. Now they read the challenge as RFC 7235
+parameters, and these challenges fail the command with exit `1`:
 
-- A malformed parameter joined to the only realm hides it, as in `Bearer a=b/realm="https://r"`.
-  The error says that the challenge has no realm.
+- A challenge whose only `realm="` text is not a `realm` parameter. It is joined to a malformed
+  parameter, as in `Bearer a=b/realm="https://r"`, or it ends a longer key, as in
+  `Bearer xrealm="https://r"`. The error says that the challenge has no realm.
 - A challenge that gives `realm` twice now gives its last value, as oci-client reads it. If that
-  realm is not `https`, the command fails by the rules above, where 2.6.2 used the first.
+  realm is not an `https` URL, the command fails by the rules above, where 2.6.2 used the first.
 
-A client that reads the challenge by RFC 7235 finds no realm in the first case. In the second,
-two readers could send one login to two places. So no working login depends on either. 2.6.2
-leaked nothing, because it checked the realm it used.
+A client that reads the challenge by RFC 7235 finds no realm in the first case. In the second, a
+client that reads the first realm and one that reads the last send the login to different places.
+So no working login depends on either. 2.6.2 leaked nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 

@@ -2428,12 +2428,18 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
-        // A malformed parameter hides a realm= joined to it, so the login fails closed
-        // (deprecations.md).
-        assert_eq!(
-            extract_challenge_param(r#"Bearer a=b/realm="https://r""#, "realm"),
-            None
-        );
+        // A malformed parameter hides a realm= joined to it, and a longer key that ends in realm
+        // is another key, so the login fails closed (deprecations.md).
+        for challenge in [
+            r#"Bearer a=b/realm="https://r""#,
+            r#"Bearer xrealm="https://r""#,
+        ] {
+            assert_eq!(
+                extract_challenge_param(challenge, "realm"),
+                None,
+                "{challenge}"
+            );
+        }
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.

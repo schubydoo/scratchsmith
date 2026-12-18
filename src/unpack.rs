@@ -2881,7 +2881,7 @@ struct Region<'a> {
     file: &'a std::fs::File,
     // What `file` is, for an error.
     name: &'static str,
-    // The blob's sha256, for an error.
+    // The sha256 of the blob this was read from, for an error.
     digest: &'a str,
     start: u64,
     len: u64,
