@@ -36,7 +36,8 @@ scratchsmith pack --runtime podman ./app
 
 `pack` loads the image with the engine's own command, `docker`, `podman` or `nerdctl`, so that
 command must already work for your user. If `docker images`, `podman images` or `nerdctl images`
-fails, the load fails too, and the error quotes the engine's messages. nerdctl talks to
+fails, the load fails too, and the error quotes the engine's messages. If the command is not on
+`PATH`, the error names the command and says `No such file or directory`. nerdctl talks to
 containerd. As a user who is not root, it needs rootless containerd, which nerdctl's
 `containerd-rootless-setuptool.sh install` sets up. Without that, run the pack as root with
 `sudo`. `pack` passes its environment to the engine, so `CONTAINERD_NAMESPACE` chooses the
@@ -1734,7 +1735,9 @@ docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:
 ```
 
 The image then gets the host's loader and libraries. To pack a program that is on the host but
-not under `/w`, name it under the mount, such as `/host/usr/bin/curl`.
+not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
+mount lets the container read every file on the host, so run only an image that you trust this way.
 
 `--push` reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.
