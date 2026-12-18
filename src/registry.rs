@@ -1922,6 +1922,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let head = Mock::given(method("HEAD"))
             .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
