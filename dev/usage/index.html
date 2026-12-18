@@ -1612,7 +1612,7 @@ the signal number instead, so 130 for SIGINT and 143 for SIGTERM.</p>
 <ul>
 <li>syft, grype and <code>cosign verify</code></li>
 <li><code>strip</code>, <code>upx</code>, <code>ldconfig</code> and <code>localedef</code></li>
-<li><code>dpkg-query</code> and <code>rpm</code></li>
+<li><code>dpkg-query</code>, <code>rpm</code> and <code>rpmdb</code></li>
 <li>the engine's <code>load</code></li>
 <li><code>go env</code> and <code>go version -m</code> for <code>pack go</code></li>
 </ul>
@@ -2807,7 +2807,7 @@ bug.</p>
 <td>1 MiB</td>
 </tr>
 <tr>
-<td>Every byte read from the archive, headers and skipped entries too</td>
+<td>Every byte of the first read of the archive, headers and skipped entries too</td>
 <td>the size of the archive file, or 16 GiB for an archive read from a pipe</td>
 </tr>
 <tr>

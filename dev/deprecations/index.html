@@ -816,6 +816,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry login challenge with a hidden or repeated realm
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-sysroot-path-that-leads-out-of-the-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1442,6 +1453,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A registry login challenge with a hidden or repeated realm
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-sysroot-path-that-leads-out-of-the-root" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1737,9 +1759,10 @@ from the first read, <code>pack</code> refuses the copy, names the file and exit
 three writes: a rewrite to the same length within the granularity of the modification time, a
 writer that sets the modification time back, and a write through a shared memory map whose time
 update has not landed yet.</p>
-<p>A refused copy: a swap needs someone else with write access to the directory while <code>pack</code> runs,
-and a write in place needs someone else with write access to the file. So no working pack depends
-on either. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
+<p>A refused copy: a swap needs write access to the directory while <code>pack</code> runs, and a write in
+place needs write access to the file. That can be someone else, or a build that is still writing
+the file. No working pack depends on either. After a build that was still writing, pack again
+once the write is done. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
 <p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
 the glibc version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
@@ -2076,6 +2099,44 @@ advertise an <code>https</code> realm, or run a local test registry at <code>loc
 one, such as <code>Basic realm="x", Bearer realm="http://..."</code>. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An <code>http</code> realm there, or a redirect from it, fails the command with exit <code>1</code>.</p>
+<h3 id="a-registry-login-challenge-with-a-hidden-or-repeated-realm">A registry login challenge with a hidden or repeated realm<a class="headerlink" href="#a-registry-login-challenge-with-a-hidden-or-repeated-realm" title="Permanent link">&para;</a></h3>
+<p>With a login from the Docker config, at a registry that asks for a token, <code>--push</code>, <code>index</code> and
+<code>verify</code> read the realm from the registry's Bearer challenges. The two versions read it in
+different ways:</p>
+<ul>
+<li>Through 2.6.2, they took the first Bearer challenge that held the text <code>realm="</code> with a quote
+  after it, and read from the first such text up to the next quote, with any backslash kept.</li>
+<li>Now they take the first Bearer challenge that has a <code>realm</code> parameter by RFC 7235. They match the
+  key in any case, allow spaces around <code>=</code>, read an unquoted value, undo backslash escapes, and use
+  the last value of a repeated key, as oci-client does. An unquoted value cannot hold <code>/</code> or <code>:</code>,
+  so a realm URL still needs quotes. In a challenge that is not well-formed, they skip a parameter
+  that does not parse. The skip runs from the start of that parameter to the next comma, space or
+  tab outside quotes. They read the others, also one that no comma separates from the one before
+  it.</li>
+</ul>
+<p>When the two reads differ, the login now uses another realm, finds one where 2.6.2 found none, or
+finds none. The realm check of the entries above still applies: a realm that is <code>https</code>, or <code>http</code>
+on a loopback address for a local registry, gets the login. So <code>Bearer realm="https://a",
+realm="https://b"</code> now sends the login to <code>https://b</code>, where 2.6.2 sent it to <code>https://a</code>. If the
+login finds no realm, or the realm is not a URL or fails that check, the command fails with exit
+<code>1</code>. For example:</p>
+<ul>
+<li><code>Bearer a=b/realm="https://r"</code>, <code>Bearer xrealm="https://r"</code> and <code>Bearer error="x
+  realm="https://r""</code> have no <code>realm</code> parameter. The error says that the challenge has no realm.</li>
+<li><code>Bearer xrealm="https://a", realm="http://b"</code> and <code>Bearer realm="https://a", REALM="http://b"</code>
+  now give <code>http://b</code>, which fails, where 2.6.2 used <code>https://a</code>. The same holds for the first
+  example when its <code>realm</code> parameter is in a later Bearer challenge. It holds for both examples
+  when the last parameter is written <code>realm = "http://b"</code>.</li>
+<li><code>Bearer realm="https://a\ b"</code> now gives <code>https://a b</code>, which is not a URL.</li>
+</ul>
+<p>Two readers that find different realms in one challenge can send one login to two places, so
+scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235
+allows each parameter once in a challenge. So a challenge with a repeated <code>realm</code> is not
+well-formed, and RFC 7235 does not say which value a client uses. A client that reads a well-formed
+challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
+another. So where the challenge is well-formed, the new realm read fails the login only if such a
+client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
+nothing, because it checked the realm it used.</p>
 <h3 id="a-sysroot-path-that-leads-out-of-the-root">A <code>--sysroot</code> path that leads out of the root<a class="headerlink" href="#a-sysroot-path-that-leads-out-of-the-root" title="Permanent link">&para;</a></h3>
 <p><code>--sysroot</code> reads the libraries and the loader as a chroot of the root sees them. Through
 2.5.0, a few paths still took the host's walk. The binary, an <code>--add-binary</code> and an
