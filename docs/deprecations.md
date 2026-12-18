@@ -575,25 +575,29 @@ the same rules. An `http` realm there, or a redirect from it, fails the command 
 ### A registry login challenge with a hidden or repeated realm
 
 With a login from the Docker config, at a registry that asks for a token, `--push`, `index` and
-`verify` read the realm from the registry's Bearer challenge. Through 2.6.2, they found it by a
-search for the text `realm="` and used the first match. Now they read the challenge as RFC 7235
-parameters. So when that first match is not the `realm` parameter, they read another realm or
-none. If they find none, or the realm fails the rules above, the command fails with exit `1`.
-The cases:
+`verify` read the realm from the registry's Bearer challenges. The two versions read it in
+different ways:
 
-- A challenge whose only `realm="` text is not a `realm` parameter. It is joined to a malformed
-  parameter, as in `Bearer a=b/realm="https://r"`, it ends a longer key, as in
-  `Bearer xrealm="https://r"`, or it sits inside another quoted value, as in
-  `Bearer error="x realm="https://r""`. The error says that the challenge has no realm.
-- A challenge whose first `realm="` text is not a `realm` parameter, with a `realm` parameter
-  after it, as in `Bearer xrealm="https://a", realm="http://b"`. The command reads the later
-  realm. If that realm is not an `https` URL, the command fails by the rules above.
-- A challenge that gives `realm` twice now gives its last value, as oci-client reads it. If that
-  realm is not an `https` URL, the command fails by the rules above, where 2.6.2 used the first.
+- Through 2.6.2, they took the first Bearer challenge that held the text `realm="`, and read
+  from the first such text up to the next quote, with any backslash kept.
+- Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match
+  the key in any case, allow spaces around `=`, undo backslash escapes, and use the last value
+  of a repeated key.
 
-A client that reads the challenge by RFC 7235 finds no realm in the first case. In the other two,
-a client that reads the first `realm="` text and one that reads the `realm` parameter send the
-login to different places. So no working login depends on any of them. 2.6.2 leaked nothing, because it checked the realm it used.
+When the two reads differ, the login now uses another realm or finds none. If it finds none, or
+the realm fails the rules above, the command fails with exit `1`. For example:
+
+- `Bearer a=b/realm="https://r"`, `Bearer xrealm="https://r"` and
+  `Bearer error="x realm="https://r""` have no `realm` parameter. The error says that the
+  challenge has no realm.
+- `Bearer xrealm="https://a", realm="http://b"` and `Bearer realm="https://a", REALM="http://b"`
+  now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds when the
+  `realm` parameter is in another Bearer challenge, or is written `realm = "http://b"`.
+- `Bearer realm="https://a\ b"` now gives `https://a b`, which is not a URL.
+
+A client that reads the challenge by RFC 7235 finds the realm that scratchsmith now uses, and a
+text search can find another. So no working login depends on a challenge that the two read in
+different ways. 2.6.2 leaked nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 
