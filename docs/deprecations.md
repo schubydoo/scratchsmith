@@ -577,18 +577,23 @@ the same rules. An `http` realm there, or a redirect from it, fails the command 
 With a login from the Docker config, at a registry that asks for a token, `--push`, `index` and
 `verify` read the realm from the registry's Bearer challenge. Through 2.6.2, they found it by a
 search for the text `realm="` and used the first match. Now they read the challenge as RFC 7235
-parameters, and these challenges fail the command with exit `1`:
+parameters. So when that first match is not the `realm` parameter, they read another realm or
+none. If they find none, or the realm fails the rules above, the command fails with exit `1`.
+The cases:
 
 - A challenge whose only `realm="` text is not a `realm` parameter. It is joined to a malformed
   parameter, as in `Bearer a=b/realm="https://r"`, it ends a longer key, as in
   `Bearer xrealm="https://r"`, or it sits inside another quoted value, as in
   `Bearer error="x realm="https://r""`. The error says that the challenge has no realm.
+- A challenge whose first `realm="` text is not a `realm` parameter, with a `realm` parameter
+  after it, as in `Bearer xrealm="https://a", realm="http://b"`. The command reads the later
+  realm. If that realm is not an `https` URL, the command fails by the rules above.
 - A challenge that gives `realm` twice now gives its last value, as oci-client reads it. If that
   realm is not an `https` URL, the command fails by the rules above, where 2.6.2 used the first.
 
-A client that reads the challenge by RFC 7235 finds no realm in the first case. In the second, a
-client that reads the first realm and one that reads the last send the login to different places.
-So no working login depends on either. 2.6.2 leaked nothing, because it checked the realm it used.
+A client that reads the challenge by RFC 7235 finds no realm in the first case. In the other two,
+a client that reads the first `realm="` text and one that reads the `realm` parameter send the
+login to different places. So no working login depends on any of them. 2.6.2 leaked nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 
