@@ -20,12 +20,13 @@ use std::time::{Duration, Instant};
 
 pub mod differential;
 
-/// A tiny dynamic-glibc binary to pack in tests that exercise delivery or config rather than
-/// the binary itself.
+/// A tiny dynamic binary to pack in tests that exercise delivery or config rather than the
+/// binary itself.
 ///
 /// `/usr/bin/id` is ~50 KB and packs almost instantly, where packing the ~130 MB debug binary
-/// dominated their runtime (30-45s each in CI). It is dynamically linked against glibc,
-/// exercises the NSS staging, and prints a checkable `uid=`.
+/// dominated their runtime (30-45s each in CI). On the usual hosts it is linked against glibc,
+/// exercises the NSS staging, and prints a checkable `uid=`. The `/bin/id` fallback can be
+/// musl, so a test that needs glibc uses [`glibc_fixture`].
 ///
 /// `None` when absent, so a caller skips rather than panicking on a minimal host. The one
 /// dogfood test still packs scratchsmith itself, to prove the real binary works.
