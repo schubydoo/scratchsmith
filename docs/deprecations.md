@@ -580,21 +580,23 @@ different ways:
 
 - Through 2.6.2, they took the first Bearer challenge that held the text `realm="` with a quote
   after it, and read from the first such text up to the next quote, with any backslash kept.
-- Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match
-  the key in any case, allow spaces around `=`, read an unquoted value, undo backslash escapes,
-  and use the last value of a repeated key, as oci-client does. An unquoted value cannot hold
-  `/` or `:`, so a realm URL still needs quotes. In a challenge that is not well-formed, they
-  skip a parameter that does not parse, with the text up to the next comma, space or tab outside
-  quotes. They read the others, also one that no comma separates from the one before it.
+- Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match the
+  key in any case, allow spaces around `=`, read an unquoted value, undo backslash escapes, and use
+  the last value of a repeated key, as oci-client does. An unquoted value cannot hold `/` or `:`,
+  so a realm URL still needs quotes. In a challenge that is not well-formed, they skip a parameter
+  that does not parse. The skip runs from the start of that parameter to the next comma, space or
+  tab outside quotes. They read the others, also one that no comma separates from the one before
+  it.
 
-When the two reads differ, the login now uses another realm or finds none. A realm that passes the
-rules above gets the login. So `Bearer realm="https://a", realm="https://b"` now sends the login
-to `https://b`, where 2.6.2 sent it to `https://a`. If the login finds no realm, or the realm is
-not a URL or fails the rules above, the command fails with exit `1`. For example:
+When the two reads differ, the login now uses another realm, finds one where 2.6.2 found none, or
+finds none. The realm check of the entries above still applies: a realm that is `https`, or `http`
+on a loopback address for a local registry, gets the login. So `Bearer realm="https://a",
+realm="https://b"` now sends the login to `https://b`, where 2.6.2 sent it to `https://a`. If the
+login finds no realm, or the realm is not a URL or fails that check, the command fails with exit
+`1`. For example:
 
-- `Bearer a=b/realm="https://r"`, `Bearer xrealm="https://r"` and
-  `Bearer error="x realm="https://r""` have no `realm` parameter. The error says that the
-  challenge has no realm.
+- `Bearer a=b/realm="https://r"`, `Bearer xrealm="https://r"` and `Bearer error="x
+  realm="https://r""` have no `realm` parameter. The error says that the challenge has no realm.
 - `Bearer xrealm="https://a", realm="http://b"` and `Bearer realm="https://a", REALM="http://b"`
   now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds for the first
   example when its `realm` parameter is in a later Bearer challenge. It holds for both examples
@@ -604,10 +606,10 @@ not a URL or fails the rules above, the command fails with exit `1`. For example
 Two readers that find different realms in one challenge can send one login to two places, so
 scratchsmith now reads a well-formed challenge as the registry client oci-client does. RFC 7235
 allows each parameter once in a challenge. So a challenge with a repeated `realm` is not
-well-formed, and RFC 7235 does not say which value a client uses. A client that reads a
-well-formed challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search
-can find another. So where the challenge is well-formed, this change fails the login only if such
-a client finds no realm, or finds one that fails the rules above or is not a URL. 2.6.2 leaked
+well-formed, and RFC 7235 does not say which value a client uses. A client that reads a well-formed
+challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
+another. So where the challenge is well-formed, the new realm read fails the login only if such a
+client finds no realm, or finds one that fails the realm check or is not a URL. 2.6.2 leaked
 nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
