@@ -2620,20 +2620,25 @@ as zstd, stops the unpack with exit code <code>1</code>, and the message names t
 <p><code>unpack</code> creates the target directory if it does not exist. It does not empty the directory, and
 it does not check that the directory is empty. Files already there stay and mix with the files of
 the image, so an audit or a <code>diff</code> of that tree is wrong. Unpack into a new or empty directory.</p>
-<p><code>unpack</code> does not hold the archive in memory. It keeps the archive's blobs, and the layer it applies
-once decompressed, in temporary files with no name, on the file system of the target. <code>unpack</code> does
-not use <code>$TMPDIR</code> for them. When the parent directory of the target is on the same file system as
-the target, <code>unpack</code> tries that parent directory first. It finds that parent after it follows
-symlinks. If it cannot make a file there, it uses the target directory. When the target does not
-exist yet, the files are in its nearest existing parent. The file system of the target needs room
-for the archive and its largest decompressed layer, as well as the image. When <code>unpack</code> ends, also
-on an error, the files are gone. If <code>unpack</code> cannot make a file in the last directory that it tries,
-it stops with a "making a spool file" error.</p>
+<p><code>unpack</code> does not hold the archive in memory. It reads the blobs of an archive file where they are.
+When it uses a blob of an archive file, it checks the blob's digest again, and refuses a blob that
+changed after the first check. <code>unpack</code> copies the layer that it applies, decompressed if it is
+gzip, to a temporary file with no name, on the file system of the target, and deletes that file
+before the next layer. An archive from a pipe cannot be read twice, so <code>unpack</code> also keeps its blobs
+in a temporary file there, and reads an uncompressed layer from that file without a second copy.
+<code>unpack</code> does not use <code>$TMPDIR</code> for these files. When the parent directory of the target is on the
+same file system as the target, <code>unpack</code> tries that parent directory first. It finds that parent
+after it follows symlinks. If it cannot make a file there, it uses the target directory. When the
+target does not exist yet, the files are in its nearest existing parent. The file system of the
+target needs room for the image and for its largest layer, decompressed. For an archive from a pipe,
+it also needs room for the archive. When <code>unpack</code> ends, also on an error, the files are gone. If
+<code>unpack</code> cannot make a file in the last directory that it tries, it stops with a "making a spool
+file" error.</p>
 <p>Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
-a hidden file, such as <code>.nfs0000000000014a4b00000005</code>, until <code>unpack</code> ends. When the files are in
-the target directory, that name is in the extracted tree while <code>unpack</code> runs. To keep it out, unpack
-into a directory whose parent you can write to on the same file system, or into a new directory such
-as <code>out</code>.</p>
+a hidden file, such as <code>.nfs0000000000014a4b00000005</code>, until <code>unpack</code> is done with it. When the
+files are in the target directory, that name is in the extracted tree while <code>unpack</code> runs. To keep
+it out, unpack into a directory whose parent you can write to on the same file system, or into a
+new directory such as <code>out</code>.</p>
 <p>Combine <code>unpack</code> with <code>diff</code> to compare two images: unpack both, then run
 <code>scratchsmith diff old new</code>. To pack against the root of a distro image, see
 <a href="#a-root-from-a-distro-image">A root from a distro image</a>.</p>
