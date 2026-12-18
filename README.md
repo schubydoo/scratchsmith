@@ -10,6 +10,7 @@
   <a href="https://codecov.io/gh/schubydoo/scratchsmith"><img src="https://codecov.io/gh/schubydoo/scratchsmith/branch/main/graph/badge.svg" alt="codecov"></a>
   <a href="https://schubydoo.github.io/scratchsmith/"><img src="https://img.shields.io/badge/docs-schubydoo.github.io-4051b5?logo=materialformkdocs&logoColor=white" alt="Documentation"></a>
   <a href="https://www.bestpractices.dev/projects/14238"><img src="https://www.bestpractices.dev/projects/14238/badge" alt="OpenSSF Best Practices"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/schubydoo/scratchsmith"><img src="https://api.scorecard.dev/projects/github.com/schubydoo/scratchsmith/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://blog.rust-lang.org/2026/05/28/Rust-1.96.0/"><img src="https://img.shields.io/badge/MSRV-1.96-blue" alt="MSRV 1.96"></a>
 </p>
