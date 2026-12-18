@@ -143,11 +143,13 @@ refused the same way.
 Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
 the copy. Now `pack` refuses a copy whose length or modification time differs from the first
-read, names the file and exits `1`.
+read, names the file and exits `1`. This check misses three writes: a rewrite to the same length
+within the granularity of the modification time, a writer that sets the modification time back,
+and a write through a shared memory map whose time update has not landed yet.
 
-A refused copy: such a swap needs someone else who can write the directory while `pack` runs, so
-no working pack depends on it. The refused copy is removed, so an `--output` tree keeps no part
-of it.
+A refused copy: a swap needs someone else with write access to the directory while `pack` runs,
+and a write in place needs someone else with write access to the file. So no working pack depends
+on either. The refused copy is removed, so an `--output` tree keeps no part of it.
 
 The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
 the glibc version check read each library again by its path. A swap after the walk made them
@@ -230,7 +232,8 @@ Now `pack` reads the soname of every ELF in the image before `ldconfig` runs, re
 `..` part, and exits `1`. The loader matches a soname against the names that other files need,
 and no build tool writes `..` into one, so no working image depends on it. A soname that holds
 `/` with no `..` part, such as `/opt/lib/libx.so.1`, still packs. The error names the file and its
-soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain soname, or leave the file out of the image.
+soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
+soname, or leave the file out of the image.
 
 ### An archive entry or a piped archive with no size limit
 
