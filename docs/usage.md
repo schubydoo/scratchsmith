@@ -1208,18 +1208,19 @@ it does not check that the directory is empty. Files already there stay and mix 
 the image, so an audit or a `diff` of that tree is wrong. Unpack into a new or empty directory.
 
 `unpack` does not hold the archive in memory. It reads the blobs of an archive file where they are.
-When it uses a blob, it checks the blob's digest again, and refuses a blob that changed after the
-first check. `unpack` copies the layer that it applies, decompressed if it is gzip, to a temporary
-file with no name, on the file system of the target, and deletes that file before the next layer.
-An archive from a pipe cannot be read twice, so `unpack` also keeps its blobs in a temporary file
-there, and reads an uncompressed layer from that file without a second copy. `unpack` does not use `$TMPDIR` for these files. When the parent directory of the target is
-on the same file system as the target, `unpack` tries that parent directory first. It finds that
-parent after it follows symlinks. If it cannot make a file there, it uses the target directory.
-When the target does not exist yet, the files are in its nearest existing parent. The file system
-of the target needs room for the image and for its largest layer, decompressed. For an archive
-from a pipe, it also needs room for the archive. When `unpack` ends, also on an error, the files
-are gone. If `unpack` cannot make a file in the last directory that it tries, it stops with a
-"making a spool file" error.
+When it uses a blob of an archive file, it checks the blob's digest again, and refuses a blob that
+changed after the first check. `unpack` copies the layer that it applies, decompressed if it is
+gzip, to a temporary file with no name, on the file system of the target, and deletes that file
+before the next layer. An archive from a pipe cannot be read twice, so `unpack` also keeps its blobs
+in a temporary file there, and reads an uncompressed layer from that file without a second copy.
+`unpack` does not use `$TMPDIR` for these files. When the parent directory of the target is on the
+same file system as the target, `unpack` tries that parent directory first. It finds that parent
+after it follows symlinks. If it cannot make a file there, it uses the target directory. When the
+target does not exist yet, the files are in its nearest existing parent. The file system of the
+target needs room for the image and for its largest layer, decompressed. For an archive from a pipe,
+it also needs room for the archive. When `unpack` ends, also on an error, the files are gone. If
+`unpack` cannot make a file in the last directory that it tries, it stops with a "making a spool
+file" error.
 
 Some file systems, such as NFS, cannot make a file with no name. There, each temporary file shows as
 a hidden file, such as `.nfs0000000000014a4b00000005`, until `unpack` is done with it. When the
