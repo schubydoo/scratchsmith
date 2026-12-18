@@ -86,11 +86,7 @@ fn check_lib_policy(
         }
         // The loader reads its own DT_SONAME only for the cache, but the image holds a link by
         // that name, and a library named by another link or path is still that library.
-        if let Some(own) = resolution
-            .objects
-            .get(&lib.path)
-            .and_then(|o| o.info.soname.as_deref())
-        {
+        if let Some(own) = object_of(resolution, &lib.path).and_then(|o| o.info.soname.as_deref()) {
             name(own);
         }
     }
@@ -285,13 +281,11 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
     // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
-    if opts.image.entrypoint.is_empty() && opts.source.is_none() {
-        let typed = named.as_deref().unwrap_or(binary);
-        if let Ok(path) = stager::named_binary_path(typed) {
-            let keeps_link = opts.symlinks != stager::SymlinkMode::CopyAll;
-            let named = resolution.image_path(&path);
-            warnings.extend(linked_name_warning(&named, &tree.entrypoint, keeps_link));
-        }
+    // `--cmd` does not silence it: busybox and toybox take an applet as the first argument,
+    // a single-binary coreutils does not, and pack cannot tell which one it packed.
+    if let (true, Some(named)) = (opts.image.entrypoint.is_empty(), &tree.named) {
+        let fix = linked_name_warning(named, &tree.entrypoint, tree.named_linked);
+        warnings.extend(fix);
     }
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
@@ -427,7 +421,7 @@ fn added_libs_fit(
             .unwrap_or_default();
         let none = resolver::SymbolVersions::default();
         let libs = theirs.libs.iter().map(|lib| {
-            let versions = theirs.objects.get(&lib.path).map_or(&none, |o| &o.versions);
+            let versions = object_of(theirs, &lib.path).map_or(&none, |o| &o.versions);
             (lib.path.as_path(), versions)
         });
         for (object, versions) in std::iter::once((added, &own)).chain(libs) {
@@ -453,7 +447,7 @@ fn added_libs_fit(
         }
     }
     for lib in &theirs.libs {
-        let Some(object) = theirs.objects.get(&lib.path) else {
+        let Some(object) = object_of(theirs, &lib.path) else {
             continue;
         };
         if let Some(theirs) = object.info.libc.filter(|libc| *libc != ours) {
@@ -605,12 +599,15 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
     into.hints.extend(theirs.hints);
     into.notes.extend(theirs.notes);
     into.arch_warnings.extend(theirs.arch_warnings);
-    for (path, e_type) in theirs.elf_types {
-        into.elf_types.entry(path).or_insert(e_type);
-    }
     // The gates judge an added program's libraries by what its walk read, as the packed one's.
     // The record must describe the pin that ships: a path whose pin is ours keeps no record of
-    // theirs, as theirs read other bytes.
+    // theirs, as theirs read other bytes. Its type goes with its record, so a file that was no
+    // ELF in our read and is one in theirs (swapped in between) has neither.
+    for (path, e_type) in theirs.elf_types {
+        if !into.pins.holds(&path) {
+            into.elf_types.entry(path).or_insert(e_type);
+        }
+    }
     for (path, object) in theirs.objects {
         if !into.pins.holds(&path) {
             into.objects.entry(path).or_insert(object);
@@ -741,6 +738,22 @@ fn refuse_glibc_only_options(binary: &Path, opts: &PackOptions) -> Result<()> {
     Ok(())
 }
 
+// What the resolver read of a library or the loader. It keeps a record of every ELF it typed
+// in `elf_types`, so an ELF there with no record is a resolver bug, which a debug build stops
+// on. A file that is no ELF has neither.
+fn object_of<'a>(
+    resolution: &'a resolver::Resolution,
+    path: &Path,
+) -> Option<&'a resolver::Object> {
+    let object = resolution.objects.get(path);
+    debug_assert!(
+        object.is_some() || !resolution.elf_types.contains_key(path),
+        "the resolver kept no record of {}, an ELF it read",
+        path.display()
+    );
+    object
+}
+
 // Resolution matches sonames, not symbol versions, so a binary built against a newer glibc
 // than this host's resolves, stages and packs, and then ld.so refuses to start it ("version
 // `GLIBC_2.38' not found"). Read the `GLIBC_` versions that the binary and each staged library
@@ -756,37 +769,37 @@ fn glibc_version_warnings(
     // nothing rather than fail. A library and the loader are not read again: their versions
     // are the ones the resolver read (TASK-455).
     let root = resolution.root();
-    let kept = |path: &Path| {
-        resolution
-            .objects
-            .get(path)
-            .map(|o| o.versions.clone())
-            .unwrap_or_default()
-    };
+    let none = resolver::SymbolVersions::default();
+    let kept = |path: &Path| object_of(resolution, path).map_or(&none, |o| &o.versions);
     let read = |path: &Path| {
         resolver::read_in_root(root, path)
             .ok()
             .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
             .unwrap_or_default()
     };
-    let mut objects = vec![(binary.to_path_buf(), read(binary))];
+    let own = read(binary);
     // An added file is read where `--add-binary` found it, in the root under `--sysroot`.
-    objects.extend(added.iter().map(|a| {
-        let versions = resolver::locate_in(root, &a.src).map(|src| read(&src));
-        (a.src.clone(), versions.unwrap_or_default())
-    }));
+    let added_own: Vec<_> = added
+        .iter()
+        .map(|a| {
+            let versions = resolver::locate_in(root, &a.src).map(|src| read(&src));
+            versions.unwrap_or_default()
+        })
+        .collect();
+    let mut objects = vec![(binary, &own)];
+    objects.extend(added.iter().map(|a| a.src.as_path()).zip(&added_own));
     let mut provided = HashMap::new();
     for lib in &resolution.libs {
         let versions = kept(&lib.path);
-        provided.insert(lib.soname.clone(), versions.defined.clone());
-        objects.push((lib.path.clone(), versions));
+        provided.insert(lib.soname.clone(), versions.defined.as_slice());
+        objects.push((&lib.path, versions));
     }
     // The loader is a DT_NEEDED entry too (`__tls_get_addr` is in GLIBC_2.3 of
     // ld-linux-x86-64.so.2), named by the file name that PT_INTERP gives it.
     if let Some(interp) = &resolution.interpreter {
         if let Some(name) = interp.image_path.file_name() {
             let name = name.to_string_lossy().into_owned();
-            provided.insert(name, kept(&interp.source).defined);
+            provided.insert(name, kept(&interp.source).defined.as_slice());
         }
     }
     glibc_gaps(&objects, &provided)
@@ -798,8 +811,8 @@ fn glibc_version_warnings(
 // is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
 // accepts any version from it.
 fn glibc_gaps(
-    objects: &[(PathBuf, resolver::SymbolVersions)],
-    provided: &HashMap<String, Vec<String>>,
+    objects: &[(&Path, &resolver::SymbolVersions)],
+    provided: &HashMap<String, &[String]>,
 ) -> Vec<String> {
     let staged = provided.get("libc.so.6").and_then(|defined| {
         defined
@@ -2051,8 +2064,8 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
     }
     let shown = resolver::printable(named);
     let fix = match keeps_link {
-        true => format!("--entrypoint {shown}"),
-        false => format!("--symlinks copy-unsafe --entrypoint {shown}"),
+        true => format!("--entrypoint {}", shell_word(named)),
+        false => format!("--symlinks copy-unsafe --entrypoint {}", shell_word(named)),
     };
     Some(format!(
         "{shown} is a link to {real}, and the image runs {real}. A program that acts on the \
@@ -2062,6 +2075,20 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
         real_name = resolver::printable(Path::new(real)),
         name = resolver::printable(Path::new(name)),
     ))
+}
+
+// `path` as one shell word, so the fix pastes as it is. A name with a control character cannot
+// be pasted anyway, and stays escaped so it cannot forge a line.
+fn shell_word(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
+    if raw.chars().any(resolver::breaks_a_line) {
+        return resolver::printable(path);
+    }
+    if raw.bytes().all(plain) {
+        return raw.into_owned();
+    }
+    format!("'{}'", raw.replace('\'', r"'\''"))
 }
 
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
@@ -2261,6 +2288,20 @@ mod tests {
         assert_eq!(both.len(), 2, "{both:?}");
     }
 
+    // TASK-582: an ELF the resolver typed with no record of its read is a resolver bug.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the resolver kept no record of /lib/libx.so.1")]
+    fn an_elf_with_no_record_of_its_read_stops_a_debug_build() {
+        let mut res = resolver::Resolution::default();
+        let lib = PathBuf::from("/lib/libx.so.1");
+        // A file that is no ELF has no record, and that is fine.
+        assert!(object_of(&res, &lib).is_none());
+        res.elf_types
+            .insert(lib.clone(), goblin::elf::header::ET_DYN);
+        object_of(&res, &lib);
+    }
+
     #[test]
     fn a_glibc_version_the_staged_object_lacks_warns_once_per_object() {
         let versions = |needed: &[(&str, &str)]| resolver::SymbolVersions {
@@ -2279,7 +2320,7 @@ mod tests {
             ("ld-linux-x86-64.so.2".to_string(), defines(&["GLIBC_2.3"])),
             ("libplain.so.1".to_string(), Vec::new()),
         ]);
-        let objects = vec![
+        let objects = [
             // Needs two versions libc lacks: named once, by the higher one.
             (
                 PathBuf::from("/app/new"),
@@ -2316,6 +2357,11 @@ mod tests {
                 versions(&[("libc.so.6", "GLIBC_ABI_DT_RELR")]),
             ),
         ];
+        let objects: Vec<_> = objects.iter().map(|(p, v)| (p.as_path(), v)).collect();
+        let provided = provided
+            .iter()
+            .map(|(name, defined)| (name.clone(), defined.as_slice()))
+            .collect();
         let warnings = glibc_gaps(&objects, &provided);
         assert_eq!(
             warnings,
@@ -2329,10 +2375,8 @@ mod tests {
             ]
         );
         // A path is escaped: the text report prints warnings as they are.
-        let odd = vec![(
-            PathBuf::from("/app/a\nb"),
-            versions(&[("libc.so.6", "GLIBC_2.99")]),
-        )];
+        let odd_versions = versions(&[("libc.so.6", "GLIBC_2.99")]);
+        let odd = vec![(Path::new("/app/a\nb"), &odd_versions)];
         let warnings = glibc_gaps(&odd, &provided);
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
@@ -3063,6 +3107,8 @@ mod tests {
             entrypoint: PathBuf::from("/app"),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let files = bundled_files(Path::new("/app"), &tree, &res, &staged);
         assert!(
@@ -3285,11 +3331,17 @@ mod tests {
         theirs
             .objects
             .insert(path.clone(), resolver::Object { info, versions });
+        theirs
+            .elf_types
+            .insert(path.clone(), goblin::elf::header::ET_DYN);
         merge_resolution(&mut into, theirs);
         assert!(
             !into.objects.contains_key(&path),
             "a record of other bytes than the pinned ones was kept"
         );
+        // Its type goes with its record: an ELF type with no record trips `object_of`.
+        assert!(!into.elf_types.contains_key(&path), "{:?}", into.elf_types);
+        assert!(object_of(&into, &path).is_none());
     }
 
     #[test]
@@ -3422,6 +3474,12 @@ mod tests {
         // A name from the file system is escaped, as every printed path is.
         let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false).unwrap();
         assert!(!odd.contains('\x1b'), "{odd}");
+        // TASK-587: the fix is one shell word, so a path with a space or a quote pastes.
+        let spaced = linked_name_warning(Path::new("/my apps/it's/id"), real, true).unwrap();
+        assert!(
+            spaced.contains(r"add `--entrypoint '/my apps/it'\''s/id'`"),
+            "{spaced}"
+        );
     }
 
     #[test]
