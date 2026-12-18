@@ -1833,6 +1833,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         // (HEAD status, blobs expected to upload). 401 and 403 stand in for a push-only
         // credential, which is refused a pull; 405 is a registry with no HEAD; 500 is any
@@ -1920,6 +1922,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let head = Mock::given(method("HEAD"))
             .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
@@ -2133,6 +2137,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let built = image::build_image(&staged, &ImageConfig::default()).unwrap();
         let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
@@ -2175,6 +2181,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let push = |answer| {
             let server = mock_registry(answer, Vec::new());
@@ -3450,6 +3458,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         for answer in [ManifestAnswer::Honest, ManifestAnswer::NoLocation] {
             let server = mock_registry(answer, Vec::new());

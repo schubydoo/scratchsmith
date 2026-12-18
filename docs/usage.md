@@ -1489,7 +1489,8 @@ name. Then, with no `--entrypoint`, `pack` warns and names the fix. A versioned 
 `--symlinks copy-all`, the fix is `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps
 the link in the image and runs the program by that name. The warning also comes for a link to a
 program that ignores its name, such as `/bin/sh` to `dash`. To keep the real path and stop the
-warning, set `--entrypoint` to it.
+warning, set `--entrypoint` to it. `--cmd` does not stop the warning. busybox and toybox take
+the program name as the first argument, but a single-binary coreutils does not.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command

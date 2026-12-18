@@ -23,6 +23,11 @@ pub struct StagedTree {
     /// The packed binary's ELF machine (`e_machine`), which names the image's architecture.
     /// `None` when it could not be read; the image then takes the host's.
     pub machine: Option<u16>,
+    /// The path the user named, in the image, when it is not `entrypoint`: a link to the
+    /// binary on the host. `None` for a binary placed at a fixed path (`pack go`).
+    pub named: Option<PathBuf>,
+    /// `named` is in the image, as a link to the entrypoint (any `--symlinks` but `copy-all`).
+    pub named_linked: bool,
 }
 
 /// Optional runtime files a user can inject. Unlike the always-on NSS includes, these
@@ -1609,11 +1614,16 @@ fn stage_files_at(
     // resolves against the host root whenever the tree is not mounted as `/`, which is the
     // whole of the `--no-build --output DIR` case.
     // A binary placed with `at` has no name of its own in the image to link back.
-    if symlinks != SymlinkMode::CopyAll && at.is_none() {
-        let named = resolution.image_path(&named_binary_path(named.unwrap_or(binary))?);
-        if named != binary_real && !is_staged(dest, &named) {
+    let named = match at {
+        Some(_) => None,
+        None => Some(resolution.image_path(&named_binary_path(named.unwrap_or(binary))?)),
+    }
+    .filter(|named| *named != binary_real);
+    let named_linked = named.is_some() && symlinks != SymlinkMode::CopyAll;
+    if let Some(named) = named.as_ref().filter(|_| named_linked) {
+        if !is_staged(dest, named) {
             let dir = named.parent().unwrap_or(Path::new("/"));
-            place_symlink(dest, &named, &relative_link_value(dir, &binary_real))?;
+            place_symlink(dest, named, &relative_link_value(dir, &binary_real))?;
             crate::verbose::line(|| {
                 format!(
                     "linked {} to the binary {}",
@@ -1697,6 +1707,8 @@ fn stage_files_at(
         loader,
         // `pack` sets it from the ELF read it already did, so a read error there fails loud.
         machine: None,
+        named,
+        named_linked,
     })
 }
 
@@ -3488,6 +3500,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tree.entrypoint, Path::new("/usr/local/bin/tool"));
+        assert_eq!((tree.named, tree.named_linked), (None, false));
         assert_eq!(
             fs::read(dest.join("usr/local/bin/tool")).unwrap(),
             b"binary"
@@ -5506,6 +5519,47 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("cannot read"), "{err}");
+    }
+
+    // TASK-587: the tree names the path the user gave, as the image sees it, and says whether
+    // it is a link there. `pack` warns from it.
+    #[test]
+    fn the_tree_names_a_linked_binary_path_and_whether_the_link_is_in_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        let real = make_file(&root.join("usr/bin/busybox"), b"binary");
+        let link = root.join("usr/bin/id");
+        std::os::unix::fs::symlink("busybox", &link).unwrap();
+        let res = Resolution::default();
+        for (mode, linked) in [
+            (SymlinkMode::CopyAll, false),
+            (SymlinkMode::CopyUnsafe, true),
+        ] {
+            let dest = tmp.path().join(format!("{mode:?}"));
+            let tree = stage_files(&link, &res, &dest, mode).unwrap();
+            assert_eq!(tree.named.as_deref(), Some(link.as_path()), "{mode:?}");
+            assert_eq!(tree.named_linked, linked, "{mode:?}");
+            assert_eq!(under(&dest, &link).is_symlink(), linked, "{mode:?}");
+        }
+        // The real path itself names nothing else.
+        let tree = stage_files(
+            &real,
+            &res,
+            &tmp.path().join("real"),
+            SymlinkMode::CopyUnsafe,
+        );
+        assert_eq!(tree.unwrap().named, None);
+        // Under `--sysroot` the name is the image's, without the root.
+        let res = Resolution {
+            sysroot: root.clone(),
+            ..Default::default()
+        };
+        let dest = tmp.path().join("sysroot");
+        let tree = stage_files_at(&real, &res, &dest, SymlinkMode::CopyAll, None, Some(&link));
+        assert_eq!(
+            tree.unwrap().named.as_deref(),
+            Some(Path::new("/usr/bin/id"))
+        );
     }
 
     #[test]

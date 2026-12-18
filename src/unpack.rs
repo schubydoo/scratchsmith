@@ -5796,6 +5796,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         crate::image::write_oci_archive(&staged, "t:1", &Default::default(), &archive).unwrap();
 
