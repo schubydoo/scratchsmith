@@ -10,4 +10,6 @@ registry client oci-client does. So spaces around `=`, any case of the key, esca
 unquoted values such as `service=ghcr.io` work. A repeated `service` gives its last value, as in
 oci-client, where 2.6.2 gave the first. A malformed parameter, such as an unquoted realm URL,
 hides the text up to the next comma, space or tab outside quotes, and the login reads on
-from there.
+from there. This also changes how a login finds the realm. See the Security entry "A registry
+login no longer finds the realm by a text search" and
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-registry-login-challenge-with-a-hidden-or-repeated-realm).

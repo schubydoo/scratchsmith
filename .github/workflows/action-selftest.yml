@@ -713,8 +713,58 @@ jobs:
           # step exists for, so the curl failure gets the same hint as a missing tag.
           tags="$(curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:5000/v2/selftest/id/tags/list)" || { echo "::error::the local registry has no selftest/id repository — is the push input still wired in action.yml?"; exit 1; }
           echo "$tags" | jq -e '.tags | index("pushed")' >/dev/null || { echo "::error::the registry does not hold selftest/id:pushed (got: $tags) — is the push input still wired in action.yml?"; exit 1; }
-          docker stop ss-selftest-registry >/dev/null
           echo "push input wired"
+      # push reads docker's store under the fixed tag scratchsmith/id:packed, so another runtime in
+      # args fails the step before the pack. Without that check, podman loads the image and
+      # docker tag takes the image that the steps above left under that tag.
+      - name: Pack and push with --runtime podman in args (must fail)
+        id: push-podman
+        continue-on-error: true
+        uses: $/
+        with:
+          binary: /usr/bin/id
+          push: localhost:5000/selftest/id:refused
+          args: --runtime podman
+      - name: Assert the push refused another runtime
+        env:
+          OUTCOME: ${{ steps.push-podman.outcome }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::push with --runtime podman in args passed — is the runtime check still in action.yml?"; exit 1; }
+          tags="$(curl -fsS http://127.0.0.1:5000/v2/selftest/id/tags/list)"
+          echo "$tags" | jq -e '.tags | index("refused") | not' >/dev/null || { echo "::error::the refused push still reached the registry (got: $tags)"; exit 1; }
+          echo "push refuses another runtime"
+      # A config file's runtime = "podman" must not win either: with push set, the action adds
+      # --runtime docker, which beats the file. A stale image under the fixed tag, which a
+      # self-hosted runner can keep, must not be what reaches the registry.
+      - name: Write a config that sets the podman runtime, and leave a stale image under the tag
+        run: |
+          set -euo pipefail
+          printf 'runtime = "podman"\n' > ./selftest-podman.toml
+          # Any image without the label below will do. The registry's own image is already here.
+          docker tag "$(docker inspect --format '{{ .Image }}' ss-selftest-registry)" scratchsmith/id:packed
+      - name: Pack and push with a config file's podman runtime → local registry
+        uses: $/
+        with:
+          binary: /usr/bin/id
+          push: localhost:5000/selftest/id:fresh
+          label: |
+            selftest.push=fresh
+          args: --config ./selftest-podman.toml
+      - name: Assert the registry holds the fresh image, not the stale one
+        run: |
+          set -euo pipefail
+          # Read the pushed config from the registry. docker's containerd store pushes an index.
+          reg=http://127.0.0.1:5000/v2/selftest/id
+          accept="application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"
+          manifest="$(curl -fsS -H "Accept: $accept" "$reg/manifests/fresh")"
+          inner="$(echo "$manifest" | jq -r '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture != "unknown")][0].digest // empty')"
+          [ -z "$inner" ] || manifest="$(curl -fsS -H "Accept: $accept" "$reg/manifests/$inner")"
+          config="$(echo "$manifest" | jq -r '.config.digest')"
+          got="$(curl -fsSL "$reg/blobs/$config" | jq -r '.config.Labels["selftest.push"] // empty')"
+          [ "$got" = "fresh" ] || { echo "::error::the push sent an image without the fresh label (got '$got'), so it took docker's stale image — does action.yml still add --runtime docker for push?"; exit 1; }
+          docker stop ss-selftest-registry >/dev/null
+          echo "push pins the docker runtime"
       # Since 2.0.0 a label with no `=` is a usage error, where 1.x kept it as an empty value.
       # The meta step above proves a KEY=VALUE label packs, so this failure is the `=` check.
       - name: Pack with a label that has no = (must fail)
