@@ -126,9 +126,10 @@ podman or nerdctl), sets it. The sink is where `pack` delivers the image. With a
 the `push` input fails.
 
 Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
-cosign-signable `--push`. So the `push` input works only with docker. With `--runtime podman`
-or `--runtime nerdctl` in `args`, the image loads into that engine, and `docker push` cannot
-find it. The same holds for a `--config` file that sets `runtime` to podman or nerdctl.
+cosign-signable `--push`. So with `push` set, the action packs with `--runtime docker`, which
+overrides a `--config` file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args`
+fails the step before the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>`
+in `args`. On a runner where `docker` is the podman-docker shim, remove `--runtime` from `args`.
 
 `--config <file>` in `args` also runs that file's
 [hooks](usage.md#run-your-own-steps-before-and-after-a-pack) on the runner, and their output goes
@@ -191,7 +192,7 @@ the `packages` input to `none`.
 | `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |
 | `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
-| `push` | | Tag the built image as this registry ref and `docker push` it. The image must load into docker. When `args` or a `--config` file sets the runtime to `podman` or `nerdctl`, the push fails. Needs a prior registry login. Not compatible with `output`. |
+| `push` | | Tag the built image as this registry ref and `docker push` it. The action then packs with `--runtime docker`, which overrides a `--config` file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args` fails the step before the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`. Needs a prior registry login. Not compatible with `output`. |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
 ## Outputs

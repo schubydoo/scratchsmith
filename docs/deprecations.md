@@ -254,8 +254,8 @@ gzipping the layer does not help, because a gzip layer stops at the same limit.
 Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
 extension blocks in the archive was read whole into memory before either limit counted it, and
 headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` refuses one of
-those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
-few hundred bytes, so no image archive holds one near the limit.
+those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
+are a few hundred bytes, so no image archive holds one near the limit.
 
 ### An image index, manifest or config over 4 MiB
 

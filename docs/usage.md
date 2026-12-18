@@ -247,7 +247,7 @@ the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
-- syft, grype and `cosign verify`
+- syft, grype, `cosign version`, `cosign verify` and `cosign verify-attestation`
 - `strip`, `upx`, `ldconfig` and `localedef`
 - `dpkg-query`, `rpm` and `rpmdb`
 - the engine's `load`
@@ -257,7 +257,8 @@ A failed `--smoke` run quotes the container's messages the same way. The quote f
 rules:
 
 - It holds the last 20 lines of the messages.
-- For syft, grype or cosign stopped at its time limit, it holds the last 10 lines.
+- For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
+  time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -315,6 +316,11 @@ registry. A loopback address, such as `localhost`, points back to your own host.
 follows no redirect from the realm. The error names the realm that the registry sent. If it is
 your own registry, configure its token service to advertise an `https` realm. You can also run a
 local test registry at `localhost`.
+
+scratchsmith reads the realm from the registry's Bearer challenge by RFC 7235, as oci-client
+does. Through 2.6.2 it found the realm by a text search. So for a challenge with a hidden or
+repeated realm, the two can find different realms, or only one of them finds a realm. See
+[Deprecations](deprecations.md#a-registry-login-challenge-with-a-hidden-or-repeated-realm).
 
 A registry that asks for Basic auth, or for none, gets the username and password directly. A
 registry that offers both Basic and Bearer gets the token exchange.

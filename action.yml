@@ -11,8 +11,9 @@ branding:
 # GitHub-hosted runner (which has Docker). Inputs map to real `pack` flags; the `args` input is the
 # escape hatch for anything without a dedicated input. `--sign` and `--runtime` are deliberately left
 # to `args`: signing needs `pack --push --sign`, and this action publishes with `docker push` (not the
-# daemonless push) — which also means the load engine must be docker, so `--runtime podman|nerdctl`
-# (loads into that engine's store, invisible to `docker push`) has no first-class input here.
+# daemonless push). So with `push` set, the Pack step adds `--runtime docker` (it overrides a config
+# file's `runtime`) and fails on another `--runtime` in `args`: `docker tag` reads docker's store
+# under a fixed tag, where an older image can sit.
 # scratchsmith (v2.6.0 or later) rewrites the runner's workflow commands in its own output and its
 # hooks', because that output carries names that the packed binary's supplier chose. Hook output
 # keeps `::add-mask::`, so a hook can still mask a secret; scratchsmith's own keeps none, so a name
@@ -206,10 +207,11 @@ inputs:
   push:
     description: >-
       If set to a registry ref (e.g. `ghcr.io/you/app:tag`), tag the built image as this and
-      `docker push` it. The image must load into docker, so it does not work with
-      `--runtime podman` or `--runtime nerdctl`, or a `--config` file that sets `runtime` to
-      either. Requires a prior registry login (e.g. docker/login-action) and an image build
-      (not compatible with `output`).
+      `docker push` it. The action then packs with `--runtime docker`, which overrides a `--config`
+      file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args` fails the step before
+      the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`.
+      Requires a prior registry login (e.g. docker/login-action) and an image build (not compatible
+      with `output`).
     required: false
     default: ""
 
@@ -313,6 +315,7 @@ runs:
         IN_INCLUDE: ${{ inputs.include }}
         IN_SYSROOT: ${{ inputs.sysroot }}
         IN_ARGS: ${{ inputs.args }}
+        IN_PUSH: ${{ inputs.push }}
         IN_ENTRYPOINT: ${{ inputs.entrypoint }}
         IN_CMD: ${{ inputs.cmd }}
         IN_ENV: ${{ inputs.env }}
@@ -420,9 +423,36 @@ runs:
         while IFS= read -r r; do
           [ -n "$r" ] && args+=("--require" "$r")
         done <<< "$IN_REQUIRE"
-        # Verbatim escape-hatch flags (word-split intentionally).
+        # Verbatim escape-hatch flags (word-split intentionally). Split once, so the check
+        # below sees the same tokens as the CLI.
+        extra=()
         # shellcheck disable=SC2206
-        [ -n "$IN_ARGS" ] && args+=($IN_ARGS)
+        [ -n "$IN_ARGS" ] && extra=($IN_ARGS)
+        # `push` reads docker's store under a fixed tag. An image loaded into another engine
+        # leaves docker's older image of that tag to be pushed. The flag beats a config
+        # file's `runtime`. v1.0.x has no --runtime and loads only into docker.
+        if [ -n "$IN_PUSH" ]; then
+          pack_help="$("${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" pack --help)"
+          case "$pack_help" in *--runtime*)
+            rt_set=false rt="" prev=""
+            for a in ${extra[@]+"${extra[@]}"}; do
+              case "$prev" in
+                # The value of a flag that takes hyphen values is not a flag.
+                --cmd|--healthcheck) prev=""; continue ;;
+                --runtime) rt_set=true; rt="$a" ;;
+              esac
+              case "$a" in --runtime=*) rt_set=true; rt="${a#--runtime=}" ;; esac
+              prev="$a"
+            done
+            if [ "$rt_set" = false ]; then
+              args+=("--runtime" "docker")
+            elif [ "$rt" != "docker" ]; then
+              echo "::error::the 'push' input needs the image in docker, but 'args' sets --runtime $rt. Remove --runtime, or leave 'push' empty and put --push <ref> in 'args'."
+              exit 1
+            fi ;;
+          esac
+        fi
+        args+=(${extra[@]+"${extra[@]}"})
         # Write the report to RUNNER_TEMP, not the caller's workspace (a composite
         # step runs in GITHUB_WORKSPACE, where a stray report.json would clobber a
         # real file or get swept into a later `git add .` / artifact glob).
@@ -450,6 +480,6 @@ runs:
         IMAGE: ${{ steps.pack.outputs.image }}
       run: |
         set -euo pipefail
-        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded (did you set 'output', --no-build, --push or --oci-archive in 'args', or push in a --config file?)"; exit 1; }
+        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded. Did you set the 'output' input, put --no-build, --push or --oci-archive in 'args', or set push in a --config file?"; exit 1; }
         docker tag "$IMAGE" "$IN_PUSH"
         docker push "$IN_PUSH"
