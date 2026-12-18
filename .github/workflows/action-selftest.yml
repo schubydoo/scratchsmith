@@ -720,7 +720,7 @@ jobs:
       - name: Make sure podman works and holds no image under the fixed tag
         run: |
           set -euo pipefail
-          podman --version
+          podman info >/dev/null
           podman rmi -f scratchsmith/id:packed >/dev/null 2>&1 || true
       - name: Pack and push with --runtime podman in args (must fail)
         id: push-podman
@@ -739,7 +739,9 @@ jobs:
           tags="$(curl -fsS http://127.0.0.1:5000/v2/selftest/id/tags/list)"
           echo "$tags" | jq -e '.tags | index("refused") | not' >/dev/null || { echo "::error::the refused push still reached the registry (got: $tags)"; exit 1; }
           # The step must stop before the pack, so podman never received the image.
-          ! podman image exists scratchsmith/id:packed || { echo "::error::podman holds scratchsmith/id:packed, so the pack ran with --runtime podman. Is the runtime check still in action.yml?"; exit 1; }
+          rc=0
+          podman image exists scratchsmith/id:packed || rc=$?
+          [ "$rc" = 1 ] || { echo "::error::podman image exists gave $rc for scratchsmith/id:packed (0 means the pack ran with --runtime podman). Is the runtime check still in action.yml?"; exit 1; }
           echo "push refuses another runtime"
       # A config file's runtime = "podman" must not win either: with push set, the action adds
       # --runtime docker, which beats the file. A stale image under the fixed tag, which a
