@@ -5071,6 +5071,44 @@ mod tests {
         );
     }
 
+    // TASK-574. The same held module truncated in place after its check: the write reaches the
+    // pin, so its copy is refused by the stamp of the resolver's read.
+    #[test]
+    fn an_nss_module_the_resolver_pinned_truncated_after_its_check_is_refused() {
+        use crate::resolver::LinkInfoSource;
+        fn truncate(real: &Path) {
+            if real.file_name() == Some("libresolv.so.2".as_ref()) {
+                let file = fs::OpenOptions::new().write(true).open(real).unwrap();
+                file.set_len(16).unwrap();
+            }
+        }
+        let (_tmp, mut res, dest) = nss_fixture();
+        let dir = res.libs[0].path.parent().unwrap().to_path_buf();
+        let resolv = std::fs::canonicalize(dir.join("libresolv.so.2")).unwrap();
+        let (info, pin) = crate::resolver::GoblinSource.read_pinned(&resolv).unwrap();
+        assert!(pin.is_some(), "a regular file is held open");
+        res.elf_types.insert(resolv.clone(), info.unwrap().e_type);
+        res.pins.insert(resolv.clone(), pin);
+        AFTER_NSS_CHECK.with(|hook| hook.set(Some(truncate)));
+        let result = stage_default_includes(&res, &dest, &NssSelection::default());
+        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("changed in place since scratchsmith read it")
+                && msg.contains("bytes read")
+                && msg.contains(&resolv.display().to_string()),
+            "{msg}"
+        );
+        let staged = under(&dest, &dir.join("libresolv.so.2"));
+        assert!(!staged.exists(), "the refused copy stays");
+        let left: Vec<_> = fs::read_dir(staged.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".scratchsmith-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?} stays");
+    }
+
     // TASK-410, TASK-562. An NSS module the binary does not link copies from the file its check
     // read, never from its path again: a same-type file swapped in between does not ship.
     #[test]
