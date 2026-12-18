@@ -121,9 +121,9 @@ action-specific:
     - An unquoted `*` or `?` expands against the workspace.
 
 With `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`,
-the `image` output is empty. Only the default sink, the load into the container engine (docker, podman or
-nerdctl), sets it. The sink is where `pack` delivers the image. With an empty `image`, the
-`push` input fails.
+the `image` output is empty. Only the default sink, the load into the container engine (docker,
+podman or nerdctl), sets it. The sink is where `pack` delivers the image. With an empty `image`,
+the `push` input fails.
 
 Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
 cosign-signable `--push`. So the `push` input works only with docker. With `--runtime podman`

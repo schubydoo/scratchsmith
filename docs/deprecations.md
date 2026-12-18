@@ -579,26 +579,32 @@ With a login from the Docker config, at a registry that asks for a token, `--pus
 different ways:
 
 - Through 2.6.2, they took the first Bearer challenge that held the text `realm="` with a quote
-  after it, and read from that text up to the quote, with any backslash kept.
+  after it, and read from the first such text up to the next quote, with any backslash kept.
 - Now they take the first Bearer challenge that has a `realm` parameter by RFC 7235. They match
-  the key in any case, allow spaces around `=`, undo backslash escapes, and use the last value
-  of a repeated key.
+  the key in any case, allow spaces around `=`, read an unquoted value, undo backslash escapes,
+  and use the last value of a repeated key. In a challenge that is not well-formed, they read
+  each parameter that parses, also one that no comma separates from the one before it.
 
-When the two reads differ, the login now uses another realm or finds none. If it finds none, or
-the realm fails the rules above, the command fails with exit `1`. For example:
+When the two reads differ, the login now uses another realm or finds none. A realm that passes the
+rules above gets the login. So `Bearer realm="https://a", realm="https://b"` now sends the login
+to `https://b`, where 2.6.2 sent it to `https://a`. If the login finds no realm, or the realm
+fails the rules above, the command fails with exit `1`. For example:
 
 - `Bearer a=b/realm="https://r"`, `Bearer xrealm="https://r"` and
   `Bearer error="x realm="https://r""` have no `realm` parameter. The error says that the
   challenge has no realm.
 - `Bearer xrealm="https://a", realm="http://b"` and `Bearer realm="https://a", REALM="http://b"`
-  now give `http://b`, which fails, where 2.6.2 used `https://a`. The same holds for the first
-  when its `realm` parameter is in a later Bearer challenge, and for both when it is written
-  `realm = "http://b"`.
+  now give `http://b`, which fails, where 2.6.2 used `https://a`. When its `realm` parameter is
+  in a later Bearer challenge, the same holds for the first. For both, the same holds when it is
+  written `realm = "http://b"`.
 - `Bearer realm="https://a\ b"` now gives `https://a b`, which is not a URL.
 
-A client that reads a well-formed challenge by RFC 7235 finds the realm that scratchsmith now
-uses, and a text search can find another. So a registry that works with clients that read RFC 7235
-is not affected. 2.6.2 leaked nothing, because it checked the realm it used.
+Two readers that find different realms in one challenge can send one login to two places, so
+scratchsmith now reads the challenge as RFC 7235 clients do. A client that reads a well-formed
+challenge by RFC 7235 finds the realm that scratchsmith now uses, and a text search can find
+another. So where the challenge is well-formed, the login now fails only if such a client finds no
+realm, or finds one that fails the rules above or is not a URL. 2.6.2 leaked nothing, because it
+checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 
