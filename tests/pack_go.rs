@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod common;
-use common::{cc_available, fake_tools, skip_required};
+use common::{cc_available, fake_tools, skip_required, small_fixture};
 
 fn scratchsmith() -> Command {
     Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -583,7 +583,10 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
     use scratchsmith::resolver::has_go_build_info;
     assert!(has_go_build_info(&std::fs::read(&plain).unwrap()));
     assert!(has_go_build_info(&headerless));
-    assert!(!has_go_build_info(&std::fs::read("/usr/bin/id").unwrap()));
+    match small_fixture() {
+        Some(c) => assert!(!has_go_build_info(&std::fs::read(c).unwrap())),
+        None => skip_required("no id binary for the non-Go check"),
+    }
     assert!(!has_go_build_info(b"\xff Go buildinf:"));
 
     for (i, program) in [&plain, &no_sections].into_iter().enumerate() {
