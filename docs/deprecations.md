@@ -580,8 +580,9 @@ search for the text `realm="` and used the first match. Now they read the challe
 parameters, and these challenges fail the command with exit `1`:
 
 - A challenge whose only `realm="` text is not a `realm` parameter. It is joined to a malformed
-  parameter, as in `Bearer a=b/realm="https://r"`, or it ends a longer key, as in
-  `Bearer xrealm="https://r"`. The error says that the challenge has no realm.
+  parameter, as in `Bearer a=b/realm="https://r"`, it ends a longer key, as in
+  `Bearer xrealm="https://r"`, or it sits inside another quoted value, as in
+  `Bearer error="x realm="https://r""`. The error says that the challenge has no realm.
 - A challenge that gives `realm` twice now gives its last value, as oci-client reads it. If that
   realm is not an `https` URL, the command fails by the rules above, where 2.6.2 used the first.
 
