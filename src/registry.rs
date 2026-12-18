@@ -1179,7 +1179,7 @@ struct TokenResponse {
 /// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
 /// does not parse gives nothing, and the read goes on after the next comma, space or tab outside
 /// a quoted string. A stray character or quoted string where a key belongs is stepped over, and
-/// an unterminated quote ends the read. So a malformed parameter hides only the text up to that
+/// an unterminated quote ends the read. So a malformed parameter hides the text up to that
 /// separator, including a `realm=` joined to it. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn tchar(c: char) -> bool {
@@ -2428,11 +2428,20 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
-        // A malformed parameter hides a `realm=` joined to it, as the changeset says.
-        assert_eq!(
-            extract_challenge_param(r#"Bearer a=b/realm="https://r""#, "realm"),
-            None
-        );
+        // A malformed parameter hides a realm= joined to it, a longer key that ends in realm is
+        // another key, and realm= inside a quoted value is no key, so the login fails closed
+        // (deprecations.md). 2.6.2's text search read https://r from each.
+        for challenge in [
+            r#"Bearer a=b/realm="https://r""#,
+            r#"Bearer xrealm="https://r""#,
+            r#"Bearer error="x realm="https://r"""#,
+        ] {
+            assert_eq!(
+                extract_challenge_param(challenge, "realm"),
+                None,
+                "{challenge}"
+            );
+        }
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.
