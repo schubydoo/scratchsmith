@@ -207,8 +207,9 @@ inputs:
     description: >-
       If set to a registry ref (e.g. `ghcr.io/you/app:tag`), tag the built image as this and
       `docker push` it. The image must load into docker, so it does not work with
-      `--runtime podman` or `--runtime nerdctl`. Requires a prior registry login (e.g.
-      docker/login-action) and an image build (not compatible with `output`).
+      `--runtime podman` or `--runtime nerdctl`, or a `--config` file that sets `runtime` to
+      either. Requires a prior registry login (e.g. docker/login-action) and an image build
+      (not compatible with `output`).
     required: false
     default: ""
 
@@ -449,6 +450,6 @@ runs:
         IMAGE: ${{ steps.pack.outputs.image }}
       run: |
         set -euo pipefail
-        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was built (did you set 'output'?)"; exit 1; }
+        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded (did you set 'output', --push or --oci-archive in 'args', or push in a --config file?)"; exit 1; }
         docker tag "$IMAGE" "$IN_PUSH"
         docker push "$IN_PUSH"

@@ -213,7 +213,7 @@ fn run_within(
                 &spooled,
             )?;
             stored.check(digest)?;
-            Region::new(&spooled, SPOOL, 0, len)
+            Region::new(&spooled, SPOOL, digest, 0, len)
         } else if media.ends_with("tar") && blobs.in_place {
             // Copied as it is, so MAX_ENTRY_BYTES, which `read_archive` held it to, bounds it.
             spooled = spool_file(&spool)?;
@@ -232,7 +232,7 @@ fn run_within(
             out.flush().map_err(spool_err)?;
             drop(out);
             stored.check(digest)?;
-            Region::new(&spooled, SPOOL, 0, stored_len)
+            Region::new(&spooled, SPOOL, digest, 0, stored_len)
         } else if media.ends_with("tar") {
             // A piped archive's blob is in the spool already: read it in place, no second copy.
             blobs.reader(digest)?
@@ -2860,7 +2860,7 @@ impl Blobs {
         self.at.contains_key(digest)
     }
 
-    fn reader(&self, digest: &str) -> Result<Region<'_>> {
+    fn reader<'a>(&'a self, digest: &'a str) -> Result<Region<'a>> {
         let &(start, len) = self.at.get(digest).with_context(|| {
             format!(
                 "archive is missing blob sha256:{}",
@@ -2872,7 +2872,7 @@ impl Blobs {
         } else {
             SPOOL
         };
-        Ok(Region::new(&self.file, name, start, len))
+        Ok(Region::new(&self.file, name, digest, start, len))
     }
 }
 
@@ -2881,16 +2881,25 @@ struct Region<'a> {
     file: &'a std::fs::File,
     // What `file` is, for an error.
     name: &'static str,
+    // The blob's sha256, for an error.
+    digest: &'a str,
     start: u64,
     len: u64,
     pos: u64,
 }
 
 impl<'a> Region<'a> {
-    fn new(file: &'a std::fs::File, name: &'static str, start: u64, len: u64) -> Self {
+    fn new(
+        file: &'a std::fs::File,
+        name: &'static str,
+        digest: &'a str,
+        start: u64,
+        len: u64,
+    ) -> Self {
         Region {
             file,
             name,
+            digest,
             start,
             len,
             pos: 0,
@@ -2910,7 +2919,10 @@ impl Read for Region<'_> {
             // The file is shorter than the blob it holds: never a clean end.
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
-                format!("{} ends before the blob it holds", self.name),
+                format!(
+                    "{} ends before the end of blob sha256:{}; refusing",
+                    self.name, self.digest
+                ),
             ));
         }
         self.pos += n as u64;
@@ -5339,13 +5351,13 @@ mod tests {
         let file = tempfile::tempfile().unwrap();
         file.write_all_at(b"abc", 0).unwrap();
         let mut bytes = Vec::new();
-        let err = Region::new(&file, SPOOL, 1, 8)
+        let err = Region::new(&file, SPOOL, "ab12", 1, 8)
             .read_to_end(&mut bytes)
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
         assert_eq!(
             err.to_string(),
-            "the spool file ends before the blob it holds"
+            "the spool file ends before the end of blob sha256:ab12; refusing"
         );
         assert_eq!(bytes, b"bc");
     }
@@ -5431,6 +5443,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let layer = tar_of(&[("a", b"x")]);
         let archive = one_layer_archive(tmp.path(), TAR, &layer);
+        let digest = hex(Sha256::digest(&layer));
         BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
             let bytes = std::fs::read(archive).unwrap();
             let at = bytes.windows(layer.len()).position(|w| w == layer).unwrap();
@@ -5444,7 +5457,7 @@ mod tests {
         let err = format!("{:#}", run(&archive, &dest).unwrap_err());
         assert_eq!(
             err,
-            "reading a layer: the OCI archive ends before the blob it holds"
+            format!("reading a layer: the OCI archive ends before the end of blob sha256:{digest}; refusing")
         );
         assert!(!dest.join("a").exists());
     }

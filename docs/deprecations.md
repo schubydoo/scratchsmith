@@ -148,9 +148,10 @@ three writes: a rewrite to the same length within the granularity of the modific
 writer that sets the modification time back, and a write through a shared memory map whose time
 update has not landed yet.
 
-A refused copy: a swap needs someone else with write access to the directory while `pack` runs,
-and a write in place needs someone else with write access to the file. So no working pack depends
-on either. The refused copy is removed, so an `--output` tree keeps no part of it.
+A refused copy: a swap needs write access to the directory while `pack` runs, and a write in
+place needs write access to the file. That can be someone else, or a build that is still writing
+the file. No working pack depends on either. After a build that was still writing, pack again
+once the write is done. The refused copy is removed, so an `--output` tree keeps no part of it.
 
 The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
 the glibc version check read each library again by its path. A swap after the walk made them
@@ -570,6 +571,22 @@ Through 2.6.0, scratchsmith missed a Bearer challenge that shared one header lin
 one, such as `Basic realm="x", Bearer realm="http://..."`. It then passed the password to the
 registry client, which sent it to that Bearer realm with no check. Now that realm is checked by
 the same rules. An `http` realm there, or a redirect from it, fails the command with exit `1`.
+
+### A registry login challenge with a hidden or repeated realm
+
+At a registry that asks for a token, `--push`, `index` and `verify` read the realm from the
+registry's Bearer challenge. Through 2.6.2, they found it by a search for the text `realm="` and
+used the first match. Now they read the challenge as RFC 7235 parameters, and two challenges fail
+the command with exit `1`:
+
+- A malformed parameter joined to the only realm hides it, as in `Bearer a=b/realm="https://r"`.
+  The error says that the challenge has no realm.
+- A challenge that gives `realm` twice now gives its last value, as oci-client reads it. If that
+  realm is not `https`, the command fails by the rules above, where 2.6.2 used the first.
+
+A client that reads the challenge by RFC 7235 finds no realm in the first case. In the second,
+two readers could send one login to two places. So no working login depends on either. 2.6.2
+leaked nothing, because it checked the realm it used.
 
 ### A `--sysroot` path that leads out of the root
 

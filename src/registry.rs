@@ -2428,7 +2428,8 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
-        // A malformed parameter hides a `realm=` joined to it, as the changeset says.
+        // A malformed parameter hides a realm= joined to it, so the login fails closed
+        // (deprecations.md).
         assert_eq!(
             extract_challenge_param(r#"Bearer a=b/realm="https://r""#, "realm"),
             None

@@ -191,7 +191,7 @@ the `packages` input to `none`.
 | `max-size` | | If the fully-staged image exceeds this size, the job fails. Write the size as `25MB`, `512KiB`, or a byte count. |
 | `deny` | | If a listed library ships, fail the pack (any soname or file name it has in the image, `add-binary` libraries included), one per line. The wider match needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, fail the pack (same scope as `deny`), one per line. |
-| `push` | | Tag the built image as this registry ref and `docker push` it. The image must load into docker. Needs a prior registry login. Not compatible with `output`. |
+| `push` | | Tag the built image as this registry ref and `docker push` it. The image must load into docker. When `args` or a `--config` file sets the runtime to `podman` or `nerdctl`, the push fails. Needs a prior registry login. Not compatible with `output`. |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended: the escape hatch for anything above. A `--config` file passed here runs its `[hooks]` commands on the runner. |
 
 ## Outputs
