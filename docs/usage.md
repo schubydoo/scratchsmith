@@ -34,6 +34,20 @@ directory. The default sink loads into Docker. To load with **podman** or **nerd
 scratchsmith pack --runtime podman ./app
 ```
 
+`pack` loads the image with the engine's own command, `docker`, `podman` or `nerdctl`, so that
+command must already work for your user. If `docker images`, `podman images` or `nerdctl images`
+fails, the load fails too, and the error quotes the engine's messages. If the command is not on
+`PATH`, the error names the command and says `No such file or directory`. nerdctl talks to
+containerd. As a user who is not root, it needs rootless containerd, which nerdctl's
+`containerd-rootless-setuptool.sh install` sets up. Without that, run the pack as root with
+`sudo`. `pack` passes its environment to the engine, so `CONTAINERD_NAMESPACE` chooses the
+nerdctl namespace that gets the image:
+
+```sh
+sudo env CONTAINERD_NAMESPACE=test "$(command -v scratchsmith)" pack --runtime nerdctl ./app
+sudo nerdctl --namespace test images
+```
+
 Inspect the rootfs without building an image (**no Docker daemon needed**):
 
 ```sh
@@ -1708,6 +1722,22 @@ docker run --rm -v "$PWD:/w" -w /w \
   -v "$HOME/.docker:/docker:ro" -e DOCKER_CONFIG=/docker \
   ghcr.io/schubydoo/scratchsmith:toolbox pack --push ghcr.io/you/app:1.0 ./app
 ```
+
+Inside the container, `pack` reads the program's loader and libraries from the toolbox image, not
+from your host. So these examples work as written for a static program, or for one whose
+libraries the toolbox also has. A dynamic program built on your host usually needs libraries that
+the toolbox lacks, and the pack fails with `unresolved dependencies`. Mount the host's root
+read-only and pack against it with [`--sysroot`](#pack-against-a-sysroot):
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w -v /:/host:ro ghcr.io/schubydoo/scratchsmith:toolbox \
+  pack --sysroot /host --oci-archive app.oci.tar ./app
+```
+
+The image then gets the host's loader and libraries. To pack a program that is on the host but
+not under `/w`, name it under the mount, such as `/host/usr/bin/curl`. `--packages` still names no
+packages here, because the toolbox has no `dpkg-query` or `rpm` to read the host's database. The
+mount lets the container read every file on the host, so run only an image that you trust this way.
 
 `--push` reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.
