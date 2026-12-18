@@ -30,6 +30,9 @@ fuzz_target!(|data: &[u8]| {
     }
     // TASK-401: the Go build info search, which reads the same untrusted ELF.
     let _ = scratchsmith::resolver::has_go_build_info(data);
+    // TASK-582: pack reads a library's facts and its symbol versions from one parse, so both
+    // run on the same input here.
+    let _ = scratchsmith::resolver::symbol_versions(data);
     if let Ok(info) = scratchsmith::resolver::parse_elf_info(data) {
         // TASK-367: what parse_elf_info copies out is bounded, however many entries share one
         // string: no name, or entry of a search-path list, over 4096 bytes, at most 65536

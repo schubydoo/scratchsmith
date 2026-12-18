@@ -11,8 +11,8 @@ use std::process::Command;
 mod common;
 use common::differential::{chroot_available, in_rootfs};
 use common::{
-    cc, cc_available, fake_tools, musl_gcc, skip_optional, skip_required, tool_available,
-    walk_contains,
+    cc, cc_available, fake_tools, glibc_fixture, musl_gcc, skip_optional, skip_required,
+    tool_available, walk_contains,
 };
 
 // Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
@@ -236,18 +236,30 @@ fn pack_warns_about_dlopen_and_include_stages_extra_libs() {
         "#include <dlfcn.h>\nint main(void){return dlopen(\"x\",2)?0:0;}",
     )
     .unwrap();
+    // The extra library is built here, found through the RUNPATH, so no host library is needed.
+    std::fs::write(tmp.path().join("extra.c"), "int extra(void){return 0;}").unwrap();
+    cc(&[
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libextra.so.1",
+        "-o",
+        tmp.path().join("libextra.so.1").to_str().unwrap(),
+        tmp.path().join("extra.c").to_str().unwrap(),
+    ]);
     let dl = tmp.path().join("dluser");
     cc(&[
         tmp.path().join("dl.c").to_str().unwrap(),
         "-o",
         dl.to_str().unwrap(),
         "-ldl",
+        "-Wl,--enable-new-dtags",
+        &format!("-Wl,-rpath,{}", tmp.path().display()),
     ]);
 
     // The report warns about dlopen, and --include force-stages an extra library.
     let out = tmp.path().join("rootfs");
     let opts = PackOptions {
-        includes: vec!["libz.so.1".to_string()],
+        includes: vec!["libextra.so.1".to_string()],
         ..Default::default()
     };
     let report = scratchsmith::pack::stage_only(&dl, &out, &opts).expect("stage dlopen user");
@@ -257,8 +269,8 @@ fn pack_warns_about_dlopen_and_include_stages_extra_libs() {
         report.warnings
     );
     assert!(
-        walk_contains(&out, "libz.so.1"),
-        "--include libz.so.1 should be staged"
+        walk_contains(&out, "libextra.so.1"),
+        "--include libextra.so.1 should be staged"
     );
 }
 
@@ -978,12 +990,12 @@ fn a_truncated_program_interpreter_gives_graph_and_pack_the_same_error() {
         skip_required("no C compiler");
         return;
     }
+    let Some((_, host_loader)) = glibc_fixture() else {
+        skip_required("no dynamic glibc fixture with a PT_INTERP");
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let host_loader = read_elf_info(Path::new("/usr/bin/id"))
-        .unwrap()
-        .interpreter
-        .expect("/usr/bin/id has PT_INTERP");
     let full = std::fs::read(&host_loader).unwrap();
     let loader = dir.join("ld-damaged.so.2");
     std::fs::write(&loader, &full[..600]).unwrap();
@@ -1441,6 +1453,10 @@ fn a_musl_pack_refuses_glibc_only_options_and_runs_no_ldconfig() {
     assert_eq!(code, Some(0), "{err}");
     assert!(!err.contains("fake ldconfig ran"), "{err}");
     // The fake is the ldconfig a pack finds: a glibc pack runs it and fails.
+    let Some((glibc, _)) = glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
+        return;
+    };
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .env("PATH", &path)
         .args([
@@ -1448,7 +1464,7 @@ fn a_musl_pack_refuses_glibc_only_options_and_runs_no_ldconfig() {
             "-n",
             "-o",
             dir.join("glibc").to_str().unwrap(),
-            "/usr/bin/id",
+            glibc,
         ])
         .output()
         .expect("run scratchsmith");
