@@ -2428,11 +2428,13 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
-        // A malformed parameter hides a realm= joined to it, and a longer key that ends in realm
-        // is another key, so the login fails closed (deprecations.md).
+        // A malformed parameter hides a realm= joined to it, a longer key that ends in realm is
+        // another key, and realm= inside a quoted value is no key, so the login fails closed
+        // (deprecations.md). 2.6.2's text search read https://r from each.
         for challenge in [
             r#"Bearer a=b/realm="https://r""#,
             r#"Bearer xrealm="https://r""#,
+            r#"Bearer error="x realm="https://r"""#,
         ] {
             assert_eq!(
                 extract_challenge_param(challenge, "realm"),
