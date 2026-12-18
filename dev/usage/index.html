@@ -1620,7 +1620,7 @@ the signal number instead, so 130 for SIGINT and 143 for SIGTERM.</p>
 rules:</p>
 <ul>
 <li>It holds the last 20 lines of the messages.</li>
-<li>For a tool stopped at its time limit, it holds the last 10 lines.</li>
+<li>For syft, grype or cosign stopped at its time limit, it holds the last 10 lines.</li>
 <li>One line stays on the error's own line. Two or more lines go on lines of their own behind <code>|</code>.</li>
 <li>Each line is cut at 512 bytes.</li>
 <li>A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -1939,8 +1939,8 @@ advisory.</p>
   Linux 2, does not have it. On those hosts <code>report</code> works and the <code>image</code> output fails. If
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
-<li>If <code>rpmdb --exportdb</code> ends its output but does not exit, scratchsmith stops it after 5
-  seconds. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.</li>
+<li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>
@@ -2812,7 +2812,7 @@ bug.</p>
 </tr>
 <tr>
 <td>One archive entry</td>
-<td>2 GiB plus 2 MiB</td>
+<td>2 GiB plus 2 MiB (2050 MiB)</td>
 </tr>
 <tr>
 <td><code>index.json</code>, <code>manifest.json</code>, or one image index, manifest or config blob</td>
@@ -2909,14 +2909,15 @@ image. Scratchsmith does not check either one.</p>
 Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that runs
 <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another name. Then,
 with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. If the path needs quotes in a shell, the fix
-quotes it. A versioned name, such as <code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no
-warning. With the default <code>--symlinks copy-all</code>, the fix is
-<code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps the link in the image and runs the
-program by that name. The warning also comes for a link to a program that ignores its name, such as
-<code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the warning, set <code>--entrypoint</code> to it. <code>--cmd</code>
-does not stop the warning. busybox, toybox and the uutils coreutils take the program name as the
-first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU's single-binary coreutils does not, and <code>pack</code>
-cannot tell which program it packed.</p>
+quotes it. A path with a character that breaks or reorders a line stays escaped in the fix, and a
+byte that is not UTF-8 shows as U+FFFD, so such a fix does not paste as it is. A versioned name,
+such as <code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
+<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps the
+link in the image and runs the program by that name. The warning also comes for a link to a program
+that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the warning, set
+<code>--entrypoint</code> to it. <code>--cmd</code> does not stop the warning. busybox, toybox and the uutils coreutils
+take the program name as the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU's single-binary
+coreutils does not, and <code>pack</code> cannot tell which program it packed.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
@@ -3089,9 +3090,9 @@ path, or run <code>pack go</code> on that host.</p>
 </code></pre></div>
 <p><code>--push</code> reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.</p>
-<p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The <strong>default <code>docker load</code> sink</strong>
-needs a host engine, so mount its socket. That socket is <strong>root-equivalent on the host</strong>, so use
-it only where you trust the workflow:</p>
+<p>Prefer the daemonless sinks (<code>--push</code> / <code>--oci-archive</code>) in CI. The <strong>default sink</strong> loads into
+a container engine on the host, so mount its socket. That socket is <strong>root-equivalent on the
+host</strong>, so use it only where you trust the workflow:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span>/var/run/docker.sock:/var/run/docker.sock<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/w"</span><span class="w"> </span>-w<span class="w"> </span>/w<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span>ghcr.io/schubydoo/scratchsmith:toolbox<span class="w"> </span>pack<span class="w"> </span>./app
 </code></pre></div>

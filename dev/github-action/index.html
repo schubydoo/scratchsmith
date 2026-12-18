@@ -1062,7 +1062,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>push</code></td>
 <td></td>
-<td>Tag the built image as this registry ref and <code>docker push</code> it. Needs a prior registry login. Not compatible with <code>output</code>.</td>
+<td>Tag the built image as this registry ref and <code>docker push</code> it. The image must load into docker. Needs a prior registry login. Not compatible with <code>output</code>.</td>
 </tr>
 <tr>
 <td><code>args</code></td>
@@ -1082,7 +1082,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tbody>
 <tr>
 <td><code>image</code></td>
-<td>The loaded image tag. It is empty when <code>output</code> staged a rootfs, or when <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or a <code>--config</code> file that sets <code>push</code>, replaced the docker load.</td>
+<td>The loaded image tag. It is empty when <code>output</code> staged a rootfs, or when <code>--push</code> or <code>--oci-archive</code> in <code>args</code>, or a <code>--config</code> file that sets <code>push</code>, replaced the load into the container engine.</td>
 </tr>
 <tr>
 <td><code>rootfs</code></td>
