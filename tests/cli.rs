@@ -4231,7 +4231,7 @@ fn an_rpmdb_that_exited_by_itself_is_not_reported_as_stopped() {
         );
         // The bad bytes are a cause of their own, and rpmdb has --exportdb.
         assert!(
-            stderr.contains("did not print a header list, and then rpmdb --exportdb failed ("),
+            stderr.contains("did not print a header list, and rpmdb --exportdb failed ("),
             "{export}: {stderr}"
         );
         assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");

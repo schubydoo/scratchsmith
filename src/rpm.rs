@@ -220,9 +220,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
-    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. After
-    // a clean end of output, a signalled rpmdb that fails at all was stopped: one that catches
-    // SIGTERM may exit with any code (1, say).
+    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
+    // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
+    // SIGTERM may exit with any code (1, say). After an early error, only the signal counts.
     let stopped = (signalled
         && (ended_by(status, &[libc::SIGTERM, libc::SIGKILL])
             || (!early_error && !status.success())))
@@ -247,9 +247,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         match kept {
             // Output cut short inside a header is what the failure explains, so the failure
             // wins. Bytes that are no header list are a cause of their own: both are named.
-            Err(cause) if !cut_short => bail!(
-                "{cause:#}, and then rpmdb --exportdb failed ({status}). Its messages:{quoted}"
-            ),
+            Err(cause) if !cut_short => {
+                bail!("{cause:#}, and rpmdb --exportdb failed ({status}). Its messages:{quoted}")
+            }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
             // every `rpm -qf`, then prints nothing here but an "unknown option" message.
             Ok(_) if count == 0 => bail!(
