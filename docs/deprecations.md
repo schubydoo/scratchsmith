@@ -274,9 +274,9 @@ reach the limit.
 
 In 2.6.2, when `unpack` first read and verified a blob of an archive file, it copied the blob to a
 temporary file and used that copy. Now, when it uses a blob, it reads it from the archive file
-again and checks its digest again. If the blob changed, or the file ends before the blob, `unpack`
-refuses it and exits `1`. It refuses a layer before it applies any of it, and the layers before it
-are already applied. Only another writer that changes the archive while `unpack` runs can cause
+again and checks its digest again. If the blob changed, or the archive file was cut short inside
+the blob, `unpack` refuses it and exits `1`. It refuses a layer before it applies any of it, and
+the layers before it are already applied. Only another writer that changes the archive while `unpack` runs can cause
 this, so no working unpack depends on it. An archive from a pipe is read once, as before.
 
 ### A gzip layer of more than one member

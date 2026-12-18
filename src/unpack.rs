@@ -994,6 +994,8 @@ fn read_bounded(
     }
     if len > cap {
         let mib = if cap >= 1 << 20 {
+            // Every MiB-sized cap is a whole number of MiB, so this never rounds down.
+            debug_assert_eq!(cap % (1 << 20), 0);
             format!(" ({} MiB)", cap >> 20)
         } else {
             String::new()
