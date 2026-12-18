@@ -177,7 +177,8 @@ pub struct Cli {
     /// Emit a shell completion script to stdout and exit (bash, zsh, fish).
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
-    /// Print each library-resolution and staging decision on stderr (pack and graph).
+    /// Print each library-resolution and staging decision (pack and graph), and each blob
+    /// check of a push, on stderr.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]

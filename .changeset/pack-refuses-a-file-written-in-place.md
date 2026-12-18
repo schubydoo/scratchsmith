@@ -2,8 +2,10 @@
 default: security
 ---
 
-#### `pack` refuses a library or loader written in place while it runs
+#### `pack` refuses a library, loader or included file written in place while it runs
 
 Through 2.6.2, a library, `--include`d file or the loader that was rewritten or truncated in place
-after scratchsmith read it shipped from the held file. Now `pack` compares the copy's length and
-modification time with that read, refuses a copy that differs, names the file and exits 1.
+after scratchsmith read it shipped from the held file. Now `pack` compares the number of bytes it
+copied and the file's modification time with that read. It refuses a copy that differs, names the
+file and exits `1`. See
+[Deprecations](https://schubydoo.github.io/scratchsmith/deprecations/#a-library-loader-or-included-file-swapped-while-pack-runs).

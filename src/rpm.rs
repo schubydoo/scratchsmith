@@ -233,7 +233,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
             ),
         };
         bail!(
-            "{cause:#}. scratchsmith stopped rpmdb --exportdb there ({status}). Its messages:{}",
+            "{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}). Its messages:{}",
             crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
         );
     }

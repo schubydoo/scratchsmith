@@ -126,7 +126,9 @@ nerdctl), sets it. The sink is where `pack` delivers the image. With an empty `i
 `push` input fails.
 
 Note that `push` publishes with `docker tag`/`docker push`, **not** pack's daemonless,
-cosign-signable `--push`.
+cosign-signable `--push`. So the `push` input works only with docker. With `--runtime podman`
+or `--runtime nerdctl` in `args`, the image loads into that engine, and `docker push` cannot
+find it.
 
 `--config <file>` in `args` also runs that file's
 [hooks](usage.md#run-your-own-steps-before-and-after-a-pack) on the runner, and their output goes
