@@ -89,6 +89,13 @@ credential helper fails, the command stops and names the registry.
 A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
+A blob that the registry already has is not uploaded again, such as an unchanged layer on a
+re-run or a new tag. Scratchsmith asks the registry for each blob before it uploads it, and that
+check is a pull. When that check fails, every blob is uploaded. It fails with a login that can push
+but not pull, with an anonymous push to a registry whose token server gives no pull token without a login,
+and with a registry that does not answer the check (405). Add `--verbose` to see the answer for
+each blob.
+
 Add `--sign` to cosign-sign the pushed image by digest (keyless), and `--sbom --sign` to attach
 the SBOM as a signed attestation:
 
@@ -1095,6 +1102,7 @@ scratchsmith graph --verbose ./app
 - for `pack`: each link it makes
 - for `pack`: the directories in the image's `/etc/ld.so.cache` (for musl, the search path file
   it writes)
+- for `pack --push`: whether the registry has each blob, and so whether it is uploaded
 
 Standard output and every other line stay as they are without the flag, so `--format json` still prints only
 JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change in any
@@ -1477,7 +1485,8 @@ name. Then, with no `--entrypoint`, `pack` warns and names the fix. A versioned 
 `--symlinks copy-all`, the fix is `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps
 the link in the image and runs the program by that name. The warning also comes for a link to a
 program that ignores its name, such as `/bin/sh` to `dash`. To keep the real path and stop the
-warning, set `--entrypoint` to it.
+warning, set `--entrypoint` to it. `--cmd` does not stop the warning. busybox and toybox take
+the program name as the first argument, but a single-binary coreutils does not.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command

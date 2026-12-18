@@ -97,7 +97,12 @@ pub fn push_to_registry(
             (config.data, &manifest.config.digest),
         ];
         for (data, digest) in blobs {
-            if !matches!(client.blob_exists(&target, digest).await, Ok(true)) {
+            let present = client
+                .blob_exists(&target, digest)
+                .await
+                .map_err(blob_check_failure);
+            crate::verbose::line(|| blob_decision(digest, &present));
+            if !matches!(present, Ok(true)) {
                 client
                     .push_blob(&target, data, digest)
                     .await
@@ -116,6 +121,55 @@ pub fn push_to_registry(
         digest: digest_ref,
         by_digest,
     })
+}
+
+// Why a blob check answered neither "present" nor "absent", for the `--verbose` line.
+#[derive(Debug)]
+struct BlobCheckFailure {
+    // Escaped and cut, with no URL in it.
+    shown: String,
+    // 401 or 403: the login may not pull.
+    denied: bool,
+}
+
+// No URL is shown: reqwest's text ends with the final URL, and a HEAD redirected to blob
+// storage (S3, CloudFront, Azure SAS) carries a signature in its query.
+fn blob_check_failure(err: oci_client::errors::OciDistributionError) -> BlobCheckFailure {
+    use oci_client::errors::OciDistributionError as E;
+    let (text, status) = match err {
+        E::RequestError(e) => match e.status() {
+            Some(s) => (s.to_string(), Some(s.as_u16())),
+            None => (format!("{:#}", anyhow::Error::new(e.without_url())), None),
+        },
+        E::ServerError { code, message, .. } => (format!("{code}: {message}"), Some(code)),
+        E::UnauthorizedError { .. } => ("not authorized".to_string(), Some(401)),
+        E::RegistryError { .. } => ("a registry error".to_string(), None),
+        other => (other.to_string(), None),
+    };
+    BlobCheckFailure {
+        shown: registry_error(anyhow::Error::msg(text)).to_string(),
+        denied: matches!(status, Some(401 | 403)),
+    }
+}
+
+// The `--verbose` line for one blob check. A failed check is otherwise silent, so a user whose
+// pushes never skip a blob can see why.
+fn blob_decision(digest: &str, present: &std::result::Result<bool, BlobCheckFailure>) -> String {
+    match present {
+        Ok(true) => format!("the registry has blob {digest}, so it is not uploaded again"),
+        Ok(false) => format!("the registry does not have blob {digest}, so it is uploaded"),
+        Err(BlobCheckFailure { shown, denied }) => {
+            let hint = if *denied {
+                "; a login that can pull lets a push skip a blob the registry has"
+            } else {
+                ""
+            };
+            format!(
+                "the registry did not say whether it has blob {digest} ({shown}), so it is \
+                 uploaded{hint}"
+            )
+        }
+    }
 }
 
 /// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
@@ -1779,6 +1833,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         // (HEAD status, blobs expected to upload). 401 and 403 stand in for a push-only
         // credential, which is refused a pull; 405 is a registry with no HEAD; 500 is any
@@ -1850,6 +1906,224 @@ mod tests {
         assert_eq!(digests.len(), 1, "one manifest digest: {digests:?}");
     }
 
+    // TASK-581: an anonymous push at a Bearer registry whose token server refuses a pull-only
+    // scope. oci-client asks for that scope for the HEAD, drops the refusal and sends the HEAD
+    // with no token; the 401 it gets uploads the blob. A login never reaches this: a login
+    // (password or identity token) gets its own pull,push token, or Basic auth, and the HEAD
+    // reuses it, so a push-only login is the 401/403 row above. This pins the fallback across an oci-client bump.
+    #[test]
+    fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+            named: None,
+            named_linked: false,
+        };
+        let head = Mock::given(method("HEAD"))
+            .and(wiremock::matchers::path_regex("^/v2/app/blobs/sha256:"))
+            .respond_with(ResponseTemplate::new(401));
+        let server = mock_registry(ManifestAnswer::Honest, vec![head]);
+        block_on(async {
+            let realm = format!("{}/token", server.uri());
+            mount_v2(
+                &server,
+                401,
+                &[&format!(r#"Bearer realm="{realm}",service="reg""#)],
+            )
+            .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(query_param("scope", "repository:app:pull"))
+                .respond_with(ResponseTemplate::new(401))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .and(query_param("scope", "repository:app:pull,push"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "token": "push-token" })),
+                )
+                .mount(&server)
+                .await;
+        });
+        let host = server.address().to_string();
+        push_to_registry(
+            &staged,
+            &format!("{host}/app:1"),
+            &ImageConfig::default(),
+            false,
+        )
+        .expect("a refused pull token still pushes");
+        let requests = block_on(server.received_requests()).unwrap();
+        let scopes: Vec<String> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "scope"))
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert!(
+            scopes.contains(&"repository:app:pull".to_string()),
+            "the HEAD asked for a pull token: {scopes:?}"
+        );
+        let auth = |r: &wiremock::Request| {
+            r.headers
+                .get("authorization")
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        let heads: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "HEAD")
+            .map(auth)
+            .collect();
+        assert_eq!(heads, [None, None], "each HEAD went out with no token");
+        let uploads: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT" && r.url.path() == "/upload")
+            .map(auth)
+            .collect();
+        let push = Some("Bearer push-token".to_string());
+        assert_eq!(
+            uploads,
+            [push.clone(), push],
+            "both blobs went up with the push token"
+        );
+    }
+
+    #[test]
+    fn a_blob_check_says_why_a_blob_is_or_is_not_uploaded() {
+        let d = "sha256:abc";
+        let has = blob_decision(d, &Ok(true));
+        assert!(
+            has.contains(d) && has.contains("not uploaded again"),
+            "{has}"
+        );
+        let lacks = blob_decision(d, &Ok(false));
+        assert!(
+            lacks.contains(d)
+                && lacks.contains("does not have")
+                && lacks.contains("so it is uploaded"),
+            "{lacks}"
+        );
+        let failed = |denied| {
+            blob_decision(
+                d,
+                &Err(BlobCheckFailure {
+                    shown: "401 Unauthorized".into(),
+                    denied,
+                }),
+            )
+        };
+        let refused = failed(true);
+        assert!(
+            refused.contains(d)
+                && refused.contains("(401 Unauthorized)")
+                && refused.contains("a login that can pull"),
+            "{refused}"
+        );
+        let other = failed(false);
+        assert!(
+            other.contains(d) && !other.contains("a login that can pull"),
+            "{other}"
+        );
+    }
+
+    // A failed blob check shows the status, never the URL: a HEAD redirected to blob storage
+    // carries a signature in the query. Only 401 and 403 get the login hint.
+    #[test]
+    fn a_failed_blob_check_shows_no_url_and_hints_only_at_a_refusal() {
+        let server = block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("HEAD"))
+                .and(path("/v2/app/blobs/sha256:moved"))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("Location", "/cdn/blob?X-Amz-Signature=SECRETSIG"),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("HEAD"))
+                .and(path("/cdn/blob"))
+                .respond_with(ResponseTemplate::new(503))
+                .mount(&server)
+                .await;
+            for status in [401, 403, 405, 500] {
+                Mock::given(method("HEAD"))
+                    .and(path(format!("/v2/app/blobs/sha256:s{status}")))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+            }
+            server
+        });
+        let check = |host: &str, digest: &str| {
+            let clients = registry_clients(host).unwrap();
+            let target: Reference = format!("{host}/app:1").parse().unwrap();
+            block_on(clients.registry.blob_exists(&target, digest))
+                .map_err(blob_check_failure)
+                .expect_err("the check fails")
+        };
+        let host = server.address().to_string();
+        let moved = check(&host, "sha256:moved");
+        let line = blob_decision("sha256:moved", &Err(moved));
+        assert!(line.contains("(503 Service Unavailable)"), "{line}");
+        assert!(
+            !line.contains("SECRETSIG") && !line.contains("cdn") && !line.contains(&host),
+            "{line}"
+        );
+        assert!(!line.contains("a login that can pull"), "{line}");
+        for (status, denied) in [(401, true), (403, true), (405, false), (500, false)] {
+            let got = check(&host, &format!("sha256:s{status}"));
+            assert_eq!(got.denied, denied, "{status}: {got:?}");
+            assert!(got.shown.starts_with(&status.to_string()), "{got:?}");
+        }
+        // No status: a refused connection. Its text is shown, with the URL cut out.
+        let refused = check("127.0.0.1:1", "sha256:none");
+        assert!(!refused.denied, "{refused:?}");
+        assert!(
+            !refused.shown.contains("for url") && !refused.shown.contains("127.0.0.1"),
+            "{refused:?}"
+        );
+        // oci-client's own errors that carry a URL lose it too.
+        use oci_client::errors::{OciDistributionError as E, OciEnvelope};
+        let url = "http://reg/cdn?sig=SECRETSIG".to_string();
+        for (err, want, denied) in [
+            (
+                E::ServerError {
+                    code: 403,
+                    url: url.clone(),
+                    message: "denied".into(),
+                },
+                "403: denied",
+                true,
+            ),
+            (
+                E::UnauthorizedError { url: url.clone() },
+                "not authorized",
+                true,
+            ),
+            (
+                E::RegistryError {
+                    envelope: OciEnvelope { errors: Vec::new() },
+                    url: url.clone(),
+                },
+                "a registry error",
+                false,
+            ),
+            (E::PushNoDataError, "cannot push a blob without data", false),
+        ] {
+            let got = blob_check_failure(err);
+            assert_eq!(got.shown, want);
+            assert_eq!(got.denied, denied, "{want}");
+        }
+    }
+
     // TASK-462: the manifest built from `build_image`'s digests is the one `build` makes from
     // the blobs, byte for byte, so the pushed (and signed) digest does not move.
     #[test]
@@ -1863,6 +2137,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let built = image::build_image(&staged, &ImageConfig::default()).unwrap();
         let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
@@ -1905,6 +2181,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let push = |answer| {
             let server = mock_registry(answer, Vec::new());
@@ -3180,6 +3458,8 @@ mod tests {
             entrypoint: "/app".into(),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         for answer in [ManifestAnswer::Honest, ManifestAnswer::NoLocation] {
             let server = mock_registry(answer, Vec::new());
