@@ -9659,7 +9659,7 @@ pub(crate) mod tests {
         // TASK-582: the program walk's pins close before the library walk reads a file of its
         // own. The program's own resolution holds the ones that ship.
         #[test]
-        fn an_added_librarys_walk_holds_no_pin_of_the_program_walk() {
+        fn an_added_library_walk_holds_no_pin_of_the_program_walk() {
             let tmp = tempfile::tempdir().unwrap();
             let root = &canonical(tmp.path());
             let exe = setup(root);
