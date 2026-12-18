@@ -5095,10 +5095,18 @@ mod tests {
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed in place since scratchsmith read it")
-                && msg.contains("bytes read"),
+                && msg.contains("bytes read")
+                && msg.contains(&resolv.display().to_string()),
             "{msg}"
         );
-        assert!(!under(&dest, &dir.join("libresolv.so.2")).exists());
+        let staged = under(&dest, &dir.join("libresolv.so.2"));
+        assert!(!staged.exists(), "the refused copy stays");
+        let left: Vec<_> = fs::read_dir(staged.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".scratchsmith-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?} stays");
     }
 
     // TASK-410, TASK-562. An NSS module the binary does not link copies from the file its check
