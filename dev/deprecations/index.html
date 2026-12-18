@@ -544,7 +544,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped while pack runs
+        A library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -618,10 +618,21 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#an-image-manifest-or-config-over-4-mib" class="md-nav__link">
+  <a href="#an-image-index-manifest-or-config-over-4-mib" class="md-nav__link">
     <span class="md-ellipsis">
       
-        An image manifest or config over 4 MiB
+        An image index, manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-file-that-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive file that changes while unpack runs
       
     </span>
   </a>
@@ -1159,7 +1170,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped while pack runs
+        A library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -1233,10 +1244,21 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#an-image-manifest-or-config-over-4-mib" class="md-nav__link">
+  <a href="#an-image-index-manifest-or-config-over-4-mib" class="md-nav__link">
     <span class="md-ellipsis">
       
-        An image manifest or config over 4 MiB
+        An image index, manifest or config over 4 MiB
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-archive-file-that-changes-while-unpack-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An archive file that changes while unpack runs
       
     </span>
   </a>
@@ -1560,8 +1582,8 @@ instead.</p>
 <ul>
 <li>Deprecated input shapes: these warn now, and the next major version refuses them.</li>
 <li>Tolerances: these also change only in a major version.</li>
-<li>Refused input: a minor release can refuse input that is the attack itself, or a flag pair whose
-  gate passes what it never checked.</li>
+<li>Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
+  pair whose gate passes what it never checked.</li>
 <li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.</li>
 </ul>
@@ -1697,7 +1719,7 @@ Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <cod
 that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
-<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
+<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
 that path between the two reads shipped the file it named.</p>
@@ -1710,10 +1732,11 @@ the file that its check read. Its copy must match the hash of that read, so a ch
 refused the same way.</p>
 <p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
-the copy. Now <code>pack</code> refuses a copy whose length or modification time differs from the first
-read, names the file and exits <code>1</code>. This check misses three writes: a rewrite to the same length
-within the granularity of the modification time, a writer that sets the modification time back,
-and a write through a shared memory map whose time update has not landed yet.</p>
+the copy. Now, when the number of bytes it copied or the file's modification time differs
+from the first read, <code>pack</code> refuses the copy, names the file and exits <code>1</code>. This check misses
+three writes: a rewrite to the same length within the granularity of the modification time, a
+writer that sets the modification time back, and a write through a shared memory map whose time
+update has not landed yet.</p>
 <p>A refused copy: a swap needs someone else with write access to the directory while <code>pack</code> runs,
 and a write in place needs someone else with write access to the file. So no working pack depends
 on either. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
@@ -1798,7 +1821,7 @@ extension blocks in the archive was read whole into memory before either limit c
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
 those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
 few hundred bytes, so no image archive holds one near the limit.</p>
-<h3 id="an-image-manifest-or-config-over-4-mib">An image manifest or config over 4 MiB<a class="headerlink" href="#an-image-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
+<h3 id="an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB<a class="headerlink" href="#an-image-index-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.2, <code>unpack</code> read <code>index.json</code>, <code>manifest.json</code> and each image index, manifest and
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
 pad one of these files, or name a large layer as its manifest, and make <code>unpack</code> hold it all in
@@ -1809,6 +1832,14 @@ digest, and the limit. The <code>distribution</code> registry refuses a manifest
 image config is far smaller, so no working image has one. An <code>index.json</code> or <code>manifest.json</code>
 takes a few hundred bytes for each image, so it needs thousands of images in one archive to
 reach the limit.</p>
+<h3 id="an-archive-file-that-changes-while-unpack-runs">An archive file that changes while <code>unpack</code> runs<a class="headerlink" href="#an-archive-file-that-changes-while-unpack-runs" title="Permanent link">&para;</a></h3>
+<p>In 2.6.2, when <code>unpack</code> first read and verified a blob of an archive file, it copied the blob to a
+temporary file and used that copy. Now, when it uses a blob, it reads it from the archive file
+again and checks its digest again. If the blob changed, or the archive file now ends before the
+blob does, <code>unpack</code> refuses it and exits <code>1</code>. It refuses a layer before it applies any of it, and
+the layers before it are already applied. Only another writer that changes the archive while
+<code>unpack</code> runs can cause this, so no working unpack depends on it. An archive from a pipe is read
+once, as before.</p>
 <h3 id="a-gzip-layer-of-more-than-one-member">A gzip layer of more than one member<a class="headerlink" href="#a-gzip-layer-of-more-than-one-member" title="Permanent link">&para;</a></h3>
 <p>A gzip layer can hold several gzip members, one after another, as <code>cat a.gz b.gz</code> writes.
 Docker reads every member. Through 2.0.0, <code>unpack</code> read only the first, so a second member
