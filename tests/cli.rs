@@ -2276,6 +2276,8 @@ esac"#,
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a named sbom must fail here");
     assert!(stderr.contains("--exportdb"), "{stderr}");
+    // rpmdb printed no header at all, so the hint names the old rpm.
+    assert!(stderr.contains("rpm 4.11"), "{stderr}");
 }
 
 #[test]
@@ -4183,16 +4185,28 @@ fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // A good header, half of the next, then rpmdb's own failure: its status and words are the
-    // error, not the cut-short header that they explain.
-    let (out, _) = pack_image_with_export(
-        r#"/bin/cat "$FAKE_HEADERS"; /usr/bin/head -c 20 "$FAKE_HEADERS"; echo "rpmdb: the disk went away" >&2; exit 3"#,
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("exit status: 3"), "{stderr}");
-    assert!(stderr.contains("the disk went away"), "{stderr}");
-    assert!(!stderr.contains("runs past the end"), "{stderr}");
+    // A good header, part of the next (inside its lead or its body) or none, then rpmdb's own
+    // failure: its status and words are the error, not the cut-short header that they explain.
+    // rpmdb printed a header, so it has --exportdb, and the rpm 4.11 hint does not fit.
+    for rest in [
+        r#"/usr/bin/head -c 5 "$FAKE_HEADERS""#,
+        r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#,
+        ":",
+    ] {
+        let (out, _) = pack_image_with_export(&format!(
+            r#"/bin/cat "$FAKE_HEADERS"; {rest}; echo "rpmdb: the disk went away" >&2; exit 3"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{rest}: {stderr}");
+        assert!(stderr.contains("exit status: 3"), "{rest}: {stderr}");
+        assert!(stderr.contains("the disk went away"), "{rest}: {stderr}");
+        assert!(!stderr.contains("runs past the end"), "{rest}: {stderr}");
+        assert!(
+            !stderr.contains("did not print a header list"),
+            "{rest}: {stderr}"
+        );
+        assert!(!stderr.contains("rpm 4.11"), "{rest}: {stderr}");
+    }
 }
 
 #[test]
@@ -4223,6 +4237,12 @@ fn an_rpmdb_that_exited_by_itself_is_not_reported_as_stopped() {
             !stderr.contains("scratchsmith stopped"),
             "{export}: {stderr}"
         );
+        // The bad bytes are a cause of their own, and rpmdb has --exportdb.
+        assert!(
+            stderr.contains("did not print a header list, and rpmdb --exportdb failed ("),
+            "{export}: {stderr}"
+        );
+        assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");
     }
 }
 
@@ -4271,6 +4291,33 @@ fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
             stderr.contains(", so scratchsmith stopped rpmdb --exportdb ("),
             "{stderr}"
         );
+        assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+    }
+}
+
+#[test]
+fn an_rpmdb_that_fails_on_the_stop_after_its_output_is_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // rpmdb ends its output, whole or empty, runs on, and exits 1 on the SIGTERM. That exit is
+    // scratchsmith's doing, so the wait stays the cause, and an empty export is no rpm 4.11.
+    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    for export in [r#"/bin/cat "$FAKE_HEADERS""#, ":"] {
+        let (out, took) = pack_image_with_export(&format!(
+            r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 1' TERM; {export}; {linger}"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{export}: {stderr}");
+        assert!(
+            stderr.contains("did not exit within 5 seconds"),
+            "{export}: {stderr}"
+        );
+        assert!(
+            stderr.contains(", so scratchsmith stopped rpmdb --exportdb ("),
+            "{export}: {stderr}"
+        );
+        assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");
         assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
     }
 }

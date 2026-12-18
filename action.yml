@@ -206,14 +206,15 @@ inputs:
   push:
     description: >-
       If set to a registry ref (e.g. `ghcr.io/you/app:tag`), tag the built image as this and
-      `docker push` it. Requires a prior registry login (e.g. docker/login-action) and an image
-      build (not compatible with `output`).
+      `docker push` it. The image must load into docker, so it does not work with
+      `--runtime podman` or `--runtime nerdctl`. Requires a prior registry login (e.g.
+      docker/login-action) and an image build (not compatible with `output`).
     required: false
     default: ""
 
 outputs:
   image:
-    description: The loaded image tag (empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the docker load).
+    description: The loaded image tag (empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine).
     value: ${{ steps.pack.outputs.image }}
   rootfs:
     description: The staged rootfs directory (empty when an image was built).

@@ -257,7 +257,7 @@ A failed `--smoke` run quotes the container's messages the same way. The quote f
 rules:
 
 - It holds the last 20 lines of the messages.
-- For a tool stopped at its time limit, it holds the last 10 lines.
+- For syft, grype or cosign stopped at its time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -529,8 +529,8 @@ The records depend on the package manager of the build host, or of the root with
   Linux 2, does not have it. On those hosts `report` works and the `image` output fails. If
   `--sbom` or `--scan` is on, a `sbom` that you set fails too. The default `sbom` turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.
-- If `rpmdb --exportdb` ends its output but does not exit, scratchsmith stops it after 5
-  seconds. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.
+- If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.
@@ -1377,7 +1377,7 @@ bug.
 | The setuid, setgid and restricted directory paths and the hard link names that `unpack` records, in all | 64 MiB |
 | A GNU long name or long link, a PAX header, or the extension blocks of a sparse entry | 1 MiB |
 | Every byte read from the archive, headers and skipped entries too | the size of the archive file, or 16 GiB for an archive read from a pipe |
-| One archive entry | 2 GiB plus 2 MiB |
+| One archive entry | 2 GiB plus 2 MiB (2050 MiB) |
 | `index.json`, `manifest.json`, or one image index, manifest or config blob | 4 MiB |
 
 A layer that the manifest lists twice counts twice. Each listing counts at least the stored size
@@ -1489,14 +1489,15 @@ Some programs act on the name they run as, such as busybox, toybox and a single-
 Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs
 `/bin/busybox` and prints its help. The path you name can be a link to a file of another name. Then,
 with no `--entrypoint`, `pack` warns and names the fix. If the path needs quotes in a shell, the fix
-quotes it. A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no
-warning. With the default `--symlinks copy-all`, the fix is
-`--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
-program by that name. The warning also comes for a link to a program that ignores its name, such as
-`/bin/sh` to `dash`. To keep the real path and stop the warning, set `--entrypoint` to it. `--cmd`
-does not stop the warning. busybox, toybox and the uutils coreutils take the program name as the
-first argument, so `--cmd id` runs them as `id`. GNU's single-binary coreutils does not, and `pack`
-cannot tell which program it packed.
+quotes it. A path with a character that breaks or reorders a line stays escaped in the fix, and a
+byte that is not UTF-8 shows as U+FFFD, so such a fix does not paste as it is. A versioned name,
+such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. With the default
+`--symlinks copy-all`, the fix is `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the
+link in the image and runs the program by that name. The warning also comes for a link to a program
+that ignores its name, such as `/bin/sh` to `dash`. To keep the real path and stop the warning, set
+`--entrypoint` to it. `--cmd` does not stop the warning. busybox, toybox and the uutils coreutils
+take the program name as the first argument, so `--cmd id` runs them as `id`. GNU's single-binary
+coreutils does not, and `pack` cannot tell which program it packed.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command
@@ -1705,9 +1706,9 @@ docker run --rm -v "$PWD:/w" -w /w \
 `--push` reads the registry login from the Docker config, so mount one that holds the
 credentials themselves. A credential helper on the host is not available inside the container.
 
-Prefer the daemonless sinks (`--push` / `--oci-archive`) in CI. The **default `docker load` sink**
-needs a host engine, so mount its socket. That socket is **root-equivalent on the host**, so use
-it only where you trust the workflow:
+Prefer the daemonless sinks (`--push` / `--oci-archive`) in CI. The **default sink** loads into
+a container engine on the host, so mount its socket. That socket is **root-equivalent on the
+host**, so use it only where you trust the workflow:
 
 ```sh
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w \

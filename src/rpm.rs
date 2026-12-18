@@ -203,6 +203,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let mut headers = Headers::new(stdout);
     let kept = keep_wanted(&mut headers, wanted);
     let ended = headers.ended;
+    let (count, cut_short) = (headers.count, headers.cut_short);
     // Closing the pipe ends an export that is still writing.
     drop(headers);
     // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
@@ -219,8 +220,14 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
-    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe.
-    let stopped = (signalled && ended_by(status, &[libc::SIGTERM, libc::SIGKILL]))
+    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
+    // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
+    // SIGTERM may exit with any code (1, say). An rpmdb that fails by itself in the instant
+    // before the signal reads as stopped too, which its 5 s wait already explains. After an
+    // early error, only the signal counts.
+    let stopped = (signalled
+        && (ended_by(status, &[libc::SIGTERM, libc::SIGKILL])
+            || (!early_error && !status.success())))
         || (early_error && ended_by(status, &[libc::SIGPIPE]));
     // When this code stopped rpmdb, its status says nothing. The bad output, or the wait, is
     // the cause, and rpmdb's words go with it.
@@ -237,17 +244,23 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
             crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
         );
     }
-    // A failure rpmdb reports itself wins over what its cut-short output looks like.
     if !status.success() {
-        // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-        // every `rpm -qf` and then fails here with an "unknown option" message.
-        bail!(
-            "rpmdb --exportdb failed ({}). The package records need an rpm that has \
-             --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
-             messages:{}",
-            status,
-            crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
-        );
+        let quoted = crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES);
+        match kept {
+            // Output cut short inside a header is what the failure explains, so the failure
+            // wins. Bytes that are no header list are a cause of their own: both are named.
+            Err(cause) if !cut_short => {
+                bail!("{cause:#}, and rpmdb --exportdb failed ({status}). Its messages:{quoted}")
+            }
+            // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
+            // every `rpm -qf`, then prints nothing here but an "unknown option" message.
+            Ok(_) if count == 0 => bail!(
+                "rpmdb --exportdb failed ({status}). The package records need an rpm that has \
+                 --exportdb, which rpm 4.11 does not; --packages report works without them. \
+                 Its messages:{quoted}"
+            ),
+            _ => bail!("rpmdb --exportdb failed ({status}). Its messages:{quoted}"),
+        }
     }
     let (kept, matched) = kept?;
     no_header_lost(wanted, &matched)?;
@@ -469,6 +482,10 @@ struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.
     ended: bool,
+    // Whole headers read, wanted or not.
+    count: usize,
+    // The list ended inside a header: in a lead that starts as one does, or in its body.
+    cut_short: bool,
     // The read buffer, kept from one header to the next.
     chunk: Vec<u8>,
 }
@@ -478,6 +495,8 @@ impl<R: std::io::Read> Headers<R> {
         Headers {
             from,
             ended: false,
+            count: 0,
+            cut_short: false,
             chunk: Vec::new(),
         }
     }
@@ -505,6 +524,11 @@ impl<R: std::io::Read> Headers<R> {
         match self.fill(&mut lead)? {
             0 => return Ok(None),
             16 if lead[..8] == MAGIC => {}
+            // The list ended inside a lead that starts as a header does.
+            n @ 1..=15 if lead[..n.min(8)] == MAGIC[..n.min(8)] => {
+                self.cut_short = true;
+                bail!("a header runs past the end of the header list");
+            }
             _ => bail!("rpmdb --exportdb did not print a header list"),
         }
         let entries = be32(&lead, 8).context("a header is cut short")? as usize;
@@ -528,6 +552,7 @@ impl<R: std::io::Read> Headers<R> {
         let read = self.read_body(&mut header, 16 + body, &mut chunk);
         self.chunk = chunk;
         read?;
+        self.count += 1;
         Ok(Some(header))
     }
 
@@ -538,6 +563,7 @@ impl<R: std::io::Read> Headers<R> {
             let got = self.fill(&mut chunk[..want])?;
             header.extend_from_slice(&chunk[..got]);
             if got < want {
+                self.cut_short = true;
                 bail!("a header runs past the end of the header list");
             }
         }
@@ -1015,6 +1041,7 @@ mod tests {
         let mut headers = Headers::new(Asks(&at_cap, 0));
         let err = headers.next_header().unwrap_err();
         assert!(format!("{err:#}").contains("runs past the end"), "{err:#}");
+        assert!(headers.cut_short && headers.count == 0);
         assert!(
             headers.from.1 <= 64 * 1024,
             "one read asked for {}",
@@ -1030,6 +1057,7 @@ mod tests {
         .concat();
         let mut headers = Headers::new(&list[..]);
         while headers.next_header().unwrap().is_some() {}
+        assert_eq!(headers.count, 2);
         assert!(
             headers.chunk.capacity() <= 64 * 1024,
             "the read buffer holds {}",
@@ -1037,9 +1065,16 @@ mod tests {
         );
         // A header cut short inside its body, and one cut inside its lead.
         let good = header("a", None, "1", "1", "x");
-        for cut in [good.len() - 1, 20, 15] {
+        for cut in [good.len() - 1, 20, 15, 5] {
             assert!(header_names(&good[..cut]).is_err(), "cut at {cut}");
+            let mut headers = Headers::new(&good[..cut]);
+            assert!(headers.next_header().is_err(), "cut at {cut}");
+            assert!(headers.cut_short, "cut at {cut}");
         }
+        // Bytes that are no header are not a cut-short one.
+        let mut headers = Headers::new(&b"not a header"[..]);
+        assert!(headers.next_header().is_err());
+        assert!(!headers.cut_short);
     }
 
     #[test]

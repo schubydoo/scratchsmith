@@ -2428,6 +2428,11 @@ mod tests {
             Some("repository:o/i:pull,push")
         );
         assert_eq!(extract_challenge_param(c, "missing"), None);
+        // A malformed parameter hides a `realm=` joined to it, as the changeset says.
+        assert_eq!(
+            extract_challenge_param(r#"Bearer a=b/realm="https://r""#, "realm"),
+            None
+        );
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.

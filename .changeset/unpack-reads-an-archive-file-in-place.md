@@ -2,7 +2,7 @@
 default: patch
 ---
 
-#### `unpack` no longer copies the blobs of an archive file to disk
+#### `unpack` no longer copies a whole archive file to disk
 
 `unpack` no longer needs disk room for a copy of an archive file. In 2.6.2, it copied every blob to
 a temporary file, so a sparse archive took its full apparent size. Now it reads the blobs of an
