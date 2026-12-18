@@ -861,9 +861,10 @@ the <code>image</code> output is empty. Only the default sink, the load into the
 podman or nerdctl), sets it. The sink is where <code>pack</code> delivers the image. With an empty <code>image</code>,
 the <code>push</code> input fails.</p>
 <p>Note that <code>push</code> publishes with <code>docker tag</code>/<code>docker push</code>, <strong>not</strong> pack's daemonless,
-cosign-signable <code>--push</code>. So the <code>push</code> input works only with docker. With <code>--runtime podman</code>
-or <code>--runtime nerdctl</code> in <code>args</code>, the image loads into that engine, and <code>docker push</code> cannot
-find it. The same holds for a <code>--config</code> file that sets <code>runtime</code> to podman or nerdctl.</p>
+cosign-signable <code>--push</code>. So with <code>push</code> set, the action packs with <code>--runtime docker</code>, which
+overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime podman</code> or <code>--runtime nerdctl</code> in <code>args</code>
+fails the step before the pack. For podman or nerdctl, leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code>
+in <code>args</code>. On a runner where <code>docker</code> is the podman-docker shim, remove <code>--runtime</code> from <code>args</code>.</p>
 <p><code>--config &lt;file&gt;</code> in <code>args</code> also runs that file's
 <a href="../usage/#run-your-own-steps-before-and-after-a-pack">hooks</a> on the runner, and their output goes
 to the job log. Point it only at a file you trust: a workflow that runs on pull requests from
@@ -1062,7 +1063,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>push</code></td>
 <td></td>
-<td>Tag the built image as this registry ref and <code>docker push</code> it. The image must load into docker. When <code>args</code> or a <code>--config</code> file sets the runtime to <code>podman</code> or <code>nerdctl</code>, the push fails. Needs a prior registry login. Not compatible with <code>output</code>.</td>
+<td>Tag the built image as this registry ref and <code>docker push</code> it. The action then packs with <code>--runtime docker</code>, which overrides a <code>--config</code> file's <code>runtime</code>. <code>--runtime podman</code> or <code>--runtime nerdctl</code> in <code>args</code> fails the step before the pack. For podman or nerdctl, leave <code>push</code> empty and put <code>--push &lt;ref&gt;</code> in <code>args</code>. Needs a prior registry login. Not compatible with <code>output</code>.</td>
 </tr>
 <tr>
 <td><code>args</code></td>

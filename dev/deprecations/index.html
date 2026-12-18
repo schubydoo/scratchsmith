@@ -1842,8 +1842,8 @@ gzipping the layer does not help, because a gzip layer stops at the same limit.<
 <p>Through 2.5.0, a GNU long name or long link, a PAX header, or a GNU sparse entry's chain of
 extension blocks in the archive was read whole into memory before either limit counted it, and
 headers and skipped entries did not count toward a pipe's 16 GiB. Now <code>unpack</code> refuses one of
-those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
-few hundred bytes, so no image archive holds one near the limit.</p>
+those over 1 MiB, and counts every byte of its first read of the archive. An OCI layout's names
+are a few hundred bytes, so no image archive holds one near the limit.</p>
 <h3 id="an-image-index-manifest-or-config-over-4-mib">An image index, manifest or config over 4 MiB<a class="headerlink" href="#an-image-index-manifest-or-config-over-4-mib" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.2, <code>unpack</code> read <code>index.json</code>, <code>manifest.json</code> and each image index, manifest and
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
