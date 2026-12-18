@@ -1711,10 +1711,12 @@ refused the same way.</p>
 <p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
 the copy. Now <code>pack</code> refuses a copy whose length or modification time differs from the first
-read, names the file and exits <code>1</code>.</p>
-<p>A refused copy: such a swap needs someone else who can write the directory while <code>pack</code> runs, so
-no working pack depends on it. The refused copy is removed, so an <code>--output</code> tree keeps no part
-of it.</p>
+read, names the file and exits <code>1</code>. This check misses three writes: a rewrite to the same length
+within the granularity of the modification time, a writer that sets the modification time back,
+and a write through a shared memory map whose time update has not landed yet.</p>
+<p>A refused copy: a swap needs someone else with write access to the directory while <code>pack</code> runs,
+and a write in place needs someone else with write access to the file. So no working pack depends
+on either. The refused copy is removed, so an <code>--output</code> tree keeps no part of it.</p>
 <p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
 the glibc version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
@@ -1779,7 +1781,8 @@ make it outside the staging directory, on the host.</p>
 <code>..</code> part, and exits <code>1</code>. The loader matches a soname against the names that other files need,
 and no build tool writes <code>..</code> into one, so no working image depends on it. A soname that holds
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
-soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain soname, or leave the file out of the image.</p>
+soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
+soname, or leave the file out of the image.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
