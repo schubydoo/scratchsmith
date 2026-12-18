@@ -203,6 +203,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let mut headers = Headers::new(stdout);
     let kept = keep_wanted(&mut headers, wanted);
     let ended = headers.ended;
+    let (count, cut_short) = (headers.count, headers.cut_short);
     // Closing the pipe ends an export that is still writing.
     drop(headers);
     // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
@@ -237,17 +238,23 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
             crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
         );
     }
-    // A failure rpmdb reports itself wins over what its cut-short output looks like.
     if !status.success() {
-        // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-        // every `rpm -qf` and then fails here with an "unknown option" message.
-        bail!(
-            "rpmdb --exportdb failed ({}). The package records need an rpm that has \
-             --exportdb, which rpm 4.11 does not; --packages report works without them. Its \
-             messages:{}",
-            status,
-            crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
-        );
+        let quoted = crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES);
+        match kept {
+            // Output cut short inside a header is what the failure explains, so the failure
+            // wins. Bytes that are no header list are a cause of their own: both are named.
+            Err(cause) if !cut_short => bail!(
+                "{cause:#}, and then rpmdb --exportdb failed ({status}). Its messages:{quoted}"
+            ),
+            // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
+            // every `rpm -qf`, then prints nothing here but an "unknown option" message.
+            Ok(_) if count == 0 => bail!(
+                "rpmdb --exportdb failed ({status}). The package records need an rpm that has \
+                 --exportdb, which rpm 4.11 does not; --packages report works without them. \
+                 Its messages:{quoted}"
+            ),
+            _ => bail!("rpmdb --exportdb failed ({status}). Its messages:{quoted}"),
+        }
     }
     let (kept, matched) = kept?;
     no_header_lost(wanted, &matched)?;
@@ -469,6 +476,10 @@ struct Headers<R> {
     from: R,
     // The list was read to its end: a read returned no bytes.
     ended: bool,
+    // Whole headers read, wanted or not.
+    count: usize,
+    // The list ended inside a header's body.
+    cut_short: bool,
     // The read buffer, kept from one header to the next.
     chunk: Vec<u8>,
 }
@@ -478,6 +489,8 @@ impl<R: std::io::Read> Headers<R> {
         Headers {
             from,
             ended: false,
+            count: 0,
+            cut_short: false,
             chunk: Vec::new(),
         }
     }
@@ -528,6 +541,7 @@ impl<R: std::io::Read> Headers<R> {
         let read = self.read_body(&mut header, 16 + body, &mut chunk);
         self.chunk = chunk;
         read?;
+        self.count += 1;
         Ok(Some(header))
     }
 
@@ -538,6 +552,7 @@ impl<R: std::io::Read> Headers<R> {
             let got = self.fill(&mut chunk[..want])?;
             header.extend_from_slice(&chunk[..got]);
             if got < want {
+                self.cut_short = true;
                 bail!("a header runs past the end of the header list");
             }
         }
@@ -1015,6 +1030,7 @@ mod tests {
         let mut headers = Headers::new(Asks(&at_cap, 0));
         let err = headers.next_header().unwrap_err();
         assert!(format!("{err:#}").contains("runs past the end"), "{err:#}");
+        assert!(headers.cut_short && headers.count == 0);
         assert!(
             headers.from.1 <= 64 * 1024,
             "one read asked for {}",
@@ -1030,6 +1046,7 @@ mod tests {
         .concat();
         let mut headers = Headers::new(&list[..]);
         while headers.next_header().unwrap().is_some() {}
+        assert_eq!(headers.count, 2);
         assert!(
             headers.chunk.capacity() <= 64 * 1024,
             "the read buffer holds {}",
