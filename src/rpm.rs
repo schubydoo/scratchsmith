@@ -222,7 +222,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
     // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
     // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
-    // SIGTERM may exit with any code (1, say). After an early error, only the signal counts.
+    // SIGTERM may exit with any code (1, say). An rpmdb that fails by itself in the instant
+    // before the signal reads as stopped too, which its 5 s wait already explains. After an
+    // early error, only the signal counts.
     let stopped = (signalled
         && (ended_by(status, &[libc::SIGTERM, libc::SIGKILL])
             || (!early_error && !status.success())))
@@ -522,6 +524,11 @@ impl<R: std::io::Read> Headers<R> {
         match self.fill(&mut lead)? {
             0 => return Ok(None),
             16 if lead[..8] == MAGIC => {}
+            // The list ended inside a lead that starts as a header does.
+            n @ 1..=15 if lead[..n.min(8)] == MAGIC[..n.min(8)] => {
+                self.cut_short = true;
+                bail!("a header runs past the end of the header list");
+            }
             _ => bail!("rpmdb --exportdb did not print a header list"),
         }
         let entries = be32(&lead, 8).context("a header is cut short")? as usize;
@@ -1058,9 +1065,16 @@ mod tests {
         );
         // A header cut short inside its body, and one cut inside its lead.
         let good = header("a", None, "1", "1", "x");
-        for cut in [good.len() - 1, 20, 15] {
+        for cut in [good.len() - 1, 20, 15, 5] {
             assert!(header_names(&good[..cut]).is_err(), "cut at {cut}");
+            let mut headers = Headers::new(&good[..cut]);
+            assert!(headers.next_header().is_err(), "cut at {cut}");
+            assert!(headers.cut_short, "cut at {cut}");
         }
+        // Bytes that are no header are not a cut-short one.
+        let mut headers = Headers::new(&b"not a header"[..]);
+        assert!(headers.next_header().is_err());
+        assert!(!headers.cut_short);
     }
 
     #[test]

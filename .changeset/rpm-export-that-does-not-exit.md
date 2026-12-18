@@ -8,5 +8,5 @@ Through 2.6.2, the pack waited with no limit for an `rpmdb --exportdb` that ende
 not exit. Now, if it has not exited 5 seconds after its output ends, scratchsmith stops it. A pack
 that needs the package records then fails and says why: `--packages image`, or `--packages sbom`
 with `--sbom` or `--scan` on. With the default `--packages`, the pack goes on without package
-records in the SBOM. When `rpmdb` prints bytes that are no header list and then fails by itself, the
-error now names both. Only an `rpmdb` that printed no header now gets the rpm 4.11 hint.
+records in the SBOM. When `rpmdb` prints bytes that are no header list and fails, the error now
+names both. Only an `rpmdb` that printed no header now gets the rpm 4.11 hint.
