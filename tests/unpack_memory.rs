@@ -1,5 +1,6 @@
-//! `unpack` spools blobs and inflated layers to disk (TASK-449): its peak memory stays far below
-//! the size of a large blob or layer, and the spool sits beside the target, not in `$TMPDIR`.
+//! `unpack` reads an archive file's blobs in place and spools only the layer it applies, plus a
+//! piped archive's blobs (TASK-449, TASK-571): its peak memory stays far below the size of a large
+//! blob or layer, and the spool sits beside the target, not in `$TMPDIR`.
 //! Each case runs the built binary as a child and reads that child's own peak RSS from `wait4`.
 
 use sha2::{Digest, Sha256};
