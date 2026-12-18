@@ -455,18 +455,21 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
 // pipe through `/proc/self/fd` never waits for a writer, so a run that fails before it opens
 // the archive cannot hang. The read end held here means a write never meets a pipe with no
 // reader (SIGPIPE, which libFuzzer's process does not ignore). It drains what `f` left unread,
-// so the writer ends.
+// so the writer ends. A panic in `f` aborts in libfuzzer-sys's hook before any unwinding, so the
+// scope never waits on a writer blocked on a full pipe. How the bytes split across reads depends
+// on the writer thread's timing, so a crash that needs a short read may not replay exactly. A
+// refused thread or pipe skips the input, like any other setup error here, not a crash.
 fn through_pipe<R>(bytes: &[u8], f: impl FnOnce(&Path) -> R) -> std::io::Result<R> {
     let (mut reader, mut writer) = std::io::pipe()?;
     let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
-    Ok(std::thread::scope(|s| {
-        s.spawn(move || {
+    std::thread::scope(|s| {
+        std::thread::Builder::new().spawn_scoped(s, move || {
             let _ = writer.write_all(bytes);
-        });
+        })?;
         let out = f(&path);
         let _ = std::io::copy(&mut reader, &mut std::io::sink());
-        out
-    }))
+        Ok(out)
+    })
 }
 
 // Unpack the archive from a file, or from a pipe when `piped`.
