@@ -4288,6 +4288,33 @@ fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
 }
 
 #[test]
+fn an_rpmdb_that_fails_on_the_stop_after_its_output_is_stopped() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // rpmdb ends its output, whole or empty, runs on, and exits 1 on the SIGTERM. That exit is
+    // scratchsmith's doing, so the wait stays the cause, and an empty export is no rpm 4.11.
+    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    for export in [r#"/bin/cat "$FAKE_HEADERS""#, ":"] {
+        let (out, took) = pack_image_with_export(&format!(
+            r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 1' TERM; {export}; {linger}"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{export}: {stderr}");
+        assert!(
+            stderr.contains("did not exit within 5 seconds"),
+            "{export}: {stderr}"
+        );
+        assert!(
+            stderr.contains(", so scratchsmith stopped rpmdb --exportdb ("),
+            "{export}: {stderr}"
+        );
+        assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");
+        assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+    }
+}
+
+#[test]
 fn a_chatty_rpmdb_does_not_stall_the_export() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");

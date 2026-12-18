@@ -220,8 +220,12 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let status = child.wait().context("waiting for rpmdb --exportdb")?;
     let messages = messages.join().unwrap_or_default();
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
-    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe.
-    let stopped = (signalled && ended_by(status, &[libc::SIGTERM, libc::SIGKILL]))
+    // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. After
+    // a clean end of output, a signalled rpmdb that fails at all was stopped: one that catches
+    // SIGTERM may exit with any code (1, say).
+    let stopped = (signalled
+        && (ended_by(status, &[libc::SIGTERM, libc::SIGKILL])
+            || (!early_error && !status.success())))
         || (early_error && ended_by(status, &[libc::SIGPIPE]));
     // When this code stopped rpmdb, its status says nothing. The bad output, or the wait, is
     // the cause, and rpmdb's words go with it.
