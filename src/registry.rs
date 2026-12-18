@@ -1179,7 +1179,7 @@ struct TokenResponse {
 /// The challenge comes from the registry, so it is untrusted: this never panics. A parameter that
 /// does not parse gives nothing, and the read goes on after the next comma, space or tab outside
 /// a quoted string. A stray character or quoted string where a key belongs is stepped over, and
-/// an unterminated quote ends the read. So a malformed parameter hides only the text up to that
+/// an unterminated quote ends the read. So a malformed parameter hides the text up to that
 /// separator, including a `realm=` joined to it. `None` when no value for `key` can be read.
 pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn tchar(c: char) -> bool {
