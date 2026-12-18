@@ -484,7 +484,7 @@ struct Headers<R> {
     ended: bool,
     // Whole headers read, wanted or not.
     count: usize,
-    // The list ended inside a header's body.
+    // The list ended inside a header: in a lead that starts as one does, or in its body.
     cut_short: bool,
     // The read buffer, kept from one header to the next.
     chunk: Vec<u8>,

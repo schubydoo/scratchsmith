@@ -4185,10 +4185,14 @@ fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // A good header, half of the next or none, then rpmdb's own failure: its status and words
-    // are the error, not the cut-short header that they explain. rpmdb printed a header, so it
-    // has --exportdb, and the rpm 4.11 hint does not fit.
-    for rest in [r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#, ":"] {
+    // A good header, part of the next (inside its lead or its body) or none, then rpmdb's own
+    // failure: its status and words are the error, not the cut-short header that they explain.
+    // rpmdb printed a header, so it has --exportdb, and the rpm 4.11 hint does not fit.
+    for rest in [
+        r#"/usr/bin/head -c 5 "$FAKE_HEADERS""#,
+        r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#,
+        ":",
+    ] {
         let (out, _) = pack_image_with_export(&format!(
             r#"/bin/cat "$FAKE_HEADERS"; {rest}; echo "rpmdb: the disk went away" >&2; exit 3"#
         ));
@@ -4197,6 +4201,10 @@ fn an_export_rpmdb_fails_part_way_reports_rpmdb() {
         assert!(stderr.contains("exit status: 3"), "{rest}: {stderr}");
         assert!(stderr.contains("the disk went away"), "{rest}: {stderr}");
         assert!(!stderr.contains("runs past the end"), "{rest}: {stderr}");
+        assert!(
+            !stderr.contains("did not print a header list"),
+            "{rest}: {stderr}"
+        );
         assert!(!stderr.contains("rpm 4.11"), "{rest}: {stderr}");
     }
 }
