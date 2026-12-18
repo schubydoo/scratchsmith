@@ -23,11 +23,14 @@ use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
 // Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
-// compressible layer cannot fill the disk it is spooled to (a "decompression bomb").
+// compressible layer cannot fill the disk it is spooled to (a "decompression bomb"). Only the
+// layer being applied is spooled, so for an archive file the spool holds at most this for a
+// gzip layer, and MAX_ENTRY_BYTES for an uncompressed one, which is copied as it is.
 const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // The most one archive entry may hold. A gzip layer can be a little larger than the layer it
-// decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room.
+// decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room. It
+// also bounds the spool copy of an uncompressed layer.
 const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
 
 // The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
@@ -98,6 +101,10 @@ fn run_within(
         index,
         docker_manifest,
     } = read_archive(archive, first)?;
+    #[cfg(test)]
+    if let Some(hook) = BETWEEN_PASSES.take() {
+        hook(archive);
+    }
 
     let mut warnings = Vec::new();
     let manifest = match platform {
@@ -161,14 +168,16 @@ fn run_within(
                 .context("layer descriptor has no digest")?,
         )?;
         let media = layer["mediaType"].as_str().unwrap_or_default();
-        let mut stored = blobs.reader(digest)?;
+        let stored = blobs.reader(digest)?;
         let stored_len = stored.len;
+        // The blob is hashed again as it is used, so a blob rewritten since `read_archive`
+        // verified it is refused. The sniffed bytes are the first of that hashed read.
+        let mut stored = Rehash::new(stored);
         let mut head = Vec::with_capacity(6);
         (&mut stored)
             .take(6)
             .read_to_end(&mut head)
-            .context("reading the spool file")?;
-        stored.rewind().context("reading the spool file")?;
+            .context("reading a blob")?;
         // Docker and containerd decompress a layer by its first bytes, not its media type. A
         // blob that reads as a tar and as compressed data would show each a different tree.
         if let Some(sniffed) = compression_of(&head) {
@@ -192,15 +201,41 @@ fn run_within(
         if stored_len > left {
             bail!(over());
         }
-        // The inflated layer is spooled too, and read twice from there: scanned, then applied.
-        let inflated;
+        // The layer is read twice, scanned then applied, from a spool file of its own that is
+        // gone before the next layer's is made. Each copy is checked before the scan. A piped
+        // archive's uncompressed layer is read from the blob spool instead.
+        let spooled;
         let tar = if media.ends_with("gzip") {
-            inflated = spool_file(&spool)?;
-            let len = gunzip(stored, left, &inflated)?;
-            Region::new(&inflated, 0, len)
+            spooled = spool_file(&spool)?;
+            let len = gunzip(
+                std::io::Cursor::new(&head).chain(&mut stored),
+                left,
+                &spooled,
+            )?;
+            stored.check(digest)?;
+            Region::new(&spooled, SPOOL, 0, len)
+        } else if media.ends_with("tar") && blobs.in_place {
+            // Copied as it is, so MAX_ENTRY_BYTES, which `read_archive` held it to, bounds it.
+            spooled = spool_file(&spool)?;
+            let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, &spooled);
+            let mut layer = std::io::Cursor::new(&head).chain(&mut stored);
+            let mut chunk = vec![0u8; SPOOL_BUF];
+            loop {
+                let n = match layer.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(anyhow::Error::from(e).context("reading a layer")),
+                };
+                out.write_all(&chunk[..n]).map_err(spool_err)?;
+            }
+            out.flush().map_err(spool_err)?;
+            drop(out);
+            stored.check(digest)?;
+            Region::new(&spooled, SPOOL, 0, stored_len)
         } else if media.ends_with("tar") {
-            // Uncompressed: read the blob in place, no second copy.
-            stored
+            // A piped archive's blob is in the spool already: read it in place, no second copy.
+            blobs.reader(digest)?
         } else {
             bail!("unsupported layer media type: {}", shown(media, SHOWN_MAX));
         };
@@ -604,7 +639,7 @@ fn platform_of(descriptor: &serde_json::Value) -> String {
 // What `read_archive` takes out of the OCI-layout tarball.
 #[derive(Debug)]
 struct Layout {
-    // Each blob, verified, in a spool file.
+    // Each blob, verified, in the archive file or in a spool file.
     blobs: Blobs,
     // index.json, parsed.
     index: serde_json::Value,
@@ -614,8 +649,9 @@ struct Layout {
 
 // Read every blob, index.json and manifest.json out of the OCI-layout tarball, verifying each
 // blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
-// extracting. Each blob is hashed as it streams to the spool file `spool`, so no layer is held
-// in memory.
+// extracting. Each blob is hashed as it streams past, so no layer is held in memory. An archive
+// file's blobs stay where they are, to be read again through the same descriptor. A pipe cannot
+// be read again, so its blobs are copied to the spool file `spool`.
 fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
     let file =
         std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
@@ -624,11 +660,8 @@ fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
     let pipe = !meta.is_file();
-    let mut ar = tar::Archive::new(TarGuard::new(file, budget, pipe));
-    let mut blobs = Blobs {
-        spool,
-        at: HashMap::new(),
-    };
+    let mut ar = tar::Archive::new(TarGuard::new(&file, budget, pipe));
+    let mut at = HashMap::new();
     let mut end = 0u64;
     let mut index_bytes = None;
     let mut docker_manifest = None;
@@ -680,14 +713,17 @@ fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
             );
         }
         if let Some(digest) = digest {
-            // A copy of a blob already spooled is hashed and charged, but not stored again, so
-            // a small archive cannot repeat one large blob to fill the target's file system.
-            let again = blobs.at.contains_key(digest);
+            // A copy of a blob already seen is hashed and charged, but not stored again, so a
+            // small piped archive cannot repeat one large blob to fill the target's file system.
+            // tar reads a blob entry (a plain file, checked above) as its bytes in the archive
+            // from `start`, which is where an archive file's blob is read again.
+            let again = at.contains_key(digest);
+            let start = e.raw_file_position();
             let mut out = Hashing {
-                out: if again {
+                out: if again || !pipe {
                     Box::new(std::io::sink()) as Box<dyn std::io::Write>
                 } else {
-                    Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &blobs.spool))
+                    Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &spool))
                 },
                 hash: Sha256::new(),
             };
@@ -704,9 +740,11 @@ fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
             if actual != digest {
                 bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
             }
-            if !again {
-                blobs.at.insert(digest.to_string(), (end, len));
+            if !again && pipe {
+                at.insert(digest.to_string(), (end, len));
                 end += len;
+            } else if !again {
+                at.insert(digest.to_string(), (start, len));
             }
             continue;
         }
@@ -724,8 +762,13 @@ fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
         Doc::Manifest,
     )
     .context("parsing index.json")?;
+    drop(ar);
     Ok(Layout {
-        blobs,
+        blobs: Blobs {
+            file: if pipe { spool } else { file },
+            at,
+            in_place: !pipe,
+        },
         index,
         docker_manifest,
     })
@@ -2687,7 +2730,7 @@ fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
 // A JSON blob (index, manifest, config), read back into memory. Refused over MAX_JSON_BYTES before
 // any read, so a hostile index cannot name a 2 GiB layer as its manifest (TASK-573).
 fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
-    let mut reader = blobs.reader(digest)?;
+    let reader = blobs.reader(digest)?;
     // The digest names a blob the archive holds, so it is hex.
     if reader.len > MAX_JSON_BYTES {
         bail!(
@@ -2698,14 +2741,17 @@ fn blob(blobs: &Blobs, digest: &str) -> Result<Vec<u8>> {
         );
     }
     let mut bytes = Vec::with_capacity(usize::try_from(reader.len).unwrap_or(0));
-    reader
-        .read_to_end(&mut bytes)
-        .context("reading the spool file")?;
+    let mut reader = Rehash::new(reader);
+    reader.read_to_end(&mut bytes).context("reading a blob")?;
+    reader.check(digest)?;
     Ok(bytes)
 }
 
 // The read size for spool files.
 const SPOOL_BUF: usize = 64 * 1024;
+
+// A spool file, as an error names it.
+const SPOOL: &str = "the spool file";
 
 // Where `unpack` may spool blobs and inflated layers, best first: the nearest directory at or
 // above `dest`, so the spool is on the file system that must hold the layers anyway, not on a
@@ -2773,14 +2819,33 @@ fn same_dev(a: &Path, b: &Path) -> bool {
 // An unnamed file in `dir` (O_TMPFILE, or where the file system lacks it, a random name unlinked
 // at once), so no path reaches its hostile bytes and it is gone however unpack ends.
 fn spool_file(dir: &Path) -> Result<std::fs::File> {
-    tempfile::tempfile_in(dir).with_context(|| format!("making a spool file in {}", printable(dir)))
+    let file = tempfile::tempfile_in(dir)
+        .with_context(|| format!("making a spool file in {}", printable(dir)))?;
+    #[cfg(test)]
+    SPOOL_FILES.with_borrow_mut(|files| files.extend(file.try_clone()));
+    Ok(file)
 }
 
-// Every verified blob: where each sits in one spool file, by its sha256 hex digest.
+// Every spool file made on this thread, so a test can read their sizes after the unpack.
+#[cfg(test)]
+thread_local!(static SPOOL_FILES: std::cell::RefCell<Vec<std::fs::File>> =
+    const { std::cell::RefCell::new(Vec::new()) });
+
+// Run by `run_within` once `read_archive` has verified every blob, so a test can rewrite the
+// archive between the passes.
+#[cfg(test)]
+type Hook = Box<dyn FnOnce(&Path)>;
+#[cfg(test)]
+thread_local!(static BETWEEN_PASSES: std::cell::Cell<Option<Hook>> =
+    const { std::cell::Cell::new(None) });
+
+// Every verified blob: where each sits in `file`, by its sha256 hex digest. `file` is the
+// archive itself when it is a regular file (`in_place`), and for a pipe the spool file.
 #[derive(Debug)]
 struct Blobs {
-    spool: std::fs::File,
+    file: std::fs::File,
     at: HashMap<String, (u64, u64)>,
+    in_place: bool,
 }
 
 impl Blobs {
@@ -2795,22 +2860,30 @@ impl Blobs {
                 shown(digest, SHOWN_MAX)
             )
         })?;
-        Ok(Region::new(&self.spool, start, len))
+        let name = if self.in_place {
+            "the OCI archive"
+        } else {
+            SPOOL
+        };
+        Ok(Region::new(&self.file, name, start, len))
     }
 }
 
-// `len` bytes of a spool file from `start`, read in place with positioned reads.
+// `len` bytes of a file from `start`, read in place with positioned reads.
 struct Region<'a> {
     file: &'a std::fs::File,
+    // What `file` is, for an error.
+    name: &'static str,
     start: u64,
     len: u64,
     pos: u64,
 }
 
 impl<'a> Region<'a> {
-    fn new(file: &'a std::fs::File, start: u64, len: u64) -> Self {
+    fn new(file: &'a std::fs::File, name: &'static str, start: u64, len: u64) -> Self {
         Region {
             file,
+            name,
             start,
             len,
             pos: 0,
@@ -2827,10 +2900,10 @@ impl Read for Region<'_> {
         }
         let n = self.file.read_at(&mut buf[..n], self.start + self.pos)?;
         if n == 0 {
-            // The spool is shorter than the blob it holds: never a clean end.
+            // The file is shorter than the blob it holds: never a clean end.
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
-                "the spool file ends before the blob it holds",
+                format!("{} ends before the blob it holds", self.name),
             ));
         }
         self.pos += n as u64;
@@ -2848,14 +2921,14 @@ impl Seek for Region<'_> {
         self.pos = pos.ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "seek before the start of a spooled blob",
+                "seek before the start of a blob",
             )
         })?;
         Ok(self.pos)
     }
 }
 
-// Writes on to the spool, hashing what it wrote.
+// Writes on to `out`, the spool or a sink, hashing what it wrote.
 struct Hashing<W> {
     out: W,
     hash: Sha256,
@@ -2873,6 +2946,41 @@ impl<W: std::io::Write> std::io::Write for Hashing<W> {
     }
 }
 
+// Reads a blob on, hashing what it read, so its use can check that the bytes are still the
+// ones `read_archive` verified. Something else can rewrite an archive file between the passes.
+struct Rehash<R> {
+    inner: R,
+    hash: Sha256,
+}
+
+impl<R: Read> Rehash<R> {
+    fn new(inner: R) -> Self {
+        Rehash {
+            inner,
+            hash: Sha256::new(),
+        }
+    }
+
+    // Hash the rest of the blob, and refuse unless the whole of it hashes to `digest`, a verified
+    // blob's.
+    fn check(mut self, digest: &str) -> Result<()> {
+        std::io::copy(&mut self, &mut std::io::sink()).context("reading a blob")?;
+        if hex(self.hash.finalize()) != digest {
+            bail!("blob sha256:{digest} changed in the archive after unpack verified it; refusing");
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for Rehash<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+// A sink never fails, so a write error is the spool's.
 fn spool_err(err: std::io::Error) -> std::io::Error {
     std::io::Error::new(err.kind(), format!("writing the spool file: {err}"))
 }
@@ -5160,8 +5268,31 @@ mod tests {
         assert!(dest.join("loop").symlink_metadata().is_ok());
     }
 
-    // TASK-449: a blob stored many times is spooled once, so a small archive cannot fill the
-    // target's file system. Each copy is still hashed, and a tampered copy still refuses.
+    // A FIFO in `dir` that a thread writes `data` to, as a piped archive.
+    fn piped(dir: &Path, data: Vec<u8>) -> PathBuf {
+        let fifo = dir.join("piped.tar");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let writer = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&writer)
+                .and_then(|mut w| w.write_all(&data));
+        });
+        fifo
+    }
+
+    // TASK-449: a blob stored many times in a piped archive is spooled once, so a small archive
+    // cannot fill the target's file system. Each copy is still hashed, and a tampered copy still
+    // refuses. TASK-571: an archive file spools no blob at all.
     #[test]
     fn a_blob_stored_many_times_is_spooled_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5175,8 +5306,15 @@ mod tests {
             ("index.json", b"{}"),
         ];
         std::fs::write(&path, tar_of(&entries)).unwrap();
-        let Layout { blobs, .. } = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap();
-        assert_eq!(blobs.spool.metadata().unwrap().len(), body.len() as u64);
+        let spool = spool_file(tmp.path()).unwrap();
+        let Layout { blobs, .. } = read_archive(&path, spool.try_clone().unwrap()).unwrap();
+        assert!(blobs.in_place);
+        assert_eq!(spool.metadata().unwrap().len(), 0);
+        assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+        let fifo = piped(tmp.path(), tar_of(&entries));
+        let Layout { blobs, .. } = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap();
+        assert!(!blobs.in_place);
+        assert_eq!(blobs.file.metadata().unwrap().len(), body.len() as u64);
         assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
 
         let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
@@ -5194,11 +5332,166 @@ mod tests {
         let file = tempfile::tempfile().unwrap();
         file.write_all_at(b"abc", 0).unwrap();
         let mut bytes = Vec::new();
-        let err = Region::new(&file, 1, 8)
+        let err = Region::new(&file, SPOOL, 1, 8)
             .read_to_end(&mut bytes)
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
+        assert_eq!(
+            err.to_string(),
+            "the spool file ends before the blob it holds"
+        );
         assert_eq!(bytes, b"bc");
+    }
+
+    // Write `new` over the first copy of `old`, of the same length, in the file at `path`: the
+    // same inode, as a rewrite in place leaves it.
+    fn rewrite_in_place(path: &Path, old: &[u8], new: &[u8]) {
+        assert_eq!(old.len(), new.len());
+        let bytes = std::fs::read(path).unwrap();
+        let at = bytes
+            .windows(old.len())
+            .position(|w| w == old)
+            .expect("the archive holds the blob");
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.write_all_at(new, at as u64).unwrap();
+    }
+
+    // TASK-571: an archive file is read again in place, so a JSON blob rewritten after
+    // `read_archive` verified it is refused at use.
+    #[test]
+    fn a_json_blob_rewritten_after_the_check_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = br#"{"layers":[]}"#;
+        let digest = hex(Sha256::digest(body));
+        let path = tmp.path().join("img.tar");
+        std::fs::write(
+            &path,
+            tar_of(&[
+                (&format!("blobs/sha256/{digest}"), body),
+                ("index.json", b"{}"),
+            ]),
+        )
+        .unwrap();
+        let Layout { blobs, .. } = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap();
+        rewrite_in_place(&path, body, br#"{"layers":{}}"#);
+        let err = format!("{:#}", blob(&blobs, &digest).unwrap_err());
+        assert_eq!(
+            err,
+            format!(
+                "blob sha256:{digest} changed in the archive after unpack verified it; refusing"
+            )
+        );
+    }
+
+    // TASK-571: a gzip or uncompressed layer rewritten between the passes is refused before
+    // anything of it is applied.
+    #[test]
+    fn a_layer_rewritten_between_the_passes_is_refused() {
+        // Stored deflate blocks, so two inputs of one length give gzip blobs of one length.
+        let stored_gzip = |data: &[u8]| {
+            use std::io::Write;
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let (honest, forged) = (tar_of(&[("a", b"honest")]), tar_of(&[("a", b"forged")]));
+        for (media, old, new) in [
+            (TAR, honest.clone(), forged.clone()),
+            (GZIP_LAYER, stored_gzip(&honest), stored_gzip(&forged)),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let archive = one_layer_archive(tmp.path(), media, &old);
+            let digest = hex(Sha256::digest(&old));
+            BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
+                rewrite_in_place(archive, &old, &new)
+            })));
+            let dest = tmp.path().join("out");
+            let err = format!("{:#}", run(&archive, &dest).unwrap_err());
+            assert_eq!(
+                err,
+                format!(
+                    "blob sha256:{digest} changed in the archive after unpack verified it; refusing"
+                ),
+                "{media}"
+            );
+            assert!(!dest.join("a").exists(), "{media}");
+        }
+    }
+
+    // TASK-571: an archive file cut short between the passes is named in the refusal.
+    #[test]
+    fn an_archive_cut_short_between_the_passes_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = tar_of(&[("a", b"x")]);
+        let archive = one_layer_archive(tmp.path(), TAR, &layer);
+        BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
+            let bytes = std::fs::read(archive).unwrap();
+            let at = bytes.windows(layer.len()).position(|w| w == layer).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(archive)
+                .unwrap();
+            file.set_len((at + 10) as u64).unwrap();
+        })));
+        let dest = tmp.path().join("out");
+        let err = format!("{:#}", run(&archive, &dest).unwrap_err());
+        assert_eq!(
+            err,
+            "reading a layer: the OCI archive ends before the blob it holds"
+        );
+        assert!(!dest.join("a").exists());
+    }
+
+    // TASK-571: an archive file of large distinct blobs, sparse on disk, spools no blob, and
+    // each layer once while it is applied. A piped archive still spools its blobs.
+    #[test]
+    fn a_sparse_archive_spools_only_the_layer_being_applied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zeros = vec![0u8; 1 << 20];
+        let layers: Vec<Vec<u8>> = ["a", "b", "c"]
+            .iter()
+            .map(|name| tar_of(&[(name, &zeros[..])]))
+            .collect();
+        let gzipped = gzip_of(&layers[2]);
+        let listed: Vec<(&str, &[u8])> =
+            vec![(TAR, &layers[0]), (TAR, &layers[1]), (GZIP_LAYER, &gzipped)];
+        let dense = std::fs::read(archive_of_layers(tmp.path(), &listed)).unwrap();
+        // Holes where the archive is zeros, as a sparse or compressed-on-disk file reads.
+        let path = tmp.path().join("sparse.tar");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(dense.len() as u64).unwrap();
+        for (i, block) in dense.chunks(4096).enumerate() {
+            if block.iter().any(|&b| b != 0) {
+                file.write_all_at(block, (i * 4096) as u64).unwrap();
+            }
+        }
+        drop(file);
+        let spooled = || {
+            SPOOL_FILES
+                .take()
+                .iter()
+                .map(|f| f.metadata().unwrap().len())
+                .collect::<Vec<_>>()
+        };
+
+        run(&path, &tmp.path().join("out")).unwrap();
+        let sizes = spooled();
+        // The blob spool, then one spool per layer, each the layer as tar reads it.
+        let layer_lens: Vec<u64> = layers.iter().map(|l| l.len() as u64).collect();
+        assert_eq!(sizes, [&[0][..], &layer_lens].concat());
+
+        let piped = piped(tmp.path(), dense.clone());
+        run(&piped, &tmp.path().join("out2")).unwrap();
+        let sizes = spooled();
+        // Every blob in the blob spool; only the gzip layer gets a spool of its own.
+        let blobs_len: u64 = tar::Archive::new(&dense[..])
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.path().unwrap().starts_with("blobs"))
+            .map(|e| e.size())
+            .sum();
+        assert_eq!(sizes, [blobs_len, layer_lens[2]]);
     }
 
     #[test]
