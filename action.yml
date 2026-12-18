@@ -215,7 +215,7 @@ inputs:
 
 outputs:
   image:
-    description: The loaded image tag (empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine).
+    description: The loaded image tag (empty when `output` staged a rootfs, or when `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine).
     value: ${{ steps.pack.outputs.image }}
   rootfs:
     description: The staged rootfs directory (empty when an image was built).

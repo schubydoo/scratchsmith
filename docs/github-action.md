@@ -120,8 +120,8 @@ action-specific:
     - Quotes are not honoured, so a value cannot hold a space.
     - An unquoted `*` or `?` expands against the workspace.
 
-With `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, the `image`
-output is empty. Only the default sink, the load into the container engine (docker, podman or
+With `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`,
+the `image` output is empty. Only the default sink, the load into the container engine (docker, podman or
 nerdctl), sets it. The sink is where `pack` delivers the image. With an empty `image`, the
 `push` input fails.
 
@@ -198,6 +198,6 @@ the `packages` input to `none`.
 
 | Output | Description |
 |---|---|
-| `image` | The loaded image tag. It is empty when `output` staged a rootfs, or when `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine. |
+| `image` | The loaded image tag. It is empty when `output` staged a rootfs, or when `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine. |
 | `rootfs` | The staged rootfs directory. When an image was built instead, this is empty. |
 | `report` | The full pack report as JSON. |
