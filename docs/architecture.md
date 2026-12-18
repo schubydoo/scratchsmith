@@ -82,24 +82,24 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       it stages. It must be at its real path, a regular file, and a shared object of libc's class
       and machine. That is stricter than a library. A library of another class or machine stages
       with a note.
-    - Swap protection: the resolver keeps each library, each `--include`d file and the loader
-      open from its first read. The stager copies that open file, so a file swapped in at the
-      path afterwards does not ship. A write in place still reaches the open file, so its copy
-      must have the length and modification time of the first read, or the pack fails. That
-      check misses three writes: a rewrite to the same length within the granularity of the
-      modification time, a writer that sets the modification time back, and a write through a
-      shared memory map whose time update has not landed yet. The resolver holds at most 256
-      files open at once, across the whole pack. That is well under the usual limit of 1024 open
-      files. Past it, the resolver keeps the SHA-256 of the bytes it read, and the staged copy
+    - Swap protection: the resolver keeps each library, each `--include`d file and the loader open
+      from its first read. The stager copies that open file, so a file swapped in at the path
+      afterwards does not ship. A write in place still reaches the open file. So the copy must have
+      as many bytes as the first read, and the file must keep the same modification time, or the
+      pack fails. That check misses three writes: a rewrite to the same length within the
+      granularity of the modification time, a writer that sets the modification time back, and a
+      write through a shared memory map whose time update has not landed yet. The resolver holds at
+      most 256 files open at once, across the whole pack. That is well under the usual limit of 1024
+      open files. Past it, the resolver keeps the SHA-256 of the bytes it read, and the staged copy
       must have the same bytes. An NSS module that is also one of those libraries copies from the
       same open file. Any other NSS module copies from the file that its check read, and the copy
-      must match the hash of that read. A copy with no pin, neither held open nor kept as a hash,
-      is a file that was not a regular file at its first read. It must still be the kind of ELF
-      that was read first. Under `--sysroot`, each of the stager's opens of a file in the root
-      stays inside the root. The `--deny` and `--require` check, the `--add-binary` libc check
-      and the glibc version check also use what the resolver read of each library. The glibc
-      version check uses its read of the loader too. So a library or loader swapped in at its
-      path does not change what they judge.
+      must match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is
+      a file that was not a regular file at its first read. It must still be the kind of ELF that
+      was read first. Under `--sysroot`, each of the stager's opens of a file in the root stays
+      inside the root. The `--deny` and `--require` check, the `--add-binary` libc check and the
+      glibc version check also use what the resolver read of each library. The glibc version check
+      uses its read of the loader too. So a library or loader swapped in at its path does not change
+      what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       refuses any ELF in the tree whose soname has a `..` part.

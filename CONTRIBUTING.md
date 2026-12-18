@@ -155,8 +155,8 @@ A change that breaks one of these is wrong, even with every test green:
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
-   `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (jactionlint) and CodeQL
-   gates run too.
+   `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (jactionlint) and
+   CodeQL gates run too.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.

@@ -4267,7 +4267,10 @@ fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{stderr}");
         assert!(stderr.contains(cause), "{stderr}");
-        assert!(stderr.contains("scratchsmith stopped rpmdb"), "{stderr}");
+        assert!(
+            stderr.contains(", so scratchsmith stopped rpmdb --exportdb ("),
+            "{stderr}"
+        );
         assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
     }
 }

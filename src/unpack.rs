@@ -993,8 +993,15 @@ fn read_bounded(
         len += n as u64;
     }
     if len > cap {
+        let mib = if cap >= 1 << 20 {
+            // Every MiB-sized cap is a whole number of MiB, so this never rounds down.
+            debug_assert_eq!(cap % (1 << 20), 0);
+            format!(" ({} MiB)", cap >> 20)
+        } else {
+            String::new()
+        };
         bail!(
-            "OCI archive entry {} is larger than {cap} bytes; refusing",
+            "OCI archive entry {} is larger than {cap} bytes{mib}; refusing",
             shown(name, SHOWN_MAX)
         );
     }
@@ -8727,7 +8734,9 @@ mod tests {
             }
             let err = format!("{:#}", result.unwrap_err());
             assert!(
-                err.contains("OCI archive entry \"index.json\" is larger than 4194304 bytes"),
+                err.contains(
+                    "OCI archive entry \"index.json\" is larger than 4194304 bytes (4 MiB)"
+                ),
                 "{err}"
             );
         }
@@ -8754,7 +8763,9 @@ mod tests {
             }
             let err = format!("{:#}", result.unwrap_err());
             assert!(
-                err.contains("OCI archive entry \"manifest.json\" is larger than 4194304 bytes"),
+                err.contains(
+                    "OCI archive entry \"manifest.json\" is larger than 4194304 bytes (4 MiB)"
+                ),
                 "{err}"
             );
         }

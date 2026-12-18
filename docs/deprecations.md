@@ -11,8 +11,8 @@ This page has four lists, one for each kind of change:
 
 - Deprecated input shapes: these warn now, and the next major version refuses them.
 - Tolerances: these also change only in a major version.
-- Refused input: a minor release can refuse input that is the attack itself, or a flag pair whose
-  gate passes what it never checked.
+- Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
+  pair whose gate passes what it never checked.
 - Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.
 
@@ -125,7 +125,7 @@ that is not an ELF and exits `1`. glibc cannot load such a module, so name looku
 never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
-### A library, loader or included file swapped while `pack` runs
+### A library, loader or included file swapped or written in place while `pack` runs { #a-library-loader-or-included-file-swapped-while-pack-runs }
 
 `pack` read each library, the loader and each `--include`d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
@@ -142,10 +142,11 @@ refused the same way.
 
 Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
-the copy. Now `pack` refuses a copy whose length or modification time differs from the first
-read, names the file and exits `1`. This check misses three writes: a rewrite to the same length
-within the granularity of the modification time, a writer that sets the modification time back,
-and a write through a shared memory map whose time update has not landed yet.
+the copy. Now, when the number of bytes it copied or the file's modification time differs
+from the first read, `pack` refuses the copy, names the file and exits `1`. This check misses
+three writes: a rewrite to the same length within the granularity of the modification time, a
+writer that sets the modification time back, and a write through a shared memory map whose time
+update has not landed yet.
 
 A refused copy: a swap needs someone else with write access to the directory while `pack` runs,
 and a write in place needs someone else with write access to the file. So no working pack depends
@@ -255,7 +256,7 @@ headers and skipped entries did not count toward a pipe's 16 GiB. Now `unpack` r
 those over 1 MiB, and counts every byte it reads from the archive. An OCI layout's names are a
 few hundred bytes, so no image archive holds one near the limit.
 
-### An image manifest or config over 4 MiB
+### An image index, manifest or config over 4 MiB
 
 Through 2.6.2, `unpack` read `index.json`, `manifest.json` and each image index, manifest and
 config blob whole into memory, up to the entry limit of 2 GiB plus 2 MiB. So an archive could
@@ -268,6 +269,16 @@ digest, and the limit. The `distribution` registry refuses a manifest or index o
 image config is far smaller, so no working image has one. An `index.json` or `manifest.json`
 takes a few hundred bytes for each image, so it needs thousands of images in one archive to
 reach the limit.
+
+### An archive file that changes while `unpack` runs
+
+In 2.6.2, when `unpack` first read and verified a blob of an archive file, it copied the blob to a
+temporary file and used that copy. Now, when it uses a blob, it reads it from the archive file
+again and checks its digest again. If the blob changed, or the archive file now ends before the
+blob does, `unpack` refuses it and exits `1`. It refuses a layer before it applies any of it, and
+the layers before it are already applied. Only another writer that changes the archive while
+`unpack` runs can cause this, so no working unpack depends on it. An archive from a pipe is read
+once, as before.
 
 ### A gzip layer of more than one member
 

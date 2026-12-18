@@ -281,8 +281,9 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
     // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
-    // `--cmd` does not silence it: busybox and toybox take an applet as the first argument,
-    // a single-binary coreutils does not, and pack cannot tell which one it packed.
+    // `--cmd` does not silence it: busybox, toybox and the uutils coreutils take an applet as
+    // the first argument, GNU's single-binary coreutils does not, and pack cannot tell which one
+    // it packed.
     if let (true, Some(named)) = (opts.image.entrypoint.is_empty(), &tree.named) {
         let fix = linked_name_warning(named, &tree.entrypoint, tree.named_linked);
         warnings.extend(fix);
