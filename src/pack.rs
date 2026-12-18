@@ -285,13 +285,11 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
     // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
-    if opts.image.entrypoint.is_empty() && opts.source.is_none() {
-        let typed = named.as_deref().unwrap_or(binary);
-        if let Ok(path) = stager::named_binary_path(typed) {
-            let keeps_link = opts.symlinks != stager::SymlinkMode::CopyAll;
-            let named = resolution.image_path(&path);
-            warnings.extend(linked_name_warning(&named, &tree.entrypoint, keeps_link));
-        }
+    // `--cmd` does not silence it: busybox and toybox take an applet as the first argument,
+    // a single-binary coreutils does not, and pack cannot tell which one it packed.
+    if let (true, Some(named)) = (opts.image.entrypoint.is_empty(), &tree.named) {
+        let fix = linked_name_warning(named, &tree.entrypoint, tree.named_linked);
+        warnings.extend(fix);
     }
     // Gate on the library policy over everything staged (resolved libs, the loader, the NSS
     // modules and the `--add-binary` libraries), so a denied library cannot slip in via the
@@ -2051,8 +2049,8 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
     }
     let shown = resolver::printable(named);
     let fix = match keeps_link {
-        true => format!("--entrypoint {shown}"),
-        false => format!("--symlinks copy-unsafe --entrypoint {shown}"),
+        true => format!("--entrypoint {}", shell_word(named)),
+        false => format!("--symlinks copy-unsafe --entrypoint {}", shell_word(named)),
     };
     Some(format!(
         "{shown} is a link to {real}, and the image runs {real}. A program that acts on the \
@@ -2062,6 +2060,20 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
         real_name = resolver::printable(Path::new(real)),
         name = resolver::printable(Path::new(name)),
     ))
+}
+
+// `path` as one shell word, so the fix pastes as it is. A name with a control character cannot
+// be pasted anyway, and stays escaped so it cannot forge a line.
+fn shell_word(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
+    if raw.chars().any(resolver::breaks_a_line) {
+        return resolver::printable(path);
+    }
+    if raw.bytes().all(plain) {
+        return raw.into_owned();
+    }
+    format!("'{}'", raw.replace('\'', r"'\''"))
 }
 
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
@@ -3063,6 +3075,8 @@ mod tests {
             entrypoint: PathBuf::from("/app"),
             loader: None,
             machine: None,
+            named: None,
+            named_linked: false,
         };
         let files = bundled_files(Path::new("/app"), &tree, &res, &staged);
         assert!(
@@ -3422,6 +3436,12 @@ mod tests {
         // A name from the file system is escaped, as every printed path is.
         let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false).unwrap();
         assert!(!odd.contains('\x1b'), "{odd}");
+        // TASK-587: the fix is one shell word, so a path with a space or a quote pastes.
+        let spaced = linked_name_warning(Path::new("/my apps/it's/id"), real, true).unwrap();
+        assert!(
+            spaced.contains(r"add `--entrypoint '/my apps/it'\''s/id'`"),
+            "{spaced}"
+        );
     }
 
     #[test]
