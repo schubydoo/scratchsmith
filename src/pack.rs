@@ -4,7 +4,7 @@
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
-use crate::resolver::{self, Libc, Sysroot};
+use crate::resolver::{self, Libc, Root, Sysroot};
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
@@ -189,18 +189,16 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     };
     // A binary under `--sysroot` is found as the root sees it: a link in the root must not
     // lead to a host file (TASK-339). Every read below takes this real path.
-    let real = match &opts.sysroot {
-        Some(root) => resolver::locate(root, binary)?,
-        None => binary.to_path_buf(),
+    let real = match opts.sysroot.is_host() {
+        true => binary.to_path_buf(),
+        false => resolver::locate(&opts.sysroot, binary)?,
     };
     // The name the user typed, spelled in the root when it lies there, for the stager's
     // link back to the binary.
-    let named = opts
-        .sysroot
-        .as_ref()
-        .map(|root| resolver::named_in(root, binary).unwrap_or_else(|| binary.to_path_buf()));
+    let named = (!opts.sysroot.is_host())
+        .then(|| resolver::named_in(&opts.sysroot, binary).unwrap_or_else(|| binary.to_path_buf()));
     let binary = real.as_path();
-    let root = opts.sysroot.as_deref().unwrap_or(Path::new("/"));
+    let root = opts.sysroot.path();
     #[cfg(test)]
     if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
         swap(binary);
@@ -238,14 +236,14 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         eprintln!("warning: {line}");
     }
 
-    if let Some(root) = &opts.sysroot {
-        refuse_for_sysroot(binary, &info, root)?;
+    if !opts.sysroot.is_host() {
+        refuse_for_sysroot(binary, &info, &opts.sysroot)?;
     }
     let strip = match opts.strip {
         true => Some(strip_program(
             binary,
             &info,
-            opts.sysroot.is_some(),
+            !opts.sysroot.is_host(),
             tool_runs,
         )?),
         false => None,
@@ -341,7 +339,7 @@ fn add_binary_libs(
     for add in added {
         let shown = add.src.display().to_string().escape_debug().to_string();
         // Found as the root sees it, like the packed binary (TASK-331).
-        let src = match sysroot.root() == Path::new("/") {
+        let src = match sysroot.root().is_host() {
             true => add.src.clone(),
             false => resolver::locate(sysroot.root(), &add.src)
                 .with_context(|| format!("--add-binary {shown}"))?,
@@ -363,7 +361,7 @@ fn add_binary_libs(
         })?;
         added_binary_fits(binary, main, &info, &shown)?;
         // Its real path, for `$ORIGIN`: `src` already is one under `--sysroot`.
-        let real = match sysroot.root() == Path::new("/") {
+        let real = match sysroot.root().is_host() {
             true => std::fs::canonicalize(&add.src)
                 .with_context(|| format!("--add-binary {shown}: resolving its real path"))?,
             false => src.clone(),
@@ -560,8 +558,7 @@ fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
     if !(opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())) {
         return Ok(());
     }
-    let root = opts.sysroot.as_deref().unwrap_or(Path::new("/"));
-    let bytes = resolver::read_in_root(root, binary)?;
+    let bytes = resolver::read_in_root(&opts.sysroot, binary)?;
     if resolver::has_go_build_info(&bytes) {
         bail!(crate::cli::UsageError(GO_UPX_SCAN_GATE.into()));
     }
@@ -921,16 +918,16 @@ fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
 // The root whose package database names the owners: `--sysroot` in the canonical form the
 // resolver's host paths start with, or the host's `/`.
 fn database_root(opts: &PackOptions) -> Result<PathBuf> {
-    match &opts.sysroot {
-        Some(root) => std::fs::canonicalize(root)
-            .with_context(|| format!("reading --sysroot {}", resolver::printable(root))),
-        None => Ok(PathBuf::from("/")),
+    match opts.sysroot.is_host() {
+        true => Ok(PathBuf::from("/")),
+        false => std::fs::canonicalize(&opts.sysroot)
+            .with_context(|| format!("reading --sysroot {}", resolver::printable(&opts.sysroot))),
     }
 }
 
 // Who the database belongs to, in the messages: this host, or the `--sysroot` root.
 fn database_owner(root: &Path) -> String {
-    if root == Path::new("/") {
+    if resolver::is_host(root) {
         "this host".to_string()
     } else {
         format!("--sysroot {}", resolver::printable(root))
@@ -1272,8 +1269,8 @@ pub struct PackOptions {
     pub nss_set_in: Option<String>,
     /// Where an explicit `--locale` value is set, as for `nss_set_in`.
     pub locale_set_in: Option<String>,
-    /// The root the libraries are read under (`--sysroot`), canonical. `None` is the host `/`.
-    pub sysroot: Option<PathBuf>,
+    /// The root the libraries are read under: `--sysroot`, canonical, or the host's `/`.
+    pub sysroot: Root,
     /// Where a fetched binary came from (`pack go`): its image path, and the report's `source`.
     pub source: Option<crate::fetch::PackedSource>,
 }
@@ -1281,7 +1278,7 @@ pub struct PackOptions {
 impl PackOptions {
     // The root to resolve under: `--sysroot`, or the host's.
     fn sysroot(&self) -> Sysroot {
-        Sysroot::new(self.sysroot.as_deref().unwrap_or(Path::new("/")))
+        Sysroot::new(self.sysroot.path())
     }
 }
 
@@ -1373,7 +1370,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         bail!(crate::cli::UsageError(conflict.to_string()));
     }
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
-    let _root = opts.sysroot.as_deref().map(resolver::hold_root);
+    let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(&opts.sysroot));
     let (delivered, common) = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::EngineLoad => to_engine(binary, opts),
@@ -1383,7 +1380,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     Ok(report(
         delivered,
         common,
-        opts.sysroot.as_deref(),
+        &opts.sysroot,
         opts.source.as_ref(),
     ))
 }
@@ -1428,7 +1425,7 @@ struct Common {
 fn report(
     delivered: Delivered,
     c: Common,
-    sysroot: Option<&Path>,
+    sysroot: &Root,
     source: Option<&crate::fetch::PackedSource>,
 ) -> PackReport {
     let (mut tag, mut archive, mut pushed, mut staged_dir) = (None, None, None, None);
@@ -1456,7 +1453,7 @@ fn report(
         entrypoint: c.entrypoint,
         interpreter: c.interpreter,
         libc: c.libc,
-        sysroot: sysroot.unwrap_or(Path::new("/")).display().to_string(),
+        sysroot: sysroot.display().to_string(),
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
@@ -2743,7 +2740,7 @@ mod tests {
             staged_dir: "out".into(),
         };
         assert_eq!(
-            fields(report(rootfs, common(), None, None)),
+            fields(report(rootfs, common(), &Root::host(), None)),
             (None, None, None, s("out"), None, None)
         );
         for (smoked, smoke_ok) in [(false, None), (true, Some(true))] {
@@ -2752,7 +2749,7 @@ mod tests {
                 smoked,
             };
             assert_eq!(
-                fields(report(engine, common(), None, None)),
+                fields(report(engine, common(), &Root::host(), None)),
                 (s("app:1"), None, None, None, smoke_ok, None)
             );
         }
@@ -2760,7 +2757,7 @@ mod tests {
             archive: "x.tar".into(),
         };
         assert_eq!(
-            fields(report(archive, common(), None, None)),
+            fields(report(archive, common(), &Root::host(), None)),
             (None, s("x.tar"), None, None, None, None)
         );
         let push = Delivered::Push {
@@ -2768,7 +2765,7 @@ mod tests {
             signed: s("r/x@sha256:0"),
         };
         assert_eq!(
-            fields(report(push, common(), None, None)),
+            fields(report(push, common(), &Root::host(), None)),
             (None, None, s("r/x:1"), None, None, s("r/x@sha256:0"))
         );
     }
@@ -3602,7 +3599,7 @@ mod tests {
             }
         }
         let opts = PackOptions {
-            sysroot: Some(root.clone()),
+            sysroot: Root::new(root.clone()),
             ..Default::default()
         };
         let opens = || crate::resolver::ROOT_OPENS.with(std::cell::Cell::get);
@@ -3637,7 +3634,7 @@ mod tests {
             scan: Some(crate::supplychain::ScanRequest {
                 fail_on: Some(crate::supplychain::Severity::High),
             }),
-            sysroot: Some(root.clone()),
+            sysroot: Root::new(root.clone()),
             ..PackOptions::default()
         };
         let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
@@ -3669,7 +3666,7 @@ mod tests {
         std::fs::create_dir_all(root.join("in")).unwrap();
         std::fs::write(root.join("in/id"), &id).unwrap();
         let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = root.clone();
+        resolution.sysroot = Root::new(root.clone());
         let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let warnings = glibc_version_warnings(&root.join("d/id"), &[], &resolution);
@@ -3688,7 +3685,7 @@ mod tests {
         let mut main = resolver::read_elf_info(bin).unwrap();
         main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
         let theirs = resolver::Resolution {
-            sysroot: root.clone(),
+            sysroot: Root::new(root.clone()),
             ..Default::default()
         };
         let bin = Path::new("/app");
@@ -3739,7 +3736,7 @@ mod tests {
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/exe"), b"HOST SECRET").unwrap();
         let opts = PackOptions {
-            sysroot: Some(root.clone()),
+            sysroot: Root::new(root.clone()),
             ..Default::default()
         };
         let dest = base.join("dest");
@@ -3796,7 +3793,7 @@ mod tests {
         std::fs::write(root.join("in/id"), &id).unwrap();
         std::fs::copy(bin, root.join("in/plain")).unwrap();
         let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = root.clone();
+        resolution.sysroot = Root::new(root.clone());
         let warn = |added: &str| {
             let added = [AddFile {
                 src: root.join(added),

@@ -338,7 +338,7 @@ fn rpm_checked<T>(
 
 // The path a database under `root` knows `host` by. `None` outside the root.
 fn in_db(root: &Path, host: &Path) -> Option<PathBuf> {
-    if root == Path::new("/") {
+    if crate::resolver::is_host(root) {
         return Some(host.to_path_buf());
     }
     Some(Path::new("/").join(host.strip_prefix(root).ok()?))
@@ -357,7 +357,7 @@ fn admin_dir(root: &Path) -> PathBuf {
 // read. A relative link that stays in the root reads the same both ways, as Fedora's
 // `var/lib/rpm -> ../../usr/lib/sysimage/rpm` does. With no database there is nothing to check.
 pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()> {
-    if root == Path::new("/") {
+    if crate::resolver::is_host(root) {
         return Ok(());
     }
     // The host's walk ends at real paths, so the root is taken at its real path too.
@@ -662,6 +662,16 @@ fn as_strs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
+// dpkg-query, reading the database under `root`. The host's `/` adds no argument, so a pack
+// without `--sysroot` runs exactly the command it always did.
+fn dpkg_command(root: &Path) -> Command {
+    let mut cmd = Command::new("dpkg-query");
+    if !crate::resolver::is_host(root) {
+        cmd.arg(format!("--admindir={}", admin_dir(root).display()));
+    }
+    cmd
+}
+
 // Run dpkg-query and return its stdout. `ok` lists the exit codes that are an answer; any
 // other one is an error that carries dpkg's own words, so a broken database is never read
 // as "no packages".
@@ -669,11 +679,7 @@ fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<
     if args.is_empty() {
         return Ok(String::new());
     }
-    let mut cmd = Command::new("dpkg-query");
-    if root != Path::new("/") {
-        cmd.arg(format!("--admindir={}", admin_dir(root).display()));
-    }
-    let out = cmd
+    let out = dpkg_command(root)
         .args(flags)
         // `--` so a path can never be read as an option.
         .arg("--")
@@ -980,7 +986,7 @@ pub fn stage_records_at(
     if os_release.symlink_metadata().is_err() {
         // /etc/os-release is usually a link to /usr/lib/os-release; read through either,
         // inside the root.
-        let whose = if root == Path::new("/") {
+        let whose = if crate::resolver::is_host(root) {
             "the host's".to_string()
         } else {
             format!("{}'s", crate::resolver::printable(root))
@@ -1062,6 +1068,19 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
 mod tests {
     use super::*;
     use crate::test_support::required;
+
+    // TASK-482. Without `--sysroot` dpkg-query gets no `--admindir`; under one it reads there.
+    #[test]
+    fn dpkg_query_names_an_admindir_only_under_a_sysroot() {
+        let args = |root: &str| {
+            dpkg_command(Path::new(root))
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(args("/").is_empty(), "{:?}", args("/"));
+        assert_eq!(args("/srv/root"), ["--admindir=/srv/root/var/lib/dpkg"]);
+    }
 
     // Runs between the walk to the root's os-release and its read (TASK-562).
     thread_local! {

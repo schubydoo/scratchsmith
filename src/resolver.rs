@@ -134,7 +134,7 @@ pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
 /// cannot lead to a host file (TASK-562). There, anything but a regular file is refused
 /// unread. At `/` this is `std::fs::read`.
 pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
-    if root == Path::new("/") {
+    if is_host(root) {
         return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
     }
     match read_bounded_open(root, path, true, DEVICE_READ_CAP)? {
@@ -435,17 +435,72 @@ pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
 // Emulate the ld.so search order.
 // ---------------------------------------------------------------------------
 
+/// The root a pack reads its files under: the host's `/`, or a `--sysroot` directory. Every
+/// choice between the host's own walk and the confined one in [`canonical_in`] asks
+/// [`Root::is_host`], so "host" has one spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Root(PathBuf);
+
+impl Root {
+    /// The host's `/`.
+    pub fn host() -> Self {
+        Root(PathBuf::from("/"))
+    }
+
+    /// The root at `dir`, which the caller has made canonical (`--sysroot` is), so a
+    /// root that is `/` under another spelling cannot pass for a sysroot.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Root(dir.into())
+    }
+
+    /// Whether this is the host's `/`.
+    pub fn is_host(&self) -> bool {
+        is_host(&self.0)
+    }
+
+    /// The root as a path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Default for Root {
+    fn default() -> Self {
+        Root::host()
+    }
+}
+
+impl std::ops::Deref for Root {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Root {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Whether `root`, a root the walks take as a path, is the host's `/`: the one test behind
+/// [`Root::is_host`].
+pub(crate) fn is_host(root: &Path) -> bool {
+    root == Path::new("/")
+}
+
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
 pub struct Sysroot {
-    root: PathBuf,
+    root: Root,
     default_dirs: Vec<PathBuf>,
 }
 
 impl Sysroot {
     /// The root every absolute path is read under.
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &Root {
         &self.root
     }
 
@@ -464,7 +519,10 @@ impl Sysroot {
             "usr/lib/aarch64-linux-gnu",
         ];
         let default_dirs = rel.iter().map(|d| root.join(d)).collect();
-        Sysroot { root, default_dirs }
+        Sysroot {
+            root: Root::new(root),
+            default_dirs,
+        }
     }
 }
 
@@ -531,9 +589,9 @@ pub struct Resolution {
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
-    /// The target sysroot the libraries were found under, canonical. Empty for the host
-    /// root `/`. A host path under it sits in the image without the prefix (`image_path`).
-    pub sysroot: PathBuf,
+    /// The target sysroot the libraries were found under, canonical, or the host's `/`. A
+    /// host path under a sysroot sits in the image without the prefix (`image_path`).
+    pub sysroot: Root,
     /// The ELF type (`e_type`) read from each library a binary named and from the loader, by
     /// real path. The stager reads each file again to copy it, and a link swapped in between
     /// would ship any host file, so it checks every copy with no pin entry against this
@@ -731,17 +789,14 @@ impl Eq for Pins {}
 impl Resolution {
     /// The root its files are read under: the `--sysroot` root, or `/`.
     pub fn root(&self) -> &Path {
-        match self.sysroot.as_os_str().is_empty() {
-            true => Path::new("/"),
-            false => &self.sysroot,
-        }
+        self.sysroot.path()
     }
 
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
     /// `host` itself when there is no sysroot or the file is outside it (a binary or an
     /// `--include` the user named on the host).
     pub fn image_path(&self, host: &Path) -> PathBuf {
-        if self.sysroot.as_os_str().is_empty() {
+        if self.sysroot.is_host() {
             return host.to_path_buf();
         }
         match host.strip_prefix(&self.sysroot) {
@@ -1097,10 +1152,7 @@ fn open_flags_in(
     refuse_relative_root(root)?;
     // A path outside the root is a host path by design: a binary outside `--sysroot`, and the
     // `$ORIGIN` libraries beside it.
-    let rel = path
-        .strip_prefix(root)
-        .ok()
-        .filter(|_| root != Path::new("/"));
+    let rel = path.strip_prefix(root).ok().filter(|_| !is_host(root));
     let Some(rel) = rel else {
         return host(path);
     };
@@ -1143,7 +1195,7 @@ pub(crate) fn lstat_in(
     use rustix::fs::{AtFlags, FileType, OFlags};
     use std::os::unix::ffi::OsStrExt;
     refuse_relative_root(root)?;
-    if !path.starts_with(root) || root == Path::new("/") {
+    if !path.starts_with(root) || is_host(root) {
         let md = std::fs::symlink_metadata(path)?;
         let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
         let value = md
@@ -1208,7 +1260,7 @@ impl Drop for HeldRoot {
 pub(crate) fn hold_root(root: &Path) -> HeldRoot {
     use rustix::fs::{Mode, OFlags};
     let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let opened = match root.is_absolute() && root != Path::new("/") {
+    let opened = match root.is_absolute() && !is_host(root) {
         true => rustix::fs::open(root, at, Mode::empty()).ok(),
         false => None,
     };
@@ -1666,10 +1718,10 @@ fn walk(
     }
     let libs = lib_values(sysroot, &root_info, source);
 
-    let mut resolution = Resolution::default();
-    if sysroot.root != Path::new("/") {
-        resolution.sysroot = sysroot.root.clone();
-    }
+    let mut resolution = Resolution {
+        sysroot: sysroot.root.clone(),
+        ..Resolution::default()
+    };
 
     // The loader answers to its PT_INTERP string and its DT_SONAME.
     let mut loader_names: Vec<(String, PathBuf)> = Vec::new();
@@ -2482,10 +2534,10 @@ fn resolve_musl(
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
 
-    let mut resolution = Resolution::default();
-    if sysroot.root != Path::new("/") {
-        resolution.sysroot = sysroot.root.clone();
-    }
+    let mut resolution = Resolution {
+        sysroot: sysroot.root.clone(),
+        ..Resolution::default()
+    };
     let path_file = musl_path_file(interp, arch);
     // Each system dir as the image names it, and as it sits under the sysroot.
     let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(&sysroot.root, &path_file)
@@ -3470,7 +3522,7 @@ fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
     // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
     // (TASK-364). Expand the chroot name, then put the root back in front.
-    if from_origin && root != Path::new("/") {
+    if from_origin && !is_host(root) {
         if let Ok(rel) = origin_dir.strip_prefix(root) {
             let chroot_origin = Path::new("/").join(rel);
             let expanded = expand_tokens_as(entry, &chroot_origin, platform, lib);
@@ -3510,7 +3562,7 @@ fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) ->
 // Whether `path` names a file once its links are walked inside `root` (see `canonical_in`).
 // At `/` that is the host's own walk.
 fn exists_in(root: &Path, path: &Path) -> bool {
-    if root == Path::new("/") {
+    if is_host(root) {
         path.exists()
     } else {
         canonical_in(root, path).is_some_and(|real| real.exists())
@@ -3531,7 +3583,7 @@ fn find_fitting(
         return find_lib(soname, search, origin_dir, root);
     }
     for candidate in search.iter().map(|dir| dir.join(soname)) {
-        let real = if root == Path::new("/") {
+        let real = if is_host(root) {
             candidate.clone()
         } else {
             match canonical_in(root, &candidate) {
@@ -3586,7 +3638,7 @@ fn arch_label(is_64: bool, machine: u16) -> String {
 // Reroot an absolute path inside the sysroot. Paths already under the root (e.g.
 // $ORIGIN results) are left alone so we do not double-root them.
 fn reroot(root: &Path, path: &Path) -> PathBuf {
-    if root == Path::new("/") || path.starts_with(root) {
+    if is_host(root) || path.starts_with(root) {
         return path.to_path_buf();
     }
     match path.strip_prefix("/") {
@@ -3732,7 +3784,7 @@ fn canonical(path: &Path) -> PathBuf {
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     const MAX_LINKS: usize = 40;
-    if root == Path::new("/") {
+    if is_host(root) {
         return Some(canonical(path));
     }
     let Ok(rel) = path.strip_prefix(root) else {
@@ -3824,7 +3876,8 @@ pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
 // the host's walk either. The shortest ancestor whose host walk lands in the root is where
 // the root starts, and the rest is walked in the root.
 pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
-    if root.as_os_str().is_empty() || root == Path::new("/") {
+    // A root that is not absolute (empty, say) holds no absolute path.
+    if is_host(root) || !root.is_absolute() {
         return None;
     }
     let abs = std::path::absolute(path).ok()?;
@@ -3871,6 +3924,21 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::{dso_bytes, required};
+
+    // TASK-482. Only `/` is the host: a canonical directory is a sysroot, and a resolution
+    // with none set reads the host.
+    #[test]
+    fn only_slash_is_the_host_root() {
+        assert!(Root::host().is_host());
+        assert!(Root::new("/").is_host());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        assert!(!Root::new(&dir).is_host());
+        assert!(!Sysroot::new(&dir).root().is_host());
+        let host = Resolution::default();
+        assert!(host.sysroot.is_host());
+        assert_eq!(host.root(), Path::new("/"));
+    }
 
     thread_local! {
         // TASK-563: a swap of a directory for a link, armed for one helper's read.

@@ -3,7 +3,7 @@
 
 use scratchsmith::image::{smoke_run, ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
-use scratchsmith::resolver::{resolve, Sysroot};
+use scratchsmith::resolver::{resolve, Root, Sysroot};
 use scratchsmith::stager::{AddFile, RuntimeExtras};
 use std::path::Path;
 use std::process::Command;
@@ -2383,7 +2383,7 @@ fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
         assert!(in_root.exists(), "the host follows {}", in_root.display());
     };
     let opts = PackOptions {
-        sysroot: Some(root.clone()),
+        sysroot: Root::new(root.clone()),
         ..Default::default()
     };
     let module = libc_dir(&resolution).join("libnss_files.so.2");
@@ -2434,7 +2434,7 @@ fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink("/root/.docker/config.json", &module).unwrap();
     let opts = PackOptions {
-        sysroot: Some(root.clone()),
+        sysroot: Root::new(root.clone()),
         ..Default::default()
     };
     let out = tmp.path().join("out");
@@ -2594,7 +2594,7 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
         (got.map(|_| ()), shipped)
     };
     let sysroot = || PackOptions {
-        sysroot: Some(root.clone()),
+        sysroot: Root::new(root.clone()),
         ..Default::default()
     };
     // The root spelled through a host link to it takes the root's walk too.
@@ -2679,7 +2679,7 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
     assert_eq!(report.sysroot, "/");
     let under = tmp.path().join("under");
     let opts = PackOptions {
-        sysroot: Some(std::fs::canonicalize(&root).unwrap()),
+        sysroot: Root::new(std::fs::canonicalize(&root).unwrap()),
         ..Default::default()
     };
     let report = scratchsmith::pack::stage_only(bin, &under, &opts).unwrap();
@@ -2859,7 +2859,7 @@ fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
         let out = base.join("out");
         let _ = std::fs::remove_dir_all(&out);
         let opts = PackOptions {
-            sysroot: Some(root.clone()),
+            sysroot: Root::new(root.clone()),
             add_binaries: vec![AddFile {
                 src: link,
                 dst: "/usr/local/bin/tool".into(),

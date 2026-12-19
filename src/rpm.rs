@@ -87,7 +87,7 @@ fn rpm_command(program: &str) -> Command {
 // argument, so a pack without `--sysroot` runs exactly the command it always did.
 fn rpm_at(root: &Path, program: &str) -> Command {
     let mut cmd = rpm_command(program);
-    if root != Path::new("/") {
+    if !crate::resolver::is_host(root) {
         cmd.arg("--root").arg(root);
     }
     cmd
@@ -752,6 +752,21 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TASK-482. Without `--sysroot` rpm and rpmdb get no `--root`; under one they read there.
+    #[test]
+    fn rpm_names_a_root_only_under_a_sysroot() {
+        for program in ["rpm", "rpmdb"] {
+            let args = |root: &str| {
+                rpm_at(Path::new(root), program)
+                    .get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            };
+            assert!(args("/").is_empty(), "{program}: {:?}", args("/"));
+            assert_eq!(args("/srv/root"), ["--root", "/srv/root"], "{program}");
+        }
+    }
 
     #[test]
     fn the_database_path_cache_keeps_only_an_answer() {

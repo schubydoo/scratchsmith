@@ -117,16 +117,16 @@ fn cgo_without_source(path: &Path) -> anyhow::Error {
 }
 
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
-// prefix. `/` is the host root and the default, so it reads as unset.
-fn sysroot_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>> {
+// prefix, and `/` under any spelling is the host root, the default.
+fn sysroot_dir(dir: Option<PathBuf>) -> Result<crate::resolver::Root> {
     let Some(dir) = dir else {
-        return Ok(None);
+        return Ok(crate::resolver::Root::host());
     };
     let real = std::fs::canonicalize(&dir)
         .ok()
         .filter(|real| real.is_dir())
         .ok_or_else(|| UsageError(format!("--sysroot {} is not a directory", printable(&dir))))?;
-    Ok((real != Path::new("/")).then_some(real))
+    Ok(crate::resolver::Root::new(real))
 }
 
 /// Mark an error from a value check as a usage error. The text, cause chain included, is kept.
@@ -1118,7 +1118,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             format,
         } => {
             let root = sysroot_dir(sysroot)?;
-            let report = crate::graph::build(&binary, &include, root.as_deref())?;
+            let report = crate::graph::build(&binary, &include, &root)?;
             match format {
                 Format::Text => println!("{}", report.to_text()),
                 Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
