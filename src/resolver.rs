@@ -850,6 +850,80 @@ impl Resolution {
             eprintln!("warning: {w}");
         }
     }
+
+    /// Fold an added ELF's resolution into this one, the packed binary's. The libraries stage
+    /// at their own host paths, so one real path is one file in the image: keep the first.
+    /// Every field is named, so a new field does not compile until it gets a merge rule.
+    pub(crate) fn merge(&mut self, theirs: Resolution) {
+        let Resolution {
+            // One loader per image: `pack` refuses an added program whose loader differs.
+            interpreter: _,
+            libs,
+            missing,
+            edges,
+            hints,
+            notes,
+            arch_warnings,
+            musl,
+            // Both walks read under the same root, which `pack` passes to each.
+            sysroot: _,
+            elf_types,
+            pins,
+            objects,
+        } = theirs;
+        for lib in libs {
+            if !self.libs.iter().any(|l| l.path == lib.path) {
+                self.libs.push(lib);
+            }
+        }
+        for name in missing {
+            if !self.missing.contains(&name) {
+                self.missing.push(name);
+            }
+        }
+        self.edges.extend(edges);
+        self.hints.extend(hints);
+        self.notes.extend(notes);
+        self.arch_warnings.extend(arch_warnings);
+        // The gates judge an added program's libraries by what its walk read, as the packed one's.
+        // The record must describe the pin that ships: a path whose pin is ours keeps no record of
+        // theirs, as theirs read other bytes. Its type goes with its record, so a file that was no
+        // ELF in our read and is one in theirs (swapped in between) has neither.
+        for (path, e_type) in elf_types {
+            if !self.pins.holds(&path) {
+                self.elf_types.entry(path).or_insert(e_type);
+            }
+        }
+        for (path, object) in objects {
+            if !self.pins.holds(&path) {
+                self.objects.entry(path).or_insert(object);
+            }
+        }
+        self.pins.merge(pins);
+        // One loader, so one path file: the added program's system dirs join the packed one's.
+        // Its found-path links join too, or musl cannot open those libraries in the image.
+        // With no musl loader of ours, theirs is dropped: no loader in the image reads a path
+        // file, and `pack` refuses an added program that loads through musl when ours does not.
+        if let (Some(ours), Some(theirs)) = (&mut self.musl, musl) {
+            let MuslSearch {
+                // A function of the loader and arch alone, and theirs runs through our loader
+                // (an added program shares our PT_INTERP, an added library walks with it).
+                path_file: _,
+                system_dirs,
+                links,
+            } = theirs;
+            for dir in system_dirs {
+                if !ours.system_dirs.contains(&dir) {
+                    ours.system_dirs.push(dir);
+                }
+            }
+            for link in links {
+                if !ours.links.contains(&link) {
+                    ours.links.push(link);
+                }
+            }
+        }
+    }
 }
 
 /// Supplies the dynamic-linking facts for a file. Abstracted so the search order

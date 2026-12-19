@@ -379,7 +379,7 @@ fn add_binary_libs(
         }
         .with_context(|| format!("--add-binary {shown}"))?;
         added_libs_fit(binary, main, &src, &theirs, &shown)?;
-        merge_resolution(resolution, theirs);
+        resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
         let files = [add.dst.file_name(), real.file_name()];
         let files: Vec<String> = files
@@ -580,54 +580,6 @@ fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
          the compressed program, and may not list what it was built from. Write the SBOM and \
          scan without --upx",
     )
-}
-
-// Fold an added ELF's resolution into the packed binary's. The libraries stage at their own
-// host paths, so one real path is one file in the image: keep the first.
-fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolution) {
-    for lib in theirs.libs {
-        if !into.libs.iter().any(|l| l.path == lib.path) {
-            into.libs.push(lib);
-        }
-    }
-    for name in theirs.missing {
-        if !into.missing.contains(&name) {
-            into.missing.push(name);
-        }
-    }
-    into.edges.extend(theirs.edges);
-    into.hints.extend(theirs.hints);
-    into.notes.extend(theirs.notes);
-    into.arch_warnings.extend(theirs.arch_warnings);
-    // The gates judge an added program's libraries by what its walk read, as the packed one's.
-    // The record must describe the pin that ships: a path whose pin is ours keeps no record of
-    // theirs, as theirs read other bytes. Its type goes with its record, so a file that was no
-    // ELF in our read and is one in theirs (swapped in between) has neither.
-    for (path, e_type) in theirs.elf_types {
-        if !into.pins.holds(&path) {
-            into.elf_types.entry(path).or_insert(e_type);
-        }
-    }
-    for (path, object) in theirs.objects {
-        if !into.pins.holds(&path) {
-            into.objects.entry(path).or_insert(object);
-        }
-    }
-    into.pins.merge(theirs.pins);
-    // One loader, so one path file: the added program's system dirs join the packed one's.
-    // Its found-path links join too, or musl cannot open those libraries in the image.
-    if let (Some(ours), Some(theirs)) = (&mut into.musl, theirs.musl) {
-        for dir in theirs.system_dirs {
-            if !ours.system_dirs.contains(&dir) {
-                ours.system_dirs.push(dir);
-            }
-        }
-        for link in theirs.links {
-            if !ours.links.contains(&link) {
-                ours.links.push(link);
-            }
-        }
-    }
 }
 
 // What `--sysroot` does not cover yet, refused before anything is read under the root. Its
@@ -2219,7 +2171,7 @@ mod tests {
         });
         theirs.elf_types.insert(lib.clone(), info.unwrap().e_type);
         theirs.pins.insert(lib.clone(), pin);
-        merge_resolution(&mut into, theirs);
+        into.merge(theirs);
         assert!(
             into.pins.get(&lib).is_some(),
             "the added library is not held"
@@ -2615,7 +2567,7 @@ mod tests {
             notes: vec!["a note".to_string()],
             ..Default::default()
         };
-        merge_resolution(&mut into, theirs);
+        into.merge(theirs);
         assert_eq!(
             into.libs,
             [
@@ -2625,6 +2577,51 @@ mod tests {
         );
         assert_eq!(into.missing, ["libgone.so.1", "libnew.so.2"]);
         assert_eq!(into.notes, ["a note"]);
+    }
+
+    #[test]
+    fn an_added_binarys_elf_types_keep_the_first_and_its_lists_append() {
+        let edge = |from: &str, soname: &str| resolver::DepEdge {
+            from: PathBuf::from(from),
+            soname: soname.to_string(),
+            to: None,
+        };
+        let mut into = resolver::Resolution {
+            edges: vec![edge("/bin/main", "libc.so.6")],
+            hints: vec!["our hint".to_string()],
+            arch_warnings: vec!["our warning".to_string()],
+            elf_types: [(PathBuf::from("/lib/libshared.so.1"), 3)].into(),
+            ..Default::default()
+        };
+        let theirs = resolver::Resolution {
+            edges: vec![edge("/bin/added", "libz.so.1")],
+            hints: vec!["their hint".to_string()],
+            arch_warnings: vec!["their warning".to_string()],
+            elf_types: [
+                (PathBuf::from("/lib/libshared.so.1"), 2),
+                (PathBuf::from("/lib/libz.so.1"), 3),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        into.merge(theirs);
+        assert_eq!(
+            into.elf_types,
+            [
+                (PathBuf::from("/lib/libshared.so.1"), 3),
+                (PathBuf::from("/lib/libz.so.1"), 3),
+            ]
+            .into()
+        );
+        assert_eq!(
+            into.edges,
+            [
+                edge("/bin/main", "libc.so.6"),
+                edge("/bin/added", "libz.so.1")
+            ]
+        );
+        assert_eq!(into.hints, ["our hint", "their hint"]);
+        assert_eq!(into.arch_warnings, ["our warning", "their warning"]);
     }
 
     #[test]
@@ -2650,7 +2647,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        merge_resolution(&mut into, theirs);
+        into.merge(theirs);
         let musl = into.musl.unwrap();
         assert_eq!(
             musl.system_dirs,
@@ -3299,10 +3296,15 @@ mod tests {
             libc: None,
         };
         let versions = Default::default();
+        // Their walk pins what it read, as a real walk does, so the record survives only when
+        // the pins merge comes after the record loops.
+        theirs
+            .pins
+            .insert(lib.clone(), Some(resolver::Pin::Digest([7; 32])));
         theirs
             .objects
             .insert(lib, resolver::Object { info, versions });
-        merge_resolution(&mut into, theirs);
+        into.merge(theirs);
         let denied = check_lib_policy(&into, &[], &[], &[], &["libsecret.so.9".into()]);
         assert!(
             denied.is_err(),
@@ -3338,7 +3340,7 @@ mod tests {
         theirs
             .elf_types
             .insert(path.clone(), goblin::elf::header::ET_DYN);
-        merge_resolution(&mut into, theirs);
+        into.merge(theirs);
         assert!(
             !into.objects.contains_key(&path),
             "a record of other bytes than the pinned ones was kept"
