@@ -313,8 +313,16 @@ struct GoEnv {
     cc: String,
 }
 
+// Every go call goes through here. GOTOOLCHAIN=local stops go from downloading and running
+// another toolchain. Set nothing else: each call adds its own environment.
+fn go_command() -> Command {
+    let mut command = Command::new("go");
+    command.env("GOTOOLCHAIN", "local");
+    command
+}
+
 fn go_env() -> Result<GoEnv> {
-    let out = match Command::new("go")
+    let out = match go_command()
         .args([
             "env",
             "-json",
@@ -328,7 +336,6 @@ fn go_env() -> Result<GoEnv> {
             "GOPRIVATE",
             "CC",
         ])
-        .env("GOTOOLCHAIN", "local")
         .output()
     {
         Ok(out) => out,
@@ -373,15 +380,14 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
     eprintln!("building {target} with go install");
-    let mut command = Command::new("go");
+    let mut command = go_command();
     command
         .args(["install", &target])
         .env("GOBIN", &bin)
         .env("GOOS", "linux")
         .env("GOARCH", &env.gohostarch)
         .env("CGO_ENABLED", if cgo { "1" } else { "0" })
-        .env("GOFLAGS", GO_FLAGS)
-        .env("GOTOOLCHAIN", "local");
+        .env("GOFLAGS", GO_FLAGS);
     let status = crate::proc::run_streaming(
         &mut command,
         "go install",
@@ -610,10 +616,9 @@ struct BuildInfo {
 }
 
 fn build_info(binary: &Path) -> Result<BuildInfo> {
-    let out = Command::new("go")
+    let out = go_command()
         .args(["version", "-m"])
         .arg(binary)
-        .env("GOTOOLCHAIN", "local")
         .output()
         .context("running go version -m")?;
     if !out.status.success() {
@@ -670,6 +675,20 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_command_pins_the_local_toolchain_and_nothing_else() {
+        let command = go_command();
+        assert_eq!(command.get_program(), "go");
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new("GOTOOLCHAIN"),
+                Some(std::ffi::OsStr::new("local"))
+            )]
+        );
+    }
 
     #[test]
     fn accepts_exact_versions() {
