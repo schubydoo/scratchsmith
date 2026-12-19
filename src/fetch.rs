@@ -270,7 +270,28 @@ pub struct Fetched {
     pub warnings: Vec<String>,
     /// Labels for the image, `KEY=VALUE`: the module and its version.
     pub labels: Vec<String>,
-    pub(crate) _dir: tempfile::TempDir,
+    /// Holds the built program, so it must live until the pack ends.
+    _dir: tempfile::TempDir,
+}
+
+impl Fetched {
+    /// A `Fetched` from parts, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        binary: PathBuf,
+        source: PackedSource,
+        warnings: Vec<String>,
+        labels: Vec<String>,
+        dir: tempfile::TempDir,
+    ) -> Self {
+        Self {
+            binary,
+            source,
+            warnings,
+            labels,
+            _dir: dir,
+        }
+    }
 }
 
 // The settings `go env` reports, as the user's environment and go env file set them.

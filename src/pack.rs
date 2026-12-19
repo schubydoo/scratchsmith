@@ -2159,16 +2159,16 @@ mod tests {
             },
             fetch_ms: 7,
         };
-        let fetched = crate::fetch::Fetched {
-            binary: "/tmp/x/bin/hello".into(),
-            source: source.clone(),
-            warnings: vec!["GOOS=windows is ignored: pack go builds for Linux".into()],
-            labels: vec![
+        let fetched = crate::fetch::Fetched::for_test(
+            "/tmp/x/bin/hello".into(),
+            source.clone(),
+            vec!["GOOS=windows is ignored: pack go builds for Linux".into()],
+            vec![
                 "org.opencontainers.image.source=https://example.com/hello".into(),
                 "org.opencontainers.image.version=v1.0.0".into(),
             ],
-            _dir: tempfile::tempdir().unwrap(),
-        };
+            tempfile::tempdir().unwrap(),
+        );
         let mut opts = PackOptions {
             notes: vec!["a note from the pack".into()],
             ..Default::default()
