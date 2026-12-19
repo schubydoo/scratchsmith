@@ -568,6 +568,56 @@ jobs:
           fi
           echo "fuzz budget: $budget s over $targets targets = $share s each"
 
+  usage-diff:
+    # The CLI contract against the last release (TASK-632). tests/scratchsmith.released.usage.kdl
+    # is the usage spec (https://usage.jdx.dev) of the last release, and
+    # tests/scratchsmith.usage.kdl is this tree's, kept current by tests/usage_spec.rs in the
+    # test job. knope's prepare-release copies the second over the first, so each release
+    # becomes the next baseline. `usage diff --breaking` exits 1 on a removed flag, spelling,
+    # short, choice or subcommand, a changed default, a newly required flag, a new conflict, or
+    # a flag that is no longer global. It cannot see clap `requires` rules or a default set in
+    # code. cli_surface.rs misses those too, so review them by hand.
+    name: usage diff (CLI contract)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # one small download and a diff; 10-minute floor, as for the other jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install usage
+        env:
+          # Pinned by version and by the sha256 GitHub publishes for the release asset.
+          # scripts/check_binary_dep_pins.py checks the hash, and with --fix rewrites it.
+          # Keep USAGE_VERSION equal to the usage-lib pin in Cargo.toml: both specs come from
+          # that crate, and a spec from another version can read as a false break. Bump the two
+          # in one PR. The shared Renovate preset does not group them yet.
+          # renovate: datasource=github-releases depName=jdx/usage
+          USAGE_VERSION: "7.6.1"
+          USAGE_SHA256: "815761db2bfb98551f3ab9615d91524efa3f2d7b3404717a1f2d82e5f1c0c8f5"
+        run: |
+          set -euo pipefail
+          file=usage-x86_64-unknown-linux-musl.tar.gz
+          mkdir -p "$RUNNER_TEMP/usage"
+          cd "$RUNNER_TEMP/usage"
+          curl -fsSL --retry 3 -o "$file" \
+            "https://github.com/jdx/usage/releases/download/v${USAGE_VERSION}/$file"
+          echo "$USAGE_SHA256  $file" | sha256sum -c -
+          tar -xzf "$file" usage
+          ./usage --version | grep -qx "usage ${USAGE_VERSION}"
+          echo "$RUNNER_TEMP/usage" >> "$GITHUB_PATH"
+      - name: Diff the CLI spec against the last release
+        run: |
+          set -euo pipefail
+          rc=0
+          usage diff --breaking tests/scratchsmith.released.usage.kdl tests/scratchsmith.usage.kdl || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::This PR breaks the CLI contract of the last release (the list above). Restore the old surface, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md: keep the old surface working and warn on stderr until the next major."
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::usage diff failed with exit $rc. A spec that does not parse is not a contract change. Regenerate tests/scratchsmith.usage.kdl with BLESS=1 cargo test --test usage_spec."
+          fi
+          exit "$rc"
+
   semver:
     # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks
     # merge. It runs only on knope's release PR (head branch `release` in this repo, so a
@@ -781,7 +831,7 @@ jobs:
     name: ci required checks passed
     # No draft guard here on purpose: see the pull_request trigger comment above.
     if: always()
-    needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, real-tools]
+    needs: [lint, msrv, test, coverage, supply-chain, install-script, completions, musl, alpine, fuzz-check, usage-diff, real-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10 # only checks the needs results; 10-minute floor, as for the other jobs
     steps:

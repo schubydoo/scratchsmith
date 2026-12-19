@@ -1,0 +1,241 @@
+name scratchsmith
+bin scratchsmith
+about "Daemonless supply-chain packager for prebuilt dynamic Linux binaries, and Go programs it builds from their module"
+unknown_flags error
+arg_required_else_help #true
+args_override_self #false
+usage "Usage: scratchsmith [OPTIONS] [COMMAND]"
+flag --completions help="Emit a shell completion script to stdout and exit (bash, zsh, fish)" {
+    arg <SHELL> {
+        choices bash zsh fish
+    }
+}
+flag --verbose help="Print each library-resolution and staging decision (pack and graph), and each blob check of a push, on stderr" global=#true
+cmd pack display_order=2 args_override_self=#false help="Pack a dynamic ELF binary, or a Go program built from its module, into a minimal scratch image" unknown_flags=value {
+    flag --config help="Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands run on this host: pass only a file you trust" {
+        arg <FILE>
+    }
+    flag --profile help="Apply a named `[profile.<name>]` from the config (layered over its base). Needs --config" {
+        arg <NAME>
+    }
+    flag --smoke help="After loading, run the image once and fail if the binary can't start. Needs the default load sink, not --no-build, --oci-archive or --push" conflicts=--no-build
+    flag "-n --no-build" help="Stage the rootfs only; build no image. Requires --output"
+    flag "-o --output" help="Directory to stage into (with --no-build)" {
+        arg <DIR>
+    }
+    flag --oci-archive help="Write a daemonless OCI-archive tarball instead of loading into the container engine" conflicts=--no-build {
+        arg <FILE>
+    }
+    flag --push help="Push the image straight to a registry reference, daemonless (uses your docker login)" {
+        conflicts "--no-build" "--oci-archive"
+        arg <REF>
+    }
+    flag --sign help="Sign the pushed image with cosign (keyless) and attest the SBOM, if one was generated. Requires a push target, --push or `push` in the config (cosign signs a registry image by digest)"
+    flag --push-untagged help="Push the image by its digest only, creating or moving no image tag. The push reference then names just the repository, with no tag. Requires a push target, --push or `push` in the config. With --sign, cosign still stores its signature under a `sha256-<hex>` tag"
+    flag --entrypoint help="Image entrypoint (defaults to the packed binary's real path, after symlinks)" {
+        arg <PATH>
+    }
+    flag --cmd help="Default argument for the entrypoint; repeatable. Flag-like values are allowed, so `--cmd --version` passes `--version` through" var=#true allow_hyphen_values=#true {
+        arg <ARG>… var=#true
+    }
+    flag --env help="Environment entry `KEY=VALUE`; repeatable" var=#true {
+        arg "<KEY=VALUE>…" var=#true
+    }
+    flag --workdir help="Working directory inside the image" {
+        arg <DIR>
+    }
+    flag --user help="Image user `UID[:GID]` (defaults to a non-root user). Root warns. An empty or whitespace-only uid is deprecated, and 3.0 refuses it" {
+        arg <USER>
+    }
+    flag --runtime help="Container engine for the default load + `--smoke` run (docker/podman/nerdctl; default docker). Ignored by `--oci-archive`/`--push`, which are daemonless" {
+        arg <RUNTIME> {
+            choices docker podman nerdctl
+        }
+    }
+    flag --label help="OCI image label `KEY=VALUE`; repeatable" var=#true {
+        arg "<KEY=VALUE>…" var=#true
+    }
+    flag --healthcheck help="HEALTHCHECK command; repeatable, exec form (must be runnable in the scratch image, e.g. the packed binary). Flag-like values pass through" var=#true allow_hyphen_values=#true {
+        arg <CMD>… var=#true
+    }
+    flag --strip help="Strip symbols from the binary and libraries (strip --strip-unneeded; for another architecture, the target's binutils strip or llvm-strip)"
+    flag --upx help="Compress the packed binary with UPX (it self-decompresses at runtime). Not with --scan-fail-on for a Go program. With --sbom or --scan it is deprecated, and 3.0 refuses it"
+    flag --max-size help="Fail the pack if the staged image (payload, NSS files, extras, added files, locales and package records) exceeds this size, e.g. `12MB` or `512KiB`" {
+        arg <SIZE>
+    }
+    flag --sbom help="Generate an SBOM of the packed rootfs (requires syft)"
+    flag --sbom-file help="SBOM output path (with --sbom; defaults to sbom.json)" {
+        arg <FILE>
+    }
+    flag --sbom-format help="SBOM format (with --sbom; defaults to cyclonedx-json)" {
+        arg <SBOM_FORMAT> {
+            choices cyclonedx-json spdx-json
+        }
+    }
+    flag --scan help="Vulnerability-scan the packed rootfs with grype (the files, even with --sbom)"
+    flag --scan-fail-on help="Fail the pack if grype finds a vuln at or above this severity (implies --scan)" {
+        arg <SEVERITY> {
+            choices negligible low medium high critical
+        }
+    }
+    flag --ca-certs help="Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from /etc/ssl/cert.pem)"
+    flag --tz help="Add the resolved local timezone (/etc/localtime)"
+    flag --init help="Add a minimal init (tini) as pid 1 wrapping the entrypoint"
+    flag --tmp help="Add an empty, world-writable /tmp (mode 1777, owned by root). An existing /tmp directory is kept and set to 1777. A /tmp that is not a directory fails the pack"
+    flag --add-file help="Copy a host file into the image: `SRC:DST`, or `SRC` to keep its own absolute path. Regular files only, unless --symlinks keeps a symlink as a link; repeatable" var=#true {
+        arg "<SRC[:DST]>…" var=#true
+    }
+    flag --add-binary help="Copy a host ELF into the image with the shared libraries it needs, resolved as for the packed binary: `SRC:DST`, or `SRC` to keep its own absolute path. Repeatable" var=#true {
+        arg "<SRC[:DST]>…" var=#true
+    }
+    flag --locale help="Stage a compiled glibc locale at /usr/lib/locale, e.g. en_US.UTF-8; repeatable. Set the locale to use with --env LANG=..." var=#true {
+        arg <NAME>… var=#true
+    }
+    flag --symlinks help="What a symlink you name becomes in the image (the packed binary's own path, and each --add-file source). Default: copy-all, which copies the target's content" {
+        arg <MODE> {
+            choices {
+                choice copy-all help="Copy the target's content to the named path. No link in the image (the default, and the only behavior before 1.4.0)"
+                choice preserve help="Recreate the link as a link, even when its target is not in the image. A dangling link warns rather than fails: the user asked for the link, not for the target"
+                choice copy-unsafe help="Recreate the link when its target is in the image, else copy the content"
+                choice skip-unsafe help="Recreate the link when its target is in the image, else stage nothing and warn"
+            }
+        }
+    }
+    flag --include help="Force-stage an extra library (soname or path), e.g. a dlopen'd plugin; repeatable" var=#true {
+        arg <LIB>… var=#true
+    }
+    flag --sysroot help="Read the libraries, the loader and the NSS modules under this root directory instead of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image without the prefix. Not with --cgo" {
+        arg <DIR>
+    }
+    flag --nss help="Name-service (NSS) modules to stage for glibc lookups (comma-separated: files, dns; or none). Fewer modules trim CVE surface. Default: files,dns" var=#true {
+        arg <MODULES>… var=#true delimiter=, {
+            choices {
+                choice files help="Local-file lookups (/etc/passwd, /etc/hosts, ...): the libnss_files module"
+                choice dns help="DNS host lookups: the libnss_dns + libresolv modules"
+                choice none help="Stage no NSS modules and no nsswitch.conf. Must be the only value"
+            }
+        }
+    }
+    flag --packages help="Where to record the distribution packages that own the bundled files (comma-separated: report, sbom, image; or none). Default: report,sbom. With the text report, the default skips report. sbom runs only with --sbom or --scan" var=#true {
+        arg <OUTPUTS>… var=#true delimiter=, {
+            choices {
+                choice report help="A `packages` field in the `--format json` report"
+                choice sbom help="Name the packages in the SBOM (`--sbom`) and show them to the scan (`--scan`)"
+                choice image help="Keep the package records in the image, so any scanner that reads it finds them"
+                choice none help="Look nothing up and write nothing. Must be the only value"
+            }
+        }
+    }
+    flag --deny help="Fail the pack if this library ships. Resolved libraries, the loader, NSS modules and --add-binary libraries are all in scope. Matches any soname or file name the library has in the image; repeatable" var=#true {
+        arg <SONAME>… var=#true
+    }
+    flag --require help="Fail the pack if this library does NOT ship (same scope as --deny); repeatable" var=#true {
+        arg <SONAME>… var=#true
+    }
+    flag --watch help="Pack again each time the binary changes, until interrupted. For the default load and --oci-archive only. Not with --format json, a program built from a source, or `[hooks]`" {
+        conflicts "--push" "--no-build"
+    }
+    flag --cgo help="Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot). Needs the C compiler Go uses, and gives a dynamic binary linked against this host's libc, packed with its libraries. The module's C code can copy any file you can read into the image: use it only for code you trust"
+    flag --no-hooks help="Skip the `[hooks]` commands of the config file for this pack"
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg "[BINARY]" help="Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the ecosystem to build SOURCE with instead: `go`" required=#false
+    arg "[SOURCE]" help="A program to build and pack, after the ecosystem word: for `go`, a Go package and an exact version, `<package>@<version>`. Needs `go`. To build the `[fetch]` source in --config instead, pass no positional" required=#false
+    complete binary type=path
+    complete file type=path
+    complete dir type=path
+}
+cmd lint display_order=3 args_override_self=#false help="Report a binary's ELF hardening posture (PIE/RELRO/NX/canary/FORTIFY)" unknown_flags=error {
+    flag --fail-on help="Fail (non-zero) if a mitigation is missing; repeatable" var=#true {
+        arg <CHECK>… var=#true {
+            choices no-pie no-relro partial-relro no-nx no-canary no-fortify
+        }
+    }
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BINARY> help="Path to the binary to inspect"
+    complete binary type=path
+}
+cmd doctor display_order=4 args_override_self=#false help="Check for the external tools Scratchsmith can use (syft, cosign, ...)" unknown_flags=error
+cmd index display_order=5 args_override_self=#false help="Assemble per-arch images already pushed to a registry into a multi-arch image index (the daemonless `docker manifest create`)" unknown_flags=error {
+    flag --sign help="Sign the pushed index with cosign (keyless), by digest. Name the sources by digest"
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <TARGET> help="The index reference to create and push, e.g. `ghcr.io/you/app:1.0`"
+    arg <SOURCES>… help="Per-arch source images already pushed to the target's repository (one or more), e.g. `ghcr.io/you/app:1.0-amd64 ghcr.io/you/app:1.0-arm64`. With --sign, give them by digest (`ghcr.io/you/app@sha256:...`); a tag source is deprecated there" var=#true var_min=1
+}
+cmd graph display_order=6 args_override_self=#false help="Print a binary's resolved dependency tree (the libraries `pack` resolves; NSS modules and --add-binary are not shown)" unknown_flags=error {
+    flag --include help="Also resolve these extra libraries (soname or path), like `pack --include`; repeatable — e.g. a `dlopen`'d plugin" var=#true {
+        arg <LIB>… var=#true
+    }
+    flag --sysroot help="Read the libraries and the loader under this root directory instead of `/`, e.g. a pinned glibc root, or a root of another architecture" {
+        arg <DIR>
+    }
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BINARY> help="Path to the dynamically linked binary to inspect"
+    complete binary type=path
+    complete dir type=path
+}
+cmd diff display_order=7 args_override_self=#false help="Compare two staged rootfs directories: files added, removed, changed, mode changes, empty directories, size delta" unknown_flags=error {
+    flag --exit-code help="Exit non-zero if the two directories differ (a CI drift gate)"
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BEFORE> help="The baseline rootfs directory (e.g. a previous `pack --no-build --output`)"
+    arg <AFTER> help="The new rootfs directory to compare against the baseline"
+    complete before type=path
+    complete after type=path
+}
+cmd unpack display_order=8 args_override_self=#false help="Extract an OCI image archive back to a directory (audit an image you did not build)" unknown_flags=error {
+    flag --platform help="The platform to unpack from an archive of several images, as os/arch[/variant], e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning when there are several" {
+        arg "<OS/ARCH[/VARIANT]>"
+    }
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <ARCHIVE> help="The OCI-archive tarball to extract (e.g. from `pack --oci-archive`, or a `docker save` archive from Docker 25 or later)"
+    arg <OUTPUT> help="Directory to extract the image rootfs into (created if absent)"
+    complete archive type=path
+    complete output type=path
+}
+cmd verify display_order=9 args_override_self=#false help="Check the keyless cosign signature on a registry image, and with --sbom its SBOM attestation, against the signer identity and issuer you expect (needs cosign)" unknown_flags=error {
+    flag --certificate-identity help="The exact signer identity the certificate must name (an email, or a workflow URL)" {
+        arg <ID>
+    }
+    flag --certificate-identity-regexp help="A pattern the signer identity must match. It must start with `^`, since cosign matches a pattern anywhere in the identity" {
+        arg <REGEX>
+    }
+    flag --certificate-oidc-issuer help="The OIDC issuer the certificate must name, e.g. `https://token.actions.githubusercontent.com`" required=#true {
+        arg <URL>
+    }
+    flag --sbom help="Also check the SBOM attestation that `pack --push --sign --sbom` attaches"
+    flag --sbom-format help="The SBOM attestation format to check (with --sbom; defaults to cyclonedx-json)" {
+        arg <SBOM_FORMAT> {
+            choices cyclonedx-json spdx-json
+        }
+    }
+    flag --format help="Report format" default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <IMAGE> help="The image to check, by tag or digest, e.g. `ghcr.io/you/app@sha256:…`. A tag is resolved to its digest once, and cosign checks that digest"
+    group identity "--certificate-identity" "--certificate-identity-regexp" required=#true
+}

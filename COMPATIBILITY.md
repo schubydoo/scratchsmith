@@ -119,6 +119,15 @@ change:
   golden, so review it by hand too. The golden also lists the ecosystem words of `pack`, and
   `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
   that each word reads the same in all three places.
+- **CLI surface against the last release**: `tests/usage_spec.rs` keeps the
+  [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`
+  (`BLESS=1 cargo test --test usage_spec` after a reviewed change). The required
+  `usage diff (CLI contract)` CI job runs `usage diff --breaking` from
+  `tests/scratchsmith.released.usage.kdl`, the spec of the last release, to that file. It fails
+  on a removed flag, spelling, short, choice or subcommand, a changed clap default, a newly
+  required flag, a new conflict, or a flag that is no longer global. Each release PR copies the
+  current spec over the released one. The spec does not record clap's `requires` rules or a
+  default that the code sets, so review those by hand.
 - **Config keys**: `parses_a_full_config` exercises every top-level key,
   `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
   `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,

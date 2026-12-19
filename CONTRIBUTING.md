@@ -162,6 +162,11 @@ A change that breaks one of these is wrong, even with every test green:
    the PR ready for review to start the rest of CI.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
+   `tests/cli_surface.rs` and `tests/usage_spec.rs` pin the CLI surface in golden files. After a
+   reviewed CLI change, regenerate both with `BLESS=1 cargo test --test cli_surface --test usage_spec`.
+   The `usage diff (CLI contract)` job then compares the new spec with the spec of the last
+   release and fails on a breaking change. Such a change needs the deprecation cycle in
+   [COMPATIBILITY.md](COMPATIBILITY.md).
 3. **Add a changeset** for any user-facing change (see below).
 4. Open the PR and fill in the template.
 
