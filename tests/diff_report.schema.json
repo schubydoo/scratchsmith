@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "DiffFile": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size"
+      ],
+      "type": "object"
+    },
+    "DiffMode": {
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "before",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "added": {
+      "items": {
+        "$ref": "#/$defs/DiffFile"
+      },
+      "type": "array"
+    },
+    "changed": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dirs_added": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dirs_removed": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "mode_changed": {
+      "items": {
+        "$ref": "#/$defs/DiffMode"
+      },
+      "type": "array"
+    },
+    "removed": {
+      "items": {
+        "$ref": "#/$defs/DiffFile"
+      },
+      "type": "array"
+    },
+    "size_after": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "size_before": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "added",
+    "changed",
+    "dirs_added",
+    "dirs_removed",
+    "mode_changed",
+    "removed",
+    "size_after",
+    "size_before"
+  ],
+  "title": "DiffReport",
+  "type": "object"
+}

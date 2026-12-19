@@ -346,6 +346,7 @@ fn is_static_elf(root: &Path, path: &Path) -> bool {
 /// "Unsafe" means a preserved link whose target is NOT in the image, so it would dangle.
 /// Preserving never drags the target in by itself: an image gains only what was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain modes in a minor; not a stable exhaustive library API
 pub enum SymlinkMode {
@@ -929,6 +930,7 @@ pub struct IncludeReport {
 /// A name-service (NSS) module selectable with `--nss` / the `nss` config key. glibc
 /// uses these for name lookups; staging fewer trims CVE surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain modules in a minor; not a stable exhaustive library API
 pub enum NssModule {
@@ -1298,6 +1300,7 @@ fn write_user_db(dest: &Path, report: &mut IncludeReport) -> Result<()> {
 
 /// One staged ELF file's size, before and after an optional strip.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SizeEntry {
     pub path: String,
     pub before: u64,
@@ -1306,6 +1309,7 @@ pub struct SizeEntry {
 
 /// Sizes of the staged ELF payload (binary + loader + libraries + NSS modules), with totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SizeReport {
     pub entries: Vec<SizeEntry>,
     pub total_before: u64,

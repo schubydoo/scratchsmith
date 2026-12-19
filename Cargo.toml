@@ -92,6 +92,9 @@ wiremock = "=0.6.5"
 # matches USAGE_VERSION in ci.yml, because the committed released spec and the current one must
 # come from the same version. Bump both together.
 usage-lib = { version = "=7.6.1", default-features = false, features = ["clap"] }
+# The JSON Schemas of the `--format json` reports and of scratchsmith.toml, for the contract
+# goldens. Unit tests only: every derive is `cfg_attr(test)`, so the shipped build has none.
+schemars = "=1.2.3"
 
 # fuzz/ is a member so that it shares Cargo.lock. default-members keeps a bare cargo command
 # at the root on the scratchsmith crate alone.

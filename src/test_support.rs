@@ -4,7 +4,8 @@
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
-//! the check that a stopped process is gone, and `dso_bytes`, the unit tests' ELF builder.
+//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder, and
+//! `check_schema_golden`, the check of the JSON Schema goldens of the contract.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -219,4 +220,103 @@ pub fn settles(mut gone: impl FnMut() -> bool, within: std::time::Duration) -> b
 pub fn dead(stat: &str) -> bool {
     stat.rsplit_once(") ")
         .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
+}
+
+/// Compare the JSON Schema of a contract surface (a `--format json` report or
+/// `scratchsmith.toml`) with its golden `tests/<golden>`. `BLESS=1` rewrites the golden.
+/// Doc comments and field order are not part of the contract, so `normalize` drops them
+/// first: a doc edit or a moved field needs no regen.
+pub fn check_schema_golden(golden: &str, mut schema: serde_json::Value) {
+    normalize(&mut schema);
+    let path = format!("{}/tests/{golden}", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("BLESS").is_some() {
+        let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        std::fs::write(&path, text).expect("writing the schema golden");
+        return;
+    }
+    let expected: serde_json::Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).expect("parsing the schema golden"),
+        Err(e) => panic!("reading tests/{golden}: {e}. Write it with BLESS=1."),
+    };
+    let mut changes = Vec::new();
+    schema_changes("", Some(&expected), Some(&schema), &mut changes);
+    assert!(
+        changes.is_empty(),
+        "\n\nThe JSON Schema changed vs tests/{golden}:\n{}\n\
+         If this is an INTENTIONAL, reviewed change:\n  \
+         1. A removed or renamed field or key, a changed type, a field that is no longer\n     \
+            optional, a removed enum value or a changed default is a MAJOR change and needs\n     \
+            the deprecation cycle in COMPATIBILITY.md.\n  \
+         2. An added field, key or enum value is additive. Check that it is, then regenerate\n     \
+            the goldens: BLESS=1 cargo test --lib schema_golden\n",
+        changes.join("\n")
+    );
+}
+
+fn normalize(v: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+    match v {
+        Value::Object(map) => {
+            // Only a string: an object here is a property that is named `description`.
+            if map.get("description").is_some_and(Value::is_string) {
+                map.remove("description");
+            }
+            map.values_mut().for_each(normalize);
+            if let Some(Value::Array(required)) = map.get_mut("required") {
+                required.sort_by_key(Value::to_string);
+            }
+            // schemars writes a unit enum with a documented variant as a `oneOf` of `const`s
+            // and one without as an `enum`. Write both as an `enum`, so a variant's doc comment
+            // does not change the golden.
+            let consts: Option<Vec<Value>> = match map.get("oneOf") {
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|item| match item.as_object() {
+                        Some(o) if o.len() == 2 && o.get("type") == Some(&json!("string")) => {
+                            o.get("const").cloned()
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => None,
+            };
+            if let Some(consts) = consts {
+                map.remove("oneOf");
+                map.insert("enum".into(), Value::Array(consts));
+                map.insert("type".into(), json!("string"));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(normalize),
+        _ => {}
+    }
+}
+
+// Each difference by its path in the schema, at the highest level that differs, so a removed
+// field is one line and not one per keyword under it.
+fn schema_changes(
+    path: &str,
+    golden: Option<&serde_json::Value>,
+    now: Option<&serde_json::Value>,
+    out: &mut Vec<String>,
+) {
+    let at = if path.is_empty() { "(root)" } else { path };
+    match (golden, now) {
+        (Some(serde_json::Value::Object(a)), Some(serde_json::Value::Object(b))) => {
+            let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                schema_changes(&path, a.get(key), b.get(key), out);
+            }
+        }
+        (Some(a), Some(b)) if a != b => out.push(format!("  changed {at}: {a} -> {b}")),
+        (Some(a), None) => out.push(format!("  removed {at} (was {a})")),
+        (None, Some(b)) => out.push(format!("  added {at}: {b}")),
+        _ => {}
+    }
 }

@@ -23,6 +23,7 @@ pub enum Gate {
 /// RELRO protects the GOT: `Partial` marks the relocations read-only after load,
 /// `Full` also resolves them eagerly (BIND_NOW) so the GOT itself is read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")] // as the text report and the `--fail-on` values spell it
 pub enum Relro {
     Full,
@@ -43,6 +44,7 @@ impl Relro {
 
 /// A binary's exploit-mitigation posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Hardening {
     /// Position-independent executable (ASLR for the main image).
     pub pie: bool,

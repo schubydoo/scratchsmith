@@ -1,0 +1,360 @@
+{
+  "$defs": {
+    "Ecosystem": {
+      "enum": [
+        "go"
+      ],
+      "type": "string"
+    },
+    "Fetch": {
+      "additionalProperties": false,
+      "properties": {
+        "cgo": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ecosystem": {
+          "$ref": "#/$defs/Ecosystem"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ecosystem",
+        "source"
+      ],
+      "type": "object"
+    },
+    "Hooks": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "post-pack": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "pre-pack": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "timeout-secs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NssModule": {
+      "enum": [
+        "files",
+        "dns",
+        "none"
+      ],
+      "type": "string"
+    },
+    "PackagesOutput": {
+      "enum": [
+        "report",
+        "sbom",
+        "image",
+        "none"
+      ],
+      "type": "string"
+    },
+    "Runtime": {
+      "enum": [
+        "docker",
+        "podman",
+        "nerdctl"
+      ],
+      "type": "string"
+    },
+    "SbomFormat": {
+      "enum": [
+        "cyclonedx-json",
+        "spdx-json"
+      ],
+      "type": "string"
+    },
+    "Severity": {
+      "enum": [
+        "negligible",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "type": "string"
+    },
+    "SymlinkMode": {
+      "enum": [
+        "copy-all",
+        "preserve",
+        "copy-unsafe",
+        "skip-unsafe"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "add-binary": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "add-file": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "binary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ca-certs": {
+      "default": false,
+      "type": "boolean"
+    },
+    "cmd": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "deny": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "entrypoint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "env": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fetch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fetch"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "healthcheck": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "hooks": {
+      "$ref": "#/$defs/Hooks"
+    },
+    "include": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "init": {
+      "default": false,
+      "type": "boolean"
+    },
+    "label": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "locale": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "max-size": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nss": {
+      "items": {
+        "$ref": "#/$defs/NssModule"
+      },
+      "type": "array"
+    },
+    "packages": {
+      "items": {
+        "$ref": "#/$defs/PackagesOutput"
+      },
+      "type": "array"
+    },
+    "profile": {
+      "additionalProperties": {
+        "$ref": "#"
+      },
+      "type": "object"
+    },
+    "push": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "push-untagged": {
+      "default": false,
+      "type": "boolean"
+    },
+    "require": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "runtime": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Runtime"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sbom": {
+      "default": false,
+      "type": "boolean"
+    },
+    "sbom-file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sbom-format": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SbomFormat"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scan": {
+      "default": false,
+      "type": "boolean"
+    },
+    "scan-fail-on": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Severity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sign": {
+      "default": false,
+      "type": "boolean"
+    },
+    "smoke": {
+      "default": false,
+      "type": "boolean"
+    },
+    "strip": {
+      "default": false,
+      "type": "boolean"
+    },
+    "symlinks": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SymlinkMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sysroot": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tmp": {
+      "default": false,
+      "type": "boolean"
+    },
+    "tz": {
+      "default": false,
+      "type": "boolean"
+    },
+    "upx": {
+      "default": false,
+      "type": "boolean"
+    },
+    "user": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "workdir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "Config",
+  "type": "object"
+}
