@@ -1566,9 +1566,9 @@ impl LinkInfoSource for OnceSource<'_> {
 struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
-    /// Where the object was found, which is what `$ORIGIN` names. glibc takes it from the name
-    /// it opened, not the symlink target, and from the real path for the binary. A relative hit
-    /// has only its real path as an absolute directory.
+    /// Where the object was found, which is what `$ORIGIN` names. Both walks take it from the
+    /// name the loader opened, not the symlink target, and from the real path for the binary. A
+    /// relative hit has only its real path as an absolute directory.
     found_at: PathBuf,
     /// The object's ELF info.
     obj: ElfInfo,
