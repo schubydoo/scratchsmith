@@ -56,6 +56,13 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSu
     Ok(Some(summary))
 }
 
+// The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
+#[derive(Clone, Copy)]
+struct LibPolicy<'a> {
+    require: &'a [String],
+    deny: &'a [String],
+}
+
 // Enforce the library allow/deny policy (`--require` / `--deny`) against everything that
 // actually ships as a shared object: the resolved libraries, the loader, the staged NSS
 // modules (which are copied in outside the dependency graph), and the shared libraries added
@@ -67,9 +74,9 @@ fn check_lib_policy(
     resolution: &resolver::Resolution,
     staged_includes: &[PathBuf],
     added: &[String],
-    require: &[String],
-    deny: &[String],
+    policy: LibPolicy<'_>,
 ) -> Result<()> {
+    let LibPolicy { require, deny } = policy;
     if require.is_empty() && deny.is_empty() {
         return Ok(());
     }
@@ -299,8 +306,10 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         &resolution,
         &default_includes.staged,
         &added_libs,
-        &opts.require,
-        &opts.deny,
+        LibPolicy {
+            require: &opts.require,
+            deny: &opts.deny,
+        },
     )?;
     let sizes = stager::strip_and_measure_with(
         dest,
@@ -3050,14 +3059,25 @@ mod tests {
     fn lib_policy_passes_when_satisfied_and_when_empty() {
         let res = resolution(&["libc.so.6", "libm.so.6"]);
         // No policy: always ok.
-        assert!(check_lib_policy(&res, &[], &[], &[], &[]).is_ok());
+        assert!(check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &[],
+                deny: &[]
+            }
+        )
+        .is_ok());
         // require present + deny absent: ok.
         assert!(check_lib_policy(
             &res,
             &[],
             &[],
-            &["libc.so.6".into()],
-            &["libssl.so.3".into()]
+            LibPolicy {
+                require: &["libc.so.6".into()],
+                deny: &["libssl.so.3".into()]
+            }
         )
         .is_ok());
     }
@@ -3065,18 +3085,43 @@ mod tests {
     #[test]
     fn lib_policy_fails_on_denied_present_and_required_absent() {
         let res = resolution(&["libc.so.6", "libssl.so.3"]);
-        let denied = check_lib_policy(&res, &[], &[], &[], &["libssl.so.3".into()]).unwrap_err();
+        let denied = check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &[],
+                deny: &["libssl.so.3".into()],
+            },
+        )
+        .unwrap_err();
         assert!(denied
             .to_string()
             .contains("denied library present: libssl.so.3"));
-        let missing =
-            check_lib_policy(&res, &[], &[], &["libseccomp.so.2".into()], &[]).unwrap_err();
+        let missing = check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &["libseccomp.so.2".into()],
+                deny: &[],
+            },
+        )
+        .unwrap_err();
         assert!(missing
             .to_string()
             .contains("required library missing: libseccomp.so.2"));
         // Both at once are reported together.
-        let both = check_lib_policy(&res, &[], &[], &["libx.so".into()], &["libssl.so.3".into()])
-            .unwrap_err();
+        let both = check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &["libx.so".into()],
+                deny: &["libssl.so.3".into()],
+            },
+        )
+        .unwrap_err();
         let msg = both.to_string();
         assert!(msg.contains("denied library present") && msg.contains("required library missing"));
     }
@@ -3091,15 +3136,49 @@ mod tests {
             std::path::PathBuf::from("/usr/lib/x86_64-linux-gnu/libresolv.so.2"),
         ];
         // The loader is denyable by its file name.
-        assert!(
-            check_lib_policy(&res, &staged, &[], &[], &["ld-linux-x86-64.so.2".into()]).is_err()
-        );
+        assert!(check_lib_policy(
+            &res,
+            &staged,
+            &[],
+            LibPolicy {
+                require: &[],
+                deny: &["ld-linux-x86-64.so.2".into()]
+            }
+        )
+        .is_err());
         // A staged NSS module is denyable even though it is not a resolved dependency.
-        assert!(check_lib_policy(&res, &staged, &[], &[], &["libresolv.so.2".into()]).is_err());
+        assert!(check_lib_policy(
+            &res,
+            &staged,
+            &[],
+            LibPolicy {
+                require: &[],
+                deny: &["libresolv.so.2".into()]
+            }
+        )
+        .is_err());
         // ...and requiring it is satisfied, since it does ship.
-        assert!(check_lib_policy(&res, &staged, &[], &["libresolv.so.2".into()], &[]).is_ok());
+        assert!(check_lib_policy(
+            &res,
+            &staged,
+            &[],
+            LibPolicy {
+                require: &["libresolv.so.2".into()],
+                deny: &[]
+            }
+        )
+        .is_ok());
         // A non-`.so` staged file is not a library target.
-        assert!(check_lib_policy(&res, &staged, &[], &["nsswitch.conf".into()], &[]).is_err());
+        assert!(check_lib_policy(
+            &res,
+            &staged,
+            &[],
+            LibPolicy {
+                require: &["nsswitch.conf".into()],
+                deny: &[]
+            }
+        )
+        .is_err());
     }
 
     #[test]
@@ -3107,7 +3186,16 @@ mod tests {
         // TASK-496: only the file name decides, so `x.sources/` marks nothing inside it.
         let res = resolution(&["libc.so.6"]);
         let staged = vec![PathBuf::from("/x.sources/etc/passwd")];
-        let err = check_lib_policy(&res, &staged, &[], &["passwd".into()], &[]).unwrap_err();
+        let err = check_lib_policy(
+            &res,
+            &staged,
+            &[],
+            LibPolicy {
+                require: &["passwd".into()],
+                deny: &[],
+            },
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("required library missing"),
             "{err}"
@@ -3185,7 +3273,17 @@ mod tests {
         let swap = root.join("app/lib/swap");
         std::fs::copy(libm, &swap).unwrap();
         std::fs::rename(&swap, &lib).unwrap();
-        let deny = |name: &str| check_lib_policy(&res, &[], &[], &[], &[name.into()]);
+        let deny = |name: &str| {
+            check_lib_policy(
+                &res,
+                &[],
+                &[],
+                LibPolicy {
+                    require: &[],
+                    deny: &[name.into()],
+                },
+            )
+        };
         let err = deny("libz.so.1").expect_err("the library read is libz");
         assert!(format!("{err:#}").contains("libz.so.1"), "{err:#}");
         assert!(
@@ -3314,7 +3412,15 @@ mod tests {
             .objects
             .insert(lib, resolver::Object { info, versions });
         into.merge(theirs);
-        let denied = check_lib_policy(&into, &[], &[], &[], &["libsecret.so.9".into()]);
+        let denied = check_lib_policy(
+            &into,
+            &[],
+            &[],
+            LibPolicy {
+                require: &[],
+                deny: &["libsecret.so.9".into()],
+            },
+        );
         assert!(
             denied.is_err(),
             "the added library's DT_SONAME was not seen"
@@ -3379,7 +3485,16 @@ mod tests {
             path: real.clone(),
         };
         let deny = |res: &resolver::Resolution, name: &str| {
-            check_lib_policy(res, &[], &[], &[], &[name.into()]).is_err()
+            check_lib_policy(
+                res,
+                &[],
+                &[],
+                LibPolicy {
+                    require: &[],
+                    deny: &[name.into()],
+                },
+            )
+            .is_err()
         };
         // Named by a path that holds a slash: the link's own name ships.
         let mut res = resolution(&[]);
@@ -3393,7 +3508,16 @@ mod tests {
         // Named by its development link: its DT_SONAME ships as the soname link.
         res.libs = vec![lib("libz.so")];
         assert!(deny(&res, "libz.so.1"));
-        assert!(check_lib_policy(&res, &[], &[], &["libz.so.1".into()], &[]).is_ok());
+        assert!(check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &["libz.so.1".into()],
+                deny: &[]
+            }
+        )
+        .is_ok());
         // A second object asks for the same file by another name: `libs` keeps one.
         res.libs = vec![lib("libz.so.1")];
         res.edges = vec![resolver::DepEdge {
