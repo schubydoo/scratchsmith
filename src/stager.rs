@@ -2096,7 +2096,7 @@ fn copy_from_handle(
         let meta = file.metadata().with_context(copying)?;
         // A held file is the inode read, but a write in place reaches it (TASK-574). The fstat
         // already taken for the mode and the copy's count tell one, with no read of the bytes.
-        // The unpersisted copy is removed on return.
+        // A refusal here leaves the copy unpersisted, and persist_sibling drops it.
         if let Some(read) = read {
             let now = crate::resolver::ReadStamp::new(copied, &meta);
             if now != read {
