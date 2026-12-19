@@ -1413,6 +1413,9 @@ fn dir_entries(paths: &[&Path]) -> Result<BTreeSet<PathBuf>> {
     Ok(entries)
 }
 
+// The four bytes every ELF file starts with.
+const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
+
 // Does the staged file start with the ELF magic? A file shorter than the magic is data; any
 // other read error fails the pack rather than shipping the file unstripped in silence.
 fn is_elf(path: &Path) -> Result<bool> {
@@ -1420,7 +1423,7 @@ fn is_elf(path: &Path) -> Result<bool> {
     let mut magic = [0u8; 4];
     let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic));
     match read {
-        Ok(()) => Ok(magic == *b"\x7fELF"),
+        Ok(()) => Ok(magic == ELF_MAGIC),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(e) => Err(e).with_context(|| format!("reading {}", printable(path))),
     }
@@ -1481,12 +1484,21 @@ fn check_staged_nss(
     let Err(e) = checked else {
         return Ok(());
     };
+    refuse_staged_copy(
+        staged,
+        e.context(format!(
+            "{} changed while scratchsmith packed it",
+            crate::display::printable(real)
+        )),
+    )
+}
+
+// Remove a refused staged copy, then return `refusal`. The copy may hold a host secret, and an
+// --output tree outlives the failed pack (TASK-370, TASK-410). A failed remove is the error.
+fn refuse_staged_copy(staged: &Path, refusal: anyhow::Error) -> Result<()> {
     std::fs::remove_file(staged)
         .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
-    Err(e.context(format!(
-        "{} changed while scratchsmith packed it",
-        crate::display::printable(real)
-    )))
+    Err(refusal)
 }
 
 // An NSS module the walk found and the open did not.
@@ -1531,7 +1543,7 @@ fn check_nss_module(
     // The magic first, so a large host file is refused after four bytes, not read whole.
     let mut file = file;
     let mut magic = [0u8; 4];
-    if file.read_exact(&mut magic).is_err() || magic != *b"\x7fELF" {
+    if file.read_exact(&mut magic).is_err() || magic != ELF_MAGIC {
         return Err(refuse("that file is not an ELF"));
     }
     let mut bytes = magic.to_vec();
@@ -1962,20 +1974,32 @@ fn is_staged(dest: &Path, image: &Path) -> bool {
 fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     use std::io::Write;
     let target = staged_path(dest, image, true)?;
+    persist_sibling(&target, |tmp| {
+        tmp.write_all(body)
+            .with_context(|| format!("writing {}", printable(&target)))?;
+        // A generated file is world-readable, as `std::fs::write` left it under the usual umask.
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o644))
+            .with_context(|| format!("writing {}", printable(&target)))
+    })
+}
+
+// Fill a sibling tempfile of `target` and rename it over the name, so a link or a hard link
+// there is replaced, never written through. `fill` writes the bytes and sets the mode; when it
+// fails, the tempfile is removed and `target` is left as it was.
+fn persist_sibling(
+    target: &Path,
+    fill: impl FnOnce(&mut tempfile::NamedTempFile) -> Result<()>,
+) -> Result<()> {
     let dir = target.parent().context("a staged file has no directory")?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".scratchsmith-")
         .tempfile_in(dir)
         .with_context(|| format!("creating a file in {}", printable(dir)))?;
-    tmp.write_all(body)
-        .with_context(|| format!("writing {}", printable(&target)))?;
-    // A generated file is world-readable, as `std::fs::write` left it under the usual umask.
-    use std::os::unix::fs::PermissionsExt;
-    tmp.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o644))
-        .with_context(|| format!("writing {}", printable(&target)))?;
-    tmp.persist(&target)
-        .with_context(|| format!("replacing {}", printable(&target)))?;
+    fill(&mut tmp)?;
+    tmp.persist(target)
+        .with_context(|| format!("replacing {}", printable(target)))?;
     Ok(())
 }
 
@@ -2062,40 +2086,35 @@ fn copy_from_handle(
 ) -> Result<PathBuf> {
     use std::io::Seek;
     let target = staged_path(root, abs_target, true)?;
-    let dir = target.parent().context("a staged file has no directory")?;
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".scratchsmith-")
-        .tempfile_in(dir)
-        .with_context(|| format!("creating a file in {}", printable(dir)))?;
     let copying = || format!("copying {} -> {}", printable(src), printable(&target));
-    // The resolver read the file to its end, and another copy may share the offset.
-    let mut from = file;
-    from.seek(std::io::SeekFrom::Start(0))
-        .with_context(copying)?;
-    let copied = std::io::copy(&mut from, tmp.as_file_mut()).with_context(copying)?;
-    let meta = file.metadata().with_context(copying)?;
-    // A held file is the inode read, but a write in place reaches it (TASK-574). The fstat
-    // already taken for the mode and the copy's count tell one, with no read of the bytes.
-    // The unpersisted copy is removed on return.
-    if let Some(read) = read {
-        let now = crate::resolver::ReadStamp::new(copied, &meta);
-        if now != read {
-            let what = match now.len == read.len {
-                true => "its modification time changed".to_string(),
-                false => format!("{} bytes read, {copied} copied", read.len),
-            };
-            bail!(
-                "{} changed in place since scratchsmith read it ({what}), so the copy is not \
-                 the file that was read. Refusing it.",
-                printable(src)
-            );
+    persist_sibling(&target, |tmp| {
+        // The resolver read the file to its end, and another copy may share the offset.
+        let mut from = file;
+        from.seek(std::io::SeekFrom::Start(0))
+            .with_context(copying)?;
+        let copied = std::io::copy(&mut from, tmp.as_file_mut()).with_context(copying)?;
+        let meta = file.metadata().with_context(copying)?;
+        // A held file is the inode read, but a write in place reaches it (TASK-574). The fstat
+        // already taken for the mode and the copy's count tell one, with no read of the bytes.
+        // A refusal here leaves the copy unpersisted, and persist_sibling drops it.
+        if let Some(read) = read {
+            let now = crate::resolver::ReadStamp::new(copied, &meta);
+            if now != read {
+                let what = match now.len == read.len {
+                    true => "its modification time changed".to_string(),
+                    false => format!("{} bytes read, {copied} copied", read.len),
+                };
+                bail!(
+                    "{} changed in place since scratchsmith read it ({what}), so the copy is \
+                     not the file that was read. Refusing it.",
+                    printable(src)
+                );
+            }
         }
-    }
-    tmp.as_file()
-        .set_permissions(meta.permissions())
-        .with_context(copying)?;
-    tmp.persist(&target)
-        .with_context(|| format!("replacing {}", printable(&target)))?;
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .with_context(copying)
+    })?;
     Ok(target)
 }
 
@@ -2113,14 +2132,14 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
     if crate::resolver::sha256(&bytes) == *digest {
         return Ok(());
     }
-    // The copy may hold a host secret, and an --output tree outlives the failed pack.
-    std::fs::remove_file(staged)
-        .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
-    bail!(
-        "{} changed while scratchsmith packed it: the copy is not the file that was read when \
-         its dependencies were resolved. Refusing it, because a link swapped in at that path \
-         can name any host file.",
-        crate::display::printable(src)
+    refuse_staged_copy(
+        staged,
+        anyhow::anyhow!(
+            "{} changed while scratchsmith packed it: the copy is not the file that was read \
+             when its dependencies were resolved. Refusing it, because a link swapped in at \
+             that path can name any host file.",
+            crate::display::printable(src)
+        ),
     )
 }
 
@@ -2144,15 +2163,15 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
         Ok(info) => crate::resolver::elf_type_name(info.e_type),
         Err(_) => "not an ELF".to_string(),
     };
-    // The copy may hold a host secret, and an --output tree outlives the failed pack.
-    std::fs::remove_file(staged)
-        .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
-    bail!(
-        "{} changed while scratchsmith packed it: it was {} when its dependencies were \
-         resolved, and the copy is {now}. Refusing it, because a link swapped in at that path \
-         can name any host file.",
-        crate::display::printable(src),
-        crate::resolver::elf_type_name(e_type)
+    refuse_staged_copy(
+        staged,
+        anyhow::anyhow!(
+            "{} changed while scratchsmith packed it: it was {} when its dependencies were \
+             resolved, and the copy is {now}. Refusing it, because a link swapped in at that \
+             path can name any host file.",
+            crate::display::printable(src),
+            crate::resolver::elf_type_name(e_type)
+        ),
     )
 }
 
@@ -2271,7 +2290,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("reading {}", printable(path))),
         };
         let mut magic = [0u8; 4];
-        if file.read_exact_at(&mut magic, 0).is_err() || magic != *b"\x7fELF" {
+        if file.read_exact_at(&mut magic, 0).is_err() || magic != ELF_MAGIC {
             continue;
         }
         let reading = || format!("reading {}", printable(path));
@@ -3838,6 +3857,8 @@ mod tests {
             stage_files(&bin, &res, &tmp.path().join("lib"), SymlinkMode::CopyAll).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("changed while scratchsmith packed it") && msg.contains("not an ELF"));
+        let staged = under(&tmp.path().join("lib"), &secret);
+        assert!(!staged.exists(), "the refused copy stays in the tree");
 
         let mut res = with_interp("/lib/ld.so", &secret);
         res.elf_types
@@ -3845,6 +3866,8 @@ mod tests {
         let err =
             stage_files(&bin, &res, &tmp.path().join("ld"), SymlinkMode::CopyAll).unwrap_err();
         assert!(format!("{err:#}").contains("changed while scratchsmith packed it"));
+        let staged = under(&tmp.path().join("ld"), Path::new("/lib/ld.so"));
+        assert!(!staged.exists(), "the refused copy stays in the tree");
 
         // An ELF of another type than the resolver read is refused too.
         let exe = std::env::current_exe().unwrap();
@@ -3854,6 +3877,10 @@ mod tests {
         let err =
             stage_files(&bin, &res, &tmp.path().join("type"), SymlinkMode::CopyAll).unwrap_err();
         assert!(format!("{err:#}").contains("changed while scratchsmith packed it"));
+        assert!(
+            !under(&tmp.path().join("type"), &exe).exists(),
+            "the refused copy stays in the tree"
+        );
 
         // A file the resolver did not need as an ELF (an --include'd data file) still stages,
         // and so does one that is still what the resolver read.
