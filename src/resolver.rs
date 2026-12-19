@@ -1904,12 +1904,7 @@ fn walk(
                 } else {
                     "the only copy found"
                 };
-                // An --include loads later through dlopen, so the image still starts.
-                let effect = if i < declared {
-                    "the image cannot start"
-                } else {
-                    "the program cannot open it"
-                };
+                let effect = arch_effect(i < declared);
                 push_unique(
                     &mut resolution.arch_warnings,
                     format!(
@@ -2035,76 +2030,44 @@ fn walk(
             // No library is a FIFO, a device or a socket, and the name came out of an ELF. A
             // FIFO with no writer blocks the open forever, and one with a writer never has to
             // end. Refuse it before the read opens it. An unreadable path is left to the read.
-            if i < declared && std::fs::metadata(&real).is_ok_and(|meta| !meta.is_file()) {
-                bail!(
-                    "{} needs `{}`, which resolved to {}, and that is not a regular file. \
-                     Refusing it, because that name can point at any host file. Rebuild the \
-                     binary so it names a real library.",
-                    printable(&obj_path),
-                    escape_for_display(soname),
-                    printable(&real)
-                );
-            }
+            refuse_unless_regular(&obj_path, soname, &real, i < declared)?;
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
             // A FIFO swapped in after that stat is not waited on (TASK-562).
             let (read, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
-            match read {
-                // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at
-                // least) fails any other type with "cannot dynamically load executable". So it
-                // is a host file the name happened to reach, a core dump with a process's
-                // memory for one, and it is not staged. --include stays the operator's.
-                Some(child) if i < declared && child.e_type != goblin::elf::header::ET_DYN => {
-                    bail!(
-                        "{} needs `{}`, which resolved to {}, and that file is {}, not a shared \
-                         object. Refusing it, because that name can point at any host file. \
-                         Rebuild the binary so it names a real library.",
-                        printable(&obj_path),
-                        escape_for_display(soname),
-                        printable(&real),
-                        elf_type_name(child.e_type)
-                    )
+            // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
+            // fails any other type with "cannot dynamically load executable". The name came out
+            // of an ELF: a path, or a bare name found through a search path the ELF set, can
+            // point at any host file, which would then ship in the image. Only the operator's
+            // --include may stage a file that is not an ELF, or an ELF of another type.
+            refuse_unless_library(&obj_path, soname, &real, read.as_ref(), i < declared)?;
+            if let Some(child) = read {
+                // An --include'd ELF too: a copy with no pin entry is checked like any other.
+                resolution.elf_types.insert(real.clone(), child.e_type);
+                if let (true, Some(name)) = (loads_at_start, &child.soname) {
+                    loaded.entry(name.clone()).or_insert_with(|| real.clone());
                 }
-                Some(child) => {
-                    // An --include'd ELF too: a copy with no pin entry is checked like any other.
-                    resolution.elf_types.insert(real.clone(), child.e_type);
-                    if let (true, Some(name)) = (loads_at_start, &child.soname) {
-                        loaded.entry(name.clone()).or_insert_with(|| real.clone());
-                    }
-                    let declared = child.needed.len();
-                    // A relative search entry finds a relative path; its real path is the
-                    // only absolute directory there is.
-                    let found_at = if found.is_absolute() {
-                        found
-                    } else {
-                        real.clone()
-                    };
-                    queue.push_back((
-                        real,
-                        found_at,
-                        child,
-                        (
-                            child_rpaths.clone(),
-                            child_literals.clone(),
-                            child_gaps.clone(),
-                            child_cpu.clone(),
-                        ),
-                        declared,
-                        loads_at_start,
-                    ));
-                }
-                // The name came out of an ELF: a path, or a bare name found through a search
-                // path the ELF set, can point at any host file, which would then ship in the
-                // image. Only the operator's --include may stage a file that is not an ELF.
-                None if i < declared => bail!(
-                    "{} needs `{}`, which resolved to {}, and that file is not an ELF. \
-                     Refusing it, because that name can point at any host file. Rebuild the \
-                     binary so it names a real library.",
-                    printable(&obj_path),
-                    escape_for_display(soname),
-                    printable(&real)
-                ),
-                None => {}
+                let declared = child.needed.len();
+                // A relative search entry finds a relative path; its real path is the
+                // only absolute directory there is.
+                let found_at = if found.is_absolute() {
+                    found
+                } else {
+                    real.clone()
+                };
+                queue.push_back((
+                    real,
+                    found_at,
+                    child,
+                    (
+                        child_rpaths.clone(),
+                        child_literals.clone(),
+                        child_gaps.clone(),
+                        child_cpu.clone(),
+                    ),
+                    declared,
+                    loads_at_start,
+                ));
             }
         }
     }
@@ -2625,16 +2588,7 @@ fn resolve_musl(
             }
             // The name came out of an ELF. Refuse a file that is not a regular one before the
             // read opens it, as the glibc walk does.
-            if i < declared && std::fs::metadata(&real).is_ok_and(|meta| !meta.is_file()) {
-                bail!(
-                    "{} needs `{}`, which resolved to {}, and that is not a regular file. \
-                     Refusing it, because that name can point at any host file. Rebuild the \
-                     binary so it names a real library.",
-                    printable(&obj_path),
-                    escape_for_display(name),
-                    printable(&real)
-                );
-            }
+            refuse_unless_regular(&obj_path, name, &real, i < declared)?;
             let (child, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
             match child.as_ref().and_then(|c| c.libc) {
@@ -2653,36 +2607,13 @@ fn resolve_musl(
                 }
                 None => {}
             }
-            match &child {
-                Some(c) if i < declared && c.e_type != goblin::elf::header::ET_DYN => bail!(
-                    "{} needs `{}`, which resolved to {}, and that file is {}, not a shared \
-                     object. Refusing it, because that name can point at any host file. Rebuild \
-                     the binary so it names a real library.",
-                    printable(&obj_path),
-                    escape_for_display(name),
-                    printable(&real),
-                    elf_type_name(c.e_type)
-                ),
-                None if i < declared => bail!(
-                    "{} needs `{}`, which resolved to {}, and that file is not an ELF. \
-                     Refusing it, because that name can point at any host file. Rebuild the \
-                     binary so it names a real library.",
-                    printable(&obj_path),
-                    escape_for_display(name),
-                    printable(&real)
-                ),
-                // An --include'd ELF too: a copy with no pin entry is checked like any other.
-                Some(c) => {
-                    resolution.elf_types.insert(real.clone(), c.e_type);
-                }
-                _ => {}
+            refuse_unless_library(&obj_path, name, &real, child.as_ref(), i < declared)?;
+            // An --include'd ELF too: a copy with no pin entry is checked like any other.
+            if let Some(c) = &child {
+                resolution.elf_types.insert(real.clone(), c.e_type);
             }
             if !arch_fits(source, &sysroot.root, &real, root_info) {
-                let effect = if i < declared {
-                    "the image cannot start"
-                } else {
-                    "the program cannot open it"
-                };
+                let effect = arch_effect(i < declared);
                 push_unique(
                     &mut resolution.arch_warnings,
                     format!(
@@ -3660,6 +3591,68 @@ pub(crate) fn elf_type_name(e_type: u16) -> String {
         ET_CORE => "a core dump (ET_CORE)".into(),
         ET_REL => "an object file (ET_REL)".into(),
         other => format!("an ELF of type {other}"),
+    }
+}
+
+// Both walks refuse a name out of an ELF (`declared`) that reaches a file that is not a regular
+// one, before the read opens it: no library is a FIFO, a device or a socket, and a FIFO with no
+// writer blocks the open. An unreadable path is left to the read.
+fn refuse_unless_regular(obj: &Path, name: &str, real: &Path, declared: bool) -> Result<()> {
+    if declared && std::fs::metadata(real).is_ok_and(|meta| !meta.is_file()) {
+        bail!(
+            "{} needs `{}`, which resolved to {}, and that is not a regular file. Refusing it, \
+             because that name can point at any host file. Rebuild the binary so it names a \
+             real library.",
+            printable(obj),
+            escape_for_display(name),
+            printable(real)
+        );
+    }
+    Ok(())
+}
+
+// Both walks refuse a name out of an ELF (`declared`) that reached a file the read found is not
+// a shared object: a host file the name happened to reach, a core dump or a credential for one.
+// An --include stays the operator's.
+fn refuse_unless_library(
+    obj: &Path,
+    name: &str,
+    real: &Path,
+    read: Option<&ElfInfo>,
+    declared: bool,
+) -> Result<()> {
+    if !declared {
+        return Ok(());
+    }
+    match read {
+        Some(info) if info.e_type != goblin::elf::header::ET_DYN => bail!(
+            "{} needs `{}`, which resolved to {}, and that file is {}, not a shared object. \
+             Refusing it, because that name can point at any host file. Rebuild the binary so \
+             it names a real library.",
+            printable(obj),
+            escape_for_display(name),
+            printable(real),
+            elf_type_name(info.e_type)
+        ),
+        None => bail!(
+            "{} needs `{}`, which resolved to {}, and that file is not an ELF. Refusing it, \
+             because that name can point at any host file. Rebuild the binary so it names a \
+             real library.",
+            printable(obj),
+            escape_for_display(name),
+            printable(real)
+        ),
+        Some(_) => Ok(()),
+    }
+}
+
+// What a wrong-arch library costs, for the arch warning of both walks. An --include loads
+// later through dlopen, so the image still starts.
+fn arch_effect(declared: bool) -> &'static str {
+    if declared {
+        "the image cannot start"
+    } else {
+        "the program cannot open it"
     }
 }
 
@@ -10506,6 +10499,86 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!(res.libs.len(), 1);
+        }
+
+        // TASK-471: the musl walk shares the glibc walk's refusals.
+        #[test]
+        fn a_needed_name_that_reaches_a_fifo_is_refused_unread() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let fifo = root.join("lib/libfifo.so.1");
+            mkfifo(&fifo);
+            // No leaf scan: it would read the FIFO. The scripted read would find no ELF.
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&["libfifo.so.1"], &[], &[])),
+                (
+                    canonical(&root.join(LOADER.trim_start_matches('/'))),
+                    elf(&[], &[], &[], None),
+                ),
+            ]);
+            let err = resolve_err(&exe, root, &[], &MapSource { infos });
+            assert_eq!(
+                err,
+                format!(
+                    "{} needs `libfifo.so.1`, which resolved to {}, and that is not a regular \
+                     file. Refusing it, because that name can point at any host file. Rebuild \
+                     the binary so it names a real library.",
+                    canonical(&exe).display(),
+                    fifo.display()
+                )
+            );
+        }
+
+        #[test]
+        fn a_needed_elf_that_is_not_a_shared_object_is_refused() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let lib = root.join("lib/libexec.so.1");
+            touch(&lib);
+            let mut exec = elf(&[], &[], &[], None);
+            exec.e_type = goblin::elf::header::ET_EXEC;
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&["libexec.so.1"], &[], &[])),
+                (canonical(&lib), exec),
+            ]);
+            let err = resolve_err(&exe, root, &[], &with_leaves(root, infos));
+            assert_eq!(
+                err,
+                format!(
+                    "{} needs `libexec.so.1`, which resolved to {}, and that file is an \
+                     executable (ET_EXEC), not a shared object. Refusing it, because that name \
+                     can point at any host file. Rebuild the binary so it names a real library.",
+                    canonical(&exe).display(),
+                    lib.display()
+                )
+            );
+        }
+
+        // The libc check comes before the type refusal: a libc of any ELF type is musl's call.
+        #[test]
+        fn a_libc_that_is_not_a_shared_object_is_still_told_apart() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let libc = root.join("lib/libg.so.6");
+            touch(&libc);
+            let libc_of = |kind| {
+                let mut info = elf(&[], &[], &[], None);
+                info.e_type = goblin::elf::header::ET_EXEC;
+                info.libc = Some(kind);
+                HashMap::from([
+                    (canonical(&exe), bin(&["libg.so.6"], &[], &[])),
+                    (canonical(&libc), info),
+                ])
+            };
+            let err = resolve_err(&exe, root, &[], &with_leaves(root, libc_of(Libc::Glibc)));
+            assert!(err.ends_with("Build the dependency against musl."), "{err}");
+            let res = resolve(&exe, root, libc_of(Libc::Musl));
+            assert!(res.libs.is_empty(), "{res:?}");
+            let loader = Some(canonical(&root.join(LOADER.trim_start_matches('/'))));
+            assert_eq!(res.edges[0].to, loader, "{res:?}");
         }
 
         #[test]
