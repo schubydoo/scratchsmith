@@ -1621,7 +1621,7 @@ impl LinkInfoSource for OnceSource<'_> {
 }
 
 /// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
-/// objects above it: `Inherited` for glibc, the musl `needed_by` search path for musl.
+/// objects above it: `SearchDirs` for glibc, the musl `needed_by` search path for musl.
 struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
@@ -1670,22 +1670,62 @@ impl<I> WalkItem<I> {
     }
 }
 
-/// The RPATH search state a glibc object hands its children: RPATH is inherited down the tree,
-/// RUNPATH is not.
+/// The search dirs of a glibc object's RPATH or RUNPATH entries, in order. An object hands its
+/// RPATH view to its children in this shape: RPATH is inherited down the tree, RUNPATH is not.
+/// The walk holds one tag's own entries, and the whole list an object searches, the same way.
 ///
-/// `rpaths`, `gaps` and `cpu` are index-aligned: entry `i` of each describes the same RPATH
-/// dir, so a hit in the search names its entry. `literals` is a separate list.
+/// `dirs`, `gaps` and `cpu` are index-aligned: entry `i` of each describes the same dir, so a
+/// hit in the search names its entry. `literals` is a separate list.
 #[derive(Clone, Default)]
-struct Inherited {
-    /// The split RPATH dirs, own first, then the ancestors'.
-    rpaths: Vec<PathBuf>,
+struct SearchDirs {
+    /// The split dirs, in search order.
+    dirs: Vec<PathBuf>,
     /// The whole-string fallbacks (see `literal_dirs`).
     literals: Vec<PathBuf>,
-    /// For each dir in `rpaths`, the gap if this resolver searches it but ld.so does not.
+    /// For each dir in `dirs`, the gap if this resolver searches it but ld.so does not.
     gaps: Vec<Option<Gap>>,
-    /// For each dir in `rpaths`, the dirs its entry names under each x86_64 `$PLATFORM` value,
+    /// For each dir in `dirs`, the dirs its entry names under each x86_64 `$PLATFORM` value,
     /// if the entry names `$PLATFORM`.
     cpu: Vec<Option<CpuEntry>>,
+}
+
+impl SearchDirs {
+    // These dirs, then those of `more`, list by list.
+    fn then(mut self, more: &SearchDirs) -> Self {
+        self.dirs.extend(more.dirs.iter().cloned());
+        self.literals.extend(more.literals.iter().cloned());
+        self.gaps.extend(more.gaps.iter().cloned());
+        self.cpu.extend(more.cpu.iter().cloned());
+        self
+    }
+}
+
+// A file a walk found for one name: its real path, and the path the loader opens it at.
+struct Hit {
+    real: PathBuf,
+    found: PathBuf,
+}
+
+// The loader that PT_INTERP names, recorded as the resolution's interpreter with its pin and
+// ELF type, or listed missing. Both walks start with it.
+fn load_interpreter(
+    resolution: &mut Resolution,
+    sysroot: &Sysroot,
+    interp: &str,
+    root_path: &Path,
+    source: &dyn LinkInfoSource,
+) -> Result<Option<(PathBuf, ElfInfo)>> {
+    let Some((loader, info, pin)) = find_loader(sysroot, interp, root_path, source)? else {
+        resolution.missing.push(interp.to_owned());
+        return Ok(None);
+    };
+    resolution.pins.insert(loader.clone(), pin);
+    resolution.elf_types.insert(loader.clone(), info.e_type);
+    resolution.interpreter = Some(ResolvedInterp {
+        image_path: PathBuf::from(interp),
+        source: loader.clone(),
+    });
+    Ok(Some((loader, info)))
 }
 
 fn walk(
@@ -1730,25 +1770,21 @@ fn walk(
         ..Resolution::default()
     };
 
+    // Each name a loaded object answers to, with its real file. The first object loaded wins.
     // The loader answers to its PT_INTERP string and its DT_SONAME.
-    let mut loader_names: Vec<(String, PathBuf)> = Vec::new();
+    let mut loaded: HashMap<String, PathBuf> = HashMap::new();
     // The loader is named by PT_INTERP, not DT_NEEDED, so resolve it separately.
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
-        match find_loader(sysroot, interp, &root_path, source)? {
-            Some((loader, info, pin)) => {
-                loader_names.push((interp.clone(), loader.clone()));
-                resolution.pins.insert(loader.clone(), pin);
-                resolution.elf_types.insert(loader.clone(), info.e_type);
-                if let Some(name) = info.soname {
-                    loader_names.push((name, loader.clone()));
-                }
-                resolution.interpreter = Some(ResolvedInterp {
-                    image_path: PathBuf::from(interp),
-                    source: loader,
-                });
+        if let Some((loader, info)) =
+            load_interpreter(&mut resolution, sysroot, interp, &root_path, source)?
+        {
+            loaded
+                .entry(interp.clone())
+                .or_insert_with(|| loader.clone());
+            if let Some(name) = info.soname {
+                loaded.entry(name).or_insert(loader);
             }
-            None => resolution.missing.push(interp.clone()),
         }
     }
     crate::verbose::line(|| {
@@ -1758,467 +1794,626 @@ fn walk(
         )
     });
 
-    // Breadth-first walk. Each item carries the RPATH state it inherits (`Inherited`): RPATH
+    // Breadth-first walk. Each item carries the RPATH state it inherits (`SearchDirs`): RPATH
     // is inherited down the tree, RUNPATH is not.
-    let mut visited = HashSet::new();
-    visited.insert(root_path.clone());
-    // Each name a loaded object answers to, with its real file. The first object loaded wins.
-    let mut loaded: HashMap<String, PathBuf> = HashMap::new();
-    for (name, real) in &loader_names {
-        loaded.entry(name.clone()).or_insert_with(|| real.clone());
+    let mut walk = GlibcWalk {
+        sysroot,
+        source,
+        root_path: &root_path,
+        root_info: &root_info,
+        libs: &libs,
+        resolution,
+        visited: HashSet::from([root_path.clone()]),
+        loaded,
+        queue: VecDeque::from([WalkItem {
+            obj_path: root_path.clone(),
+            found_at: root_path.clone(),
+            obj: root_info.clone(),
+            inherited: SearchDirs::default(),
+            declared: declared_needed,
+            at_start: true,
+        }]),
+        gaps: Vec::new(),
+        cpu_notes: Vec::new(),
+        hwcaps_notes: Vec::new(),
+    };
+    while let Some(item) = walk.queue.pop_front() {
+        walk.object(item)?;
     }
-    let mut queue = VecDeque::new();
-    queue.push_back(WalkItem {
-        obj_path: root_path.clone(),
-        found_at: root_path.clone(),
-        obj: root_info.clone(),
-        inherited: Inherited::default(),
-        declared: declared_needed,
-        at_start: true,
-    });
+    Ok(walk.finish())
+}
+
+// The glibc walk: what it reads against, and what it has found so far.
+struct GlibcWalk<'a> {
+    sysroot: &'a Sysroot,
+    source: &'a dyn LinkInfoSource,
+    root_path: &'a Path,
+    root_info: &'a ElfInfo,
+    // The `$LIB` values (see `lib_values`).
+    libs: &'a [String],
+    resolution: Resolution,
+    visited: HashSet<PathBuf>,
+    // Each name a loaded object answers to, with its real file. The first object loaded wins.
+    loaded: HashMap<String, PathBuf>,
+    queue: VecDeque<WalkItem<SearchDirs>>,
     // Each entry that ld.so does not search, with the sonames found only through it, in the
     // order they were found, and why ldconfig would not cache one. One note per entry
     // (decision-019: no behavior change).
-    let mut gaps: Vec<(Gap, Vec<GapLib>)> = Vec::new();
+    gaps: Vec<(Gap, Vec<GapLib>)>,
     // A library that ships while ld.so loads another copy on some Intel CPUs (decision-018).
-    let mut cpu_notes: Vec<String> = Vec::new();
+    cpu_notes: Vec<String>,
     // A library that ships as its baseline build while ld.so loads a glibc-hwcaps copy on a
     // newer CPU (decision-036).
-    let mut hwcaps_notes: Vec<String> = Vec::new();
+    hwcaps_notes: Vec<String>,
+}
 
-    while let Some(WalkItem {
-        obj_path,
-        found_at,
-        obj,
-        inherited:
-            Inherited {
-                rpaths: inherited_rpaths,
-                literals: inherited_literals,
-                gaps: inherited_gaps,
-                cpu: inherited_cpu,
-            },
-        declared,
-        at_start,
-    }) = queue.pop_front()
-    {
-        let obj_dir = obj_path.parent().unwrap_or(Path::new("/"));
+// One glibc object off the walk's queue, with the dirs it searches for its names.
+struct GlibcObject {
+    obj_path: PathBuf,
+    obj: ElfInfo,
+    declared: usize,
+    at_start: bool,
+    // False when the object declares RUNPATH, so it searches no RPATH (see `search_list`).
+    searches_rpath: bool,
+    // The RPATH view it inherits from its ancestors.
+    inherited: SearchDirs,
+    // What it searches before the default dirs, in order.
+    search: SearchDirs,
+    // The RPATH view its children inherit.
+    for_children: SearchDirs,
+}
+
+impl GlibcObject {
+    fn obj_dir(&self) -> &Path {
+        self.obj_path.parent().unwrap_or(Path::new("/"))
+    }
+
+    // The directories ld.so searches for this object's bare names, in order: every split
+    // entry it searches, then the default dirs. Whole-string dirs load only through the
+    // cache, so they are left out.
+    fn searched_dirs<'a>(
+        &'a self,
+        default_dirs: &'a [PathBuf],
+    ) -> impl Iterator<Item = &'a Path> + 'a {
+        self.search
+            .dirs
+            .iter()
+            .zip(&self.search.gaps)
+            .filter(|(_, gap)| gap.is_none())
+            .map(|(dir, _)| dir.as_path())
+            .chain(default_dirs.iter().map(PathBuf::as_path))
+    }
+
+    fn log_search(&self) {
+        if self.obj.needed.is_empty() {
+            return;
+        }
+        crate::verbose::line(|| {
+            let hidden = !self.obj.rpaths.is_empty() || !self.inherited.dirs.is_empty();
+            let skipped = if !self.searches_rpath && hidden {
+                ", and no RPATH, because it has RUNPATH"
+            } else {
+                ""
+            };
+            // Whole-string dirs (a `:` inside one entry) are searched after the
+            // split ones, so list them in that order.
+            let mut shown = dirs_for_display(&self.search.dirs);
+            if !self.search.literals.is_empty() {
+                let whole = dirs_for_display(&self.search.literals);
+                shown = if shown.is_empty() {
+                    format!("the whole-string dirs {whole}")
+                } else {
+                    format!("{shown}, then the whole-string dirs {whole}")
+                };
+            }
+            if shown.is_empty() {
+                format!(
+                    "{} searches only the default dirs{skipped}",
+                    self.obj_path.display()
+                )
+            } else {
+                format!(
+                    "{} searches {shown} before the default dirs{skipped}",
+                    self.obj_path.display()
+                )
+            }
+        });
+    }
+}
+
+// Where the search for one name of an object landed.
+struct Pick {
+    // The file picked: the object already loaded under the name, else the first copy that
+    // fits the binary, else the first copy of another arch.
+    found: Option<PathBuf>,
+    // Whether an object already loaded answers to the name, so ld.so does not search.
+    matched: bool,
+    // Each copy of another arch the search passed over.
+    skipped: Vec<PathBuf>,
+    // Why ldconfig would not cache a copy in a whole-string dir.
+    not_cached: Vec<String>,
+}
+
+impl<'a> GlibcWalk<'a> {
+    fn root(&self) -> &'a Path {
+        self.sysroot.root.path()
+    }
+
+    // One object off the queue: its search list, then each name it needs, in order.
+    fn object(&mut self, item: WalkItem<SearchDirs>) -> Result<()> {
+        let object = self.search_list(item)?;
+        for (i, soname) in object.obj.needed.iter().enumerate() {
+            self.needed(&object, i, soname)?;
+        }
+        Ok(())
+    }
+
+    // The dirs the object searches for its names, in ld.so's order, and the RPATH view its
+    // children inherit.
+    fn search_list(&self, item: WalkItem<SearchDirs>) -> Result<GlibcObject> {
+        let WalkItem {
+            obj_path,
+            found_at,
+            obj,
+            inherited,
+            declared,
+            at_start,
+        } = item;
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
-
         // One glibc rule, read twice below: an object that declares RUNPATH searches NO
         // RPATH for its own lookups, neither its own nor one inherited from an ancestor
         // (`_dl_map_object`: "when the object has the RUNPATH information we don't use any
         // RPATHs").
         let searches_rpath = obj.runpaths.is_empty();
         let used_rpaths: &[String] = if searches_rpath { &obj.rpaths } else { &[] };
-        // `$PLATFORM` has no value here, so the entry is searched with the token gone and a
-        // same-named file in that other directory can stage in place of the arch-specific
-        // one. Refuse only where a search can use the entry. A soname with a slash is a path
-        // and skips the search list, so a RUNPATH entry needs a bare soname on this object.
-        // An RPATH entry is also handed to every child, so any DT_NEEDED at all is enough.
-        if root_info.platform().is_empty() {
-            let bare_soname = obj.needed.iter().any(|n| is_bare(n));
-            let rpaths = search_entries(used_rpaths).filter(|_| !obj.needed.is_empty());
-            let runpaths = search_entries(&obj.runpaths).filter(|_| bare_soname);
-            for entry in rpaths.chain(runpaths) {
-                if names_platform(entry) {
-                    bail!(
-                        "`$PLATFORM` has no value for this architecture ({}), so the search \
-                         path `{}` in {} would be searched as `{}` and a library from the \
-                         wrong directory could ship. Write the directory name in the search \
-                         path in place of `$PLATFORM`, and link that file again.",
-                        goblin::elf::header::machine_to_str(root_info.machine),
-                        escape_for_display(entry),
-                        printable(&obj_path),
-                        escape_for_display(&expand_tokens(entry, origin_dir, &root_info, &libs[0]))
-                    );
-                }
-            }
-        }
-        let own_rpaths = build_dirs(
-            used_rpaths,
-            origin_dir,
-            sysroot.root.path(),
-            &root_info,
-            &libs,
-        );
-        let runpath_dirs = build_dirs(
-            &obj.runpaths,
-            origin_dir,
-            sysroot.root.path(),
-            &root_info,
-            &libs,
-        );
-        // Index for index with the dirs above, so a hit in `search` names its entry.
-        let own_rpath_gaps = entry_gaps(used_rpaths, "RPATH", &obj_path, &root_info, &libs);
-        let runpath_gaps = entry_gaps(&obj.runpaths, "RUNPATH", &obj_path, &root_info, &libs);
-        let own_rpath_cpu = cpu_entries(
-            used_rpaths,
-            "RPATH",
-            &obj_path,
-            origin_dir,
-            sysroot,
-            &root_info,
-            &libs,
-        );
-        let runpath_cpu = cpu_entries(
-            &obj.runpaths,
-            "RUNPATH",
-            &obj_path,
-            origin_dir,
-            sysroot,
-            &root_info,
-            &libs,
-        );
-        let own_literals = literal_dirs(
-            used_rpaths,
-            origin_dir,
-            sysroot.root.path(),
-            &root_info,
-            &libs[0],
-        );
-        let runpath_literals = literal_dirs(
-            &obj.runpaths,
-            origin_dir,
-            sysroot.root.path(),
-            &root_info,
-            &libs[0],
-        );
-
+        self.refuse_platform(&obj, &obj_path, used_rpaths, origin_dir)?;
+        let own = self.entries(used_rpaths, "RPATH", &obj_path, origin_dir);
+        let runpath = self.entries(&obj.runpaths, "RUNPATH", &obj_path, origin_dir);
         // Search order: RPATH (own, then ancestors' — transitive) -> RUNPATH (this
         // object only) -> the whole-string fallbacks, in the same order -> default dirs.
         // LD_LIBRARY_PATH is deliberately omitted, and so is the host's /etc/ld.so.cache:
         // resolution never trusts the host's loader state.
-        let mut search: Vec<PathBuf> = Vec::new();
-        search.extend(own_rpaths.iter().cloned());
+        let mut search = own.clone();
         if searches_rpath {
-            search.extend(inherited_rpaths.iter().cloned());
+            search = search.then(&inherited);
         }
-        search.extend(runpath_dirs);
-        let mut search_gaps = own_rpath_gaps.clone();
-        if searches_rpath {
-            search_gaps.extend(inherited_gaps.iter().cloned());
-        }
-        search_gaps.extend(runpath_gaps);
-        let mut search_cpu = own_rpath_cpu.clone();
-        if searches_rpath {
-            search_cpu.extend(inherited_cpu.iter().cloned());
-        }
-        search_cpu.extend(runpath_cpu);
-        let mut literals: Vec<PathBuf> = own_literals.clone();
-        if searches_rpath {
-            literals.extend(inherited_literals.iter().cloned());
-        }
-        literals.extend(runpath_literals);
-        if !obj.needed.is_empty() {
-            crate::verbose::line(|| {
-                let hidden = !obj.rpaths.is_empty() || !inherited_rpaths.is_empty();
-                let skipped = if !searches_rpath && hidden {
-                    ", and no RPATH, because it has RUNPATH"
-                } else {
-                    ""
-                };
-                // Whole-string dirs (a `:` inside one entry) are searched after the
-                // split ones, so list them in that order.
-                let mut shown = dirs_for_display(&search);
-                if !literals.is_empty() {
-                    let whole = dirs_for_display(&literals);
-                    shown = if shown.is_empty() {
-                        format!("the whole-string dirs {whole}")
-                    } else {
-                        format!("{shown}, then the whole-string dirs {whole}")
-                    };
-                }
-                if shown.is_empty() {
-                    format!(
-                        "{} searches only the default dirs{skipped}",
-                        obj_path.display()
-                    )
-                } else {
-                    format!(
-                        "{} searches {shown} before the default dirs{skipped}",
-                        obj_path.display()
-                    )
-                }
-            });
-        }
-
+        let search = search.then(&runpath);
         // Children inherit the RPATH view this object searched (own + ancestors'), never its
         // RUNPATH — that is the "RUNPATH is not inherited" rule. An object with RUNPATH
         // still passes its ANCESTORS' RPATH on. Its OWN RPATH, if it carries both tags, is
         // not passed on, and glibc agrees. `elf_get_dynamic_info` (elf/get-dynamic-info.h):
         // "If both RUNPATH and RPATH are given, the latter is ignored", and it clears the
         // DT_RPATH entry there, so no later ancestor walk sees it. Measured on glibc 2.41.
-        let mut child_rpaths = own_rpaths;
-        child_rpaths.extend(inherited_rpaths.iter().cloned());
-        let mut child_literals = own_literals;
-        child_literals.extend(inherited_literals.iter().cloned());
-        let mut child_gaps = own_rpath_gaps;
-        child_gaps.extend(inherited_gaps.iter().cloned());
-        let mut child_cpu = own_rpath_cpu;
-        child_cpu.extend(inherited_cpu.iter().cloned());
-        let for_children = Inherited {
-            rpaths: child_rpaths,
-            literals: child_literals,
-            gaps: child_gaps,
-            cpu: child_cpu,
+        let for_children = own.then(&inherited);
+        let object = GlibcObject {
+            obj_path,
+            obj,
+            declared,
+            at_start,
+            searches_rpath,
+            inherited,
+            search,
+            for_children,
         };
-        // The directories ld.so searches for this object's bare names, in order: every split
-        // entry it searches, then the default dirs. Whole-string dirs load only through the
-        // cache, so they are left out.
-        let searched_dirs = || {
-            search
-                .iter()
-                .zip(&search_gaps)
-                .filter(|(_, gap)| gap.is_none())
-                .map(|(dir, _)| dir.as_path())
-                .chain(sysroot.default_dirs.iter().map(PathBuf::as_path))
-        };
-        for (i, soname) in obj.needed.iter().enumerate() {
-            // A DT_NEEDED name in a whole-string dir loads only through the cache. An
-            // --include is the operator's file, which the program may open by path or by its
-            // SONAME, so it stages from there as in 1.x.
-            let in_literals = |dirs: &[PathBuf], not_cached: &mut Vec<String>| {
-                if i < declared {
-                    find_cached(soname, dirs, source, not_cached, sysroot.root.path())
-                } else {
-                    find_lib(soname, dirs, obj_dir, sysroot.root.path())
-                }
-            };
-            let mut not_cached = Vec::new();
-            // ld.so uses an object that is already loaded under this name and does not search,
-            // so the notes about a search (a gap entry, a CPU copy) do not apply to the edge.
-            let declared_bare = i < declared && is_bare(soname);
-            let already = declared_bare.then(|| loaded.get(soname).cloned()).flatten();
-            let matched = already.is_some();
-            // ld.so skips a file of another class or machine and keeps searching (glibc's
-            // open_verify), so a 32-bit copy early on the path does not hide the right one.
-            // When every copy is of another arch, the first stays the pick, as before, and a
-            // warning says the image cannot load it: refusing would fail a pack that passes.
-            let mut skipped = Vec::new();
-            let fits = |path: &Path| arch_fits(source, sysroot.root.path(), path, &root_info);
-            let found = already
-                .or_else(|| {
-                    find_fitting(
-                        soname,
-                        &search,
-                        obj_dir,
-                        sysroot.root.path(),
-                        &fits,
-                        &mut skipped,
-                    )
-                })
-                .or_else(|| in_literals(&literals, &mut not_cached))
-                .or_else(|| {
-                    find_fitting(
-                        soname,
-                        &sysroot.default_dirs,
-                        obj_dir,
-                        sysroot.root.path(),
-                        &fits,
-                        &mut skipped,
-                    )
-                })
-                .or_else(|| skipped.first().cloned());
-            // The gap note is about the copy that was picked, so a wrong-arch copy skipped in a
-            // gap entry does not raise one.
-            let gap = found
-                .as_ref()
-                .filter(|_| !matched)
-                .and_then(|hit| gap_hit(soname, hit, &search, &search_gaps, &sysroot.default_dirs));
-            if let Some((gap, hit)) = gap {
-                // The note says the image's cache loads it, so check that ldconfig caches it.
-                let lib = (
-                    soname.clone(),
-                    cache_miss(soname, &hit, source, sysroot.root.path()),
-                );
-                match gaps.iter_mut().find(|(g, _)| g == gap) {
-                    Some((_, libs)) if !libs.iter().any(|(s, _)| s == soname) => libs.push(lib),
-                    Some(_) => {}
-                    None => gaps.push((gap.clone(), vec![lib])),
-                }
-            }
-            // A walk that fails inside the sysroot is a missing library, never a host one. The
-            // arch check reads the walked file, so a link out of the root reads no host file.
-            let walked = found.and_then(|f| Some((canonical_in(sysroot.root.path(), &f)?, f)));
-            // A skipped copy the walk does not take gives its pin back now, not when the walk
-            // ends, so a wrong-arch directory early on the path does not hold a slot per library.
-            let picked = walked.as_ref().map(|(real, _)| real.as_path());
-            for copy in &skipped {
-                if canonical_in(sysroot.root.path(), copy).as_deref() != picked {
-                    source.release(sysroot.root.path(), copy);
-                }
-            }
-            if let Some((real, path)) = walked.as_ref().filter(|(real, _)| !matched && !fits(real))
-            {
-                let how = if is_bare(soname) {
-                    "the only copy found"
-                } else {
-                    "named by path"
-                };
-                let effect = arch_effect(i < declared);
-                push_unique(
-                    &mut resolution.arch_warnings,
-                    format!(
-                        "`{}` resolved to {}, {how}, which is a {} library. {} is {}, so the \
-                         loader will not load it and {effect}. Put a {4} copy on the search \
-                         path.",
-                        escape_for_display(soname),
-                        printable(path),
-                        arch_of(source, sysroot.root.path(), real),
-                        printable(&root_path),
-                        arch_label(root_info.is_64, root_info.machine),
-                    ),
+        object.log_search();
+        Ok(object)
+    }
+
+    // `$PLATFORM` has no value here, so the entry is searched with the token gone and a
+    // same-named file in that other directory can stage in place of the arch-specific
+    // one. Refuse only where a search can use the entry. A soname with a slash is a path
+    // and skips the search list, so a RUNPATH entry needs a bare soname on this object.
+    // An RPATH entry is also handed to every child, so any DT_NEEDED at all is enough.
+    fn refuse_platform(
+        &self,
+        obj: &ElfInfo,
+        obj_path: &Path,
+        used_rpaths: &[String],
+        origin_dir: &Path,
+    ) -> Result<()> {
+        if !self.root_info.platform().is_empty() {
+            return Ok(());
+        }
+        let bare_soname = obj.needed.iter().any(|n| is_bare(n));
+        let rpaths = search_entries(used_rpaths).filter(|_| !obj.needed.is_empty());
+        let runpaths = search_entries(&obj.runpaths).filter(|_| bare_soname);
+        for entry in rpaths.chain(runpaths) {
+            if names_platform(entry) {
+                bail!(
+                    "`$PLATFORM` has no value for this architecture ({}), so the search \
+                     path `{}` in {} would be searched as `{}` and a library from the \
+                     wrong directory could ship. Write the directory name in the search \
+                     path in place of `$PLATFORM`, and link that file again.",
+                    goblin::elf::header::machine_to_str(self.root_info.machine),
+                    escape_for_display(entry),
+                    printable(obj_path),
+                    escape_for_display(&expand_tokens(
+                        entry,
+                        origin_dir,
+                        self.root_info,
+                        &self.libs[0]
+                    ))
                 );
             }
-            let Some((real, found)) = walked else {
-                for hint in not_cached {
-                    push_unique(&mut resolution.hints, hint);
-                }
-                for hint in cpu_copy_hints(soname, &search, &search_cpu, sysroot.root.path()) {
-                    push_unique(&mut resolution.hints, hint);
-                }
-                for hint in hwcaps_hints(
-                    soname,
-                    searched_dirs(),
-                    source,
-                    &root_info,
-                    sysroot.root.path(),
-                ) {
-                    push_unique(&mut resolution.hints, hint);
-                }
-                // RUNPATH hides an ancestor's RPATH from this object. If the library sits
-                // there, say so, so the user is not told only that it is missing. The probe
-                // names the cause and nothing more: the soname stays missing. An inherited
-                // whole-string dir counts only as a RUNPATH entry of this object would count.
-                if !searches_rpath {
-                    let probe = find_lib(soname, &inherited_rpaths, obj_dir, sysroot.root.path())
-                        .or_else(|| in_literals(&inherited_literals, &mut Vec::new()));
-                    if let Some(hit) = probe {
-                        let dir = hit.parent().unwrap_or(Path::new("/"));
-                        push_unique(
-                            &mut resolution.hints,
-                            format!(
-                                "`{}` is in {}, an RPATH that {} inherits from a parent. {2} \
-                                 has RUNPATH, so the loader does not search an inherited RPATH \
-                                 for it. Give {2} a RUNPATH that lists {1}.",
-                                escape_for_display(soname),
-                                printable(dir),
-                                printable(&obj_path)
-                            ),
-                        );
-                    }
-                }
-                crate::verbose::line(|| {
-                    format!("{} needs `{soname}`: not found", obj_path.display())
-                });
-                push_unique(&mut resolution.missing, soname.clone());
-                resolution.edges.push(DepEdge {
-                    from: obj_path.clone(),
-                    soname: soname.clone(),
-                    to: None,
-                });
-                continue;
-            };
-            let loads_at_start = at_start && i < declared;
-            if loads_at_start {
-                loaded.entry(soname.clone()).or_insert_with(|| real.clone());
-            }
-            let reach = CpuReach {
-                search: &search,
-                cpu: &search_cpu,
-                gaps: &search_gaps,
-                default_dirs: &sysroot.default_dirs,
-                root: sysroot.root.path(),
-            };
-            if let Some(note) = (!matched)
-                .then(|| cpu_copy_note(soname, &found, &reach, source))
-                .flatten()
-            {
-                push_unique(&mut cpu_notes, note);
-            }
-            if let Some(note) = (!matched)
-                .then(|| {
-                    let at = HwcapsAt {
-                        source,
-                        root_info: &root_info,
-                        root: sysroot.root.path(),
-                    };
-                    hwcaps_note(soname, &found, searched_dirs(), &at)
-                })
-                .flatten()
-            {
-                push_unique(&mut hwcaps_notes, note);
-            }
-            crate::verbose::line(|| {
-                let how = if matched { ", already loaded" } else { "" };
-                format!(
-                    "{} needs `{soname}`: {}{how}",
-                    obj_path.display(),
-                    real.display()
-                )
-            });
-            // Record the edge before the visited check, so a diamond or a repeat keeps its
-            // edge even though the target is staged only once.
-            resolution.edges.push(DepEdge {
-                from: obj_path.clone(),
-                soname: soname.clone(),
-                to: Some(real.clone()),
-            });
-            if !visited.insert(real.clone()) {
-                continue;
-            }
-            resolution.libs.push(ResolvedLib {
-                soname: soname.clone(),
-                path: real.clone(),
-            });
-            // An --include'd data file is kept as a leaf rather than aborting the whole
-            // resolution. A file that cannot be READ, or a corrupt ELF, is not: its own
-            // DT_NEEDED children are never queued, never resolved and never staged, and they
-            // never reach `missing` either, because nothing asked for them.
-            //
-            // What the user saw depended on the command. `graph` resolves without staging, so
-            // it exited 0 and reported a tree with a whole branch absent. `pack` did fail, but
-            // only later and for the wrong reason: the library is pushed to `resolution.libs`
-            // just above, and the stager's copy of that same unreadable file failed, so the
-            // error named a copy. `check_lib_policy` runs after `stager::stage`, so the
-            // --require/--deny gate was never reached rather than blind.
-            //
-            // A name out of an ELF that reaches a file that is not a regular one is refused unread.
-            refuse_unless_regular(&obj_path, soname, &real, i < declared)?;
-            // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
-            // A FIFO swapped in after that stat is not waited on (TASK-562).
-            let (read, pin) = source.read_pinned_in(sysroot.root.path(), &real, i < declared)?;
-            resolution.pins.insert(real.clone(), pin);
-            // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
-            // fails any other type with "cannot dynamically load executable". The name came out
-            // of an ELF: a path, or a bare name found through a search path the ELF set, can
-            // point at any host file, which would then ship in the image. Only the operator's
-            // --include may stage a file that is not an ELF, or an ELF of another type.
-            refuse_unless_library(&obj_path, soname, &real, read.as_ref(), i < declared)?;
-            if let Some(child) = read {
-                // An --include'd ELF too: a copy with no pin entry is checked like any other.
-                resolution.elf_types.insert(real.clone(), child.e_type);
-                if let (true, Some(name)) = (loads_at_start, &child.soname) {
-                    loaded.entry(name.clone()).or_insert_with(|| real.clone());
-                }
-                queue.push_back(WalkItem::child_of(
-                    real,
-                    found,
-                    child,
-                    for_children.clone(),
-                    loads_at_start,
-                ));
-            }
+        }
+        Ok(())
+    }
+
+    // One tag's entries of `owner`, found at `origin_dir`: the dirs, and index for index with
+    // them, so a hit in the search names its entry, the gaps and the CPU entries.
+    fn entries(
+        &self,
+        raw: &[String],
+        tag: &'static str,
+        owner: &Path,
+        origin_dir: &Path,
+    ) -> SearchDirs {
+        let (root, root_info, libs) = (self.root(), self.root_info, self.libs);
+        SearchDirs {
+            dirs: build_dirs(raw, origin_dir, root, root_info, libs),
+            literals: literal_dirs(raw, origin_dir, root, root_info, &libs[0]),
+            gaps: entry_gaps(raw, tag, owner, root_info, libs),
+            cpu: cpu_entries(raw, tag, owner, origin_dir, self.sysroot, root_info, libs),
         }
     }
 
-    resolution.notes = gaps
-        .iter()
-        .map(|(gap, sonames)| gap.note(sonames))
-        .collect();
-    resolution.notes.extend(cpu_notes);
-    resolution.notes.extend(hwcaps_notes);
-    Ok(resolution)
+    // One name the object needs: find it, note what ld.so does with it, then refuse, pin and
+    // queue the file it names. `i` is its index in the object's `needed`.
+    fn needed(&mut self, object: &GlibcObject, i: usize, soname: &str) -> Result<()> {
+        let declared = i < object.declared;
+        let pick = self.find(object, declared, soname);
+        self.note_gap(object, soname, &pick);
+        let Pick {
+            found,
+            matched,
+            skipped,
+            not_cached,
+        } = pick;
+        let hit = self.walk_pick(found, &skipped);
+        self.warn_arch(soname, declared, matched, hit.as_ref());
+        let Some(hit) = hit else {
+            self.note_miss(object, declared, soname, not_cached);
+            return Ok(());
+        };
+        let loads_at_start = object.at_start && declared;
+        if !self.record_hit(object, soname, &hit, matched, loads_at_start) {
+            return Ok(());
+        }
+        if let Some(child) = self.refuse_and_pin(object, soname, &hit.real, declared)? {
+            self.queue_child(object, hit, child, loads_at_start);
+        }
+        Ok(())
+    }
+
+    // The file ld.so takes for `soname`, or none.
+    fn find(&self, object: &GlibcObject, declared: bool, soname: &str) -> Pick {
+        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let mut not_cached = Vec::new();
+        // ld.so uses an object that is already loaded under this name and does not search,
+        // so the notes about a search (a gap entry, a CPU copy) do not apply to the edge.
+        let declared_bare = declared && is_bare(soname);
+        let already = declared_bare
+            .then(|| self.loaded.get(soname).cloned())
+            .flatten();
+        let matched = already.is_some();
+        // ld.so skips a file of another class or machine and keeps searching (glibc's
+        // open_verify), so a 32-bit copy early on the path does not hide the right one.
+        // When every copy is of another arch, the first stays the pick, as before, and a
+        // warning says the image cannot load it: refusing would fail a pack that passes.
+        let mut skipped = Vec::new();
+        let fits = |path: &Path| arch_fits(source, root, path, root_info);
+        let obj_dir = object.obj_dir();
+        let found = already
+            .or_else(|| {
+                find_fitting(
+                    soname,
+                    &object.search.dirs,
+                    obj_dir,
+                    root,
+                    &fits,
+                    &mut skipped,
+                )
+            })
+            .or_else(|| {
+                let literals = &object.search.literals;
+                self.in_literals(object, declared, soname, literals, &mut not_cached)
+            })
+            .or_else(|| {
+                find_fitting(
+                    soname,
+                    &self.sysroot.default_dirs,
+                    obj_dir,
+                    root,
+                    &fits,
+                    &mut skipped,
+                )
+            })
+            .or_else(|| skipped.first().cloned());
+        Pick {
+            found,
+            matched,
+            skipped,
+            not_cached,
+        }
+    }
+
+    // A DT_NEEDED name in a whole-string dir loads only through the cache. An
+    // --include is the operator's file, which the program may open by path or by its
+    // SONAME, so it stages from there as in 1.x.
+    fn in_literals(
+        &self,
+        object: &GlibcObject,
+        declared: bool,
+        soname: &str,
+        dirs: &[PathBuf],
+        not_cached: &mut Vec<String>,
+    ) -> Option<PathBuf> {
+        if declared {
+            find_cached(soname, dirs, self.source, not_cached, self.root())
+        } else {
+            find_lib(soname, dirs, object.obj_dir(), self.root())
+        }
+    }
+
+    // The gap note is about the copy that was picked, so a wrong-arch copy skipped in a
+    // gap entry does not raise one.
+    fn note_gap(&mut self, object: &GlibcObject, soname: &str, pick: &Pick) {
+        let (search, default_dirs) = (&object.search, &self.sysroot.default_dirs);
+        let gap = pick
+            .found
+            .as_ref()
+            .filter(|_| !pick.matched)
+            .and_then(|hit| gap_hit(soname, hit, &search.dirs, &search.gaps, default_dirs));
+        let Some((gap, hit)) = gap else {
+            return;
+        };
+        // The note says the image's cache loads it, so check that ldconfig caches it.
+        let lib = (
+            soname.to_owned(),
+            cache_miss(soname, &hit, self.source, self.root()),
+        );
+        match self.gaps.iter_mut().find(|(g, _)| g == gap) {
+            Some((_, libs)) if !libs.iter().any(|(s, _)| s == soname) => libs.push(lib),
+            Some(_) => {}
+            None => self.gaps.push((gap.clone(), vec![lib])),
+        }
+    }
+
+    // A walk that fails inside the sysroot is a missing library, never a host one. The
+    // arch check reads the walked file, so a link out of the root reads no host file.
+    fn walk_pick(&self, found: Option<PathBuf>, skipped: &[PathBuf]) -> Option<Hit> {
+        let root = self.root();
+        let walked = found.and_then(|found| {
+            Some(Hit {
+                real: canonical_in(root, &found)?,
+                found,
+            })
+        });
+        // A skipped copy the walk does not take gives its pin back now, not when the walk
+        // ends, so a wrong-arch directory early on the path does not hold a slot per library.
+        let picked = walked.as_ref().map(|hit| hit.real.as_path());
+        for copy in skipped {
+            if canonical_in(root, copy).as_deref() != picked {
+                self.source.release(root, copy);
+            }
+        }
+        walked
+    }
+
+    // A warning when the pick is of another arch, which the loader will not load.
+    fn warn_arch(&mut self, soname: &str, declared: bool, matched: bool, hit: Option<&Hit>) {
+        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let Some(Hit { real, found: path }) =
+            hit.filter(|hit| !matched && !arch_fits(source, root, &hit.real, root_info))
+        else {
+            return;
+        };
+        let how = if is_bare(soname) {
+            "the only copy found"
+        } else {
+            "named by path"
+        };
+        let effect = arch_effect(declared);
+        let warning = format!(
+            "`{}` resolved to {}, {how}, which is a {} library. {} is {}, so the \
+             loader will not load it and {effect}. Put a {4} copy on the search \
+             path.",
+            escape_for_display(soname),
+            printable(path),
+            arch_of(source, root, real),
+            printable(self.root_path),
+            arch_label(root_info.is_64, root_info.machine),
+        );
+        push_unique(&mut self.resolution.arch_warnings, warning);
+    }
+
+    // A name no search found: the hints for why, then it is missing, with an edge to nothing.
+    fn note_miss(
+        &mut self,
+        object: &GlibcObject,
+        declared: bool,
+        soname: &str,
+        not_cached: Vec<String>,
+    ) {
+        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let mut hints = not_cached;
+        hints.extend(cpu_copy_hints(
+            soname,
+            &object.search.dirs,
+            &object.search.cpu,
+            root,
+        ));
+        let searched = object.searched_dirs(&self.sysroot.default_dirs);
+        hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
+        // RUNPATH hides an ancestor's RPATH from this object. If the library sits
+        // there, say so, so the user is not told only that it is missing. The probe
+        // names the cause and nothing more: the soname stays missing. An inherited
+        // whole-string dir counts only as a RUNPATH entry of this object would count.
+        if !object.searches_rpath {
+            let inherited = &object.inherited;
+            let probe = find_lib(soname, &inherited.dirs, object.obj_dir(), root).or_else(|| {
+                let literals = &inherited.literals;
+                self.in_literals(object, declared, soname, literals, &mut Vec::new())
+            });
+            if let Some(hit) = probe {
+                let dir = hit.parent().unwrap_or(Path::new("/"));
+                hints.push(format!(
+                    "`{}` is in {}, an RPATH that {} inherits from a parent. {2} \
+                     has RUNPATH, so the loader does not search an inherited RPATH \
+                     for it. Give {2} a RUNPATH that lists {1}.",
+                    escape_for_display(soname),
+                    printable(dir),
+                    printable(&object.obj_path)
+                ));
+            }
+        }
+        for hint in hints {
+            push_unique(&mut self.resolution.hints, hint);
+        }
+        crate::verbose::line(|| {
+            format!("{} needs `{soname}`: not found", object.obj_path.display())
+        });
+        push_unique(&mut self.resolution.missing, soname.to_owned());
+        self.resolution.edges.push(DepEdge {
+            from: object.obj_path.clone(),
+            soname: soname.to_owned(),
+            to: None,
+        });
+    }
+
+    // A name that resolved: what ld.so would load on another CPU, the edge, and the library,
+    // once per real file. False when the walk already took the file.
+    fn record_hit(
+        &mut self,
+        object: &GlibcObject,
+        soname: &str,
+        hit: &Hit,
+        matched: bool,
+        loads_at_start: bool,
+    ) -> bool {
+        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        let Hit { real, found } = hit;
+        if loads_at_start {
+            self.loaded
+                .entry(soname.to_owned())
+                .or_insert_with(|| real.clone());
+        }
+        if !matched {
+            let reach = CpuReach {
+                search: &object.search.dirs,
+                cpu: &object.search.cpu,
+                gaps: &object.search.gaps,
+                default_dirs: &self.sysroot.default_dirs,
+                root,
+            };
+            if let Some(note) = cpu_copy_note(soname, found, &reach, source) {
+                push_unique(&mut self.cpu_notes, note);
+            }
+            let at = HwcapsAt {
+                source,
+                root_info,
+                root,
+            };
+            let searched = object.searched_dirs(&self.sysroot.default_dirs);
+            if let Some(note) = hwcaps_note(soname, found, searched, &at) {
+                push_unique(&mut self.hwcaps_notes, note);
+            }
+        }
+        crate::verbose::line(|| {
+            let how = if matched { ", already loaded" } else { "" };
+            format!(
+                "{} needs `{soname}`: {}{how}",
+                object.obj_path.display(),
+                real.display()
+            )
+        });
+        // Record the edge before the visited check, so a diamond or a repeat keeps its
+        // edge even though the target is staged only once.
+        self.resolution.edges.push(DepEdge {
+            from: object.obj_path.clone(),
+            soname: soname.to_owned(),
+            to: Some(real.clone()),
+        });
+        if !self.visited.insert(real.clone()) {
+            return false;
+        }
+        self.resolution.libs.push(ResolvedLib {
+            soname: soname.to_owned(),
+            path: real.clone(),
+        });
+        true
+    }
+
+    // The security steps for a file a name led to, in this order: refuse a file that is not
+    // regular, read and pin it, then refuse one that is not a shared library. Returns its
+    // ELF info, if it is an ELF.
+    //
+    // An --include'd data file is kept as a leaf rather than aborting the whole
+    // resolution. A file that cannot be READ, or a corrupt ELF, is not: its own
+    // DT_NEEDED children are never queued, never resolved and never staged, and they
+    // never reach `missing` either, because nothing asked for them.
+    //
+    // What the user saw depended on the command. `graph` resolves without staging, so
+    // it exited 0 and reported a tree with a whole branch absent. `pack` did fail, but
+    // only later and for the wrong reason: the library is pushed to `resolution.libs`
+    // first (`record_hit`), and the stager's copy of that same unreadable file failed, so the
+    // error named a copy. `check_lib_policy` runs after `stager::stage`, so the
+    // --require/--deny gate was never reached rather than blind.
+    fn refuse_and_pin(
+        &mut self,
+        object: &GlibcObject,
+        soname: &str,
+        real: &Path,
+        declared: bool,
+    ) -> Result<Option<ElfInfo>> {
+        // A name out of an ELF that reaches a file that is not a regular one is refused unread.
+        refuse_unless_regular(&object.obj_path, soname, real, declared)?;
+        // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
+        // A FIFO swapped in after that stat is not waited on (TASK-562).
+        let (read, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
+        self.resolution.pins.insert(real.to_path_buf(), pin);
+        // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
+        // fails any other type with "cannot dynamically load executable". The name came out
+        // of an ELF: a path, or a bare name found through a search path the ELF set, can
+        // point at any host file, which would then ship in the image. Only the operator's
+        // --include may stage a file that is not an ELF, or an ELF of another type.
+        refuse_unless_library(&object.obj_path, soname, real, read.as_ref(), declared)?;
+        Ok(read)
+    }
+
+    // Queue a library the walk took, to walk its own names in turn.
+    fn queue_child(&mut self, object: &GlibcObject, hit: Hit, child: ElfInfo, at_start: bool) {
+        // An --include'd ELF too: a copy with no pin entry is checked like any other.
+        self.resolution
+            .elf_types
+            .insert(hit.real.clone(), child.e_type);
+        if let (true, Some(name)) = (at_start, &child.soname) {
+            self.loaded
+                .entry(name.clone())
+                .or_insert_with(|| hit.real.clone());
+        }
+        self.queue.push_back(WalkItem::child_of(
+            hit.real,
+            hit.found,
+            child,
+            object.for_children.clone(),
+            at_start,
+        ));
+    }
+
+    // The resolution, with the notes in their order: the gap notes, then the CPU copy notes,
+    // then the glibc-hwcaps notes.
+    fn finish(self) -> Resolution {
+        let mut resolution = self.resolution;
+        resolution.notes = self
+            .gaps
+            .iter()
+            .map(|(gap, sonames)| gap.note(sonames))
+            .collect();
+        resolution.notes.extend(self.cpu_notes);
+        resolution.notes.extend(self.hwcaps_notes);
+        resolution
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2562,10 +2757,7 @@ fn resolve_musl(
 ) -> Result<(Resolution, MuslLoaded)> {
     let MuslStart {
         inherited,
-        loaded: MuslLoaded {
-            mut by_name,
-            mut by_file,
-        },
+        mut loaded,
     } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
@@ -2580,235 +2772,430 @@ fn resolve_musl(
         .into_iter()
         .map(|dir| (reroot(sysroot.root.path(), &dir), dir))
         .collect();
-    let mut search = MuslSearch {
+    let search = MuslSearch {
         path_file,
         system_dirs: Vec::new(),
         links: Vec::new(),
     };
 
-    let found = find_loader(sysroot, interp, root_path, source)?;
-    if let Some((real, info, pin)) = found.as_ref().map(|(r, i, p)| (r, i, p.clone())) {
-        resolution.elf_types.insert(real.clone(), info.e_type);
-        resolution.pins.insert(real.clone(), pin);
-    }
-    let loader = found.map(|(real, _, _)| real);
-    match &loader {
-        Some(real) => {
-            resolution.interpreter = Some(ResolvedInterp {
-                image_path: PathBuf::from(interp),
-                source: real.clone(),
-            });
-        }
-        None => resolution.missing.push(interp.to_owned()),
-    }
+    let loader = load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
+        .map(|(real, _)| real);
 
     let mut visited = HashSet::new();
-    // Real paths of musl libc copies, which load as the loader (rule 8).
-    let mut libc_copies: HashSet<PathBuf> = HashSet::new();
     visited.insert(root_path.to_path_buf());
     // The names a loaded object answers to: the last path part a search found it at (musl's
     // `shortname`), never DT_SONAME. And each loaded file by device and inode.
     if let Some(real) = &loader {
         visited.insert(real.clone());
         if let Some(id) = file_id(real) {
-            by_file.insert(id, real.clone());
+            loaded.by_file.insert(id, real.clone());
         }
     }
 
     // Each item inherits the search path of each object above it up to the program (musl's
     // `needed_by` chain).
-    let mut queue = VecDeque::new();
-    queue.push_back(WalkItem {
-        obj_path: root_path.to_path_buf(),
-        found_at: root_path.to_path_buf(),
-        obj: root_info.clone(),
-        inherited,
-        declared: declared_needed,
-        at_start: true,
-    });
-    while let Some(WalkItem {
-        obj_path,
-        found_at,
-        obj,
-        inherited,
-        declared,
-        at_start,
-    }) = queue.pop_front()
-    {
-        let obj_dir = obj_path.parent().unwrap_or(Path::new("/"));
-        let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
-        let mut own = musl_object_dirs(
-            &obj,
-            &obj_path,
-            origin_dir,
-            sysroot.root.path(),
-            &mut resolution.notes,
-        );
-        own.extend(inherited.iter().cloned());
-        if !obj.needed.is_empty() {
-            crate::verbose::line(|| {
-                format!(
-                    "{} searches {} before the system dirs",
-                    obj_path.display(),
-                    if own.is_empty() {
-                        "nothing".to_owned()
-                    } else {
-                        dirs_for_display(&own)
-                    }
-                )
-            });
+    let mut walk = MuslWalk {
+        sysroot,
+        source,
+        root_path,
+        root_info,
+        interp,
+        loader,
+        system,
+        resolution,
+        search,
+        loaded,
+        visited,
+        libc_copies: HashSet::new(),
+        queue: VecDeque::from([WalkItem {
+            obj_path: root_path.to_path_buf(),
+            found_at: root_path.to_path_buf(),
+            obj: root_info.clone(),
+            inherited,
+            declared: declared_needed,
+            at_start: true,
+        }]),
+    };
+    while let Some(item) = walk.queue.pop_front() {
+        walk.object(item)?;
+    }
+    walk.resolution.musl = Some(walk.search);
+    Ok((walk.resolution, walk.loaded))
+}
+
+// The musl walk: what it reads against, and what it has found so far.
+struct MuslWalk<'a> {
+    sysroot: &'a Sysroot,
+    source: &'a dyn LinkInfoSource,
+    root_path: &'a Path,
+    root_info: &'a ElfInfo,
+    // The loader's PT_INTERP string.
+    interp: &'a str,
+    // The loader's real path, when the sysroot has it.
+    loader: Option<PathBuf>,
+    // Each system dir under the sysroot, and as the image names it.
+    system: Vec<(PathBuf, PathBuf)>,
+    resolution: Resolution,
+    search: MuslSearch,
+    loaded: MuslLoaded,
+    visited: HashSet<PathBuf>,
+    // Real paths of musl libc copies, which load as the loader (rule 8).
+    libc_copies: HashSet<PathBuf>,
+    queue: VecDeque<WalkItem<Vec<PathBuf>>>,
+}
+
+// One musl object off the walk's queue, with the search path it searches for its names.
+struct MuslObject {
+    obj_path: PathBuf,
+    declared: usize,
+    at_start: bool,
+    obj: ElfInfo,
+    // Its own search path, then each one inherited from the objects above it.
+    own: Vec<PathBuf>,
+}
+
+impl MuslObject {
+    fn obj_dir(&self) -> &Path {
+        self.obj_path.parent().unwrap_or(Path::new("/"))
+    }
+
+    fn log_search(&self) {
+        if self.obj.needed.is_empty() {
+            return;
         }
-        for (i, name) in obj.needed.iter().enumerate() {
-            let edge = |to: Option<PathBuf>| DepEdge {
-                from: obj_path.clone(),
-                soname: name.clone(),
-                to,
-            };
-            if musl_reserved(name) || name == interp {
-                crate::verbose::line(|| {
-                    format!("{} needs `{name}`: the loader itself", obj_path.display())
-                });
-                resolution.edges.push(edge(loader.clone()));
-                continue;
-            }
-            let bare = is_bare(name);
-            if let Some(real) = by_name.get(name).filter(|_| bare) {
-                crate::verbose::line(|| {
-                    format!(
-                        "{} needs `{name}`: {}, already loaded",
-                        obj_path.display(),
-                        real.display()
-                    )
-                });
-                resolution.edges.push(edge(Some(real.clone())));
-                continue;
-            }
-            // musl opens the first file of that name and does not skip one of another class or
-            // machine: it fails to load it instead. Measured with musl 1.2.5 on Alpine 3.21.
-            let own_hit = find_lib(name, &own, obj_dir, sysroot.root.path());
-            let system_hit = match (&own_hit, bare) {
-                (None, true) => system
-                    .iter()
-                    .map(|(host, image)| (host.join(name), image))
-                    .find(|(candidate, _)| exists_in(sysroot.root.path(), candidate)),
-                _ => None,
-            };
-            let found = own_hit.or_else(|| system_hit.as_ref().map(|(c, _)| c.clone()));
-            let walked = found.and_then(|f| Some((canonical_in(sysroot.root.path(), &f)?, f)));
-            let Some((real, found)) = walked else {
-                crate::verbose::line(|| {
-                    format!("{} needs `{name}`: not found", obj_path.display())
-                });
-                push_unique(&mut resolution.missing, name.clone());
-                resolution.edges.push(edge(None));
-                continue;
-            };
-            // The loader opens `found` by that path, and a bare name is the only kind the
-            // stager does not already place there (a slash-name gets its soname link).
-            if bare
-                && found.is_absolute()
-                && found.parent() != real.parent()
-                && !search.links.iter().any(|(at, _)| *at == found)
-            {
-                search.links.push((found.clone(), real.clone()));
-            }
-            let loads_at_start = at_start && i < declared;
-            // A file already loaded under another name is that object (rule 7).
-            if let Some(loaded) = file_id(&real).and_then(|id| by_file.get(&id)).cloned() {
-                if bare && loads_at_start {
-                    by_name
-                        .entry(name.clone())
-                        .or_insert_with(|| loaded.clone());
-                }
-                resolution.edges.push(edge(Some(loaded)));
-                continue;
-            }
-            if !visited.insert(real.clone()) {
-                // A musl libc copy is never staged, so a later request for it is the loader too.
-                let to = if libc_copies.contains(&real) {
-                    loader.clone()
+        crate::verbose::line(|| {
+            format!(
+                "{} searches {} before the system dirs",
+                self.obj_path.display(),
+                if self.own.is_empty() {
+                    "nothing".to_owned()
                 } else {
-                    Some(real)
-                };
-                resolution.edges.push(edge(to));
-                continue;
-            }
-            // The name came out of an ELF. Refuse a file that is not a regular one before the
-            // read opens it, as the glibc walk does.
-            refuse_unless_regular(&obj_path, name, &real, i < declared)?;
-            let (child, pin) = source.read_pinned_in(sysroot.root.path(), &real, i < declared)?;
-            resolution.pins.insert(real.clone(), pin);
-            match child.as_ref().and_then(|c| c.libc) {
-                // musl loads its own libc in place of any file that looks like a libc (rule 8),
-                // so a glibc one means the dependency was built against glibc.
-                Some(Libc::Glibc) => bail!(
-                    "{} is a glibc libc, and {} uses musl. musl loads its own libc in its place. \
-                     Build the dependency against musl.",
-                    printable(&real),
-                    printable(root_path)
-                ),
-                Some(Libc::Musl) => {
-                    libc_copies.insert(real);
-                    resolution.edges.push(edge(loader.clone()));
-                    continue;
+                    dirs_for_display(&self.own)
                 }
-                None => {}
-            }
-            refuse_unless_library(&obj_path, name, &real, child.as_ref(), i < declared)?;
-            // An --include'd ELF too: a copy with no pin entry is checked like any other.
-            if let Some(c) = &child {
-                resolution.elf_types.insert(real.clone(), c.e_type);
-            }
-            if !arch_fits(source, sysroot.root.path(), &real, root_info) {
-                let effect = arch_effect(i < declared);
-                push_unique(
-                    &mut resolution.arch_warnings,
-                    format!(
-                        "`{}` resolved to {}, the first file of that name on the search path, \
-                         which is a {} library. {} is {}, so musl will not load it and {effect}. \
-                         Put a {4} copy first on the search path.",
-                        escape_for_display(name),
-                        printable(&found),
-                        arch_of(source, sysroot.root.path(), &real),
-                        printable(root_path),
-                        arch_label(root_info.is_64, root_info.machine),
-                    ),
-                );
-            }
-            crate::verbose::line(|| {
-                format!("{} needs `{name}`: {}", obj_path.display(), real.display())
-            });
-            if loads_at_start {
-                if bare {
-                    by_name.entry(name.clone()).or_insert_with(|| real.clone());
-                }
-                if let Some(id) = file_id(&real) {
-                    by_file.entry(id).or_insert_with(|| real.clone());
-                }
-            }
-            if let Some((_, image)) = &system_hit {
-                if !search.system_dirs.contains(image) {
-                    search.system_dirs.push((*image).clone());
-                }
-            }
-            resolution.edges.push(edge(Some(real.clone())));
-            resolution.libs.push(ResolvedLib {
-                soname: name.clone(),
-                path: real.clone(),
-            });
-            if let Some(child) = child {
-                queue.push_back(WalkItem::child_of(
-                    real,
-                    found,
-                    child,
-                    own.clone(),
-                    loads_at_start,
-                ));
-            }
+            )
+        });
+    }
+
+    fn edge(&self, name: &str, to: Option<PathBuf>) -> DepEdge {
+        DepEdge {
+            from: self.obj_path.clone(),
+            soname: name.to_owned(),
+            to,
         }
     }
-    resolution.musl = Some(search);
-    Ok((resolution, MuslLoaded { by_name, by_file }))
+}
+
+// What the read of a file a name led to found.
+enum MuslRead {
+    // A musl libc copy, which musl loads as its loader (rule 8).
+    LibcCopy,
+    // Any other file, with its ELF info if it is an ELF.
+    File(Option<ElfInfo>),
+}
+
+impl<'a> MuslWalk<'a> {
+    fn root(&self) -> &'a Path {
+        self.sysroot.root.path()
+    }
+
+    // One object off the queue: its search path, then each name it needs, in order.
+    fn object(&mut self, item: WalkItem<Vec<PathBuf>>) -> Result<()> {
+        let object = self.search_list(item);
+        for (i, name) in object.obj.needed.iter().enumerate() {
+            self.needed(&object, i, name)?;
+        }
+        Ok(())
+    }
+
+    // The search path the object searches before the system dirs: its own, then the one it
+    // inherits. A path note of its own goes to the resolution's notes.
+    fn search_list(&mut self, item: WalkItem<Vec<PathBuf>>) -> MuslObject {
+        let WalkItem {
+            obj_path,
+            found_at,
+            obj,
+            inherited,
+            declared,
+            at_start,
+        } = item;
+        let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
+        let root = self.sysroot.root.path();
+        let notes = &mut self.resolution.notes;
+        let mut own = musl_object_dirs(&obj, &obj_path, origin_dir, root, notes);
+        own.extend(inherited);
+        let object = MuslObject {
+            obj_path,
+            declared,
+            at_start,
+            obj,
+            own,
+        };
+        object.log_search();
+        object
+    }
+
+    // One name the object needs: answer it as musl does, or find it, then refuse, pin and
+    // queue the file it names. `i` is its index in the object's `needed`.
+    fn needed(&mut self, object: &MuslObject, i: usize, name: &str) -> Result<()> {
+        if self.answered(object, name) {
+            return Ok(());
+        }
+        let root = self.root();
+        let walked = self.find(object, name).and_then(|(found, system_dir)| {
+            let real = canonical_in(root, &found)?;
+            Some((Hit { real, found }, system_dir))
+        });
+        let Some((hit, system_dir)) = walked else {
+            self.note_miss(object, name);
+            return Ok(());
+        };
+        self.link(name, &hit);
+        let declared = i < object.declared;
+        let loads_at_start = object.at_start && declared;
+        if self.already_loaded(object, name, &hit.real, loads_at_start) {
+            return Ok(());
+        }
+        let child = match self.refuse_and_pin(object, name, &hit.real, declared)? {
+            MuslRead::LibcCopy => {
+                self.libc_copy(object, name, hit.real);
+                return Ok(());
+            }
+            MuslRead::File(child) => child,
+        };
+        self.record_type(&hit.real, child.as_ref());
+        self.warn_arch(name, &hit, declared);
+        self.record(object, name, &hit, system_dir, loads_at_start);
+        if let Some(child) = child {
+            self.queue_child(object, hit, child, loads_at_start);
+        }
+        Ok(())
+    }
+
+    // A name musl answers with no search, with its edge: the loader itself, or a bare name an
+    // object already loaded answers to.
+    fn answered(&mut self, object: &MuslObject, name: &str) -> bool {
+        if musl_reserved(name) || name == self.interp {
+            crate::verbose::line(|| {
+                format!(
+                    "{} needs `{name}`: the loader itself",
+                    object.obj_path.display()
+                )
+            });
+            let edge = object.edge(name, self.loader.clone());
+            self.resolution.edges.push(edge);
+            return true;
+        }
+        let loaded = self.loaded.by_name.get(name).filter(|_| is_bare(name));
+        let Some(real) = loaded.cloned() else {
+            return false;
+        };
+        crate::verbose::line(|| {
+            format!(
+                "{} needs `{name}`: {}, already loaded",
+                object.obj_path.display(),
+                real.display()
+            )
+        });
+        self.resolution.edges.push(object.edge(name, Some(real)));
+        true
+    }
+
+    // musl opens the first file of that name and does not skip one of another class or
+    // machine: it fails to load it instead. Measured with musl 1.2.5 on Alpine 3.21.
+    // Returns the file found, and the system dir it is in as the image names it, if the
+    // system search path found it.
+    fn find(&self, object: &MuslObject, name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+        let root = self.root();
+        if let Some(hit) = find_lib(name, &object.own, object.obj_dir(), root) {
+            return Some((hit, None));
+        }
+        if !is_bare(name) {
+            return None;
+        }
+        self.system
+            .iter()
+            .map(|(host, image)| (host.join(name), image))
+            .find(|(candidate, _)| exists_in(root, candidate))
+            .map(|(candidate, image)| (candidate, Some(image.clone())))
+    }
+
+    fn note_miss(&mut self, object: &MuslObject, name: &str) {
+        crate::verbose::line(|| format!("{} needs `{name}`: not found", object.obj_path.display()));
+        push_unique(&mut self.resolution.missing, name.to_owned());
+        self.resolution.edges.push(object.edge(name, None));
+    }
+
+    // The loader opens `found` by that path, and a bare name is the only kind the
+    // stager does not already place there (a slash-name gets its soname link).
+    fn link(&mut self, name: &str, hit: &Hit) {
+        let Hit { real, found } = hit;
+        if is_bare(name)
+            && found.is_absolute()
+            && found.parent() != real.parent()
+            && !self.search.links.iter().any(|(at, _)| at == found)
+        {
+            self.search.links.push((found.clone(), real.clone()));
+        }
+    }
+
+    // A file musl has loaded already, with its edge: under another name (rule 7), or
+    // earlier in this walk.
+    fn already_loaded(
+        &mut self,
+        object: &MuslObject,
+        name: &str,
+        real: &Path,
+        loads_at_start: bool,
+    ) -> bool {
+        // A file already loaded under another name is that object (rule 7).
+        let by_file = file_id(real).and_then(|id| self.loaded.by_file.get(&id));
+        if let Some(loaded) = by_file.cloned() {
+            if is_bare(name) && loads_at_start {
+                self.loaded
+                    .by_name
+                    .entry(name.to_owned())
+                    .or_insert_with(|| loaded.clone());
+            }
+            self.resolution.edges.push(object.edge(name, Some(loaded)));
+            return true;
+        }
+        if !self.visited.insert(real.to_path_buf()) {
+            // A musl libc copy is never staged, so a later request for it is the loader too.
+            let to = if self.libc_copies.contains(real) {
+                self.loader.clone()
+            } else {
+                Some(real.to_path_buf())
+            };
+            self.resolution.edges.push(object.edge(name, to));
+            return true;
+        }
+        false
+    }
+
+    // The security steps for a file a name led to, in this order: refuse a file that is not
+    // regular, read and pin it, refuse a glibc libc, then refuse one that is not a shared
+    // library. A musl libc copy is the loader, so it skips the last step.
+    fn refuse_and_pin(
+        &mut self,
+        object: &MuslObject,
+        name: &str,
+        real: &Path,
+        declared: bool,
+    ) -> Result<MuslRead> {
+        // The name came out of an ELF. Refuse a file that is not a regular one before the
+        // read opens it, as the glibc walk does.
+        refuse_unless_regular(&object.obj_path, name, real, declared)?;
+        let (child, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
+        self.resolution.pins.insert(real.to_path_buf(), pin);
+        match child.as_ref().and_then(|c| c.libc) {
+            // musl loads its own libc in place of any file that looks like a libc (rule 8),
+            // so a glibc one means the dependency was built against glibc.
+            Some(Libc::Glibc) => bail!(
+                "{} is a glibc libc, and {} uses musl. musl loads its own libc in its place. \
+                 Build the dependency against musl.",
+                printable(real),
+                printable(self.root_path)
+            ),
+            Some(Libc::Musl) => return Ok(MuslRead::LibcCopy),
+            None => {}
+        }
+        refuse_unless_library(&object.obj_path, name, real, child.as_ref(), declared)?;
+        Ok(MuslRead::File(child))
+    }
+
+    // A musl libc copy is never staged: its edge goes to the loader, and so does any later
+    // request for it.
+    fn libc_copy(&mut self, object: &MuslObject, name: &str, real: PathBuf) {
+        self.libc_copies.insert(real);
+        let edge = object.edge(name, self.loader.clone());
+        self.resolution.edges.push(edge);
+    }
+
+    // An --include'd ELF too: a copy with no pin entry is checked like any other.
+    fn record_type(&mut self, real: &Path, child: Option<&ElfInfo>) {
+        if let Some(c) = child {
+            self.resolution
+                .elf_types
+                .insert(real.to_path_buf(), c.e_type);
+        }
+    }
+
+    // A warning when the file is of another arch, which musl will not load.
+    fn warn_arch(&mut self, name: &str, hit: &Hit, declared: bool) {
+        let (source, root, root_info) = (self.source, self.root(), self.root_info);
+        if arch_fits(source, root, &hit.real, root_info) {
+            return;
+        }
+        let effect = arch_effect(declared);
+        let warning = format!(
+            "`{}` resolved to {}, the first file of that name on the search path, \
+             which is a {} library. {} is {}, so musl will not load it and {effect}. \
+             Put a {4} copy first on the search path.",
+            escape_for_display(name),
+            printable(&hit.found),
+            arch_of(source, root, &hit.real),
+            printable(self.root_path),
+            arch_label(root_info.is_64, root_info.machine),
+        );
+        push_unique(&mut self.resolution.arch_warnings, warning);
+    }
+
+    // A name that resolved to a file the walk takes: the names it now answers to, the
+    // system dir it came from, its edge and the library.
+    fn record(
+        &mut self,
+        object: &MuslObject,
+        name: &str,
+        hit: &Hit,
+        system_dir: Option<PathBuf>,
+        loads_at_start: bool,
+    ) {
+        let real = &hit.real;
+        crate::verbose::line(|| {
+            format!(
+                "{} needs `{name}`: {}",
+                object.obj_path.display(),
+                real.display()
+            )
+        });
+        if loads_at_start {
+            if is_bare(name) {
+                self.loaded
+                    .by_name
+                    .entry(name.to_owned())
+                    .or_insert_with(|| real.clone());
+            }
+            if let Some(id) = file_id(real) {
+                self.loaded
+                    .by_file
+                    .entry(id)
+                    .or_insert_with(|| real.clone());
+            }
+        }
+        if let Some(image) = system_dir {
+            if !self.search.system_dirs.contains(&image) {
+                self.search.system_dirs.push(image);
+            }
+        }
+        self.resolution
+            .edges
+            .push(object.edge(name, Some(real.clone())));
+        self.resolution.libs.push(ResolvedLib {
+            soname: name.to_owned(),
+            path: real.clone(),
+        });
+    }
+
+    // Queue a library the walk took, to walk its own names in turn.
+    fn queue_child(&mut self, object: &MuslObject, hit: Hit, child: ElfInfo, at_start: bool) {
+        self.queue.push_back(WalkItem::child_of(
+            hit.real,
+            hit.found,
+            child,
+            object.own.clone(),
+            at_start,
+        ));
+    }
 }
 
 // The loader's real path, what it read as, and what was kept of it: the file held open or its
@@ -3129,7 +3516,7 @@ fn cpu_entries(
 }
 
 // One hint for each CPU-specific copy of a missing bare `soname`. `search` and `cpu` are index
-// for index, as `search` and `search_gaps` are in the walk.
+// for index, as `dirs` and `gaps` are in a `SearchDirs`.
 fn cpu_copy_hints(
     soname: &str,
     search: &[PathBuf],
