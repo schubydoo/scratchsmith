@@ -56,7 +56,7 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSu
     Ok(Some(summary))
 }
 
-// The `--require` and `--deny` lists. Named fields, so a call cannot swap the two gates.
+// The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
 #[derive(Clone, Copy)]
 struct LibPolicy<'a> {
     require: &'a [String],
