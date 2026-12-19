@@ -61,3 +61,13 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 ## What NOT to include here
 
 Per-release state, open-PR status, and one-off task notes belong in the maintainer's scratch notes, not this file. No file-by-file dumps or generated API docs (link instead). Do not restate things an agent learns in-session.
+
+<!-- BACKLOG.MD GUIDELINES START -->
+<!-- backlog.md-instructions-version: 2.0.0 -->
+<h2>Backlog.md</h2>
+<p>This project uses Backlog.md for tasks (plans, acceptance criteria, Q&amp;A), drafts, milestones, docs and project decisions.</p>
+<ul>
+<li><code>backlog agent-instructions</code> — Start here for Backlog work.</li>
+<li><code>backlog &lt;command&gt; --help</code> — Commands and options (record changes via CLI only).</li>
+</ul>
+<!-- BACKLOG.MD GUIDELINES END -->
