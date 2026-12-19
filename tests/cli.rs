@@ -4250,6 +4250,50 @@ fn a_docker_hub_reference_asks_the_credential_store_for_the_docker_login_key() {
 }
 
 #[test]
+fn index_reports_a_usage_error_before_it_looks_up_a_credential() {
+    // TASK-492: a bad reference or a source in another repository is a usage error (exit 2),
+    // even where the credential lookup would fail. The fake helper records every call and
+    // fails with a message that is not "not found", so a lookup would turn this into exit 1.
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("docker");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config.json"), r#"{"credsStore":"rec"}"#).unwrap();
+    let seen = tmp.path().join("seen");
+    let helper = format!(
+        r#"echo "$1" >> "{}"; echo "broken helper" >&2; exit 1"#,
+        seen.display()
+    );
+    let path = fake_tools(tmp.path(), &[("docker-credential-rec", &helper)]);
+    for (args, needle) in [
+        (
+            ["localhost:5000/app:1", "localhost:5000/other:1"],
+            "target's repository",
+        ),
+        (
+            ["localhost:5000/app:1", "localhost:5000/Bad:1"],
+            "invalid source reference",
+        ),
+    ] {
+        std::fs::write(&seen, "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("index")
+            .args(args)
+            .env("DOCKER_CONFIG", &config)
+            .env("PATH", &path)
+            .output()
+            .expect("failed to run scratchsmith binary");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            "",
+            "{args:?}: the helper must not be asked"
+        );
+    }
+}
+
+#[test]
 fn verbose_prints_each_decision_on_stderr_and_changes_nothing_else() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");

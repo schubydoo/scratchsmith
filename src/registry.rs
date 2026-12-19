@@ -40,16 +40,7 @@ pub fn push_to_registry(
         eprintln!("warning: {}", digest_push_deprecation(digest));
     }
 
-    // `registry()` is the Docker-config key (e.g. `docker.io`); `resolve_registry()` is the
-    // real endpoint we talk HTTP to (e.g. `registry-1.docker.io`). Look creds up by the
-    // former, exchange/probe against the latter.
-    let plan = plan_credential(lookup_credential(reference.registry())?);
-    let endpoint = reference.resolve_registry().to_string();
-    let repository = reference.repository().to_string();
-    let Clients {
-        registry: client,
-        http,
-    } = registry_clients(&endpoint)?;
+    let Session { client, rt, auth } = open_session(&reference, Access::Push)?;
 
     let built = image::build_image(staged, cfg)?;
     let layer = ImageLayer::oci_v1_gzip(built.layer.gzip, None);
@@ -68,21 +59,10 @@ pub fn push_to_registry(
     } else {
         manifest_target(&reference)
     };
-    let by_digest = format!(
-        "{}/{}@{}",
-        reference.registry(),
-        reference.repository(),
-        pushed_digest
-    );
+    let by_digest = by_digest(&reference, &pushed_digest);
 
-    // oci-client is async; run one scoped current-thread runtime for the identity-token
-    // exchange (if any) and the push, rather than making the whole CLI async.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("tokio runtime for registry push")?;
     let digest_ref = rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
+        let auth = auth.await?;
         // The pack report is the single user-facing line (like the other sinks); don't
         // print here too.
         client
@@ -322,19 +302,9 @@ pub fn parse_image_reference(image: &str) -> Result<Reference> {
 /// it reports, even if the tag moves later.
 pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let image = reference.whole();
-    let plan = plan_credential(lookup_credential(reference.registry())?);
-    let endpoint = reference.resolve_registry().to_string();
-    let repository = reference.repository().to_string();
-    let Clients {
-        registry: client,
-        http,
-    } = registry_clients(&endpoint)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("tokio runtime for the registry read")?;
+    let Session { client, rt, auth } = open_session(reference, Access::Pull)?;
     let (raw, served) = rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, Access::Pull, &http).await?;
+        let auth = auth.await?;
         client
             .pull_manifest_raw(reference, &auth, CHILD_MANIFEST_TYPES)
             .await
@@ -346,12 +316,7 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let digest = reference.digest().map_or(served, str::to_string);
     let kind = manifest_kind(&raw).with_context(|| format!("reading the manifest for {image}"))?;
     Ok(Resolved {
-        digest_ref: Reference::with_digest(
-            reference.registry().to_string(),
-            repository,
-            digest.clone(),
-        )
-        .whole(),
+        digest_ref: by_digest(reference, &digest),
         by_tag: reference.digest().is_none(),
         digest,
         kind,
@@ -435,20 +400,10 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let plan = plan_credential(lookup_credential(target_ref.registry())?);
-    let endpoint = target_ref.resolve_registry().to_string();
-    let repository = target_ref.repository().to_string();
-    let Clients {
-        registry: client,
-        http,
-    } = registry_clients(&endpoint)?;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("tokio runtime for the index push")?;
+    // Only after the usage checks above, so a usage error is not reported as a credential one.
+    let Session { client, rt, auth } = open_session(&target_ref, Access::Push)?;
     rt.block_on(async {
-        let auth = resolve_auth(plan, &endpoint, &repository, Access::Push, &http).await?;
+        let auth = auth.await?;
         // On a registry that sends a Bearer challenge, get the pull token once. The fetches
         // below share the cache, and on a cold cache each would ask for its own token. A
         // failure here is left to the fetches, which report it per source as before.
@@ -676,12 +631,7 @@ fn manifest_target(reference: &Reference) -> Reference {
 // names would let the registry pick the image our identity signs. Only `--sign` consults the
 // result, so no answer fails a plain push.
 fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> PushedDigest {
-    let ours = format!(
-        "{}/{}@{}",
-        reference.registry(),
-        reference.repository(),
-        pushed
-    );
+    let ours = by_digest(reference, pushed);
     let Some(reported) = manifest_url
         .rsplit("/manifests/")
         .next()
@@ -700,6 +650,18 @@ fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> P
         ));
     }
     PushedDigest::Confirmed(ours)
+}
+
+// The by-digest reference `registry/repo@digest`. cosign signs it, so it keeps the reference's
+// own registry (`docker.io`), never the endpoint `resolve_registry()` names
+// (`registry-1.docker.io`): that would change the name a signature is stored under.
+fn by_digest(reference: &Reference, digest: &str) -> String {
+    format!(
+        "{}/{}@{}",
+        reference.registry(),
+        reference.repository(),
+        digest
+    )
 }
 
 // The digest of the manifest bytes oci-client PUTs: `push_manifest` serializes the
@@ -1283,6 +1245,42 @@ fn token_client(connect: Duration, read: Duration) -> reqwest::ClientBuilder {
         .connect_timeout(connect)
         .read_timeout(read)
         .redirect(reqwest::redirect::Policy::none())
+}
+
+/// What one registry command works with: the registry client, a runtime to drive it, and the
+/// auth to use, which is not asked for until `auth` is awaited inside `rt`.
+struct Session {
+    client: Client,
+    rt: tokio::runtime::Runtime,
+    auth: futures_util::future::LocalBoxFuture<'static, Result<RegistryAuth>>,
+}
+
+/// Open the session for `reference`, with a token asked for `access`. The order is the
+/// rule: the credential lookup first, so a broken helper is the error a user sees, then the
+/// clients, then the runtime. `registry_clients` must run BEFORE the tokio runtime exists,
+/// because its trust-store fallback changes the process environment, which is only sound
+/// while this is the one thread.
+fn open_session(reference: &Reference, access: Access) -> Result<Session> {
+    // `registry()` is the Docker-config key (e.g. `docker.io`); `resolve_registry()` is the
+    // real endpoint we talk HTTP to (e.g. `registry-1.docker.io`). Look creds up by the
+    // former, exchange/probe against the latter.
+    let plan = plan_credential(lookup_credential(reference.registry())?);
+    let endpoint = reference.resolve_registry().to_string();
+    let repository = reference.repository().to_string();
+    let Clients {
+        registry: client,
+        http,
+    } = registry_clients(&endpoint)?;
+    // oci-client is async; one scoped current-thread runtime per command, rather than making
+    // the whole CLI async.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("tokio runtime for the registry")?;
+    let auth = futures_util::FutureExt::boxed_local(async move {
+        resolve_auth(plan, &endpoint, &repository, access, &http).await
+    });
+    Ok(Session { client, rt, auth })
 }
 
 /// The two HTTP clients a registry command uses: oci-client for the registry protocol, and a
@@ -3498,6 +3496,71 @@ mod tests {
             assert_eq!(paths, [format!("/v2/app/manifests/{put}")]);
             assert_eq!(got.by_digest, format!("{host}/app@{put}"));
             assert_eq!(got.digest.for_signing().unwrap(), got.by_digest);
+        }
+    }
+
+    // TASK-492: a tagged push reports, as `by_digest`, the reference `--sign` signs.
+    #[test]
+    fn a_tagged_push_reports_the_by_digest_reference_it_signs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("app"), b"app").unwrap();
+        let staged = StagedTree {
+            root,
+            entrypoint: "/app".into(),
+            loader: None,
+            machine: None,
+            named: None,
+            named_linked: false,
+        };
+        for answer in [
+            ManifestAnswer::Honest,
+            ManifestAnswer::NoLocation,
+            ManifestAnswer::Tag,
+        ] {
+            let server = mock_registry(answer, Vec::new());
+            let host = server.address().to_string();
+            let got = push_to_registry(
+                &staged,
+                &format!("{host}/app:1"),
+                &ImageConfig::default(),
+                false,
+            )
+            .expect("a tagged push succeeds");
+            let put = received_manifest_digest(&server);
+            assert_eq!(got.by_digest, format!("{host}/app@{put}"));
+            assert_eq!(got.digest.for_signing().unwrap(), got.by_digest);
+        }
+    }
+
+    // TASK-492: `resolve` builds its by-digest reference with `by_digest`, which is the same
+    // string `Reference::with_digest(..).whole()` gave, and keeps the Docker-config registry.
+    #[test]
+    fn by_digest_matches_the_reference_whole_form_and_keeps_the_registry() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for (raw, want) in [
+            ("app:1", "docker.io/library/app"),
+            ("docker.io/owner/app:1", "docker.io/owner/app"),
+            // oci-client reads `index.docker.io` as `docker.io`.
+            ("index.docker.io/library/app:1", "docker.io/library/app"),
+            ("ghcr.io/owner/app:1.0", "ghcr.io/owner/app"),
+            ("localhost:5000/team/app:1", "localhost:5000/team/app"),
+            (
+                &format!("reg.example.com:8443/a/b/c@{digest}"),
+                "reg.example.com:8443/a/b/c",
+            ),
+        ] {
+            let r: Reference = raw.parse().unwrap();
+            let got = by_digest(&r, &digest);
+            assert_eq!(got, format!("{want}@{digest}"), "{raw}");
+            let whole = Reference::with_digest(
+                r.registry().to_string(),
+                r.repository().to_string(),
+                digest.clone(),
+            )
+            .whole();
+            assert_eq!(got, whole, "{raw}");
         }
     }
 
