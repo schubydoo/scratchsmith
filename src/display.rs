@@ -1,15 +1,16 @@
 //! Escaping for untrusted names in scratchsmith's output. A security-relevant defense: a
 //! file name, soname, interpreter or registry string can hold a newline, a terminal escape or
-//! a bidi control, and printed raw it could forge a line of scratchsmith's own output. Most
-//! modules escape through these helpers. Some code still calls `escape_debug` directly
-//! (TASK-551). `unpack`'s `shown` keeps its own bounded, quoted scheme, and
+//! a bidi control, and printed raw it could forge a line of scratchsmith's own output. No code
+//! outside this module calls `escape_debug` itself: it escapes through these helpers, so a fix
+//! here reaches every call. `unpack`'s `shown` keeps its own bounded, quoted scheme, and
 //! `diff::report_path` its own for non-UTF-8 names.
 
 use std::path::Path;
 
-// A path for a warning line. The search-path text comes out of the packed binary, and a file
-// name can hold anything but `/` and NUL, so escape control characters: a raw newline or
-// terminal escape would let the input forge a line of scratchsmith's own output.
+/// A path for a warning or an error, made safe to print as `escape_for_display` makes a
+/// string: a file name can hold anything but `/` and NUL, and a raw newline or terminal escape
+/// would let it forge a line of scratchsmith's own output. A name that is not UTF-8 shows
+/// U+FFFD for each invalid sequence.
 pub fn printable(path: &Path) -> String {
     escape_for_display(&path.to_string_lossy())
 }

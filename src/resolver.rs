@@ -1827,9 +1827,9 @@ fn walk(
                          wrong directory could ship. Write the directory name in the search \
                          path in place of `$PLATFORM`, and link that file again.",
                         goblin::elf::header::machine_to_str(root_info.machine),
-                        entry.escape_debug(),
+                        escape_for_display(entry),
                         printable(&obj_path),
-                        expand_tokens(entry, origin_dir, &root_info, &libs[0]).escape_debug()
+                        escape_for_display(&expand_tokens(entry, origin_dir, &root_info, &libs[0]))
                     );
                 }
             }
@@ -2062,7 +2062,7 @@ fn walk(
                         "`{}` resolved to {}, {how}, which is a {} library. {} is {}, so the \
                          loader will not load it and {effect}. Put a {4} copy on the search \
                          path.",
-                        soname.escape_debug(),
+                        escape_for_display(soname),
                         printable(path),
                         arch_of(source, sysroot.root.path(), real),
                         printable(&root_path),
@@ -2101,7 +2101,7 @@ fn walk(
                                 "`{}` is in {}, an RPATH that {} inherits from a parent. {2} \
                                  has RUNPATH, so the loader does not search an inherited RPATH \
                                  for it. Give {2} a RUNPATH that lists {1}.",
-                                soname.escape_debug(),
+                                escape_for_display(soname),
                                 printable(dir),
                                 printable(&obj_path)
                             ),
@@ -2767,7 +2767,7 @@ fn resolve_musl(
                         "`{}` resolved to {}, the first file of that name on the search path, \
                          which is a {} library. {} is {}, so musl will not load it and {effect}. \
                          Put a {4} copy first on the search path.",
-                        name.escape_debug(),
+                        escape_for_display(name),
                         printable(&found),
                         arch_of(source, sysroot.root.path(), &real),
                         printable(root_path),
@@ -2924,7 +2924,7 @@ impl Gap {
         let cached: Vec<String> = libs
             .iter()
             .filter(|(_, miss)| miss.is_none())
-            .map(|(s, _)| format!("`{}`", s.escape_debug()))
+            .map(|(s, _)| format!("`{}`", escape_for_display(s)))
             .collect();
         let loads = if cached.len() == 1 { "loads" } else { "load" };
         let (entry, why) = match self.kind {
@@ -2933,13 +2933,19 @@ impl Gap {
                 "it ignores an empty string".to_string(),
             ),
             GapKind::Token => (
-                format!("{tag} entry `{}` of {owner}", self.entry.escape_debug()),
+                format!(
+                    "{tag} entry `{}` of {owner}",
+                    escape_for_display(&self.entry)
+                ),
                 "it expands `$ORIGIN`, `$LIB` and `$PLATFORM` only when no letter, digit or `_` \
                  follows the name"
                     .to_string(),
             ),
             GapKind::Relative => (
-                format!("{tag} entry `{}` of {owner}", self.entry.escape_debug()),
+                format!(
+                    "{tag} entry `{}` of {owner}",
+                    escape_for_display(&self.entry)
+                ),
                 "it reads a relative entry against the working directory, not the object's \
                  directory"
                     .to_string(),
@@ -2949,12 +2955,12 @@ impl Gap {
                 (
                     format!(
                         "{tag} entry `{}` of {owner}, with `$LIB` as `{}`",
-                        self.entry.escape_debug(),
-                        old.escape_debug()
+                        escape_for_display(&self.entry),
+                        escape_for_display(&old)
                     ),
                     format!(
                         "it expands `$LIB` to `{}`, the directory of the host glibc",
-                        glibc.escape_debug()
+                        escape_for_display(&glibc)
                     ),
                 )
             }
@@ -2971,7 +2977,7 @@ impl Gap {
                 note.push_str(&format!(
                     ". The image's ld.so cannot find `{}` either, because ldconfig does not \
                      cache it under that name: {miss}",
-                    soname.escape_debug()
+                    escape_for_display(soname)
                 ));
             }
         }
@@ -3076,7 +3082,7 @@ impl CpuEntry {
         format!(
             "{} entry `{}` of {}",
             self.tag,
-            self.entry.escape_debug(),
+            escape_for_display(&self.entry),
             printable(&self.owner)
         )
     }
@@ -3133,7 +3139,7 @@ fn cpu_copy_hints(
     if !is_bare(soname) {
         return Vec::new();
     }
-    let s = soname.escape_debug();
+    let s = escape_for_display(soname);
     search
         .iter()
         .zip(cpu)
@@ -3213,7 +3219,7 @@ fn cpu_copy_note(
     if copies.is_empty() {
         return None;
     }
-    let s = soname.escape_debug();
+    let s = escape_for_display(soname);
     let mut note = format!("`{s}` ships from {}", printable(found));
     for (entry, name, copy) in &copies {
         note.push_str(&format!(
@@ -3287,7 +3293,7 @@ fn hwcaps_levels(copies: &[(PathBuf, PathBuf)]) -> String {
     let names: Vec<String> = copies
         .iter()
         .filter_map(|(copy, _)| copy.parent()?.file_name())
-        .map(|name| format!("`{}`", name.to_string_lossy().escape_debug()))
+        .map(|name| format!("`{}`", escape_for_display(&name.to_string_lossy())))
         .collect();
     match names.split_last() {
         Some((last, [])) => last.clone(),
@@ -3325,7 +3331,7 @@ fn hwcaps_note<'a>(
         "`{}` ships from {}, its baseline build. On a CPU that supports {}, the host's ld.so \
          loads the copy under {} instead. The image leaves the glibc-hwcaps copies out, so it \
          runs on every CPU of its arch, without their speedup",
-        soname.escape_debug(),
+        escape_for_display(soname),
         printable(found),
         hwcaps_levels(&copies),
         printable(&dir.join(GLIBC_HWCAPS)),
@@ -3343,7 +3349,7 @@ fn hwcaps_hints<'a>(
     if !is_bare(soname) {
         return Vec::new();
     }
-    let s = soname.escape_debug();
+    let s = escape_for_display(soname);
     let mut hints = Vec::new();
     for dir in searched {
         let at = HwcapsAt {
@@ -3499,7 +3505,7 @@ fn find_cached(
              ':', so only the image's ld.so.cache can find it there, and ldconfig does not cache \
              it under that name: {why}. Move the library to a directory with no ':' in its \
              name, and list that directory in RUNPATH.",
-            soname.escape_debug(),
+            escape_for_display(soname),
             printable(candidate.parent().unwrap_or(Path::new("/")))
         ));
     }
@@ -3534,7 +3540,7 @@ fn cache_miss(
             soname: Some(own), ..
         }))) if own != soname => Some(format!(
             "it lists the file by its SONAME `{}`",
-            own.escape_debug()
+            escape_for_display(&own)
         )),
         _ => None,
     }
