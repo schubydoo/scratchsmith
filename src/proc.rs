@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
 /// how to get the program when it is not installed. A run past the limit is an error, after
 /// its whole process group is killed. A non-zero exit is returned, not an error: the caller
-/// knows what the step was for. `output` picks the filter its output passes in GitHub Actions.
+/// knows what the step was for. [`Output`] picks the filter its output passes in GitHub Actions.
 pub fn run_streaming(
     command: &mut Command,
     what: &str,
@@ -60,7 +60,7 @@ pub fn run_streaming(
 }
 
 /// The GitHub Actions workflow-command filter that a child's output passes. A wrong pick
-/// weakens the filter, so there is no default.
+/// either lets a step's `::add-mask::` through or drops a hook's mask, so there is no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     /// The user's own command: the hook filter, which keeps a line-start `::add-mask::`
@@ -1037,7 +1037,7 @@ pub(crate) mod tests {
         };
         let routed = crate::actions::route_if_actions().expect("the output is not routed");
         let status = run_streaming(
-            Command::new("printf").arg("::add-mask::s\\n"),
+            Command::new("printf").arg("::add-mask::scratchsmith-test-mask\\n"),
             "the child",
             "",
             Duration::from_secs(30),
@@ -1051,7 +1051,10 @@ pub(crate) mod tests {
     fn only_a_hook_keeps_a_line_start_add_mask() {
         // TASK-510: a hook's mask reaches the runner unchanged, and any other step's is
         // rewritten, so a swap of the two variants fails here.
-        for (variant, want) in [("hook", "::add-mask::s"), ("step", ":\\u003aadd-mask::s")] {
+        for (variant, want) in [
+            ("hook", "::add-mask::scratchsmith-test-mask"),
+            ("step", ":\\u003aadd-mask::scratchsmith-test-mask"),
+        ] {
             let out = Command::new(std::env::current_exe().unwrap())
                 .args(["proc::tests::streams_a_mask", "--exact"])
                 .env(FILTER_STAND_IN, variant)
@@ -1060,9 +1063,9 @@ pub(crate) mod tests {
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{variant}: {stderr}");
+            assert!(out.status.success(), "{variant}: {stderr:?}");
             let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
-            assert_eq!(masks, [want], "{variant}: {stderr}");
+            assert_eq!(masks, [want], "{variant}: {stderr:?}");
         }
     }
 }
