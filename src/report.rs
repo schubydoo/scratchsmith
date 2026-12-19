@@ -73,6 +73,12 @@ pub struct Timings {
     pub total_ms: u64,
 }
 
+/// A report a subcommand prints with `--format text`; `--format json` serializes it.
+pub trait TextReport {
+    /// The `--format text` rendering. It escapes every untrusted name it shows.
+    fn to_text(&self) -> String;
+}
+
 /// The outcome of a pack, emitted as text or JSON. Fields are stable so the JSON can
 /// gate CI.
 #[derive(Debug, Clone, Serialize)]
@@ -123,9 +129,9 @@ pub struct PackReport {
     pub source: Option<crate::fetch::SourceReport>,
 }
 
-impl PackReport {
+impl TextReport for PackReport {
     /// Human-readable rendering (the `--format text` output).
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         let mut out = String::new();
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
@@ -208,9 +214,9 @@ pub struct IndexReport {
     pub warnings: Vec<String>,
 }
 
-impl IndexReport {
+impl TextReport for IndexReport {
     /// Human-readable rendering (the `--format text` output).
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         let mut out = String::new();
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
@@ -260,9 +266,9 @@ pub struct VerifyReport {
     pub tag_digest: Option<String>,
 }
 
-impl VerifyReport {
+impl TextReport for VerifyReport {
     /// Human-readable rendering (the `--format text` output).
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         let mut out = format!("verified signature: {}\n", self.image);
         if self.identity_is_regexp {
             out.push_str(&format!(
@@ -316,9 +322,9 @@ pub struct LintReport {
     pub fortify_detectable: bool,
 }
 
-impl LintReport {
+impl TextReport for LintReport {
     /// Human-readable rendering (the `--format text` output): one row per check.
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         crate::lint::text(&self.hardening, self.fortify_detectable)
     }
 }
@@ -359,11 +365,11 @@ pub struct DepGraphReport {
     pub missing: Vec<String>,
 }
 
-impl DepGraphReport {
+impl TextReport for DepGraphReport {
     /// Human-readable rendering (the `--format text` output): an indented tree. An object
     /// already shown is printed once more as `(*)` and not expanded, so a diamond (an
     /// object needed by two parents) or a cycle terminates.
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         let by_id: std::collections::HashMap<&str, &DepNode> =
             self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
@@ -493,11 +499,13 @@ impl DiffReport {
             || !self.dirs_added.is_empty()
             || !self.dirs_removed.is_empty()
     }
+}
 
+impl TextReport for DiffReport {
     /// Human-readable rendering (the `--format text` output): `+` added, `-` removed,
     /// `~` changed or a mode change, `+ dir/` or `- dir/` an empty directory, then the size
     /// delta.
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         let mut out = String::new();
         if !self.has_changes() {
             out.push_str("no changes\n");
@@ -576,9 +584,9 @@ pub struct UnpackReport {
     pub warnings: Vec<String>,
 }
 
-impl UnpackReport {
+impl TextReport for UnpackReport {
     /// Human-readable rendering (the `--format text` output).
-    pub fn to_text(&self) -> String {
+    fn to_text(&self) -> String {
         format!(
             "unpacked {} layer{} ({} files) from {} into {}",
             self.layers,

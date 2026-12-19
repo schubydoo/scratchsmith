@@ -262,6 +262,7 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::TextReport;
     use crate::test_support::required;
 
     fn strong() -> Hardening {
@@ -479,7 +480,7 @@ mod tests {
         assert_eq!(json["libc"], "musl");
         assert_eq!(json["fortify_detectable"], false);
         assert_eq!(json["hardening"]["fortify"], false);
-        let out = text(&musl.hardening, musl.fortify_detectable);
+        let out = musl.to_text();
         assert!(
             out.ends_with("\n  Fortify: unknown (musl's fortify-headers leave no symbol)"),
             "{out}"
