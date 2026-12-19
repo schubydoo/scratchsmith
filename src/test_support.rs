@@ -224,8 +224,9 @@ pub fn dead(stat: &str) -> bool {
 
 /// Compare the JSON Schema of each contract surface (a `--format json` report or
 /// `scratchsmith.toml`) with its golden `tests/<golden>`, and fail once with every change.
-/// `BLESS=1` rewrites the goldens. What is not part of the contract (doc comments, field
-/// order, Rust type names) is dropped first by `normalize`, so such an edit needs no regen.
+/// `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
+/// (doc comments, field order, the Rust type names in `title`), so such an edit needs no
+/// regen. A renamed type still changes its `$defs` key and needs one.
 pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
     let mut changes = Vec::new();
     for (golden, mut schema) in schemas {

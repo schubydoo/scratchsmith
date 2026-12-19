@@ -32,7 +32,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/display.rs`: the escaping helpers for untrusted names in output (`printable`, `escape_for_display`, `breaks_a_line`, `escape_if_line_breaking`), the main defense against forged output lines.
 - `src/error.rs`: `UsageError` (a command-line refusal that `main` exits 2 for), `usage` and `is_usage`. A leaf module, so the core modules raise it without depending on `cli`, which re-exports it.
 - `src/tempdir.rs`: `private_tempdir`, the owner-only (0700) temporary directory whatever the umask, the fix for TASK-327, 359 and 377. Its own module, so the fix has one place to audit. `rpm`, `fetch`, `pack` and `image` use it.
-- `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate. It also holds `ended` (a stopped process is gone), the `required!`/`optional!` probe macros for unit tests, and `check_schema_goldens`, the compare of the contract's JSON Schema goldens.
+- `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate. It also holds `ended` (a stopped process is gone) and the `required!`/`optional!` probe macros for unit tests. Its `check_schema_goldens` compares the contract's JSON Schema goldens.
 - `src/platform.rs`: the `os/arch[/variant]` value of `unpack --platform`, and the Docker OS/arch/variant alias table (`normalized`) that `unpack`'s `manifest.json` cross-check uses too.
 - `src/{graph,diff,unpack,verify}.rs`: the `graph`, `diff`, `unpack` and `verify` subcommands. `unpack` reads untrusted image layers.
 - `src/{cli,lint,doctor,report,config}.rs` · `tests/`: integration tests.

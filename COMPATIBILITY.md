@@ -148,9 +148,9 @@ change:
   `lint_report_schema_is_stable` pin the exact key sets. `report_schema_goldens_match`
   compares the JSON Schema of each report (each field and its type) with
   `tests/<name>_report.schema.json`. After a reviewed change, regenerate the schema goldens
-  with `BLESS=1 cargo test --lib schema_golden`. `source.verified`, a package's `type` and
-  `verify`'s `attestation` are plain strings in the schema, so a change of their values does
-  not change the golden. Review such a change by hand.
+  with `BLESS=1 cargo test --lib schema_golden`. In the schema, a package's `type` and
+  `verify`'s `attestation` are plain strings, and `source.verified` is a list of strings. So a
+  change of their values does not change the golden. Review such a change by hand.
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
   holds.
