@@ -57,6 +57,7 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSu
 }
 
 // The `--require` and `--deny` lists. Named fields, so a call cannot swap the two gates.
+#[derive(Clone, Copy)]
 struct LibPolicy<'a> {
     require: &'a [String],
     deny: &'a [String],
