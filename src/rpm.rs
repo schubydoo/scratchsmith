@@ -680,7 +680,7 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// part of the data and a reader rebuilds what it needs, so they are left behind here. For
 /// the sqlite backend that leaves one file.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
-    let tmp = crate::stager::private_tempdir(".tmp")
+    let tmp = crate::tempdir::private_tempdir(".tmp")
         .context("creating a directory to build the rpm database in")?;
     // rpm ignores a `--root` that is not absolute and would then write to the HOST database
     // path, so the root is made absolute first. A failure to do so is an error, never a

@@ -131,6 +131,10 @@ component_management:
       name: error (usage errors, exit 2)
       paths:
         - src/error.rs
+    - component_id: tempdir
+      name: tempdir (owner-only temp directories)
+      paths:
+        - src/tempdir.rs
     - component_id: test_support
       name: test_support (test skips, CI strict-skip gate)
       paths:

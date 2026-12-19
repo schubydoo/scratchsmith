@@ -1765,7 +1765,7 @@ const BLANK_UID_DEPRECATION: &str = "a uid of only whitespace in --user (or the 
      default";
 
 fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
-    let work = crate::stager::private_tempdir(".tmp")
+    let work = crate::tempdir::private_tempdir(".tmp")
         .context("creating a directory to stage the image in")?;
     let dest = work.path().join("rootfs");
     let StagedRootfs {
