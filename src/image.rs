@@ -64,7 +64,7 @@ pub fn load_into_engine(
     runtime: Runtime,
 ) -> Result<()> {
     let built = build_image(staged, cfg)?;
-    let work = crate::stager::private_tempdir(".tmp").context("temp dir for image archive")?;
+    let work = crate::tempdir::private_tempdir(".tmp").context("temp dir for image archive")?;
     let archive = work.path().join("image.tar");
     write_docker_archive(&built, tag, &archive)?;
     load_archive(runtime, &archive)?;

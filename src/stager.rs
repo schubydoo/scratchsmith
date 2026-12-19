@@ -201,17 +201,6 @@ fn stage_runtime_extras_with(
     Ok(result)
 }
 
-/// A temporary directory only its owner can enter, whatever the umask. `tempfile` gives a
-/// directory no mode of its own, so under the usual 022 umask it is 0755, and every local user
-/// could read what is staged there (or, under 000, replace it) until the pack finishes.
-pub fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
-    use std::os::unix::fs::PermissionsExt;
-    tempfile::Builder::new()
-        .prefix(prefix)
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-}
-
 /// The mode `--tmp` gives /tmp: world-writable with the sticky bit, as on any Linux host.
 /// The layer keeps it because the tar maps a sticky directory to exactly this mode.
 pub const TMP_MODE: u32 = 0o1777;
@@ -3332,17 +3321,6 @@ mod tests {
         stage_ca_bundle_link(tmp.path()).unwrap();
         assert!(!fs::symlink_metadata(&own).unwrap().is_symlink());
         assert_eq!(fs::read(&own).unwrap(), b"mine");
-    }
-
-    #[test]
-    fn private_tempdir_is_owner_only_whatever_the_umask() {
-        // TASK-327, 359, 377: a bare `tempfile::tempdir()` takes the umask, 0755 under 022.
-        use std::os::unix::fs::PermissionsExt;
-        let dir = private_tempdir("scratchsmith-test-").unwrap();
-        let mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode, 0o700);
-        let name = dir.path().file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("scratchsmith-test-"), "{name}");
     }
 
     #[test]

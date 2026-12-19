@@ -28,6 +28,7 @@ pub mod resolver;
 pub mod rpm;
 pub mod stager;
 pub mod supplychain;
+pub mod tempdir;
 #[cfg(test)]
 mod test_support;
 pub mod unpack;
