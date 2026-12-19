@@ -171,6 +171,10 @@ A change that breaks one of these is wrong, even with every test green:
    security-exception refusal land with a re-baseline in the same PR: copy
    `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
    prints a warning that the released spec changed, and the maintainer reviews it.
+   After a usage version bump, regenerate the released spec from the last tag. Export the tag to a
+   temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock` and `tests/usage_spec.rs` into
+   it, and run `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there. Then
+   copy its `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
 3. **Add a changeset** for any user-facing change (see below).
 4. Open the PR and fill in the template.
 
