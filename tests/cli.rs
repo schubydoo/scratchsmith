@@ -1439,8 +1439,9 @@ fn a_cli_nss_list_replaces_the_config_files() {
 
 #[test]
 fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    // The deny and require rows name libc.so.6, so the fixture must link glibc.
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
@@ -1478,12 +1479,17 @@ fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
         assert!(!ok, "the CLI {name} list must replace the file's");
         assert!(stderr.contains("library policy failed"), "{name}: {stderr}");
     }
-    // `packages`: a lookup that ran shows as a list in the report or, on a host with no dpkg
-    // or rpm, as a `--packages` warning. `none` runs no lookup and says nothing.
+    // `packages`: a lookup that ran gives a `packages` list in the JSON report or, on a host
+    // with no dpkg or rpm, a report warning that starts with `--packages`. `none` runs no
+    // lookup, so the report has neither.
     let looked_up = |(ok, stdout, stderr): (bool, String, String)| {
         assert!(ok, "{stderr}");
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        report["packages"].is_array() || stderr.contains("--packages")
+        let warned = report["warnings"].as_array().is_some_and(|w| {
+            w.iter()
+                .any(|w| w.as_str().is_some_and(|s| s.starts_with("--packages")))
+        });
+        report["packages"].is_array() || warned
     };
     let report = "packages = [\"report\"]\n";
     let none = "packages = [\"none\"]\n";
