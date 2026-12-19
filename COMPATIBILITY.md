@@ -58,8 +58,8 @@ A breaking change to any of these requires a new **major** version. This page is
 
 - **The Rust library API.** The `scratchsmith` crate exposes `pub` items so its own tests can
   reach them. It is **not** a supported library. Do not depend on `scratchsmith::…` as an API.
-  Drive the CLI instead. (A `cargo-semver-checks` CI job surfaces `pub`-API changes for
-  information only, never as a gate.)
+  Drive the CLI instead. (A `cargo-semver-checks` CI job runs only on the release PR. It
+  surfaces `pub`-API changes for information only, never as a gate.)
 - Human-readable text: help wording, warnings, log output, `doctor`'s phrasing, error messages,
   and the text reports (`--format text`), such as the `graph` tree.
 - The exact bytes of the produced image. Layers stay reproducible for identical inputs, but
@@ -138,8 +138,9 @@ change:
   `a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config` and
   `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, and the `[hooks]` refusals by
   `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`.
-- **Library API**: a non-blocking `cargo-semver-checks` CI job surfaces `pub`-API changes as a
-  heads-up. It is not a gate, because the library is out of contract.
+- **Library API**: a non-blocking `cargo-semver-checks` CI job runs only on the release PR. It
+  surfaces `pub`-API changes as a heads-up, and the maintainer's release preflight reads its
+  log. It is not a gate, because the library is out of contract.
 
 ## Breaking changes in 2.0.0
 

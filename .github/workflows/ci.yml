@@ -569,19 +569,17 @@ jobs:
           echo "fuzz budget: $budget s over $targets targets = $share s each"
 
   semver:
-    # INFORMATIONAL ONLY — deliberately NOT in ci-required-checks below, so it never
-    # blocks merge. The Rust LIBRARY API is explicitly out of contract (COMPATIBILITY.md):
-    # the crate is `pub` for its own tests, not as a supported API. This surfaces a
-    # SemVer-incompatible change to that pub API against the last crates.io release as a
-    # heads-up. Green = additive change; red = a breaking pub-API change to acknowledge
-    # (usually fine for a binary crate — the CLI/config/JSON surfaces are the real contract,
-    # and those are gated by tests). cargo-semver-checks needs nightly rustdoc JSON, which
-    # the action installs and manages.
-    # Cargo.toml's version changes only at release prep (knope), so between releases the
-    # current code and the last crates.io release carry the same version, and the check
-    # assumes a patch. The maintainer's local release preflight lists each failed lint.
+    # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks
+    # merge. It runs only on knope's release PR (head branch `release`). The Rust LIBRARY
+    # API is out of contract (COMPATIBILITY.md): the crate is `pub` for its own tests, not
+    # as a supported API. Cargo.toml's version changes only at release prep (knope), so on
+    # an ordinary PR the check compares two copies of the same version, assumes a patch,
+    # and was nearly always red. On the release PR it checks the real next version against
+    # the last crates.io release. The maintainer's release preflight reads this job's log
+    # and lists each failed lint. A push to main has no head_ref, so the job skips there.
+    # cargo-semver-checks needs nightly rustdoc JSON, which the action installs and manages.
     name: semver-checks (informational)
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && github.head_ref == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~75s; 10-minute floor
     steps:
@@ -777,7 +775,8 @@ jobs:
 
   ci-required-checks:
     # The single status branch protection requires. Add new required jobs to needs.
-    # `semver` is intentionally excluded — it is informational (see its comment above).
+    # `semver` is intentionally excluded: it is informational and runs only on the
+    # release PR (see its comment above).
     name: ci required checks passed
     # No draft guard here on purpose: see the pull_request trigger comment above.
     if: always()
