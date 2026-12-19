@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
         if info.is_musl() {
             let path = std::path::Path::new("/fuzz/app");
             if let Err(err) = scratchsmith::resolver::ensure_packable_musl(path, &info) {
-                use scratchsmith::resolver::breaks_a_line;
+                use scratchsmith::display::breaks_a_line;
                 let text = format!("{err:#}");
                 assert!(
                     !text.chars().any(breaks_a_line),

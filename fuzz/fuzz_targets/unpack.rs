@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
     // header text) and `main` prints it to the terminal. None may carry a character that
     // breaks or reorders a line, or the archive could forge a line of scratchsmith's output.
     // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
-    use scratchsmith::resolver::breaks_a_line;
+    use scratchsmith::display::breaks_a_line;
     if let Err(err) = scratchsmith::unpack::run(&archive, &dest) {
         let shown = format!("{err:#}");
         assert!(

@@ -2,7 +2,7 @@
 //! (docker, podman or nerdctl) via a docker-archive tarball, a daemonless **OCI archive**,
 //! and a direct registry push. Layers are reproducible.
 
-use crate::resolver::printable;
+use crate::display::printable;
 use crate::stager::StagedTree;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};

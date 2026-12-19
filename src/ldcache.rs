@@ -4,7 +4,8 @@
 //! `search_dir`) and writes the new cache format (`elf/cache.c` `save_cache`). A same-arch
 //! pack keeps the host's `ldconfig`.
 
-use crate::resolver::{canonical_in, is_dso, printable};
+use crate::display::printable;
+use crate::resolver::{canonical_in, is_dso};
 use anyhow::{Context, Result};
 use goblin::elf::dynamic::{DT_NULL, DT_SONAME, DT_STRTAB};
 use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};

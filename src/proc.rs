@@ -467,7 +467,7 @@ fn quote_line(line: &str) -> String {
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    let shown = crate::resolver::escape_if_line_breaking(&line[..end]).into_owned();
+    let shown = crate::display::escape_if_line_breaking(&line[..end]).into_owned();
     match line.len() - end {
         0 => shown,
         cut => format!("{shown}…(+{cut} bytes)"),

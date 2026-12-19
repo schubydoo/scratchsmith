@@ -214,7 +214,7 @@ pub fn untagged_reference(raw: &str) -> Result<Reference> {
     let reference: Reference = raw
         .parse()
         .with_context(|| format!("invalid image reference {raw:?}"))?;
-    let shown = crate::resolver::escape_for_display(raw);
+    let shown = crate::display::escape_for_display(raw);
     if reference.digest().is_some() {
         bail!(
             "--push-untagged pushes by the image's own digest, so the --push reference names a \
@@ -230,7 +230,7 @@ pub fn untagged_reference(raw: &str) -> Result<Reference> {
             "--push-untagged pushes no tag, so the --push reference names a repository with no \
              tag: drop `:{}` from {shown}, or drop --push-untagged (or `push-untagged` in the config) \
              to push to that tag",
-            crate::resolver::escape_for_display(reference.tag().unwrap_or_default())
+            crate::display::escape_for_display(reference.tag().unwrap_or_default())
         );
     }
     Ok(reference)
@@ -549,7 +549,7 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
             "source {source} is itself a multi-arch index ({}); pass the single-arch images, \
              not an index",
             // A registry-served string, matched only by a substring test above.
-            crate::resolver::escape_for_display(&media_type)
+            crate::display::escape_for_display(&media_type)
         );
     }
     let config_digest = manifest
@@ -612,7 +612,7 @@ fn build_index(children: &[Child]) -> Result<OciImageIndex> {
                 "two source images resolve to the same platform {}; each platform must be \
                  unique in an index",
                 // The os/arch/variant strings come from a registry-served config blob.
-                crate::resolver::escape_for_display(&platform_label(c))
+                crate::display::escape_for_display(&platform_label(c))
             );
         }
     }
@@ -649,7 +649,7 @@ fn digest_push_deprecation(digest: &str) -> String {
     format!(
         "a digest in the --push reference ({}) is deprecated, and 3.0 will refuse it. Push to \
          a tag instead",
-        crate::resolver::escape_for_display(digest)
+        crate::display::escape_for_display(digest)
     )
 }
 
@@ -696,7 +696,7 @@ fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> P
         return PushedDigest::Mismatch(anyhow::anyhow!(
             "the registry reported digest {} for the manifest just pushed, but that \
              manifest's digest is {pushed}",
-            crate::resolver::escape_for_display(reported)
+            crate::display::escape_for_display(reported)
         ));
     }
     PushedDigest::Confirmed(ours)
@@ -895,7 +895,7 @@ async fn login_with_password(
     let Some((mut url, service)) = bearer_challenge(http, endpoint).await? else {
         return Ok(RegistryAuth::Basic(user, pass));
     };
-    let shown = crate::resolver::escape_for_display;
+    let shown = crate::display::escape_for_display;
     url.query_pairs_mut()
         .append_pair("service", &service)
         .append_pair("scope", scope);
@@ -933,7 +933,7 @@ async fn bearer_challenge(
     let Some(challenge) = first_with_realm(&found) else {
         return Ok(None);
     };
-    let shown = crate::resolver::escape_for_display;
+    let shown = crate::display::escape_for_display;
     let realm = extract_challenge_param(challenge, "realm").with_context(|| {
         format!(
             "no realm in the auth challenge from {endpoint}: \"{}\"",
@@ -1045,7 +1045,7 @@ async fn exchange_identity_token(
 // The token from a token endpoint's answer to a request sent to `url`. `what` names the
 // exchange in an error.
 async fn read_token(res: reqwest::Response, url: &reqwest::Url, what: &str) -> Result<String> {
-    let shown = crate::resolver::escape_for_display;
+    let shown = crate::display::escape_for_display;
     let status = res.status();
     // The token client follows no redirect, so the credential is never sent on to a host the
     // challenge did not name. A redirect is refused, not followed by hand. A client that did
@@ -1095,7 +1095,7 @@ fn registry_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let shown = crate::resolver::escape_for_display(&text[..end]);
+    let shown = crate::display::escape_for_display(&text[..end]);
     match text.len() - end {
         0 => anyhow::Error::msg(shown),
         cut => anyhow::Error::msg(format!("{shown}…(+{cut} bytes)")),
@@ -1121,7 +1121,7 @@ async fn read_capped(mut res: reqwest::Response, limit: usize) -> Result<(Vec<u8
 // only for a loopback realm of a local registry, which already speaks http (`registry_scheme`)
 // and never leaves the host.
 fn token_realm(realm: &str, endpoint: &str) -> Result<reqwest::Url> {
-    let shown = crate::resolver::escape_for_display;
+    let shown = crate::display::escape_for_display;
     let url = reqwest::Url::parse(realm).with_context(|| {
         format!(
             "the auth challenge from {endpoint} names a realm that is not a URL: \"{}\"",

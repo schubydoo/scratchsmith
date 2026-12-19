@@ -64,7 +64,7 @@ fn scan(root: &Path) -> Result<Tree> {
             anyhow::anyhow!(
                 "walking {}: {}",
                 shown(root),
-                crate::resolver::escape_for_display(&format!("{:#}", anyhow::Error::new(e)))
+                crate::display::escape_for_display(&format!("{:#}", anyhow::Error::new(e)))
             )
         })?;
         let rel = entry
@@ -78,7 +78,7 @@ fn scan(root: &Path) -> Result<Tree> {
         }
         let meta = entry.metadata().map_err(|e| {
             let chain = format!("{:#}", anyhow::Error::new(e));
-            anyhow::anyhow!("{}", crate::resolver::escape_for_display(&chain))
+            anyhow::anyhow!("{}", crate::display::escape_for_display(&chain))
         })?;
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(entry.path())
@@ -120,7 +120,7 @@ fn not_a_directory(path: &Path) -> Option<String> {
             "{} is not a directory, so diff reads it as an empty tree. This is deprecated, and \
              3.0 will refuse it. Pass a rootfs directory, such as one from `pack --no-build \
              --output` or `unpack`",
-            crate::resolver::escape_for_display(&path.to_string_lossy())
+            crate::display::escape_for_display(&path.to_string_lossy())
         )
     })
 }
@@ -132,7 +132,7 @@ pub fn warnings(a: &Path, b: &Path) -> Vec<String> {
 }
 
 fn shown(path: &Path) -> String {
-    crate::resolver::escape_for_display(&path.to_string_lossy())
+    crate::display::escape_for_display(&path.to_string_lossy())
 }
 
 // Open a file that the walk found to be a regular file. The content is compared well after
@@ -215,7 +215,7 @@ fn report_path(path: &OsStr) -> String {
     }
     let mut out = String::new();
     for chunk in bytes.utf8_chunks() {
-        out.push_str(&crate::resolver::escape_for_display(chunk.valid()));
+        out.push_str(&crate::display::escape_for_display(chunk.valid()));
         for b in chunk.invalid() {
             out.push_str(&format!("\\x{b:02x}"));
         }

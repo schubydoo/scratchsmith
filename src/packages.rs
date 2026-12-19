@@ -380,8 +380,8 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
             "refusing the package database under {}: {} is a link that this host's {tool} would \
              follow out of the root, so it would read a host file in its place. Replace the link \
              with the file it names in the root, or pack with --packages none",
-            crate::resolver::printable(shown_root),
-            crate::resolver::printable(path)
+            crate::display::printable(shown_root),
+            crate::display::printable(path)
         )
     };
     // A database that is missing, or is no directory, holds no link to check.
@@ -398,8 +398,8 @@ pub(crate) fn database_in_root(root: &Path, dir: &Path, tool: &str) -> Result<()
                     "refusing the package database under {}: cannot list {} ({e}), so a link \
                      in it that this host's {tool} would follow out of the root cannot be \
                      checked. Make the directory readable, or pack with --packages none",
-                    crate::resolver::printable(shown_root),
-                    crate::resolver::printable(shown)
+                    crate::display::printable(shown_root),
+                    crate::display::printable(shown)
                 )
             })
     };
@@ -941,7 +941,7 @@ pub fn stage_records_at(
             return Err(skipped(anyhow::anyhow!(
                 "cannot record packages: {} is a file you added with --add-file, and the \
                  package records need that path",
-                crate::resolver::printable(&image)
+                crate::display::printable(&image)
             )));
         }
         write_record(path, &image, bytes)
@@ -989,7 +989,7 @@ pub fn stage_records_at(
         let whose = if crate::resolver::is_host(root) {
             "the host's".to_string()
         } else {
-            format!("{}'s", crate::resolver::printable(root))
+            format!("{}'s", crate::display::printable(root))
         };
         let host = ["etc/os-release", "usr/lib/os-release"]
             .iter()
@@ -1020,10 +1020,10 @@ fn write_record(path: &Path, image: &Path, bytes: &[u8]) -> Result<()> {
         return Err(skipped(anyhow::anyhow!(
             "cannot record packages: {} is already in the image, and the package records \
              need that path",
-            crate::resolver::printable(image)
+            crate::display::printable(image)
         )));
     }
-    let context = || format!("writing {}", crate::resolver::printable(path));
+    let context = || format!("writing {}", crate::display::printable(path));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1052,12 +1052,12 @@ fn create_dirs(rootfs: &Path, dir: &Path, created: &mut Vec<PathBuf>) -> Result<
             bail!(
                 "cannot record packages: {} is a symlink in the staged tree, and writing \
                  through it would leave the image",
-                crate::resolver::printable(&walked)
+                crate::display::printable(&walked)
             );
         }
         if !walked.exists() {
             std::fs::create_dir(&walked)
-                .with_context(|| format!("creating {}", crate::resolver::printable(&walked)))?;
+                .with_context(|| format!("creating {}", crate::display::printable(&walked)))?;
             created.push(walked.clone());
         }
     }
@@ -1467,7 +1467,7 @@ mod tests {
         };
         let rootfs = tempfile::tempdir().unwrap();
         let err = stage_records_at(rootfs.path(), &owners, &[], tmp.path()).unwrap_err();
-        let root = crate::resolver::printable(tmp.path());
+        let root = crate::display::printable(tmp.path());
         assert!(
             format!("{err:#}").contains(&format!("reading {root}'s os-release")),
             "{err:#}"

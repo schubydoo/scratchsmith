@@ -9,6 +9,7 @@ pub mod actions;
 pub mod cli;
 pub mod config;
 pub mod diff;
+pub mod display;
 pub mod doctor;
 pub mod fetch;
 pub mod graph;

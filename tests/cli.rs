@@ -1477,7 +1477,7 @@ fn profile_sign_without_a_push_target_errors() {
         "--sign needs a push target, and --oci-archive on the command line takes the place of \
          any `push` in the config. Drop --oci-archive, and pass --push, or turn signing off: \
          `sign = true` is set in {} [profile.p]: remove it there",
-        scratchsmith::resolver::printable(&cfg)
+        scratchsmith::display::printable(&cfg)
     );
     assert!(stderr.contains(&want), "got: {stderr}");
 }
@@ -1550,7 +1550,7 @@ fn config_smoke_with_no_build_fails_loud() {
     let want = format!(
         "--smoke needs a built image, so it isn't supported with --no-build. `smoke = true` is \
          set in {} [profile.p]: remove it there, or drop --no-build and -o",
-        scratchsmith::resolver::printable(&cfg)
+        scratchsmith::display::printable(&cfg)
     );
     assert!(stderr.contains(&want), "got: {stderr}");
 }

@@ -381,7 +381,7 @@ fuzz_target!(|scn: Scenario| {
         if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
             for line in added.hints.iter().chain(&added.notes) {
                 assert!(
-                    !line.chars().any(scratchsmith::resolver::breaks_a_line),
+                    !line.chars().any(scratchsmith::display::breaks_a_line),
                     "an added library's hint or note breaks a line: {line:?}"
                 );
             }
@@ -400,7 +400,7 @@ fuzz_target!(|scn: Scenario| {
     //
     // `is_control` is the Cc category only. The line and paragraph separators and the
     // bidirectional overrides are not in it, and each one also breaks or reverses a line.
-    use scratchsmith::resolver::breaks_a_line;
+    use scratchsmith::display::breaks_a_line;
     let resolution = match resolved {
         Ok(resolution) => resolution,
         Err(e) => {
