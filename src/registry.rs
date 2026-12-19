@@ -654,7 +654,7 @@ fn digest_ref_from(reference: &Reference, manifest_url: &str, pushed: &str) -> P
 
 // The by-digest reference `registry/repo@digest`. cosign signs it, so it keeps the reference's
 // own registry (`docker.io`), never the endpoint `resolve_registry()` names
-// (`registry-1.docker.io`): that would change the name a signature is stored under.
+// (`index.docker.io`): that would change the name a signature is stored under.
 fn by_digest(reference: &Reference, digest: &str) -> String {
     format!(
         "{}/{}@{}",
@@ -1262,7 +1262,7 @@ struct Session {
 /// while this is the one thread.
 fn open_session(reference: &Reference, access: Access) -> Result<Session> {
     // `registry()` is the Docker-config key (e.g. `docker.io`); `resolve_registry()` is the
-    // real endpoint we talk HTTP to (e.g. `registry-1.docker.io`). Look creds up by the
+    // real endpoint we talk HTTP to (e.g. `index.docker.io`). Look creds up by the
     // former, exchange/probe against the latter.
     let plan = plan_credential(lookup_credential(reference.registry())?);
     let endpoint = reference.resolve_registry().to_string();
