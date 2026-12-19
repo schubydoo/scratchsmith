@@ -1204,7 +1204,7 @@ fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
         Target::Path(path) => (path, None),
         Target::Fetch(spec, cgo) => {
             let fetched = crate::fetch::fetch_go(&spec, cgo)?;
-            fetched.apply(&mut opts);
+            opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }
     };
