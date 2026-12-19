@@ -13,19 +13,19 @@ use std::time::{Duration, Instant};
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
 /// how to get the program when it is not installed. A run past the limit is an error, after
 /// its whole process group is killed. A non-zero exit is returned, not an error: the caller
-/// knows what the step was for. A `hook` is the user's own command: in GitHub Actions its output
-/// passes the hook filter, which keeps `::add-mask::` (TASK-432). Any other step's output passes
-/// scratchsmith's own filter.
+/// knows what the step was for. `output` picks the filter its output passes in GitHub Actions.
 pub fn run_streaming(
     command: &mut Command,
     what: &str,
     hint: &str,
     limit: Duration,
-    hook: bool,
+    output: Output,
 ) -> Result<ExitStatus> {
-    let hook_output = match hook {
-        true => crate::actions::hook_output().context("making a pipe for the hook's output")?,
-        false => None,
+    let hook_output = match output {
+        Output::Hook => {
+            crate::actions::hook_output().context("making a pipe for the hook's output")?
+        }
+        Output::Step => None,
     };
     match &hook_output {
         Some(pipe) => {
@@ -57,6 +57,17 @@ pub fn run_streaming(
         return status;
     }
     wait(&mut child, what, limit)
+}
+
+/// The GitHub Actions workflow-command filter that a child's output passes. A wrong pick
+/// weakens the filter, so there is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// The user's own command: the hook filter, which keeps a line-start `::add-mask::`
+    /// (TASK-432).
+    Hook,
+    /// Any other step: scratchsmith's own filter, which rewrites every workflow command.
+    Step,
 }
 
 /// Start `command`'s child in a process group of its own, so `wait_within` can stop it and every
@@ -588,7 +599,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_limit_too_large_for_a_deadline_runs_with_none() {
-        let ok = run_streaming(&mut Command::new("true"), "true", "", Duration::MAX, false);
+        let ok = run_streaming(
+            &mut Command::new("true"),
+            "true",
+            "",
+            Duration::MAX,
+            Output::Step,
+        );
         assert!(ok.unwrap().success());
     }
 
@@ -599,7 +616,7 @@ pub(crate) mod tests {
             "true",
             "",
             Duration::from_secs(30),
-            false,
+            Output::Step,
         );
         assert!(ok.unwrap().success());
         let fail = run_streaming(
@@ -607,7 +624,7 @@ pub(crate) mod tests {
             "false",
             "",
             Duration::from_secs(30),
-            false,
+            Output::Step,
         );
         assert_eq!(fail.unwrap().code(), Some(1));
     }
@@ -619,7 +636,7 @@ pub(crate) mod tests {
             "the tool",
             "install it",
             Duration::from_secs(5),
-            false,
+            Output::Step,
         )
         .unwrap_err();
         assert_eq!(
@@ -641,7 +658,7 @@ pub(crate) mod tests {
             "the step",
             "",
             Duration::from_secs(1),
-            false,
+            Output::Step,
         )
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(20));
@@ -893,7 +910,7 @@ pub(crate) mod tests {
             "the hook",
             "",
             Duration::from_secs(60),
-            true,
+            Output::Hook,
         );
     }
 
@@ -1005,5 +1022,47 @@ pub(crate) mod tests {
             ended.status.signal(),
             Some(rustix::process::Signal::TERM.as_raw())
         );
+    }
+
+    // TASK-510. Set to `hook` or `step`, this makes `streams_a_mask` the stand-in of
+    // `only_a_hook_keeps_a_line_start_add_mask`.
+    const FILTER_STAND_IN: &str = "SCRATCHSMITH_FILTER_STAND_IN";
+
+    #[test]
+    fn streams_a_mask() {
+        let output = match std::env::var(FILTER_STAND_IN).as_deref() {
+            Ok("hook") => Output::Hook,
+            Ok("step") => Output::Step,
+            _ => return,
+        };
+        let routed = crate::actions::route_if_actions().expect("the output is not routed");
+        let status = run_streaming(
+            Command::new("printf").arg("::add-mask::s\\n"),
+            "the child",
+            "",
+            Duration::from_secs(30),
+            output,
+        );
+        assert!(status.unwrap().success());
+        drop(routed);
+    }
+
+    #[test]
+    fn only_a_hook_keeps_a_line_start_add_mask() {
+        // TASK-510: a hook's mask reaches the runner unchanged, and any other step's is
+        // rewritten, so a swap of the two variants fails here.
+        for (variant, want) in [("hook", "::add-mask::s"), ("step", ":\\u003aadd-mask::s")] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["proc::tests::streams_a_mask", "--exact"])
+                .env(FILTER_STAND_IN, variant)
+                .env("GITHUB_ACTIONS", "true")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{variant}: {stderr}");
+            let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
+            assert_eq!(masks, [want], "{variant}: {stderr}");
+        }
     }
 }

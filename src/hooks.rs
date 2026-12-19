@@ -106,7 +106,7 @@ impl Plan {
                 "a relative path in [hooks] is read from the directory where you run \
                  scratchsmith, and a bare name from PATH",
                 self.limit,
-                true,
+                crate::proc::Output::Hook,
             )?;
             if !status.success() {
                 bail!("the {stage} hook {argv:?} failed ({status})");
