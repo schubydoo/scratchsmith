@@ -273,10 +273,14 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         binary,
         &resolution,
         dest,
-        opts.symlinks,
-        &opts.nss,
-        opts.source.as_ref().map(|s| s.image_path.as_path()),
-        named.as_deref(),
+        stager::StageOptions {
+            place: stager::Placement {
+                symlinks: opts.symlinks,
+                at: opts.source.as_ref().map(|s| s.image_path.as_path()),
+                named: named.as_deref(),
+            },
+            nss: &opts.nss,
+        },
     )?;
     tree.machine = Some(info.machine);
     warnings.extend(default_includes.warnings);
@@ -302,9 +306,11 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         dest,
         &tree,
         &resolution,
-        &default_includes.staged,
-        strip.as_deref(),
-        opts.upx,
+        stager::SizeOptions {
+            extra: &default_includes.staged,
+            strip: strip.as_deref(),
+            upx: opts.upx,
+        },
     )?;
     let interpreter = resolution.interpreter_path();
     let libc = resolution.libc();

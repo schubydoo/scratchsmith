@@ -4,8 +4,8 @@
 
 use scratchsmith::resolver::{resolve, Sysroot};
 use scratchsmith::stager::{
-    stage, stage_default_includes, stage_with_includes, strip_and_measure, strip_and_measure_with,
-    NssSelection, SymlinkMode,
+    stage, stage_default_includes, stage_with_includes, strip_and_measure_with, NssSelection,
+    Placement, SizeOptions, StageOptions, SymlinkMode,
 };
 use std::path::Path;
 
@@ -82,10 +82,14 @@ fn the_cache_lists_the_nss_modules() {
         bin,
         &resolution,
         &dest,
-        SymlinkMode::CopyAll,
-        &NssSelection::default(),
-        None,
-        None,
+        StageOptions {
+            place: Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: None,
+                named: None,
+            },
+            nss: &NssSelection::default(),
+        },
     )
     .expect("staging");
     assert!(
@@ -122,7 +126,17 @@ fn strip_reduces_payload_size() {
     let dest = tmp.path().join("rootfs");
     let tree = stage(bin, &resolution, &dest, SymlinkMode::CopyAll).expect("stage");
 
-    let report = strip_and_measure(&dest, &tree, &resolution, true, false).expect("strip+measure");
+    let report = strip_and_measure_with(
+        &dest,
+        &tree,
+        &resolution,
+        SizeOptions {
+            extra: &[],
+            strip: Some("strip"),
+            upx: false,
+        },
+    )
+    .expect("strip+measure");
     assert!(report.stripped);
     assert!(!report.entries.is_empty(), "should measure staged files");
     assert!(
@@ -149,7 +163,17 @@ fn a_batched_strip_matches_a_strip_per_file_byte_for_byte() {
     let tree = stage(bin, &resolution, &batched, SymlinkMode::CopyAll).expect("stage");
     stage(bin, &resolution, &single, SymlinkMode::CopyAll).expect("stage");
 
-    let report = strip_and_measure(&batched, &tree, &resolution, true, false).expect("strip");
+    let report = strip_and_measure_with(
+        &batched,
+        &tree,
+        &resolution,
+        SizeOptions {
+            extra: &[],
+            strip: Some("strip"),
+            upx: false,
+        },
+    )
+    .expect("strip");
     assert!(report.entries.len() >= 3, "{:?}", report.entries);
     let mut stripped = 0;
     for entry in &report.entries {
@@ -187,19 +211,25 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         bin,
         &resolution,
         &dest,
-        SymlinkMode::CopyAll,
-        &NssSelection::default(),
-        None,
-        None,
+        StageOptions {
+            place: Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: None,
+                named: None,
+            },
+            nss: &NssSelection::default(),
+        },
     )
     .expect("stage");
     let report = strip_and_measure_with(
         &dest,
         &tree,
         &resolution,
-        &includes.staged,
-        Some("strip"),
-        false,
+        SizeOptions {
+            extra: &includes.staged,
+            strip: Some("strip"),
+            upx: false,
+        },
     )
     .expect("strip+measure");
     let module = report
@@ -234,7 +264,17 @@ fn upx_compresses_the_binary_only() {
     let dest = tmp.path().join("rootfs");
     let tree = stage(bin, &resolution, &dest, SymlinkMode::CopyAll).expect("stage");
 
-    let report = strip_and_measure(&dest, &tree, &resolution, false, true).expect("upx");
+    let report = strip_and_measure_with(
+        &dest,
+        &tree,
+        &resolution,
+        SizeOptions {
+            extra: &[],
+            strip: None,
+            upx: true,
+        },
+    )
+    .expect("upx");
     assert!(report.upx, "report should flag upx");
     // The binary is the first target; UPX must shrink it. The loader/libs (later entries)
     // are deliberately left uncompressed, so the binary is the only one that changes.
