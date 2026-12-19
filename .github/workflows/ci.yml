@@ -570,7 +570,8 @@ jobs:
 
   semver:
     # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks
-    # merge. It runs only on knope's release PR (head branch `release`). The Rust LIBRARY
+    # merge. It runs only on knope's release PR (head branch `release` in this repo, so a fork's
+    # `release` branch does not match). The Rust LIBRARY
     # API is out of contract (COMPATIBILITY.md): the crate is `pub` for its own tests, not
     # as a supported API. Cargo.toml's version changes only at release prep (knope), so on
     # an ordinary PR the check compares two copies of the same version, assumes a patch,
