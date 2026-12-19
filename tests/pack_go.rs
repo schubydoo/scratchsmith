@@ -1,6 +1,10 @@
 //! `pack go <package>@<version>`: the refusals, which need no Go, and a full build from a
 //! module served by a local file proxy, which needs `go` but no network.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 

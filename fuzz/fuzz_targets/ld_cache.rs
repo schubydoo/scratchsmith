@@ -1,4 +1,7 @@
 #![no_main]
+// The clippy.toml bans guard production code: a fuzz input's throwaway dir needs no owner-only
+// mode. The allow also covers escape_debug, which no fuzz target calls.
+#![allow(clippy::disallowed_methods)]
 //! Fuzz the foreign-arch loader cache writer. `ldcache::build` scans a staged tree whose
 //! libraries came from a `--sysroot`, so their bytes, names and links are untrusted: it reads
 //! each library's `DT_SONAME` and makes a link named for it. A crafted tree must never panic,

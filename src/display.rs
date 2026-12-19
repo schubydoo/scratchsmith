@@ -1,9 +1,11 @@
-//! Escaping for untrusted names in scratchsmith's output. A security-relevant defense: a
-//! file name, soname, interpreter or registry string can hold a newline, a terminal escape or
-//! a bidi control, and printed raw it could forge a line of scratchsmith's own output. No code
-//! outside this module calls `escape_debug` itself: it escapes through these helpers, so a fix
-//! here reaches every call. `unpack`'s `shown` keeps its own bounded, quoted scheme, and
-//! `diff::report_path` its own for non-UTF-8 names.
+//! Escaping for untrusted names in scratchsmith's output. A security-relevant defense: a file
+//! name, soname, interpreter or registry string can hold a newline, a terminal escape or a bidi
+//! control, and printed raw it could forge a line of scratchsmith's own output. `clippy.toml` bans
+//! `str::escape_debug` and `char::escape_debug` everywhere but `escape_for_display` (test modules,
+//! integration tests and fuzz targets are exempt). The ban cannot catch `{:?}` formatting, which
+//! uses the same escape, so a fix here does not reach a `{:?}` of untrusted text (TASK-627).
+//! `unpack`'s `shown` keeps its own bounded, quoted scheme, and `diff::report_path` its own for
+//! non-UTF-8 names.
 
 use std::path::Path;
 
@@ -19,6 +21,7 @@ pub fn printable(path: &Path) -> String {
 /// control characters are escaped, so it cannot break or forge a line. Warnings and errors
 /// escape this way on every call; a report line uses `escape_if_line_breaking`, which leaves
 /// an honest name as it is.
+#[allow(clippy::disallowed_methods)] // the one sanctioned escape_debug call
 pub fn escape_for_display(text: &str) -> String {
     text.escape_debug().to_string()
 }

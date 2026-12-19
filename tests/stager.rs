@@ -2,6 +2,10 @@
 //! and confirm the rootfs has the loader, libc, and a regenerated ld.so.cache.
 //! Requires ldconfig (present on any glibc host, including CI).
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use scratchsmith::resolver::{resolve, Sysroot};
 use scratchsmith::stager::{
     stage, stage_default_includes, stage_with_includes, strip_and_measure_with, NssSelection,

@@ -3,6 +3,10 @@
 //! blob or layer, and the spool sits beside the target, not in `$TMPDIR`.
 //! Each case runs the built binary as a child and reads that child's own peak RSS from `wait4`.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

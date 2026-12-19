@@ -111,6 +111,9 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::test_support::required;

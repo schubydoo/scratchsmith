@@ -4405,6 +4405,9 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 }
 
 #[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
 pub(crate) mod tests {
     use super::*;
     use crate::display::breaks_a_line;

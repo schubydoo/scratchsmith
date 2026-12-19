@@ -337,6 +337,9 @@ impl Config {
 }
 
 #[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

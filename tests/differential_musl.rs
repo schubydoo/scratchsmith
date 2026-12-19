@@ -28,6 +28,10 @@
 //! cases, as in `tests/differential.rs`. A failure prints the seed of its case, which repeats it
 //! alone with CASES=1.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

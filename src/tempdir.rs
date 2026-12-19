@@ -5,6 +5,8 @@
 /// A temporary directory only its owner can enter, whatever the umask. `tempfile` gives a
 /// directory no mode of its own, so under the usual 022 umask it is 0755, and every local user
 /// could read what is staged there (or, under 000, replace it) until the pack finishes.
+// The one sanctioned tempdir call: it sets 0700 itself.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()

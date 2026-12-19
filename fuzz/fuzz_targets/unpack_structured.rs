@@ -1,4 +1,7 @@
 #![no_main]
+// The clippy.toml bans guard production code: a fuzz input's throwaway dir needs no owner-only
+// mode. The allow also covers escape_debug, which no fuzz target calls.
+#![allow(clippy::disallowed_methods)]
 //! Fuzz the OCI-archive unpacker (`unpack::run`, and `unpack::run_for` with a platform) with
 //! STRUCTURED input. The raw-bytes `unpack` target rarely forms a valid archive, so it only exercises the outer tar/gzip/JSON
 //! parse. This harness assembles a real OCI-layout archive from arbitrary layers — regular
