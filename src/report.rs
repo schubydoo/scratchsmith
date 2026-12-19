@@ -316,6 +316,13 @@ pub struct LintReport {
     pub fortify_detectable: bool,
 }
 
+impl LintReport {
+    /// Human-readable rendering (the `--format text` output): one row per check.
+    pub fn to_text(&self) -> String {
+        crate::lint::text(&self.hardening, self.fortify_detectable)
+    }
+}
+
 /// One object in a dependency graph (`graph` subcommand): a resolved file plus the
 /// objects it directly needs, referenced by real path so every edge resolves to a node.
 #[derive(Debug, Clone, Serialize)]

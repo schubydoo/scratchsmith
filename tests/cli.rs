@@ -757,6 +757,28 @@ fn lint_json_prints_the_report_then_fails_on_a_gate() {
 }
 
 #[test]
+fn lint_text_prints_the_report_then_fails_on_a_gate() {
+    // A shared library is ET_DYN without DF_1_PIE, so `no-pie` fails on libc wherever it lives.
+    let Some(libc) = [
+        "/lib/x86_64-linux-gnu/libc.so.6",
+        "/lib/aarch64-linux-gnu/libc.so.6",
+        "/lib64/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ]
+    .into_iter()
+    .find(|p| std::path::Path::new(p).exists()) else {
+        skip_required("no libc.so.6 to lint");
+        return;
+    };
+    let out = run(&["lint", "--fail-on", "no-pie", libc]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("  PIE:     no\n"), "{stdout}");
+    assert!(stdout.contains("  Fortify: "), "{stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hardening gate failed: no-pie"));
+}
+
+#[test]
 fn graph_prints_a_dependency_tree() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to inspect");
