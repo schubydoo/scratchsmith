@@ -606,6 +606,34 @@ jobs:
           tar -xzf "$file" usage
           ./usage --version | grep -qx "usage ${USAGE_VERSION}"
           echo "$RUNNER_TEMP/usage" >> "$GITHUB_PATH"
+      # The baseline changes only on knope's release PR, or in a PR that the maintainer reviews
+      # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md). A
+      # change anywhere else gets a warning, not a failure, so that review sees it. On the
+      # release PR the two specs must be equal: a release-pinned PR is not refreshed by later
+      # merges, so a CLI change merged after it would leave the next baseline stale.
+      - name: Check the baseline
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          released=tests/scratchsmith.released.usage.kdl
+          current=tests/scratchsmith.usage.kdl
+          if [ "$HEAD_REF" = release ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            if ! cmp -s "$released" "$current"; then
+              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR."
+              exit 1
+            fi
+            echo "release PR: the released spec equals the current spec"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if ! git diff --quiet "$BASE_SHA" HEAD -- "$released"; then
+            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR or a reviewed major-release removal (or a security-exception refusal) re-baselines it. See COMPATIBILITY.md."
+          fi
       - name: Diff the CLI spec against the last release
         run: |
           set -euo pipefail
@@ -614,7 +642,7 @@ jobs:
           if [ "$rc" -eq 1 ]; then
             echo "::error::This PR breaks the CLI contract of the last release (the list above). Restore the old surface, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md: keep the old surface working and warn on stderr until the next major."
           elif [ "$rc" -ne 0 ]; then
-            echo "::error::usage diff failed with exit $rc. A spec that does not parse is not a contract change. Regenerate tests/scratchsmith.usage.kdl with BLESS=1 cargo test --test usage_spec."
+            echo "::error::usage diff failed with exit $rc on tests/scratchsmith.released.usage.kdl or tests/scratchsmith.usage.kdl. A spec that does not parse is not a contract change. Regenerate tests/scratchsmith.usage.kdl with BLESS=1 cargo test --test usage_spec, and restore tests/scratchsmith.released.usage.kdl from main."
           fi
           exit "$rc"
 

@@ -166,7 +166,10 @@ A change that breaks one of these is wrong, even with every test green:
    reviewed CLI change, regenerate both with `BLESS=1 cargo test --test cli_surface --test usage_spec`.
    The `usage diff (CLI contract)` job then compares the new spec with the spec of the last
    release and fails on a breaking change. Such a change needs the deprecation cycle in
-   [COMPATIBILITY.md](COMPATIBILITY.md).
+   [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that cycle, in a major, and a
+   security-exception refusal land with a re-baseline in the same PR: copy
+   `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
+   prints a warning that the released spec changed, and the maintainer reviews it.
 3. **Add a changeset** for any user-facing change (see below).
 4. Open the PR and fill in the template.
 

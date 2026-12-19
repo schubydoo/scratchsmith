@@ -25,6 +25,32 @@ fn spec() -> String {
     spec.to_string()
 }
 
+// usage-lib writes both specs and the CI job's usage CLI reads them. A spec from another version
+// can read as a false break, so the two versions move together.
+#[test]
+fn the_usage_cli_in_ci_is_the_usage_lib_version() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let ci = std::fs::read_to_string(format!("{root}/.github/workflows/ci.yml")).unwrap();
+    let lock = std::fs::read_to_string(format!("{root}/Cargo.lock")).unwrap();
+    let cli = ci
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("USAGE_VERSION:"))
+        .map(|v| v.trim().trim_matches('"'))
+        .expect("USAGE_VERSION in .github/workflows/ci.yml");
+    let lib = lock
+        .split("[[package]]")
+        .find(|p| p.contains("\nname = \"usage-lib\"\n"))
+        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+        .map(|v| v.trim_end_matches('"'))
+        .expect("usage-lib in Cargo.lock");
+    assert_eq!(
+        cli, lib,
+        "USAGE_VERSION in .github/workflows/ci.yml differs from usage-lib in Cargo.lock. Bump both \
+         in one PR, then regenerate tests/scratchsmith.usage.kdl (BLESS=1) and the released spec \
+         from the last tag."
+    );
+}
+
 #[test]
 fn usage_spec_matches_the_golden() {
     let actual = spec();
