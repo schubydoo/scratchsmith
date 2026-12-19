@@ -22,6 +22,17 @@ struct Tool {
     version_args: &'static [&'static str],
     purpose: &'static str,
     hint: &'static str,
+    probe: Probe,
+}
+
+// How `doctor` asks a tool for its version.
+#[derive(PartialEq, Eq)]
+enum Probe {
+    OnPath,
+    // Where `--init` looks, not PATH: see `tini_status`.
+    Tini,
+    // Also asks `rpmdb` whether it can export the package records.
+    Rpm,
 }
 
 // ldconfig lives in a system sbin that may be off PATH, so it gets extra candidates.
@@ -31,60 +42,70 @@ const TOOLS: &[Tool] = &[
         version_args: &["--version"],
         purpose: "regenerate the loader cache (dynamic glibc binaries only)",
         hint: "install glibc tools (libc-bin)",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "docker",
         version_args: &["--version"],
         purpose: "load the image into a container engine (default --runtime)",
         hint: "install Docker",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "podman",
         version_args: &["--version"],
         purpose: "load the image (--runtime podman) — a Docker alternative",
         hint: "install Podman",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "nerdctl",
         version_args: &["--version"],
         purpose: "load the image (--runtime nerdctl) — a Docker alternative",
         hint: "install nerdctl",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "strip",
         version_args: &["--version"],
         purpose: "--strip (shrink the binary and libraries)",
         hint: "install binutils",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "syft",
         version_args: &["version"],
         purpose: "--sbom (generate the SBOM)",
-        hint: "https://github.com/anchore/syft",
+        hint: crate::supplychain::SYFT_URL,
+        probe: Probe::OnPath,
     },
     Tool {
         name: "grype",
         version_args: &["version"],
         purpose: "--scan (vulnerability scan)",
-        hint: "https://github.com/anchore/grype",
+        hint: crate::supplychain::GRYPE_URL,
+        probe: Probe::OnPath,
     },
     Tool {
         name: "cosign",
         version_args: &["version"],
         purpose: "--sign (sign the pushed image or index, attest any SBOM) and verify",
-        hint: "https://github.com/sigstore/cosign",
+        hint: crate::supplychain::COSIGN_URL,
+        probe: Probe::OnPath,
     },
     Tool {
         name: "upx",
         version_args: &["--version"],
         purpose: "--upx (compress the packed binary further)",
         hint: "install upx",
+        probe: Probe::OnPath,
     },
     Tool {
         name: "tini",
         version_args: &["--version"],
         purpose: "--init (minimal pid-1 init wrapping the entrypoint)",
         hint: "install tini",
+        probe: Probe::Tini,
     },
     // On a host that keeps every locale in a locale-archive, compiling is the only way to
     // stage one, so a missing localedef turns --locale into a pack-time failure.
@@ -93,6 +114,7 @@ const TOOLS: &[Tool] = &[
         version_args: &["--version"],
         purpose: "--locale, glibc binaries only (compile a locale the host has no directory for)",
         hint: "install glibc tools (libc-bin) and the locale sources (locales)",
+        probe: Probe::OnPath,
     },
     // Absent on every host that is not Debian-based, and that is fine: an rpm host uses rpm,
     // and with neither the report says `null` and the SBOM is as it was.
@@ -101,13 +123,15 @@ const TOOLS: &[Tool] = &[
         version_args: &["--version"],
         purpose: "--packages (name the package that owns each bundled library)",
         hint: "present on Debian and Ubuntu; an rpm host uses rpm, below",
+        probe: Probe::OnPath,
     },
     // `pack go` builds with the host's Go, and only that one: it sets GOTOOLCHAIN=local.
     Tool {
         name: "go",
         version_args: &["version"],
         purpose: "pack go (build a Go program from its module)",
-        hint: "https://go.dev/dl/",
+        hint: crate::fetch::GO_URL,
+        probe: Probe::OnPath,
     },
     // cgo runs `$CC`, which is gcc unless CC names another compiler.
     Tool {
@@ -115,6 +139,7 @@ const TOOLS: &[Tool] = &[
         version_args: &["--version"],
         purpose: "pack go --cgo (the C compiler Go uses, unless CC names another)",
         hint: "install gcc (pack go --cgo runs $CC instead when CC is set; doctor checks gcc only)",
+        probe: Probe::OnPath,
     },
     // The rpm half of --packages. `rpmdb` ships in the same package as `rpm`.
     Tool {
@@ -122,6 +147,7 @@ const TOOLS: &[Tool] = &[
         version_args: &["--version"],
         purpose: "--packages on an rpm host (Fedora, RHEL and their relatives)",
         hint: "present on rpm-based hosts; a host with neither gets no package data, and --packages image fails there, as does sbom with --sbom or --scan",
+        probe: Probe::Rpm,
     },
 ];
 
@@ -189,7 +215,7 @@ fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> 
 }
 
 fn probe_tool(tool: &Tool, run: Runner) -> ToolStatus {
-    if tool.name == "tini" {
+    if tool.probe == Probe::Tini {
         return tini_status(tool, crate::stager::find_tini().ok(), run);
     }
     let version = match locate(tool.name, tool.version_args, run) {
@@ -205,7 +231,7 @@ fn probe_tool(tool: &Tool, run: Runner) -> ToolStatus {
         }
     };
     // `rpmdb` ships with `rpm`, so its help text is asked only where rpm answered.
-    let limit = (tool.name == "rpm" && version.is_some())
+    let limit = (tool.probe == Probe::Rpm && version.is_some())
         .then(|| {
             let mut rpmdb = Command::new("rpmdb");
             rpmdb.arg("--help").env("LC_ALL", "C");
