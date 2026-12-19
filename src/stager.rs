@@ -75,16 +75,15 @@ impl ExtrasFrom<'_> {
     }
 
     // A regular file at `image` under a `--sysroot` root, read inside the root.
-    fn file(&self, image: &str) -> Option<PathBuf> {
+    fn file(&self, image: &str, after_walk: &mut impl FnMut(&Path)) -> Option<PathBuf> {
         if !self.sysroot() {
             return None;
         }
         let at = self.root.join(image.trim_start_matches('/'));
         let real = crate::resolver::canonical_in(self.root, &at)?;
         let file = real.metadata().is_ok_and(|m| m.is_file());
-        #[cfg(test)]
-        if let (true, Some(swap)) = (file, tests::AFTER_EXTRAS_WALK.with(std::cell::Cell::get)) {
-            swap(&real);
+        if file {
+            after_walk(&real);
         }
         file.then_some(real)
     }
@@ -143,10 +142,21 @@ pub fn stage_runtime_extras_from(
     extras: &RuntimeExtras,
     from: ExtrasFrom,
 ) -> Result<RuntimeResult> {
+    stage_runtime_extras_with(dest, extras, from, &mut |_: &Path| {})
+}
+
+// `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Release
+// passes a no-op.
+fn stage_runtime_extras_with(
+    dest: &Path,
+    extras: &RuntimeExtras,
+    from: ExtrasFrom,
+    after_walk: &mut impl FnMut(&Path),
+) -> Result<RuntimeResult> {
     let mut result = RuntimeResult::default();
 
     if extras.ca_certs {
-        let src = from.file(CA_BUNDLE).unwrap_or_else(|| {
+        let src = from.file(CA_BUNDLE, after_walk).unwrap_or_else(|| {
             result
                 .warnings
                 .extend(from.host_note("--ca-certs", CA_BUNDLE));
@@ -163,7 +173,7 @@ pub fn stage_runtime_extras_from(
         // /etc/localtime is usually a symlink into the zoneinfo DB; copy the resolved
         // zone file so the container's local time is correct without the whole DB.
         let localtime = Path::new("/etc/localtime");
-        let real = match from.file("/etc/localtime") {
+        let real = match from.file("/etc/localtime", after_walk) {
             Some(real) => real,
             None => {
                 result
@@ -177,7 +187,7 @@ pub fn stage_runtime_extras_from(
     }
 
     if extras.init {
-        let (tini, warning) = find_tini_from(from)?;
+        let (tini, warning) = find_tini_from(from, after_walk)?;
         result.warnings.extend(warning);
         copy_into(&tini, from.root, dest, Path::new("/tini"))?;
         result.tini_image_path = Some("/tini".to_string());
@@ -254,10 +264,15 @@ pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
 // The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
 // foreign-arch image cannot run this host's tini, so with `--sysroot` it takes the root's or
 // is refused; without one, the host's is staged as it always was, with a warning.
-fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
+fn find_tini_from(
+    from: ExtrasFrom,
+    after_walk: &mut impl FnMut(&Path),
+) -> Result<(PathBuf, Option<String>)> {
     let not_found = "--init: tini not found; install tini";
     if from.sysroot() {
-        let in_root = TINI_CANDIDATES.iter().filter_map(|c| from.file(c));
+        let in_root = TINI_CANDIDATES
+            .iter()
+            .filter_map(|c| from.file(c, after_walk));
         if let Ok(found) = pick_tini(from.root, in_root) {
             return Ok(found);
         }
@@ -441,6 +456,32 @@ pub fn stage_added_files_in(
     flag: &str,
     root: &Path,
 ) -> Result<Vec<String>> {
+    let mut hooks = AddFileHooks {
+        after_walk: |_: &Path| {},
+        after_locate: |_: &Path| {},
+        after_kind: |_: &Path| {},
+    };
+    stage_added_files_with(dest, files, mode, flag, root, &mut hooks)
+}
+
+// Where the race tests swap an --add-file source's directory (TASK-563). Release passes no-ops.
+struct AddFileHooks<W, L, K> {
+    // Between a source's walk in the root and its lstat.
+    after_walk: W,
+    // Between a source's `locate` in the root and the check of its kind.
+    after_locate: L,
+    // Between a source's kind check and its copy.
+    after_kind: K,
+}
+
+fn stage_added_files_with(
+    dest: &Path,
+    files: &[AddFile],
+    mode: SymlinkMode,
+    flag: &str,
+    root: &Path,
+    hooks: &mut AddFileHooks<impl FnMut(&Path), impl FnMut(&Path), impl FnMut(&Path)>,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for file in files {
         // The source's own name, its directory walked in a `--sysroot` root, so the lstat and
@@ -453,10 +494,7 @@ pub fn stage_added_files_in(
                 .or_else(|| crate::resolver::under_root(root, &file.src)),
         };
         let named = named.as_deref().unwrap_or(&file.src);
-        #[cfg(test)]
-        if let Some(swap) = tests::AFTER_ADD_FILE_WALK.with(std::cell::Cell::get) {
-            swap(named);
-        }
+        (hooks.after_walk)(named);
         // The lstat describes the link itself, so this runs BEFORE any decision to follow it.
         // metadata() would error on a broken link that Preserve can still honor. Under a root
         // it reads from the directory's fd there, so a directory swapped for a host link after
@@ -529,10 +567,7 @@ pub fn stage_added_files_in(
                 )
             })?,
         };
-        #[cfg(test)]
-        if let Some(swap) = tests::AFTER_ADD_FILE_LOCATE.with(std::cell::Cell::get) {
-            swap(&src);
-        }
+        (hooks.after_locate)(&src);
         // `locate` walked every link under a root, so the entry itself is asked there, from
         // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
         let kind = match crate::resolver::is_host(root) {
@@ -554,10 +589,7 @@ pub fn stage_added_files_in(
             );
         }
         ensure_not_staged(dest, &file.dst, flag)?;
-        #[cfg(test)]
-        if let Some(swap) = tests::AFTER_ADD_FILE_KIND.with(std::cell::Cell::get) {
-            swap(&src);
-        }
+        (hooks.after_kind)(&src);
         copy_into(&src, root, dest, &file.dst).with_context(|| {
             format!(
                 "{flag}: staging {} at {}",
@@ -813,11 +845,27 @@ fn localedef_input(name: &str) -> Result<(String, String)> {
 // `/`, and each entry by name from its directory's fd, so a link swapped in after the walk
 // cannot lead to a host file (TASK-562).
 fn copy_dir_into(root: &Path, src: &Path, target: &Path) -> Result<()> {
-    let dir = crate::resolver::open_in(root, src, true)?;
-    copy_dir_from(&dir, src, target)
+    copy_dir_into_with(root, src, target, &mut |_: &Path| {})
 }
 
-fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
+// `before_open` runs where a race test swaps an entry for a link (TASK-562). Release passes a
+// no-op.
+fn copy_dir_into_with(
+    root: &Path,
+    src: &Path,
+    target: &Path,
+    before_open: &mut impl FnMut(&Path),
+) -> Result<()> {
+    let dir = crate::resolver::open_in(root, src, true)?;
+    copy_dir_from(&dir, src, target, before_open)
+}
+
+fn copy_dir_from(
+    dir: &std::fs::File,
+    src: &Path,
+    target: &Path,
+    before_open: &mut impl FnMut(&Path),
+) -> Result<()> {
     use rustix::fs::{FileType, Mode, OFlags};
     use std::os::unix::ffi::OsStrExt;
     std::fs::create_dir_all(target)?;
@@ -846,10 +894,7 @@ fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
         {
             return Err(neither(&from));
         }
-        #[cfg(test)]
-        if let Some(swap) = tests::BEFORE_LOCALE_OPEN.with(std::cell::Cell::get) {
-            swap(&from);
-        }
+        before_open(&from);
         // NOFOLLOW: a link swapped in since fails the open (ELOOP) and is never followed.
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
         let file: std::fs::File =
@@ -863,7 +908,7 @@ fn copy_dir_from(dir: &std::fs::File, src: &Path, target: &Path) -> Result<()> {
             };
         let meta = file.metadata()?;
         if meta.is_dir() {
-            copy_dir_from(&file, &from, &to)?;
+            copy_dir_from(&file, &from, &to, before_open)?;
         } else if meta.is_file() {
             let copying = || format!("copying {} -> {}", printable(&from), printable(&to));
             let mut out = std::fs::File::create(&to).with_context(copying)?;
@@ -1063,6 +1108,27 @@ pub fn stage_default_includes(
     dest: &Path,
     nss: &NssSelection,
 ) -> Result<IncludeReport> {
+    let mut hooks = NssHooks {
+        after_walk: |_: &Path| {},
+        after_check: |_: &Path| {},
+    };
+    stage_default_includes_with(resolution, dest, nss, &mut hooks)
+}
+
+// Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Release passes no-ops.
+struct NssHooks<W, C> {
+    // Between the walk of a module's links and its open.
+    after_walk: W,
+    // Between a module's check and its copy.
+    after_check: C,
+}
+
+fn stage_default_includes_with(
+    resolution: &Resolution,
+    dest: &Path,
+    nss: &NssSelection,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
+) -> Result<IncludeReport> {
     let mut report = IncludeReport::default();
 
     // musl has no NSS and reads passwd and group itself, so a musl image gets the two files
@@ -1083,7 +1149,7 @@ pub fn stage_default_includes(
     let modules = nss.modules();
     if !modules.is_empty() {
         match glibc(resolution) {
-            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report)?,
+            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
             // Said plainly, not as a fault: a default `pack go` program is static.
             None => report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
@@ -1111,11 +1177,20 @@ fn stage_nss_modules(
     libc: &ResolvedLib,
     modules: &[&str],
     report: &mut IncludeReport,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
     let libc_info = crate::resolver::read_elf_info_in(resolution.root(), &libc.path)?;
     for name in modules {
-        stage_nss_module(resolution, dest, &dir.join(name), name, &libc_info, report)?;
+        stage_nss_module(
+            resolution,
+            dest,
+            &dir.join(name),
+            name,
+            &libc_info,
+            report,
+            hooks,
+        )?;
     }
     Ok(())
 }
@@ -1128,19 +1203,17 @@ fn stage_nss_module(
     name: &str,
     libc_info: &crate::resolver::ElfInfo,
     report: &mut IncludeReport,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let root = resolution.root();
-    let Some((file, real)) = open_nss_module(resolution, src)? else {
+    let Some((file, real)) = open_nss_module(resolution, src, &mut hooks.after_walk)? else {
         report
             .warnings
             .push(format!("NSS module not found: {name}"));
         return Ok(());
     };
     let read = check_nss_module(name, &real, &file, libc_info)?;
-    #[cfg(test)]
-    if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
-        swap(&real);
-    }
+    (hooks.after_check)(&real);
     // A module that is also a library of the binary (libresolv, or a libnss_*
     // in its DT_NEEDED) lands on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
@@ -1172,6 +1245,7 @@ fn stage_nss_module(
 fn open_nss_module(
     resolution: &Resolution,
     src: &Path,
+    mut after_walk: impl FnMut(&Path),
 ) -> Result<Option<(std::fs::File, PathBuf)>> {
     let root = resolution.root();
     // Under --sysroot a module's links are walked inside the root: the host's
@@ -1180,9 +1254,8 @@ fn open_nss_module(
         true => std::fs::canonicalize(src).ok(),
         false => crate::resolver::canonical_in(resolution.sysroot.path(), src),
     };
-    #[cfg(test)]
-    if let (Some(real), Some(swap)) = (&real, tests::AFTER_NSS_WALK.with(std::cell::Cell::get)) {
-        swap(real);
+    if let Some(real) = &real {
+        after_walk(real);
     }
     // The open stays in the root too, so a link swapped in after the walk cannot
     // lead to a host file (TASK-562). It does not wait on a FIFO.
@@ -2430,44 +2503,6 @@ mod tests {
         assert!(format!("{err:#}").starts_with("creating "), "{err:#}");
     }
 
-    // Runs between an NSS module's check and its copy, to swap the file there (TASK-410).
-    thread_local! {
-        pub(super) static AFTER_NSS_CHECK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    // Runs between a locale entry's listing and its open (TASK-562).
-    thread_local! {
-        pub(super) static BEFORE_LOCALE_OPEN: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    // Runs between an --add-file source's walk in the root and its lstat (TASK-563).
-    thread_local! {
-        pub(super) static AFTER_ADD_FILE_WALK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    // Runs between an --add-file source's `locate` in the root and the check of its kind
-    // (TASK-563).
-    thread_local! {
-        pub(super) static AFTER_ADD_FILE_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    // Runs between an --add-file source's kind check and its copy (TASK-563).
-    thread_local! {
-        pub(super) static AFTER_ADD_FILE_KIND: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    // Runs after a runtime extra (CA bundle, zone file, tini) is found in the `--sysroot` root
-    // and before it is read (TASK-563).
-    thread_local! {
-        pub(super) static AFTER_EXTRAS_WALK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
     // `files` under `dest` that hold the host's secret.
     fn host_secret_in(dest: &Path) -> Vec<PathBuf> {
         match dest.exists() {
@@ -2505,10 +2540,19 @@ mod tests {
                 dst: PathBuf::from("/etc/app.conf"),
             }];
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            AFTER_ADD_FILE_WALK.with(|hook| hook.set(Some(swap)));
-            let result =
-                stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root);
-            AFTER_ADD_FILE_WALK.with(|hook| hook.set(None));
+            let mut hooks = AddFileHooks {
+                after_walk: swap,
+                after_locate: |_: &Path| {},
+                after_kind: |_: &Path| {},
+            };
+            let result = stage_added_files_with(
+                &dest,
+                &files,
+                SymlinkMode::Preserve,
+                "--add-file",
+                &root,
+                &mut hooks,
+            );
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             let placed = fs::read_link(dest.join("etc/app.conf")).ok();
             assert_ne!(placed, Some(PathBuf::from("/HOST SECRET")), "walk: {walk}");
@@ -2614,10 +2658,19 @@ mod tests {
                 dst: PathBuf::from("/etc/app.conf"),
             }];
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(Some(swap)));
-            let result =
-                stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
-            AFTER_ADD_FILE_LOCATE.with(|hook| hook.set(None));
+            let mut hooks = AddFileHooks {
+                after_walk: |_: &Path| {},
+                after_locate: swap,
+                after_kind: |_: &Path| {},
+            };
+            let result = stage_added_files_with(
+                &dest,
+                &files,
+                SymlinkMode::CopyAll,
+                "--add-file",
+                &root,
+                &mut hooks,
+            );
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert_not_found(&result.unwrap_err().context(format!("walk: {walk}")));
         }
@@ -2726,9 +2779,7 @@ mod tests {
                     machine: None,
                 };
                 crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-                AFTER_EXTRAS_WALK.with(|hook| hook.set(Some(swap_once)));
-                let result = stage_runtime_extras_from(&dest, &extras, from);
-                AFTER_EXTRAS_WALK.with(|hook| hook.set(None));
+                let result = stage_runtime_extras_with(&dest, &extras, from, &mut swap_once);
                 crate::resolver::FORCE_WALK.with(|force| force.set(false));
                 assert!(
                     SWAP.with(|swap| swap.borrow().is_none()),
@@ -2780,10 +2831,19 @@ mod tests {
                 dst: PathBuf::from("/etc/app.conf"),
             }];
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            AFTER_ADD_FILE_KIND.with(|hook| hook.set(Some(swap_once)));
-            let result =
-                stage_added_files_in(&dest, &files, SymlinkMode::CopyAll, "--add-file", &root);
-            AFTER_ADD_FILE_KIND.with(|hook| hook.set(None));
+            let mut hooks = AddFileHooks {
+                after_walk: |_: &Path| {},
+                after_locate: |_: &Path| {},
+                after_kind: swap_once,
+            };
+            let result = stage_added_files_with(
+                &dest,
+                &files,
+                SymlinkMode::CopyAll,
+                "--add-file",
+                &root,
+                &mut hooks,
+            );
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert!(SWAP.with(|swap| swap.borrow().is_none()), "no swap");
             assert_eq!(host_secret_in(&dest), Vec::<PathBuf>::new(), "walk: {walk}");
@@ -2922,18 +2982,10 @@ mod tests {
         let src = base.join("locale");
         make_file(&src.join("LC_CTYPE"), b"ctype");
         fs::write(base.join("secret"), b"HOST SECRET").unwrap();
-        BEFORE_LOCALE_OPEN.with(|hook| hook.set(Some(swap)));
-        let result = copy_dir_into(Path::new("/"), &src, &base.join("dest"));
-        BEFORE_LOCALE_OPEN.with(|hook| hook.set(None));
+        let result = copy_dir_into_with(Path::new("/"), &src, &base.join("dest"), &mut swap);
         let msg = format!("{:#}", result.expect_err("a link is refused"));
         assert!(msg.contains("is neither a file nor a directory"), "{msg}");
         assert!(!base.join("dest/LC_CTYPE").exists());
-    }
-
-    // Runs between an NSS module's walk in the root and its open (TASK-562).
-    thread_local! {
-        pub(super) static AFTER_NSS_WALK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
     }
 
     // Build a fake source file with known bytes and return its canonical path.
@@ -5197,9 +5249,11 @@ mod tests {
         assert!(pin.is_some(), "a regular file is held open");
         res.elf_types.insert(resolv.clone(), info.unwrap().e_type);
         res.pins.insert(resolv.clone(), pin);
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(truncate)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: truncate,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed in place since scratchsmith read it")
@@ -5228,15 +5282,21 @@ mod tests {
             fs::write(real, bytes).unwrap();
         }
         let (_tmp, res, dest) = nss_fixture();
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(swap)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: swap,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         result.unwrap();
         let dir = res.libs[0].path.parent().unwrap();
         assert_eq!(
             fs::read(under(&dest, &dir.join("libnss_files.so.2"))).unwrap(),
             tiny_so(62)
         );
+        // The swap ran, so the check above is not vacuous.
+        let mut swapped = tiny_so(62);
+        swapped.push(0);
+        assert_eq!(fs::read(dir.join("libnss_files.so.2")).unwrap(), swapped);
     }
 
     // A module changed in place after its check reaches the copy through the same open file,
@@ -5249,9 +5309,11 @@ mod tests {
             fs::write(real, bytes).unwrap();
         }
         let (_tmp, res, dest) = nss_fixture();
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(write_in_place)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: write_in_place,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed while scratchsmith packed it"),
@@ -5295,9 +5357,12 @@ mod tests {
             };
             let dest = base.join("dest");
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            AFTER_NSS_WALK.with(|hook| hook.set(Some(swap)));
-            let result = stage_default_includes(&res, &dest, &NssSelection::default());
-            AFTER_NSS_WALK.with(|hook| hook.set(None));
+            let mut hooks = NssHooks {
+                after_walk: swap,
+                after_check: |_: &Path| {},
+            };
+            let result =
+                stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert!(
                 walk_files(&dest)
