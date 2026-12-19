@@ -2061,16 +2061,22 @@ impl<'a> GlibcWalk<'a> {
     // queue the file it names. `i` is its index in the object's `needed`.
     fn needed(&mut self, object: &GlibcObject, i: usize, soname: &str) -> Result<()> {
         let declared = i < object.declared;
-        let mut pick = self.find(object, declared, soname);
+        let pick = self.find(object, declared, soname);
         self.note_gap(object, soname, &pick);
-        let hit = self.walk_pick(&mut pick);
-        self.warn_arch(soname, declared, pick.matched, hit.as_ref());
+        let Pick {
+            found,
+            matched,
+            skipped,
+            not_cached,
+        } = pick;
+        let hit = self.walk_pick(found, &skipped);
+        self.warn_arch(soname, declared, matched, hit.as_ref());
         let Some(hit) = hit else {
-            self.note_miss(object, declared, soname, pick.not_cached);
+            self.note_miss(object, declared, soname, not_cached);
             return Ok(());
         };
         let loads_at_start = object.at_start && declared;
-        if !self.record_hit(object, soname, &hit, pick.matched, loads_at_start) {
+        if !self.record_hit(object, soname, &hit, matched, loads_at_start) {
             return Ok(());
         }
         if let Some(child) = self.refuse_and_pin(object, soname, &hit.real, declared)? {
@@ -2175,9 +2181,9 @@ impl<'a> GlibcWalk<'a> {
 
     // A walk that fails inside the sysroot is a missing library, never a host one. The
     // arch check reads the walked file, so a link out of the root reads no host file.
-    fn walk_pick(&self, pick: &mut Pick) -> Option<Hit> {
+    fn walk_pick(&self, found: Option<PathBuf>, skipped: &[PathBuf]) -> Option<Hit> {
         let root = self.root();
-        let walked = pick.found.take().and_then(|found| {
+        let walked = found.and_then(|found| {
             Some(Hit {
                 real: canonical_in(root, &found)?,
                 found,
@@ -2186,7 +2192,7 @@ impl<'a> GlibcWalk<'a> {
         // A skipped copy the walk does not take gives its pin back now, not when the walk
         // ends, so a wrong-arch directory early on the path does not hold a slot per library.
         let picked = walked.as_ref().map(|hit| hit.real.as_path());
-        for copy in &pick.skipped {
+        for copy in skipped {
             if canonical_in(root, copy).as_deref() != picked {
                 self.source.release(root, copy);
             }
@@ -2362,7 +2368,7 @@ impl<'a> GlibcWalk<'a> {
     ) -> Result<Option<ElfInfo>> {
         // A name out of an ELF that reaches a file that is not a regular one is refused unread.
         refuse_unless_regular(&object.obj_path, soname, real, declared)?;
-        // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
+        // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
         // A FIFO swapped in after that stat is not waited on (TASK-562).
         let (read, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
@@ -2843,6 +2849,7 @@ struct MuslObject {
     obj_path: PathBuf,
     declared: usize,
     at_start: bool,
+    obj: ElfInfo,
     // Its own search path, then each one inherited from the objects above it.
     own: Vec<PathBuf>,
 }
@@ -2850,6 +2857,23 @@ struct MuslObject {
 impl MuslObject {
     fn obj_dir(&self) -> &Path {
         self.obj_path.parent().unwrap_or(Path::new("/"))
+    }
+
+    fn log_search(&self) {
+        if self.obj.needed.is_empty() {
+            return;
+        }
+        crate::verbose::line(|| {
+            format!(
+                "{} searches {} before the system dirs",
+                self.obj_path.display(),
+                if self.own.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    dirs_for_display(&self.own)
+                }
+            )
+        });
     }
 
     fn edge(&self, name: &str, to: Option<PathBuf>) -> DepEdge {
@@ -2876,6 +2900,16 @@ impl<'a> MuslWalk<'a> {
 
     // One object off the queue: its search path, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<Vec<PathBuf>>) -> Result<()> {
+        let object = self.search_list(item);
+        for (i, name) in object.obj.needed.iter().enumerate() {
+            self.needed(&object, i, name)?;
+        }
+        Ok(())
+    }
+
+    // The search path the object searches before the system dirs: its own, then the one it
+    // inherits. A path note of its own goes to the resolution's notes.
+    fn search_list(&mut self, item: WalkItem<Vec<PathBuf>>) -> MuslObject {
         let WalkItem {
             obj_path,
             found_at,
@@ -2889,29 +2923,15 @@ impl<'a> MuslWalk<'a> {
         let notes = &mut self.resolution.notes;
         let mut own = musl_object_dirs(&obj, &obj_path, origin_dir, root, notes);
         own.extend(inherited);
-        if !obj.needed.is_empty() {
-            crate::verbose::line(|| {
-                format!(
-                    "{} searches {} before the system dirs",
-                    obj_path.display(),
-                    if own.is_empty() {
-                        "nothing".to_owned()
-                    } else {
-                        dirs_for_display(&own)
-                    }
-                )
-            });
-        }
         let object = MuslObject {
             obj_path,
             declared,
             at_start,
+            obj,
             own,
         };
-        for (i, name) in obj.needed.iter().enumerate() {
-            self.needed(&object, i, name)?;
-        }
-        Ok(())
+        object.log_search();
+        object
     }
 
     // One name the object needs: answer it as musl does, or find it, then refuse, pin and
@@ -2937,17 +2957,12 @@ impl<'a> MuslWalk<'a> {
         }
         let child = match self.refuse_and_pin(object, name, &hit.real, declared)? {
             MuslRead::LibcCopy => {
-                self.libc_copies.insert(hit.real);
-                let edge = object.edge(name, self.loader.clone());
-                self.resolution.edges.push(edge);
+                self.libc_copy(object, name, hit.real);
                 return Ok(());
             }
             MuslRead::File(child) => child,
         };
-        // An --include'd ELF too: a copy with no pin entry is checked like any other.
-        if let Some(c) = &child {
-            self.resolution.elf_types.insert(hit.real.clone(), c.e_type);
-        }
+        self.record_type(&hit.real, child.as_ref());
         self.warn_arch(name, &hit, declared);
         self.record(object, name, &hit, system_dir, loads_at_start);
         if let Some(child) = child {
@@ -3086,6 +3101,23 @@ impl<'a> MuslWalk<'a> {
         }
         refuse_unless_library(&object.obj_path, name, real, child.as_ref(), declared)?;
         Ok(MuslRead::File(child))
+    }
+
+    // A musl libc copy is never staged: its edge goes to the loader, and so does any later
+    // request for it.
+    fn libc_copy(&mut self, object: &MuslObject, name: &str, real: PathBuf) {
+        self.libc_copies.insert(real);
+        let edge = object.edge(name, self.loader.clone());
+        self.resolution.edges.push(edge);
+    }
+
+    // An --include'd ELF too: a copy with no pin entry is checked like any other.
+    fn record_type(&mut self, real: &Path, child: Option<&ElfInfo>) {
+        if let Some(c) = child {
+            self.resolution
+                .elf_types
+                .insert(real.to_path_buf(), c.e_type);
+        }
     }
 
     // A warning when the file is of another arch, which musl will not load.
