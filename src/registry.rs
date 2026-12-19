@@ -1258,8 +1258,8 @@ struct Session {
 /// Open the session for `reference`, with a token asked for `access`. The order is the
 /// rule: the credential lookup first, so a broken helper is the error a user sees, then the
 /// clients, then the runtime. `registry_clients` must run BEFORE the tokio runtime exists,
-/// because its trust-store fallback changes the process environment, which is only sound
-/// while this is the one thread.
+/// because its trust-store fallback changes the process environment, and the runtime's
+/// threads would read it through libc. `registry_clients` states the thread rule.
 fn open_session(reference: &Reference, access: Access) -> Result<Session> {
     // `registry()` is the Docker-config key (e.g. `docker.io`); `resolve_registry()` is the
     // real endpoint we talk HTTP to (e.g. `index.docker.io`). Look creds up by the
@@ -1303,8 +1303,16 @@ struct Clients {
 /// a host that has a store sees no change. Only when that store cannot be used do the clients
 /// fall back to the Mozilla roots compiled into the binary.
 ///
-/// Call this BEFORE the tokio runtime starts: the fallback changes the process environment,
-/// which is only sound while this is the one thread.
+/// Call this BEFORE the tokio runtime starts. The fallback sets `SSL_CERT_FILE` while the
+/// clients build, and `setenv` is sound only while no other thread reads the environment
+/// through libc (`getenv`, `environ`). Rust `std::env` readers take std's env lock, which
+/// `set_var` holds, so they are safe; a libc reader takes no lock. The runtime's blocking pool
+/// runs `getaddrinfo`, which reads the environment, so the runtime starts after this.
+/// The threads that can be alive here: the two pump threads from `actions::route` under
+/// GitHub Actions, a hook's filter thread from `actions::hook_output` that a process the hook
+/// left running keeps open, and `proc`'s `signals` thread once a child has run. They only
+/// read pipes, write files or wait for a signal. Any thread added must keep off the
+/// environment too.
 fn registry_clients(endpoint: &str) -> Result<Clients> {
     let build = || -> Result<Clients> {
         Ok(Clients {
@@ -1398,7 +1406,8 @@ fn bundled_roots_pem() -> String {
 }
 
 // Sets one environment variable and puts the old state back on drop, whether that was a
-// value or no variable at all.
+// value or no variable at all. Production code, used by `registry_clients` under the thread
+// rule stated there, so it stays out of the `cfg(test)` `test_support` module.
 struct EnvOverride {
     key: &'static str,
     old: Option<std::ffi::OsString>,
