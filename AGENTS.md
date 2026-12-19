@@ -30,6 +30,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/actions.rs`: under GitHub Actions, rewrites workflow commands in scratchsmith's output and its children's (a hook keeps a line-start `::add-mask::`), and writes whole lines under one lock.
 - `src/verbose.rs`: the global `--verbose` decision lines (used by the resolver, the stager and the registry push).
 - `src/display.rs`: the escaping helpers for untrusted names in output (`printable`, `escape_for_display`, `breaks_a_line`, `escape_if_line_breaking`), the main defense against forged output lines.
+- `src/error.rs`: `UsageError` (a command-line refusal that `main` exits 2 for), `usage` and `is_usage`. A leaf module, so the core modules raise it without depending on `cli`, which re-exports it.
 - `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate. It also holds `ended` (a stopped process is gone) and the `required!`/`optional!` probe macros for unit tests.
 - `src/platform.rs`: the `os/arch[/variant]` value of `unpack --platform`, and the Docker OS/arch/variant alias table (`normalized`) that `unpack`'s `manifest.json` cross-check uses too.
 - `src/{graph,diff,unpack,verify}.rs`: the `graph`, `diff`, `unpack` and `verify` subcommands. `unpack` reads untrusted image layers.

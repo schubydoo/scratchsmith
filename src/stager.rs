@@ -262,7 +262,7 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
             return Ok(found);
         }
         if let Some(machine) = from.foreign() {
-            bail!(crate::cli::UsageError(format!(
+            bail!(crate::error::UsageError(format!(
                 "--init: --sysroot {} has no tini, and this host's tini is built for {}, not \
                  {}. Install tini in the root, or drop --init",
                 crate::display::printable(from.root),
@@ -727,7 +727,7 @@ fn stage_locales_with_host(
 // set the name, such as `s.toml [profile.ci]`, so the message names that key, not the flag.
 pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> Result<&'a str> {
     if name.is_empty() {
-        bail!(crate::cli::UsageError(match config {
+        bail!(crate::error::UsageError(match config {
             Some(at) => format!("`locale` in {at}: the locale name must not be empty"),
             None => "--locale: the locale name must not be empty".into(),
         }));
@@ -738,7 +738,7 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
             Some(at) => format!("`locale` in {at}: {name:?}"),
             None => format!("--locale '{name}'"),
         };
-        bail!(crate::cli::UsageError(format!(
+        bail!(crate::error::UsageError(format!(
             "{what}: name a locale such as en_US.UTF-8, not a path"
         )));
     }
@@ -3019,7 +3019,7 @@ mod tests {
         };
         let err = stage_runtime_extras_from(&tmp.path().join("a"), &init, from).unwrap_err();
         assert!(
-            err.downcast_ref::<crate::cli::UsageError>().is_some(),
+            err.downcast_ref::<crate::error::UsageError>().is_some(),
             "{err}"
         );
         assert!(err.to_string().contains("has no tini"), "{err}");
@@ -6181,6 +6181,6 @@ mod tests {
         make_file(&dest.join("usr/lib/locale/en_US.UTF-8/LC_CTYPE"), b"ctype");
         let err = stage_locales(&dest, &["en_US.UTF-8".to_string()]).unwrap_err();
         assert!(err.to_string().contains("already in the image"), "{err}");
-        assert!(!crate::cli::is_usage(&err), "{err}");
+        assert!(!crate::error::is_usage(&err), "{err}");
     }
 }

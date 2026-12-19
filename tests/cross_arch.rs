@@ -193,7 +193,7 @@ fn a_smoke_run_of_an_arm64_image_runs_it_or_names_the_missing_emulator() {
             assert!(text.contains("linux/arm64"), "{text}");
             assert!(text.contains("no emulator registered"), "{text}");
             assert!(
-                err.downcast_ref::<scratchsmith::cli::UsageError>()
+                err.downcast_ref::<scratchsmith::error::UsageError>()
                     .is_none(),
                 "{text}"
             );
