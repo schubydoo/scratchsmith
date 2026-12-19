@@ -1,6 +1,10 @@
 //! End-to-end against a live Docker daemon: pack real binaries into scratch images
 //! and smoke-run them. Skipped when no Docker daemon is reachable (e.g. minimal CI).
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use scratchsmith::image::{smoke_run, ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Root, Sysroot};

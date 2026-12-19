@@ -4,6 +4,10 @@
 //! there. `qemu-aarch64 -L <rootfs>` runs the program against the staged tree, its loader cache
 //! included, with no binfmt handler and no privileges.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use scratchsmith::pack::PackOptions;
 use std::path::{Path, PathBuf};
 use std::process::Command;

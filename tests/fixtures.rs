@@ -3,6 +3,10 @@
 //! and resolver agree with what an actual linker emits (DT_RPATH vs DT_RUNPATH, $ORIGIN,
 //! versioned sonames). Skipped when no C compiler is available.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{read_elf_info, resolve, Sysroot};
 use std::path::{Path, PathBuf};

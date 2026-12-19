@@ -2,6 +2,10 @@
 //! A real cosign check needs a keyless signature from a live identity, so it runs in
 //! `push-auth-smoke.yml` instead.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 

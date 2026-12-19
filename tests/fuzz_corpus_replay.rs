@@ -13,6 +13,10 @@
 //! take `Arbitrary`-structured input, so measure those with `cargo +nightly fuzz coverage`
 //! (also from `fuzz/`).
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::Path;
 

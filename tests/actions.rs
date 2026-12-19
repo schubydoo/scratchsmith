@@ -1,6 +1,10 @@
 //! TASK-404 (F84): in GitHub Actions, scratchsmith's output and its children's cannot carry a
 //! workflow command, and `--format json` still parses to the same values.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 mod common;
 
 use common::{skip_required, small_fixture};

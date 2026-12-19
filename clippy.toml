@@ -1,0 +1,14 @@
+# Lints that guard a single audited helper. CI runs clippy with -D warnings, so a hit fails.
+disallowed-methods = [
+    { path = "tempfile::tempdir", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::tempdir_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::new", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::new_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::with_prefix", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::with_prefix_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::with_suffix", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::TempDir::with_suffix_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::Builder::tempdir", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "tempfile::Builder::tempdir_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377" },
+    { path = "str::escape_debug", reason = "escape untrusted text through crate::display (escape_for_display, printable, escape_if_line_breaking), so a fix there reaches every call" },
+]

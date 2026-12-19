@@ -2,6 +2,10 @@
 //! These pin the `COMPATIBILITY.md` surface — help lists every subcommand, `--version`
 //! works, a usage error exits 2 — independent of the library's internals.
 
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
 use std::process::{Command, Output};
 
 mod common;
