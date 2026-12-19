@@ -658,8 +658,9 @@ struct PackRequest {
     format: Format,
 }
 
-// Merge, refuse, pick the sink, then build and deliver. Every refusal runs before the build and
-// the pre-pack hook, so a refused pack runs nothing.
+// Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal runs before
+// the build and the pre-pack hook, so such a refusal runs nothing. Refusals that read the binary
+// or the sysroot come later, in pack::pack.
 fn run_pack(mut args: PackArgs) -> Result<()> {
     let (mut file, trace) = load_pack_config(&mut args)?;
     let (target, hooks) = resolve_target(&mut args, &mut file, &trace)?;
