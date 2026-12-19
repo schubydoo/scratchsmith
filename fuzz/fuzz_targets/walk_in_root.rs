@@ -1,6 +1,6 @@
 #![no_main]
-// The clippy.toml tempdir ban guards production code: a fuzz input's throwaway dir needs no
-// owner-only mode.
+// The clippy.toml bans guard production code: a fuzz input's throwaway dir needs no owner-only
+// mode. The allow also covers escape_debug, which no fuzz target calls.
 #![allow(clippy::disallowed_methods)]
 //! Differential fuzz of the walk that stands in for openat2 under `--sysroot`
 //! (`resolver::walk_in_root`, for a kernel without openat2 or with it blocked). A crafted root

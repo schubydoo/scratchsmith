@@ -1,6 +1,6 @@
 #![no_main]
-// The clippy.toml tempdir ban guards production code: a fuzz input's throwaway dir needs no
-// owner-only mode.
+// The clippy.toml bans guard production code: a fuzz input's throwaway dir needs no owner-only
+// mode. The allow also covers escape_debug, which no fuzz target calls.
 #![allow(clippy::disallowed_methods)]
 //! Fuzz the ld.so-faithful resolution engine (`resolve_with`): the ':' split of RPATH/RUNPATH,
 //! $ORIGIN token expansion, the search-order BFS (RPATH is inherited, RUNPATH is not), and
