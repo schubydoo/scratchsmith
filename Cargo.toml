@@ -16,7 +16,7 @@ include = ["src/**/*.rs", "README.md", "LICENSE", "CHANGELOG.md"]
 
 # The Rust library API is deliberately NOT a stability contract (COMPATIBILITY.md); only the
 # CLI flags, scratchsmith.toml keys, --format json fields, and exit codes are. Adding a pack
-# option or config key (the `Command::Pack` variant, `PackOptions`, `Config`) or changing an
+# option or config key (`PackArgs`, another subcommand's variant, `PackOptions`, `Config`) or changing an
 # internal fn's arity is a breaking LIBRARY change but an additive PRODUCT change, so allow the
 # lints that fire on exactly those. semver-checks stays red only on genuinely surprising breaks.
 [package.metadata.cargo-semver-checks.lints]
