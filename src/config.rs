@@ -267,17 +267,15 @@ impl Config {
 
     // Layer `over` on top of `self` (over wins where it sets a value).
     fn layer(self, over: Config) -> Config {
-        let vec_or =
-            |base: Vec<String>, over: Vec<String>| if over.is_empty() { base } else { over };
         Config {
             binary: over.binary.or(self.binary),
             entrypoint: over.entrypoint.or(self.entrypoint),
-            cmd: vec_or(self.cmd, over.cmd),
-            env: vec_or(self.env, over.env),
+            cmd: over.cmd.or_base(self.cmd),
+            env: over.env.or_base(self.env),
             workdir: over.workdir.or(self.workdir),
             user: over.user.or(self.user),
-            label: vec_or(self.label, over.label),
-            healthcheck: vec_or(self.healthcheck, over.healthcheck),
+            label: over.label.or_base(self.label),
+            healthcheck: over.healthcheck.or_base(self.healthcheck),
             strip: self.strip || over.strip,
             upx: self.upx || over.upx,
             smoke: self.smoke || over.smoke,
@@ -290,24 +288,16 @@ impl Config {
             tz: self.tz || over.tz,
             init: self.init || over.init,
             tmp: self.tmp || over.tmp,
-            add_file: vec_or(self.add_file, over.add_file),
-            add_binary: vec_or(self.add_binary, over.add_binary),
-            locale: vec_or(self.locale, over.locale),
+            add_file: over.add_file.or_base(self.add_file),
+            add_binary: over.add_binary.or_base(self.add_binary),
+            locale: over.locale.or_base(self.locale),
             symlinks: over.symlinks.or(self.symlinks),
-            include: vec_or(self.include, over.include),
+            include: over.include.or_base(self.include),
             sysroot: over.sysroot.or(self.sysroot),
-            nss: if over.nss.is_empty() {
-                self.nss
-            } else {
-                over.nss
-            },
-            packages: if over.packages.is_empty() {
-                self.packages
-            } else {
-                over.packages
-            },
-            deny: vec_or(self.deny, over.deny),
-            require: vec_or(self.require, over.require),
+            nss: over.nss.or_base(self.nss),
+            packages: over.packages.or_base(self.packages),
+            deny: over.deny.or_base(self.deny),
+            require: over.require.or_base(self.require),
             sign: self.sign || over.sign,
             push_untagged: self.push_untagged || over.push_untagged,
             push: over.push.or(self.push),
@@ -318,20 +308,29 @@ impl Config {
             // Each key on its own, as for the top-level keys. An empty list keeps the base's,
             // so `enabled = false` is how a profile turns the base's hooks off.
             hooks: Hooks {
-                pre_pack: if over.hooks.pre_pack.is_empty() {
-                    self.hooks.pre_pack
-                } else {
-                    over.hooks.pre_pack
-                },
-                post_pack: if over.hooks.post_pack.is_empty() {
-                    self.hooks.post_pack
-                } else {
-                    over.hooks.post_pack
-                },
+                pre_pack: over.hooks.pre_pack.or_base(self.hooks.pre_pack),
+                post_pack: over.hooks.post_pack.or_base(self.hooks.post_pack),
                 timeout_secs: over.hooks.timeout_secs.or(self.hooks.timeout_secs),
                 enabled: over.hooks.enabled.or(self.hooks.enabled),
             },
             profile: HashMap::new(), // the effective config no longer carries nested profiles
+        }
+    }
+}
+
+/// The list rule for a profile over the base and a CLI flag over the file: a non-empty list
+/// replaces the base's whole, and an empty one keeps it. A method on the overriding list, so a
+/// call reads `over.or_base(base)`, as `Option::or` does.
+pub(crate) trait OrBase {
+    fn or_base(self, base: Self) -> Self;
+}
+
+impl<T> OrBase for Vec<T> {
+    fn or_base(self, base: Self) -> Self {
+        if self.is_empty() {
+            base
+        } else {
+            self
         }
     }
 }
@@ -594,6 +593,31 @@ mod tests {
         );
         // An unknown output is a typo, and fails the parse like any other bad value.
         assert!(toml::from_str::<Config>(r#"packages = ["everywhere"]"#).is_err());
+    }
+
+    #[test]
+    fn a_non_empty_list_replaces_the_base_and_an_empty_one_keeps_it() {
+        assert_eq!(vec!["over"].or_base(vec!["base"]), vec!["over"]);
+        assert_eq!(Vec::<&str>::new().or_base(vec!["base"]), vec!["base"]);
+    }
+
+    #[test]
+    fn a_profile_hooks_list_replaces_the_base() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [hooks]
+            pre-pack = [["make"]]
+            post-pack = [["./notify.sh"]]
+
+            [profile.ci.hooks]
+            pre-pack = [["true"]]
+            post-pack = [["./upload.sh"]]
+        "#,
+        )
+        .unwrap();
+        let ci = cfg.select_profile("ci").unwrap().hooks;
+        assert_eq!(ci.pre_pack, vec![vec!["true".to_string()]]);
+        assert_eq!(ci.post_pack, vec![vec!["./upload.sh".to_string()]]);
     }
 
     #[test]

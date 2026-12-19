@@ -1405,6 +1405,40 @@ fn pack_nss_files_only_through_the_cli() {
 }
 
 #[test]
+fn a_cli_nss_list_replaces_the_config_files() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("scratchsmith.toml");
+    std::fs::write(&cfg, "nss = [\"files\", \"dns\"]\n").unwrap();
+    let cfg = cfg.to_str().unwrap();
+    let hosts = |name: &str, extra: &[&str]| {
+        let out = tmp.path().join(name);
+        let mut args = vec!["pack", "--config", cfg, "--no-build", "-o"];
+        args.push(out.to_str().unwrap());
+        args.extend(extra);
+        args.push(bin);
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let nsswitch = std::fs::read_to_string(out.join("etc/nsswitch.conf")).unwrap();
+        nsswitch
+            .lines()
+            .find(|l| l.starts_with("hosts:"))
+            .unwrap()
+            .to_string()
+    };
+    // No --nss keeps the file's list, and a --nss list replaces it whole.
+    assert_eq!(hosts("file", &[]), "hosts:          files dns");
+    assert_eq!(hosts("cli", &["--nss", "files"]), "hosts:          files");
+}
+
+#[test]
 fn profile_selects_options_and_reports_unknown() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
