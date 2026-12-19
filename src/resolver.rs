@@ -1815,11 +1815,11 @@ fn walk(
         // and skips the search list, so a RUNPATH entry needs a bare soname on this object.
         // An RPATH entry is also handed to every child, so any DT_NEEDED at all is enough.
         if root_info.platform().is_empty() {
-            let bare_soname = obj.needed.iter().any(|n| !n.contains('/'));
+            let bare_soname = obj.needed.iter().any(|n| is_bare(n));
             let rpaths = search_entries(used_rpaths).filter(|_| !obj.needed.is_empty());
             let runpaths = search_entries(&obj.runpaths).filter(|_| bare_soname);
             for entry in rpaths.chain(runpaths) {
-                if entry.contains("$PLATFORM") || entry.contains("${PLATFORM}") {
+                if names_platform(entry) {
                     bail!(
                         "`$PLATFORM` has no value for this architecture ({}), so the search \
                          path `{}` in {} would be searched as `{}` and a library from the \
@@ -1986,7 +1986,7 @@ fn walk(
             let mut not_cached = Vec::new();
             // ld.so uses an object that is already loaded under this name and does not search,
             // so the notes about a search (a gap entry, a CPU copy) do not apply to the edge.
-            let declared_bare = i < declared && !soname.contains('/');
+            let declared_bare = i < declared && is_bare(soname);
             let already = declared_bare.then(|| loaded.get(soname).cloned()).flatten();
             let matched = already.is_some();
             // ld.so skips a file of another class or machine and keeps searching (glibc's
@@ -2049,10 +2049,10 @@ fn walk(
             }
             if let Some((real, path)) = walked.as_ref().filter(|(real, _)| !matched && !fits(real))
             {
-                let how = if soname.contains('/') {
-                    "named by path"
-                } else {
+                let how = if is_bare(soname) {
                     "the only copy found"
+                } else {
+                    "named by path"
                 };
                 let effect = arch_effect(i < declared);
                 push_unique(
@@ -2670,7 +2670,7 @@ fn resolve_musl(
                 resolution.edges.push(edge(loader.clone()));
                 continue;
             }
-            let bare = !name.contains('/');
+            let bare = is_bare(name);
             if let Some(real) = by_name.get(name).filter(|_| bare) {
                 crate::verbose::line(|| {
                     format!(
@@ -3039,7 +3039,7 @@ fn gap_hit<'a>(
     gaps: &'a [Option<Gap>],
     default_dirs: &[PathBuf],
 ) -> Option<(&'a Gap, PathBuf)> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return None;
     }
     let at = search.iter().position(|dir| dir.join(soname) == found)?;
@@ -3096,12 +3096,13 @@ fn cpu_entries(
 ) -> Vec<Option<CpuEntry>> {
     lib_entries(raw, libs)
         .map(|(entry, lib)| {
-            let names_platform = entry.contains("$PLATFORM") || entry.contains("${PLATFORM}");
             let searched = !entry.is_empty()
                 && !holds_unknown_token(entry)
                 && Path::new(&expand_tokens(entry, origin_dir, root_info, lib)).is_absolute()
                 && lib == libs[0];
-            (root_info.machine == goblin::elf::header::EM_X86_64 && names_platform && searched)
+            (root_info.machine == goblin::elf::header::EM_X86_64
+                && names_platform(entry)
+                && searched)
                 .then(|| CpuEntry {
                     owner: owner.to_path_buf(),
                     tag,
@@ -3128,7 +3129,7 @@ fn cpu_copy_hints(
     cpu: &[Option<CpuEntry>],
     root: &Path,
 ) -> Vec<String> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return Vec::new();
     }
     let s = soname.escape_debug();
@@ -3179,7 +3180,7 @@ fn cpu_copy_note(
     reach: &CpuReach,
     source: &dyn LinkInfoSource,
 ) -> Option<String> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return None;
     }
     let real = canonical_in(reach.root, found)?;
@@ -3303,7 +3304,7 @@ fn hwcaps_note<'a>(
     searched: impl Iterator<Item = &'a Path>,
     at: &HwcapsAt,
 ) -> Option<String> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return None;
     }
     let real = canonical_in(at.root, found)?;
@@ -3338,7 +3339,7 @@ fn hwcaps_hints<'a>(
     root_info: &ElfInfo,
     root: &Path,
 ) -> Vec<String> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return Vec::new();
     }
     let s = soname.escape_debug();
@@ -3480,7 +3481,7 @@ fn find_cached(
     not_cached: &mut Vec<String>,
     root: &Path,
 ) -> Option<PathBuf> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return None;
     }
     for candidate in dirs.iter().map(|dir| dir.join(soname)) {
@@ -3587,7 +3588,7 @@ fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib
 // Find the first search dir containing `soname`. A soname with a slash is a path,
 // not a bare name, and is resolved directly (rerooted / origin-relative).
 fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) -> Option<PathBuf> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         let p = Path::new(soname);
         let candidate = if p.is_absolute() {
             reroot(root, p)
@@ -3602,14 +3603,33 @@ fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) ->
         .find(|candidate| exists_in(root, candidate))
 }
 
-// Whether `path` names a file once its links are walked inside `root` (see `canonical_in`).
-// At `/` that is the host's own walk.
-fn exists_in(root: &Path, path: &Path) -> bool {
-    if is_host(root) {
-        path.exists()
+/// Whether ld.so looks `name` up on the search path. A name with a `/` is a path, which it
+/// opens as named and never searches (glibc's `_dl_map_object`, musl's `load_library`).
+fn is_bare(name: &str) -> bool {
+    !name.contains('/')
+}
+
+/// Whether a search-path entry names `$PLATFORM` or `${PLATFORM}`. A plain substring test, so
+/// an entry with a name glued to the token, such as `$PLATFORMx`, counts too.
+fn names_platform(entry: &str) -> bool {
+    entry.contains("$PLATFORM") || entry.contains("${PLATFORM}")
+}
+
+// The file `path` names once its links are walked inside `root` (see `canonical_in`), or
+// `None` when it names none. At `/` that is the host's own walk, and `path` is kept as given.
+// The caller reads the returned path, so the file checked is the file read.
+fn real_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let real = if is_host(root) {
+        path.to_path_buf()
     } else {
-        canonical_in(root, path).is_some_and(|real| real.exists())
-    }
+        canonical_in(root, path)?
+    };
+    real.exists().then_some(real)
+}
+
+// Whether `path` names a file once its links are walked inside `root` (see `real_in`).
+fn exists_in(root: &Path, path: &Path) -> bool {
+    real_in(root, path).is_some()
 }
 
 // As `find_lib`, but a bare soname skips a file that `fits` refuses and keeps searching, and
@@ -3622,21 +3642,13 @@ fn find_fitting(
     fits: &dyn Fn(&Path) -> bool,
     skipped: &mut Vec<PathBuf>,
 ) -> Option<PathBuf> {
-    if soname.contains('/') {
+    if !is_bare(soname) {
         return find_lib(soname, search, origin_dir, root);
     }
     for candidate in search.iter().map(|dir| dir.join(soname)) {
-        let real = if is_host(root) {
-            candidate.clone()
-        } else {
-            match canonical_in(root, &candidate) {
-                Some(real) => real,
-                None => continue,
-            }
-        };
-        if !real.exists() {
+        let Some(real) = real_in(root, &candidate) else {
             continue;
-        }
+        };
         if fits(&real) {
             return Some(candidate);
         }
@@ -7012,6 +7024,8 @@ pub(crate) mod tests {
             "{e}"
         );
         assert!(resolve_as(riscv, &["/opt/${PLATFORM}"], &[]).is_err());
+        // A name glued to the token still names it, so the entry is refused too.
+        assert!(resolve_as(riscv, &[], &["/opt/$PLATFORMx"]).is_err());
 
         // The entry is text from an untrusted binary. It must not reach the terminal raw.
         let e = resolve_as(riscv, &[], &["/opt/$PLATFORM\nwarning forged\x1b[2J"]).unwrap_err();
@@ -9722,6 +9736,64 @@ pub(crate) mod tests {
             reroot(Path::new("/sr"), Path::new("rel/x")),
             PathBuf::from("rel/x")
         );
+    }
+
+    #[test]
+    fn is_bare_takes_a_name_with_a_slash_as_a_path() {
+        // ld.so searches only a name with no `/`. An empty name has none, so it counts as bare.
+        assert!(is_bare(""));
+        assert!(is_bare("libc.so.6"));
+        assert!(!is_bare("./x"));
+        assert!(!is_bare("a/b"));
+    }
+
+    #[test]
+    fn find_fitting_skips_a_copy_that_does_not_fit_and_keeps_searching() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let (wrong, right) = (root.join("lib32/libx.so"), root.join("lib64/libx.so"));
+        touch(&wrong);
+        touch(&right);
+        // A link out of the root walks to a file the root does not hold, so it is no candidate.
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("out/libx.so")).unwrap();
+        // A directory without the name holds no candidate either.
+        let search = [
+            root.join("out"),
+            root.join("empty"),
+            root.join("lib32"),
+            root.join("lib64"),
+        ];
+        let lib32 = root.join("lib32");
+        let fits = |path: &Path| !path.starts_with(&lib32);
+        // The wrong copy is skipped and the search goes on to the right one.
+        let mut skipped = Vec::new();
+        let found = find_fitting("libx.so", &search, &root, &root, &fits, &mut skipped);
+        assert_eq!(found, Some(right.clone()));
+        assert_eq!(skipped, std::slice::from_ref(&wrong));
+        // No copy fits: every copy found is skipped, in search order.
+        let mut skipped = Vec::new();
+        let none = |_: &Path| false;
+        assert_eq!(
+            find_fitting("libx.so", &search, &root, &root, &none, &mut skipped),
+            None
+        );
+        assert_eq!(skipped, [wrong.clone(), right.clone()]);
+        // A name with a slash is the one file it names, fit or not, and skips the search.
+        let mut skipped = Vec::new();
+        assert_eq!(
+            find_fitting("/lib32/libx.so", &search, &root, &root, &none, &mut skipped),
+            Some(wrong.clone())
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        // At `/` the host's own walk runs, and the candidate is the path as given.
+        let mut skipped = Vec::new();
+        let host = [root.join("empty"), root.join("lib32"), root.join("lib64")];
+        assert_eq!(
+            find_fitting("libx.so", &host, &root, Path::new("/"), &fits, &mut skipped),
+            Some(right)
+        );
+        assert_eq!(skipped, [wrong]);
     }
 
     #[test]
