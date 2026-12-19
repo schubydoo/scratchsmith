@@ -191,12 +191,13 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     // lead to a host file (TASK-339). Every read below takes this real path.
     let real = match opts.sysroot.is_host() {
         true => binary.to_path_buf(),
-        false => resolver::locate(&opts.sysroot, binary)?,
+        false => resolver::locate(opts.sysroot.path(), binary)?,
     };
     // The name the user typed, spelled in the root when it lies there, for the stager's
     // link back to the binary.
-    let named = (!opts.sysroot.is_host())
-        .then(|| resolver::named_in(&opts.sysroot, binary).unwrap_or_else(|| binary.to_path_buf()));
+    let named = (!opts.sysroot.is_host()).then(|| {
+        resolver::named_in(opts.sysroot.path(), binary).unwrap_or_else(|| binary.to_path_buf())
+    });
     let binary = real.as_path();
     let root = opts.sysroot.path();
     #[cfg(test)]
@@ -237,7 +238,7 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, &info, &opts.sysroot)?;
+        refuse_for_sysroot(binary, &info, opts.sysroot.path())?;
     }
     let strip = match opts.strip {
         true => Some(strip_program(
@@ -341,17 +342,17 @@ fn add_binary_libs(
         // Found as the root sees it, like the packed binary (TASK-331).
         let src = match sysroot.root().is_host() {
             true => add.src.clone(),
-            false => resolver::locate(sysroot.root(), &add.src)
+            false => resolver::locate(sysroot.root().path(), &add.src)
                 .with_context(|| format!("--add-binary {shown}"))?,
         };
         #[cfg(test)]
         if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
             swap(&src);
         }
-        let info = resolver::read_elf_info_in(sysroot.root(), &src).map_err(|e| {
+        let info = resolver::read_elf_info_in(sysroot.root().path(), &src).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
-            if is_readable_non_elf(sysroot.root(), &src) {
+            if is_readable_non_elf(sysroot.root().path(), &src) {
                 e.context(format!(
                     "--add-binary {shown} is not an ELF file: add it with --add-file"
                 ))
@@ -558,7 +559,7 @@ fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
     if !(opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())) {
         return Ok(());
     }
-    let bytes = resolver::read_in_root(&opts.sysroot, binary)?;
+    let bytes = resolver::read_in_root(opts.sysroot.path(), binary)?;
     if resolver::has_go_build_info(&bytes) {
         bail!(crate::cli::UsageError(GO_UPX_SCAN_GATE.into()));
     }
@@ -920,8 +921,12 @@ fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
 fn database_root(opts: &PackOptions) -> Result<PathBuf> {
     match opts.sysroot.is_host() {
         true => Ok(PathBuf::from("/")),
-        false => std::fs::canonicalize(&opts.sysroot)
-            .with_context(|| format!("reading --sysroot {}", resolver::printable(&opts.sysroot))),
+        false => std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
+            format!(
+                "reading --sysroot {}",
+                resolver::printable(opts.sysroot.path())
+            )
+        }),
     }
 }
 
@@ -1370,7 +1375,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
         bail!(crate::cli::UsageError(conflict.to_string()));
     }
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
-    let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(&opts.sysroot));
+    let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
     let (delivered, common) = match sink {
         Sink::Rootfs(dir) => to_rootfs(binary, &dir, opts),
         Sink::EngineLoad => to_engine(binary, opts),
@@ -1453,7 +1458,7 @@ fn report(
         entrypoint: c.entrypoint,
         interpreter: c.interpreter,
         libc: c.libc,
-        sysroot: sysroot.display().to_string(),
+        sysroot: sysroot.path().display().to_string(),
         size: c.size,
         warnings: c.warnings,
         smoke_ok,
@@ -1509,7 +1514,7 @@ fn finish_staging(
     let mut extras = stager::stage_runtime_extras_from(dest, &opts.extras, from)?;
     warnings.append(&mut extras.warnings);
     let sysroot = opts.sysroot();
-    let root = sysroot.root();
+    let root = sysroot.root().path();
     warnings.extend(stager::stage_added_files_in(
         dest,
         &opts.add_files,
@@ -1552,7 +1557,7 @@ fn finish_staging(
             .chain(&opts.add_binaries)
             .filter(|f| staged_meta(&f.dst).is_some_and(|m| m.is_file()))
             .map(|f| {
-                let host = resolver::locate_in(opts.sysroot().root(), &f.src)
+                let host = resolver::locate_in(opts.sysroot().root().path(), &f.src)
                     .unwrap_or_else(|| f.src.clone());
                 (host, f.dst.clone())
             }),

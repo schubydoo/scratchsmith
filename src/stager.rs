@@ -1092,7 +1092,7 @@ pub fn stage_default_includes(
                     // copy would not match the staged libc.
                     let real = match resolution.sysroot.is_host() {
                         true => std::fs::canonicalize(&src).ok(),
-                        false => crate::resolver::canonical_in(&resolution.sysroot, &src),
+                        false => crate::resolver::canonical_in(resolution.sysroot.path(), &src),
                     };
                     #[cfg(test)]
                     if let (Some(real), Some(swap)) =

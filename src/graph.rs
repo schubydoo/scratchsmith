@@ -17,7 +17,7 @@ pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraph
     // graph's root node is the file the resolver read (TASK-339).
     let real = match root.is_host() {
         true => binary.to_path_buf(),
-        false => resolver::locate(root, binary)?,
+        false => resolver::locate(root.path(), binary)?,
     };
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_hints();
@@ -83,7 +83,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         root: root_id,
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
-        sysroot: resolution.sysroot.display().to_string(),
+        sysroot: resolution.sysroot.path().display().to_string(),
         nodes,
         missing: resolution.missing,
     }
@@ -187,6 +187,7 @@ mod tests {
             .unwrap();
         assert!(built.success());
         let report = build(&exe, &[], &Root::host()).unwrap();
+        assert_eq!(report.sysroot, "/");
         let root = &report.nodes[0];
         assert_eq!(root.needs.len(), 1, "{:?}", report.nodes);
         let loader = report
