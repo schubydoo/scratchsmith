@@ -4,7 +4,8 @@
 //! CI job compares the two and fails on a breaking change: a removed flag, spelling, short,
 //! choice or subcommand, a changed default, a newly required flag, a new conflict, or a flag
 //! that is no longer global. knope's prepare-release copies this golden over the released
-//! spec, so each release becomes the next baseline.
+//! spec, so each release becomes the next baseline. Help text is left out, so a help edit
+//! changes neither file.
 //!
 //! cli_surface.rs pins the same surface in its own format. The spec adds conflicts, groups and
 //! `global`. Neither one sees clap's `requires` rules (clap has no getter for them) or a
@@ -16,12 +17,42 @@
 use clap::CommandFactory;
 use scratchsmith::cli::Cli;
 
+// Help text is not part of the contract and `usage diff --breaking` ignores it, so it stays out
+// of the spec: a help edit needs no BLESS.
+fn strip_help_of_arg(arg: &mut usage::SpecArg) {
+    (arg.help, arg.help_long, arg.help_md, arg.help_first_line) = (None, None, None, None);
+    for choice in arg.choices.iter_mut().flat_map(|c| c.details.iter_mut()) {
+        choice.help = None;
+    }
+}
+
+fn strip_help(cmd: &mut usage::SpecCommand) {
+    (cmd.help, cmd.help_long, cmd.help_md) = (None, None, None);
+    (cmd.before_help, cmd.before_help_long, cmd.before_help_md) = (None, None, None);
+    (cmd.after_help, cmd.after_help_long, cmd.after_help_md) = (None, None, None);
+    for flag in &mut cmd.flags {
+        (
+            flag.help,
+            flag.help_long,
+            flag.help_md,
+            flag.help_first_line,
+        ) = (None, None, None, None);
+        flag.arg.iter_mut().for_each(strip_help_of_arg);
+    }
+    cmd.args.iter_mut().for_each(strip_help_of_arg);
+    cmd.subcommands.values_mut().for_each(strip_help);
+}
+
 fn spec() -> String {
     let mut spec: usage::Spec = Cli::command().into();
     spec.bin = "scratchsmith".into();
     // The crate version changes at every release prep. `usage diff` ignores it, and without it
     // the golden does not change in the release PR.
     spec.version = None;
+    (spec.about, spec.about_long, spec.about_md) = (None, None, None);
+    (spec.before_help, spec.before_help_long) = (None, None);
+    (spec.after_help, spec.after_help_long) = (None, None);
+    strip_help(&mut spec.cmd);
     spec.to_string()
 }
 

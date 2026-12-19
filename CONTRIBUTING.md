@@ -164,6 +164,7 @@ A change that breaks one of these is wrong, even with every test green:
    input or output reaches no doc. Document it in the same PR (see the test for where).
    `tests/cli_surface.rs` and `tests/usage_spec.rs` pin the CLI surface in golden files. After a
    reviewed CLI change, regenerate both with `BLESS=1 cargo test --test cli_surface --test usage_spec`.
+   Neither golden records help text, so a help edit needs no regen.
    The `usage diff (CLI contract)` job then compares the new spec with the spec of the last
    release and fails on a breaking change. Such a change needs the deprecation cycle in
    [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that cycle, in a major, and a

@@ -121,7 +121,8 @@ change:
   that each word reads the same in all three places.
 - **CLI surface against the last release**: `tests/usage_spec.rs` keeps the
   [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`
-  (`BLESS=1 cargo test --test usage_spec` after a reviewed change). The required
+  (`BLESS=1 cargo test --test usage_spec` after a reviewed change). The spec leaves help text
+  out, because help is not part of the contract, so a help edit needs no regen. The required
   `usage diff (CLI contract)` CI job runs `usage diff --breaking` from
   `tests/scratchsmith.released.usage.kdl`, the spec of the last release, to that file. It fails
   when a PR removes a flag, a spelling, a short, a choice or a subcommand. It also fails on a
