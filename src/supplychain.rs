@@ -404,6 +404,7 @@ fn run_tool_within(
     };
     // Drain both pipes on their own threads, so a tool that fills one cannot block on it.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut pipe) = pipe {
@@ -415,6 +416,7 @@ fn run_tool_within(
     let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
     // Only its tail is quoted, so only that is held (TASK-354).
     let stderr = child.stderr.take().map(|pipe| {
+        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || crate::proc::read_tail(pipe, crate::proc::STDERR_KEPT))
     });
     let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Vec::new));
