@@ -1,7 +1,7 @@
 //! `verify`: check the keyless cosign signature on a registry image, and with `--sbom` its
 //! SBOM attestation, against the identity and issuer the user names.
 
-use crate::cli::UsageError;
+use crate::error::UsageError;
 use crate::registry::ManifestKind;
 use crate::report::VerifyReport;
 use crate::supplychain::{CertificateIdentity, SbomFormat};
@@ -83,7 +83,7 @@ mod tests {
     fn an_unanchored_pattern_is_a_usage_refusal() {
         let err =
             check_anchored(&CertificateIdentity::Regexp("github\\.com/you/".into())).unwrap_err();
-        assert!(crate::cli::is_usage(&err));
+        assert!(crate::error::is_usage(&err));
         assert!(
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"

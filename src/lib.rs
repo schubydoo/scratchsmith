@@ -11,6 +11,7 @@ pub mod config;
 pub mod diff;
 pub mod display;
 pub mod doctor;
+pub mod error;
 pub mod fetch;
 pub mod graph;
 pub mod hooks;

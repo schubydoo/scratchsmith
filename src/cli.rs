@@ -6,19 +6,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
 use std::path::{Path, PathBuf};
 
-/// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
-/// clap cannot see, because it needs the config or the other flags. `main` exits 2 for it, the
-/// same code as a clap parse error, so a script can tell "called wrong" from "the pack failed".
-#[derive(Debug)]
-pub struct UsageError(pub String);
-
-impl std::fmt::Display for UsageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for UsageError {}
+pub use crate::error::{is_usage, usage, UsageError};
 
 /// What a pack packs: a file, or a program to build first.
 enum Target {
@@ -127,16 +115,6 @@ fn sysroot_dir(dir: Option<PathBuf>) -> Result<crate::resolver::Root> {
         .filter(|real| real.is_dir())
         .ok_or_else(|| UsageError(format!("--sysroot {} is not a directory", printable(&dir))))?;
     Ok(crate::resolver::Root::new(real))
-}
-
-/// Mark an error from a value check as a usage error. The text, cause chain included, is kept.
-pub fn usage(err: anyhow::Error) -> anyhow::Error {
-    UsageError(format!("{err:#}")).into()
-}
-
-/// Whether `err`, or any cause in its chain, is a usage error.
-pub fn is_usage(err: &anyhow::Error) -> bool {
-    err.chain().any(|e| e.is::<UsageError>())
 }
 
 /// Output format for the pack report.
@@ -1654,17 +1632,6 @@ mod tests {
         let err = dispatch(cli).unwrap_err();
         assert!(err.to_string().starts_with("no command given"), "{err}");
         assert!(is_usage(&err), "{err}");
-    }
-
-    #[test]
-    fn a_marked_error_keeps_its_text_and_a_plain_one_is_not_usage() {
-        let plain = anyhow::anyhow!("inner").context("outer");
-        assert!(!is_usage(&plain));
-        let marked = usage(plain);
-        assert!(is_usage(&marked));
-        assert_eq!(format!("{marked:#}"), "outer: inner");
-        // A context added on top must not hide the mark.
-        assert!(is_usage(&marked.context("more")));
     }
 
     #[test]

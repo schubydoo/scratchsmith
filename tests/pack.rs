@@ -1364,7 +1364,7 @@ fn smoke_with_oci_archive_is_rejected() {
         scratchsmith::pack::Sink::OciArchive(tmp.path().join("x.tar")),
     )
     .unwrap_err();
-    assert!(scratchsmith::cli::is_usage(&err), "got: {err}");
+    assert!(scratchsmith::error::is_usage(&err), "got: {err}");
     assert!(
         err.to_string()
             .contains("isn't supported with --oci-archive"),
@@ -1667,7 +1667,7 @@ fn smoke_with_push_is_rejected() {
         scratchsmith::pack::Sink::Push("localhost:5000/x:v1".into()),
     )
     .unwrap_err();
-    assert!(scratchsmith::cli::is_usage(&err), "got: {err}");
+    assert!(scratchsmith::error::is_usage(&err), "got: {err}");
     assert!(
         err.to_string().contains("isn't supported with --push"),
         "got: {err}"

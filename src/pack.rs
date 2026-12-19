@@ -562,7 +562,7 @@ fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
     }
     let bytes = resolver::read_in_root(opts.sysroot.path(), binary)?;
     if resolver::has_go_build_info(&bytes) {
-        bail!(crate::cli::UsageError(GO_UPX_SCAN_GATE.into()));
+        bail!(crate::error::UsageError(GO_UPX_SCAN_GATE.into()));
     }
     Ok(())
 }
@@ -588,7 +588,7 @@ fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> R
     let bin = display::printable(binary);
     let root = display::printable(root);
     if info.is_musl() {
-        bail!(crate::cli::UsageError(format!(
+        bail!(crate::error::UsageError(format!(
             "--sysroot {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
              without --sysroot"
         )));
@@ -603,7 +603,7 @@ fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> R
         && info.machine != resolver::host_machine()
         && !supported.contains(&info.machine)
     {
-        bail!(crate::cli::UsageError(format!(
+        bail!(crate::error::UsageError(format!(
             "{bin} is built for {}, and --sysroot packs another architecture only for x86_64 \
              and aarch64. Pack it on a host of its own architecture",
             goblin::elf::header::machine_to_str(info.machine),
@@ -649,7 +649,7 @@ fn strip_program(
         candidates.join(" or "),
     );
     if sysroot {
-        bail!(crate::cli::UsageError(msg));
+        bail!(crate::error::UsageError(msg));
     }
     bail!(msg)
 }
@@ -675,13 +675,13 @@ fn refuse_glibc_only_options(binary: &Path, opts: &PackOptions) -> Result<()> {
         }
     };
     if let Some(set_in) = &opts.nss_set_in {
-        bail!(crate::cli::UsageError(format!(
+        bail!(crate::error::UsageError(format!(
             "--nss selects glibc NSS modules, and {bin} uses musl, which has no NSS. {}",
             drop("--nss", "nss", set_in)
         )));
     }
     if let Some(set_in) = &opts.locale_set_in {
-        bail!(crate::cli::UsageError(format!(
+        bail!(crate::error::UsageError(format!(
             "--locale compiles glibc locales, and {bin} uses musl, which does not read them. \
              musl has a built-in C.UTF-8. {}",
             drop("--locale", "locale", set_in)
@@ -1325,7 +1325,7 @@ pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport>
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
     if let Some(conflict) = sink.conflict(opts, false, false) {
-        bail!(crate::cli::UsageError(conflict.to_string()));
+        bail!(crate::error::UsageError(conflict.to_string()));
     }
     // Each `open_in` and `lstat_in` in the `--sysroot` root starts from this one fd (TASK-563).
     let _root = (!opts.sysroot.is_host()).then(|| resolver::hold_root(opts.sysroot.path()));
@@ -2383,7 +2383,7 @@ mod tests {
         let llvm = strip_program(app, &foreign, true, |p| p == "llvm-strip").unwrap();
         assert_eq!(llvm, "llvm-strip");
         let err = strip_program(app, &foreign, true, |_| false).unwrap_err();
-        assert!(crate::cli::is_usage(&err));
+        assert!(crate::error::is_usage(&err));
         let shown = format!("{err:#}");
         assert!(
             shown.contains(&format!("{triplet}-strip or llvm-strip")),
@@ -2391,7 +2391,7 @@ mod tests {
         );
         // Without --sysroot the combination already failed, with exit 1, and still does.
         let err = strip_program(app, &foreign, false, |_| false).unwrap_err();
-        assert!(!crate::cli::is_usage(&err));
+        assert!(!crate::error::is_usage(&err));
     }
 
     // `--sysroot` refuses what it does not cover, as a usage error that names the cause.
@@ -2406,7 +2406,7 @@ mod tests {
             ..main.clone()
         };
         let err = refuse(&musl).unwrap_err();
-        assert!(crate::cli::is_usage(&err));
+        assert!(crate::error::is_usage(&err));
         assert!(format!("{err:#}").contains("/app uses musl"), "{err:#}");
         let other = resolver::ElfInfo {
             machine: if main.machine == goblin::elf::header::EM_AARCH64 {
@@ -2423,7 +2423,7 @@ mod tests {
             ..main.clone()
         };
         let err = refuse(&riscv).unwrap_err();
-        assert!(crate::cli::is_usage(&err));
+        assert!(crate::error::is_usage(&err));
         assert!(format!("{err:#}").contains("only for x86_64"), "{err:#}");
         // A static ELF of another machine loads nothing from the root, so it packs.
         let riscv_static = resolver::ElfInfo {
@@ -3646,7 +3646,7 @@ mod tests {
             ..PackOptions::default()
         };
         let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
-        assert!(err.is::<crate::cli::UsageError>(), "{err:#}");
+        assert!(err.is::<crate::error::UsageError>(), "{err:#}");
         let err = refuse_upx_scan_gate_on_go(&root.join("d/go"), &opts).unwrap_err();
         assert_not_found(&err);
     }
