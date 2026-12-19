@@ -1,6 +1,6 @@
 //! Command-line surface and dispatch.
 
-use crate::resolver::printable;
+use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
@@ -1287,7 +1287,7 @@ fn index_report(
 // vouches for whatever image the tag pointed to, which may not be the one the signer pushed.
 // A source by digest names the image itself. 3.0 refuses a tag source with --sign.
 fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<String> {
-    use crate::resolver::escape_for_display as shown;
+    use crate::display::escape_for_display as shown;
     entries
         .iter()
         .filter(|e| {

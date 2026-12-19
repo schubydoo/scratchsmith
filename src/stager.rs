@@ -2,7 +2,8 @@
 //! at the paths the runtime expects, recreate soname symlinks, and regenerate the
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
-use crate::resolver::{printable, MuslSearch, Resolution, ResolvedLib, MUSL_DEFAULT_DIRS};
+use crate::display::printable;
+use crate::resolver::{MuslSearch, Resolution, ResolvedLib, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -93,7 +94,7 @@ impl ExtrasFrom<'_> {
         self.sysroot().then(|| {
             format!(
                 "{flag}: --sysroot {} has no {image}, so this host's is staged",
-                crate::resolver::printable(self.root)
+                crate::display::printable(self.root)
             )
         })
     }
@@ -264,7 +265,7 @@ fn find_tini_from(from: ExtrasFrom) -> Result<(PathBuf, Option<String>)> {
             bail!(crate::cli::UsageError(format!(
                 "--init: --sysroot {} has no tini, and this host's tini is built for {}, not \
                  {}. Install tini in the root, or drop --init",
-                crate::resolver::printable(from.root),
+                crate::display::printable(from.root),
                 goblin::elf::header::machine_to_str(crate::resolver::host_machine()),
                 goblin::elf::header::machine_to_str(machine),
             )));
@@ -524,7 +525,7 @@ pub fn stage_added_files_in(
             false => crate::resolver::locate(root, &file.src).with_context(|| {
                 format!(
                     "{flag}: cannot read {}",
-                    crate::resolver::printable(&file.src)
+                    crate::display::printable(&file.src)
                 )
             })?,
         };
@@ -705,7 +706,7 @@ fn stage_locales_with_host(
                 "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so it comes from \
                  this host, and the root's libc may not read it. Compile it in the root to \
                  match",
-                crate::resolver::printable(root)
+                crate::display::printable(root)
             ));
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
@@ -1222,7 +1223,7 @@ impl std::fmt::Display for SizeReport {
         for e in &self.entries {
             // A library's path ends in the DT_NEEDED name the resolver searched for, a raw
             // string out of the packed binary.
-            let path = crate::resolver::escape_if_line_breaking(&e.path);
+            let path = crate::display::escape_if_line_breaking(&e.path);
             if reduced {
                 writeln!(f, "  {:>10} -> {:>10}  {path}", e.before, e.after)?;
             } else {
@@ -1484,7 +1485,7 @@ fn check_staged_nss(
         .with_context(|| format!("removing the staged copy {}", printable(staged)))?;
     Err(e.context(format!(
         "{} changed while scratchsmith packed it",
-        crate::resolver::printable(real)
+        crate::display::printable(real)
     )))
 }
 
@@ -1517,7 +1518,7 @@ fn check_nss_module(
             "the NSS module `{name}` beside libc resolved to {}, and {what}. Refusing it, \
              because that name can point at any host file. Put glibc's own module there, or \
              leave it out with `--nss`.",
-            crate::resolver::printable(real)
+            crate::display::printable(real)
         )
     };
     // fstat on the open file: the open did not wait on a FIFO.
@@ -1737,7 +1738,7 @@ pub(crate) fn named_binary_path(binary: &Path) -> Result<PathBuf> {
 // the image still carries the unchanged string: `/lib/../lib64/ld.so` needs `/lib` too.
 fn interp_target(dest: &Path, pt_interp: &Path) -> Result<PathBuf> {
     use std::path::Component;
-    let shown = || crate::resolver::escape_for_display(&pt_interp.to_string_lossy());
+    let shown = || crate::display::escape_for_display(&pt_interp.to_string_lossy());
     let Some(Component::Normal(name)) = pt_interp.components().next_back() else {
         bail!("PT_INTERP {} does not name a file", shown());
     };
@@ -1771,7 +1772,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
             Component::Normal(n) => Some(Step::Name(n.to_owned())),
         }))
     };
-    let shown = |p: &Path| crate::resolver::escape_for_display(&p.to_string_lossy());
+    let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
     // The walk creates one directory at a time under the root, so the root comes first.
     if create {
         std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
@@ -2119,7 +2120,7 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
         "{} changed while scratchsmith packed it: the copy is not the file that was read when \
          its dependencies were resolved. Refusing it, because a link swapped in at that path \
          can name any host file.",
-        crate::resolver::printable(src)
+        crate::display::printable(src)
     )
 }
 
@@ -2150,7 +2151,7 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
         "{} changed while scratchsmith packed it: it was {} when its dependencies were \
          resolved, and the copy is {now}. Refusing it, because a link swapped in at that path \
          can name any host file.",
-        crate::resolver::printable(src),
+        crate::display::printable(src),
         crate::resolver::elf_type_name(e_type)
     )
 }
@@ -2175,9 +2176,9 @@ fn symlink_soname(root: &Path, real_abs: &Path, soname: &str) -> Result<()> {
     std::os::unix::fs::symlink(&target, &link).with_context(|| {
         format!(
             "soname {}: linking {} -> {}",
-            crate::resolver::escape_for_display(soname),
-            crate::resolver::printable(&link),
-            crate::resolver::printable(&target)
+            crate::display::escape_for_display(soname),
+            crate::display::printable(&link),
+            crate::display::printable(&target)
         )
     })?;
     Ok(())
@@ -2191,7 +2192,7 @@ fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
     if is_staged(root, at) || !is_staged(root, real_abs) {
         return Ok(());
     }
-    let shown = |p: &Path| crate::resolver::escape_for_display(&p.to_string_lossy());
+    let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
     let name = at.file_name().context("a found library has no file name")?;
     let dir = image_dir(root, at.parent().unwrap_or(Path::new("/")), true)?;
     let real_dir = real_abs.parent().context("library has no parent dir")?;
@@ -2228,7 +2229,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 // as the raw join created nothing, so a `..` out of a directory that is not there still fails.
 fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     use std::path::Component;
-    let shown = || crate::resolver::escape_for_display(soname);
+    let shown = || crate::display::escape_for_display(soname);
     let Some(Component::Normal(name)) = raw.components().next_back() else {
         bail!("soname {} does not name a file", shown());
     };
@@ -2293,8 +2294,8 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                 "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
                  the library's directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
-                crate::resolver::printable(&image),
-                crate::resolver::escape_for_display(&String::from_utf8_lossy(&soname[..kept]))
+                crate::display::printable(&image),
+                crate::display::escape_for_display(&String::from_utf8_lossy(&soname[..kept]))
             );
         }
     }

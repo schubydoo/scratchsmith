@@ -370,7 +370,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         .context("creating a directory for the Go build")?;
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin)
-        .with_context(|| format!("creating {}", crate::resolver::printable(&bin)))?;
+        .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
     eprintln!("building {target} with go install");
     let mut command = Command::new("go");
@@ -389,7 +389,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     }
     let binary = bin.join(&spec.name);
     let built: Vec<_> = std::fs::read_dir(&bin)
-        .with_context(|| format!("reading {}", crate::resolver::printable(&bin)))?
+        .with_context(|| format!("reading {}", crate::display::printable(&bin)))?
         .filter_map(|e| e.ok().map(|e| e.file_name()))
         .collect();
     if built.len() != 1 || !binary.is_file() {

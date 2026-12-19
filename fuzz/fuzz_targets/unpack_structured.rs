@@ -502,7 +502,7 @@ fuzz_target!(|spec: Spec| {
     // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
     // Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
     // tar quotes in its own errors.
-    use scratchsmith::resolver::breaks_a_line;
+    use scratchsmith::display::breaks_a_line;
     let Ok(result) = unpack(&archive, &bytes, spec.piped, &tmp.path().join("out"), None) else {
         return;
     };

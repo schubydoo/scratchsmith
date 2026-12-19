@@ -123,6 +123,10 @@ component_management:
       name: verbose (--verbose lines)
       paths:
         - src/verbose.rs
+    - component_id: display
+      name: display (escaping of untrusted names in output)
+      paths:
+        - src/display.rs
     - component_id: test_support
       name: test_support (test skips, CI strict-skip gate)
       paths:

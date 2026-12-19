@@ -61,13 +61,13 @@ pub fn analyze(path: &Path) -> Result<Hardening> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).with_context(|| format!("reading {}", crate::resolver::printable(path)))
+    std::fs::read(path).with_context(|| format!("reading {}", crate::display::printable(path)))
 }
 
 // `path` only names the file in the error.
 fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
     let elf = Elf::parse(bytes)
-        .with_context(|| format!("parsing {}", crate::resolver::printable(path)))?;
+        .with_context(|| format!("parsing {}", crate::display::printable(path)))?;
     Ok(analyze_elf(&elf))
 }
 
@@ -212,7 +212,7 @@ pub fn run(binary: &Path, gates: &[Gate], format: crate::cli::Format) -> Result<
             "warning: --fail-on no-fortify cannot be checked for {}: it uses musl, and musl's \
              fortify-headers leave no symbol to find, so the gate always fails. Drop no-fortify \
              for musl binaries.",
-            crate::resolver::printable(binary)
+            crate::display::printable(binary)
         );
     }
     match format {

@@ -595,7 +595,7 @@ fn no_header_lost(wanted: &[&Nevra], matched: &[Nevra]) -> Result<()> {
     if let Some(lost) = wanted.iter().find(|w| !matched.contains(w)) {
         bail!(
             "the rpm database has no header for {}, which rpm named as an owner",
-            crate::resolver::escape_for_display(&format!(
+            crate::display::escape_for_display(&format!(
                 "{}-{}-{}.{}",
                 lost.name, lost.version, lost.release, lost.arch
             ))
@@ -686,11 +686,11 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
     // path, so the root is made absolute first. A failure to do so is an error, never a
     // fallback to the path as given.
     let root = std::fs::canonicalize(tmp.path())
-        .with_context(|| format!("resolving {}", crate::resolver::printable(tmp.path())))?;
+        .with_context(|| format!("resolving {}", crate::display::printable(tmp.path())))?;
     if !root.is_absolute() || root == Path::new("/") {
         bail!(
             "refusing to build the rpm database in {}",
-            crate::resolver::printable(&root)
+            crate::display::printable(&root)
         );
     }
     let db_dir = db_dir_under(&root).context("asking rpm where its database lives")?;
@@ -724,7 +724,7 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&db_dir)
-        .with_context(|| format!("reading {}", crate::resolver::printable(&db_dir)))?
+        .with_context(|| format!("reading {}", crate::display::printable(&db_dir)))?
     {
         let entry = entry?;
         let name = entry.file_name();

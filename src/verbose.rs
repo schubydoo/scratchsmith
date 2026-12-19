@@ -28,7 +28,7 @@ pub fn line(build: impl FnOnce() -> String) {
 }
 
 fn format_line(text: &str) -> std::borrow::Cow<'_, str> {
-    crate::resolver::escape_if_line_breaking(text)
+    crate::display::escape_if_line_breaking(text)
 }
 
 #[cfg(test)]

@@ -7,10 +7,10 @@
 //! Go-based runtime would read another way is refused, and setuid and setgid bits are never
 //! applied.
 
+use crate::display::{escape_for_display, printable};
 use crate::image::hex;
 use crate::platform::Platform;
 use crate::report::UnpackReport;
-use crate::resolver::{escape_for_display, printable};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};

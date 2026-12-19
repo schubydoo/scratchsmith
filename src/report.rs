@@ -129,7 +129,7 @@ impl PackReport {
         let mut out = String::new();
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
-            let w = crate::resolver::escape_if_line_breaking(w);
+            let w = crate::display::escape_if_line_breaking(w);
             out.push_str(&format!("warning: {w}\n"));
         }
         // The loader is the one staged file whose path the kernel, not scratchsmith, chose.
@@ -137,7 +137,7 @@ impl PackReport {
         if let Some(interp) = &self.interpreter {
             out.push_str(&format!(
                 "loader {}\n",
-                crate::resolver::escape_if_line_breaking(interp)
+                crate::display::escape_if_line_breaking(interp)
             ));
         }
         if let Some(source) = &self.source {
@@ -214,7 +214,7 @@ impl IndexReport {
         let mut out = String::new();
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
-            let w = crate::resolver::escape_if_line_breaking(w);
+            let w = crate::display::escape_if_line_breaking(w);
             out.push_str(&format!("warning: {w}\n"));
         }
         out.push_str(&format!("pushed index {}\n", self.pushed));
@@ -223,7 +223,7 @@ impl IndexReport {
             // character that breaks a line, or it could forge one here.
             out.push_str(&format!(
                 "  {} {} ({})\n",
-                crate::resolver::escape_if_line_breaking(&m.platform),
+                crate::display::escape_if_line_breaking(&m.platform),
                 m.digest,
                 m.source
             ));
@@ -376,7 +376,7 @@ impl DepGraphReport {
         if let Some(interp) = &self.interpreter {
             out.push_str(&format!(
                 "interpreter: {}\n",
-                crate::resolver::escape_if_line_breaking(interp)
+                crate::display::escape_if_line_breaking(interp)
             ));
         }
         out.trim_end().to_string()
@@ -386,7 +386,7 @@ impl DepGraphReport {
 // Names, ids and the interpreter in the graph tree come out of the packed binary and its
 // search paths, so a line break in one would forge a line of the tree.
 fn shown(text: &str) -> std::borrow::Cow<'_, str> {
-    crate::resolver::escape_if_line_breaking(text)
+    crate::display::escape_if_line_breaking(text)
 }
 
 // Render `node`'s children as an indented subtree: resolved `needs` first, then the
@@ -425,7 +425,7 @@ fn render_children<'a>(
         // A raw DT_NEEDED string from the binary: escaped, or it could forge a line here.
         out.push_str(&format!(
             "{prefix}{glyph}{} (missing)\n",
-            crate::resolver::escape_for_display(soname)
+            crate::display::escape_for_display(soname)
         ));
     }
 }
@@ -501,27 +501,27 @@ impl DiffReport {
         for f in &self.added {
             out.push_str(&format!(
                 "+ {} ({})\n",
-                crate::resolver::escape_if_line_breaking(&f.path),
+                crate::display::escape_if_line_breaking(&f.path),
                 human_size(f.size)
             ));
         }
         for f in &self.removed {
             out.push_str(&format!(
                 "- {} ({})\n",
-                crate::resolver::escape_if_line_breaking(&f.path),
+                crate::display::escape_if_line_breaking(&f.path),
                 human_size(f.size)
             ));
         }
         for path in &self.changed {
             out.push_str(&format!(
                 "~ {}\n",
-                crate::resolver::escape_if_line_breaking(path)
+                crate::display::escape_if_line_breaking(path)
             ));
         }
         for m in &self.mode_changed {
             out.push_str(&format!(
                 "~ {} (mode {} -> {})\n",
-                crate::resolver::escape_if_line_breaking(&m.path),
+                crate::display::escape_if_line_breaking(&m.path),
                 m.before,
                 m.after
             ));
@@ -529,13 +529,13 @@ impl DiffReport {
         for path in &self.dirs_added {
             out.push_str(&format!(
                 "+ {}/ (empty directory)\n",
-                crate::resolver::escape_if_line_breaking(path)
+                crate::display::escape_if_line_breaking(path)
             ));
         }
         for path in &self.dirs_removed {
             out.push_str(&format!(
                 "- {}/ (empty directory)\n",
-                crate::resolver::escape_if_line_breaking(path)
+                crate::display::escape_if_line_breaking(path)
             ));
         }
         let delta = self.size_after as i64 - self.size_before as i64;
@@ -822,7 +822,7 @@ mod tests {
         assert!(report.to_text().contains("no changes"));
     }
 
-    use crate::resolver::breaks_a_line;
+    use crate::display::breaks_a_line;
 
     #[test]
     fn diff_report_text_escapes_crafted_file_names() {
@@ -983,7 +983,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(report(hostile).to_text(), report(honest).to_text());
-        let shown = crate::resolver::escape_if_line_breaking(hostile);
+        let shown = crate::display::escape_if_line_breaking(hostile);
         assert_eq!(report(&shown).to_text(), report(hostile).to_text());
 
         let json = |path| serde_json::to_value(report(path)).unwrap();

@@ -1,6 +1,7 @@
 //! Orchestrate a pack: resolve → stage → default-includes → assemble → load.
 //! This is the glue behind `scratchsmith pack`.
 
+use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
@@ -435,14 +436,14 @@ fn added_libs_fit(
             let through = if object == added {
                 String::new()
             } else {
-                format!(" through {}", resolver::printable(object))
+                format!(" through {}", display::printable(object))
             };
             bail!(
                 "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
                  uses musl. Pack programs and libraries of one libc in one image.",
-                resolver::escape_for_display(version),
-                resolver::escape_for_display(file),
-                resolver::printable(binary)
+                display::escape_for_display(version),
+                display::escape_for_display(file),
+                display::printable(binary)
             );
         }
     }
@@ -454,8 +455,8 @@ fn added_libs_fit(
             bail!(
                 "--add-binary {shown} loads {theirs} through {}, and {} uses {ours}. Pack \
                  programs and libraries of one libc in one image.",
-                resolver::printable(&lib.path),
-                resolver::printable(binary)
+                display::printable(&lib.path),
+                display::printable(binary)
             );
         }
     }
@@ -474,7 +475,7 @@ fn added_binary_fits(
             bail!(
                 "--add-binary {shown} uses {theirs}, and {} uses {ours}. Pack programs of one \
                  libc in one image.",
-                resolver::printable(binary)
+                display::printable(binary)
             );
         }
     }
@@ -632,8 +633,8 @@ fn merge_resolution(into: &mut resolver::Resolution, theirs: resolver::Resolutio
 // What `--sysroot` does not cover yet, refused before anything is read under the root. Its
 // cause is named, so each refusal goes away with the step that lifts it.
 fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> Result<()> {
-    let bin = resolver::printable(binary);
-    let root = resolver::printable(root);
+    let bin = display::printable(binary);
+    let root = display::printable(root);
     if info.is_musl() {
         bail!(crate::cli::UsageError(format!(
             "--sysroot {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
@@ -690,7 +691,7 @@ fn strip_program(
     let msg = format!(
         "--strip: {} is built for {}, and this host's strip reads only {}. Install {}, or drop \
          --strip",
-        resolver::printable(binary),
+        display::printable(binary),
         machine_to_str(info.machine),
         machine_to_str(resolver::host_machine()),
         candidates.join(" or "),
@@ -713,7 +714,7 @@ fn tool_runs(program: &str) -> bool {
 // nothing for a musl binary. Refuse an explicit value rather than drop it without a word. The
 // set-in places come from the raw values, before `--nss` falls back to `files,dns`.
 fn refuse_glibc_only_options(binary: &Path, opts: &PackOptions) -> Result<()> {
-    let bin = resolver::printable(binary);
+    let bin = display::printable(binary);
     let drop = |flag: &str, key: &str, set_in: &str| {
         if set_in == "the command line" {
             format!("Drop {flag}.")
@@ -924,7 +925,7 @@ fn database_root(opts: &PackOptions) -> Result<PathBuf> {
         false => std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
             format!(
                 "reading --sysroot {}",
-                resolver::printable(opts.sysroot.path())
+                display::printable(opts.sysroot.path())
             )
         }),
     }
@@ -935,7 +936,7 @@ fn database_owner(root: &Path) -> String {
     if resolver::is_host(root) {
         "this host".to_string()
     } else {
-        format!("--sysroot {}", resolver::printable(root))
+        format!("--sysroot {}", display::printable(root))
     }
 }
 
@@ -1083,7 +1084,7 @@ fn lookup_cause(err: &anyhow::Error, sep: &str) -> String {
     let text = format!("{err:#}");
     let pieces: Vec<_> = text
         .split("\n  | ")
-        .map(resolver::escape_if_line_breaking)
+        .map(display::escape_if_line_breaking)
         .collect();
     pieces.join(sep)
 }
@@ -1672,7 +1673,7 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
 /// exists but is not a directory is refused too. An absent directory is created here, so
 /// the pack owns it before any file is staged.
 fn check_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = resolver::printable(out_dir);
+    let shown = display::printable(out_dir);
     let meta = match std::fs::metadata(out_dir) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return claim_output_dir(out_dir),
@@ -1693,7 +1694,7 @@ fn check_output_dir(out_dir: &Path) -> Result<()> {
 /// Create the absent output directory. `create_dir` on the last name fails when something
 /// made it after the check, or when it is a dangling link, so neither slips a used tree in.
 fn claim_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = resolver::printable(out_dir);
+    let shown = display::printable(out_dir);
     if let Some(parent) = out_dir.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| anyhow::anyhow!("cannot create the parent of {shown}: {e}"))?;
@@ -2065,7 +2066,7 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
     if let Some(&[] | [b'0'..=b'9' | b'.' | b'-', ..]) = rest {
         return None;
     }
-    let shown = resolver::printable(named);
+    let shown = display::printable(named);
     let fix = match keeps_link {
         true => format!("--entrypoint {}", shell_word(named)),
         false => format!("--symlinks copy-unsafe --entrypoint {}", shell_word(named)),
@@ -2074,9 +2075,9 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
         "{shown} is a link to {real}, and the image runs {real}. A program that acts on the \
          name it runs as, such as busybox, runs as {real_name} there. To run it as {name}, add \
          `{fix}`.",
-        real = resolver::printable(entrypoint),
-        real_name = resolver::printable(Path::new(real)),
-        name = resolver::printable(Path::new(name)),
+        real = display::printable(entrypoint),
+        real_name = display::printable(Path::new(real)),
+        name = display::printable(Path::new(name)),
     ))
 }
 
@@ -2085,8 +2086,8 @@ fn linked_name_warning(named: &Path, entrypoint: &Path, keeps_link: bool) -> Opt
 fn shell_word(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
-    if raw.chars().any(resolver::breaks_a_line) {
-        return resolver::printable(path);
+    if raw.chars().any(display::breaks_a_line) {
+        return display::printable(path);
     }
     if raw.bytes().all(plain) {
         return raw.into_owned();
@@ -2242,7 +2243,7 @@ mod tests {
         let quoted = crate::proc::quote_output(b"locked \x1b[2J\nagain", 20);
         let err = anyhow::anyhow!("dpkg-query -S failed:{quoted}").context("owner of /x\ny");
         let one = lookup_cause(&err, " | ");
-        assert!(!one.chars().any(resolver::breaks_a_line), "{one}");
+        assert!(!one.chars().any(display::breaks_a_line), "{one}");
         assert!(one.contains("owner of /x\\ny"), "{one}");
         assert!(one.contains("failed: | locked \\u{1b}[2J | again"), "{one}");
         assert!(!one.contains("\\\\u{1b}"), "{one}");
