@@ -3610,14 +3610,16 @@ fn is_bare(name: &str) -> bool {
 }
 
 /// Whether a search-path entry names `$PLATFORM` or `${PLATFORM}`. A plain substring test, so
-/// an entry with a name glued to the token, such as `$PLATFORMx`, counts too.
+/// an entry with a name glued to the token, such as `$PLATFORMx`, counts too. glibc keeps that
+/// form literal (see `holds_unknown_token`), so refusing it is a deliberate over-refusal: the
+/// pack fails loud instead of guessing.
 fn names_platform(entry: &str) -> bool {
     entry.contains("$PLATFORM") || entry.contains("${PLATFORM}")
 }
 
 // The file `path` names once its links are walked inside `root` (see `canonical_in`), or
 // `None` when it names none. At `/` that is the host's own walk, and `path` is kept as given.
-// The caller reads the returned path, so the file checked is the file read.
+// A caller that reads the file reads the returned path, so the file checked is the file read.
 fn real_in(root: &Path, path: &Path) -> Option<PathBuf> {
     let real = if is_host(root) {
         path.to_path_buf()
@@ -9786,6 +9788,28 @@ pub(crate) mod tests {
             Some(wrong.clone())
         );
         assert!(skipped.is_empty(), "{skipped:?}");
+        // A candidate that is a link: `fits` reads the file it walks to, and the pick is the
+        // link path, which the caller walks again to stage.
+        std::fs::create_dir_all(root.join("link")).unwrap();
+        std::os::unix::fs::symlink("../lib64/libx.so", root.join("link/libx.so")).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let record = |path: &Path| {
+            seen.borrow_mut().push(path.to_path_buf());
+            true
+        };
+        let mut skipped = Vec::new();
+        assert_eq!(
+            find_fitting(
+                "libx.so",
+                &[root.join("link")],
+                &root,
+                &root,
+                &record,
+                &mut skipped
+            ),
+            Some(root.join("link/libx.so"))
+        );
+        assert_eq!(*seen.borrow(), std::slice::from_ref(&right));
         // At `/` the host's own walk runs, and the candidate is the path as given.
         let mut skipped = Vec::new();
         let host = [root.join("empty"), root.join("lib32"), root.join("lib64")];
