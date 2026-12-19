@@ -1561,6 +1561,74 @@ impl LinkInfoSource for OnceSource<'_> {
     }
 }
 
+/// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
+/// objects above it: `Inherited` for glibc, the musl `needed_by` search path for musl.
+struct WalkItem<I> {
+    /// The object's real path.
+    obj_path: PathBuf,
+    /// Where the object was found, which is what `$ORIGIN` names. Both walks take it from the
+    /// name the loader opened, not the symlink target, and from the real path for the binary. A
+    /// relative hit has only its real path as an absolute directory.
+    found_at: PathBuf,
+    /// The object's ELF info.
+    obj: ElfInfo,
+    /// What the object inherits from the objects above it.
+    inherited: I,
+    /// The count of leading `needed` entries the ELF itself declared. Only the binary carries
+    /// more: its --include entries. A name below this count came out of an ELF, so the
+    /// "not a regular file" and "not a library" refusals apply to it.
+    declared: usize,
+    /// Whether the object loads at program start: false for an object reached only through an
+    /// --include, which is dlopen'd later. It gates which names count as loaded.
+    at_start: bool,
+}
+
+impl<I> WalkItem<I> {
+    /// The queue item for `child`, read at `real` and found at `found`.
+    fn child_of(
+        real: PathBuf,
+        found: PathBuf,
+        child: ElfInfo,
+        inherited: I,
+        at_start: bool,
+    ) -> Self {
+        // A relative search entry finds a relative path; its real path is the
+        // only absolute directory there is.
+        let found_at = if found.is_absolute() {
+            found
+        } else {
+            real.clone()
+        };
+        let declared = child.needed.len();
+        Self {
+            obj_path: real,
+            found_at,
+            obj: child,
+            inherited,
+            declared,
+            at_start,
+        }
+    }
+}
+
+/// The RPATH search state a glibc object hands its children: RPATH is inherited down the tree,
+/// RUNPATH is not.
+///
+/// `rpaths`, `gaps` and `cpu` are index-aligned: entry `i` of each describes the same RPATH
+/// dir, so a hit in the search names its entry. `literals` is a separate list.
+#[derive(Clone, Default)]
+struct Inherited {
+    /// The split RPATH dirs, own first, then the ancestors'.
+    rpaths: Vec<PathBuf>,
+    /// The whole-string fallbacks (see `literal_dirs`).
+    literals: Vec<PathBuf>,
+    /// For each dir in `rpaths`, the gap if this resolver searches it but ld.so does not.
+    gaps: Vec<Option<Gap>>,
+    /// For each dir in `rpaths`, the dirs its entry names under each x86_64 `$PLATFORM` value,
+    /// if the entry names `$PLATFORM`.
+    cpu: Vec<Option<CpuEntry>>,
+}
+
 fn walk(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1631,9 +1699,8 @@ fn walk(
         )
     });
 
-    // Breadth-first walk. Each item carries the transitive RPATH dirs contributed
-    // by its ancestors — RPATH is inherited down the tree, RUNPATH is not. The two lists are
-    // the split entries and the whole-string fallbacks (see `literal_dirs`).
+    // Breadth-first walk. Each item carries the RPATH state it inherits (`Inherited`): RPATH
+    // is inherited down the tree, RUNPATH is not.
     let mut visited = HashSet::new();
     visited.insert(root_path.clone());
     // Each name a loaded object answers to, with its real file. The first object loaded wins.
@@ -1642,25 +1709,14 @@ fn walk(
         loaded.entry(name.clone()).or_insert_with(|| real.clone());
     }
     let mut queue = VecDeque::new();
-    // Fields: the real path, where the object was found, its ELF info, what it inherits, the
-    // count of leading `needed` entries the ELF itself declared (only the binary carries more:
-    // its --include entries), and whether it loads at program start (false for an object
-    // reached only through an --include, which is dlopen'd later). Where it was found is what
-    // `$ORIGIN` names: glibc takes it from the name it opened, not the symlink target, and
-    // from the real path for the binary.
-    queue.push_back((
-        root_path.clone(),
-        root_path.clone(),
-        root_info.clone(),
-        (
-            Vec::<PathBuf>::new(),
-            Vec::<PathBuf>::new(),
-            Vec::<Option<Gap>>::new(),
-            Vec::<Option<CpuEntry>>::new(),
-        ),
-        declared_needed,
-        true,
-    ));
+    queue.push_back(WalkItem {
+        obj_path: root_path.clone(),
+        found_at: root_path.clone(),
+        obj: root_info.clone(),
+        inherited: Inherited::default(),
+        declared: declared_needed,
+        at_start: true,
+    });
     // Each entry that ld.so does not search, with the sonames found only through it, in the
     // order they were found, and why ldconfig would not cache one. One note per entry
     // (decision-019: no behavior change).
@@ -1671,14 +1727,20 @@ fn walk(
     // newer CPU (decision-036).
     let mut hwcaps_notes: Vec<String> = Vec::new();
 
-    while let Some((
+    while let Some(WalkItem {
         obj_path,
         found_at,
         obj,
-        (inherited_rpaths, inherited_literals, inherited_gaps, inherited_cpu),
+        inherited:
+            Inherited {
+                rpaths: inherited_rpaths,
+                literals: inherited_literals,
+                gaps: inherited_gaps,
+                cpu: inherited_cpu,
+            },
         declared,
         at_start,
-    )) = queue.pop_front()
+    }) = queue.pop_front()
     {
         let obj_dir = obj_path.parent().unwrap_or(Path::new("/"));
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
@@ -1818,6 +1880,12 @@ fn walk(
         child_gaps.extend(inherited_gaps.iter().cloned());
         let mut child_cpu = own_rpath_cpu;
         child_cpu.extend(inherited_cpu.iter().cloned());
+        let for_children = Inherited {
+            rpaths: child_rpaths,
+            literals: child_literals,
+            gaps: child_gaps,
+            cpu: child_cpu,
+        };
         // The directories ld.so searches for this object's bare names, in order: every split
         // entry it searches, then the default dirs. Whole-string dirs load only through the
         // cache, so they are left out.
@@ -2045,25 +2113,11 @@ fn walk(
                 if let (true, Some(name)) = (loads_at_start, &child.soname) {
                     loaded.entry(name.clone()).or_insert_with(|| real.clone());
                 }
-                let declared = child.needed.len();
-                // A relative search entry finds a relative path; its real path is the
-                // only absolute directory there is.
-                let found_at = if found.is_absolute() {
-                    found
-                } else {
-                    real.clone()
-                };
-                queue.push_back((
+                queue.push_back(WalkItem::child_of(
                     real,
-                    found_at,
+                    found,
                     child,
-                    (
-                        child_rpaths.clone(),
-                        child_literals.clone(),
-                        child_gaps.clone(),
-                        child_cpu.clone(),
-                    ),
-                    declared,
+                    for_children.clone(),
                     loads_at_start,
                 ));
             }
@@ -2473,19 +2527,26 @@ fn resolve_musl(
         }
     }
 
-    // Fields: the real path, where it was opened (its `$ORIGIN`), its ELF info, the search
-    // path of each object above it up to the program (musl's `needed_by` chain), the count of
-    // its own DT_NEEDED entries, and whether it loads at program start.
+    // Each item inherits the search path of each object above it up to the program (musl's
+    // `needed_by` chain).
     let mut queue = VecDeque::new();
-    queue.push_back((
-        root_path.to_path_buf(),
-        root_path.to_path_buf(),
-        root_info.clone(),
+    queue.push_back(WalkItem {
+        obj_path: root_path.to_path_buf(),
+        found_at: root_path.to_path_buf(),
+        obj: root_info.clone(),
         inherited,
-        declared_needed,
-        true,
-    ));
-    while let Some((obj_path, found_at, obj, inherited, declared, at_start)) = queue.pop_front() {
+        declared: declared_needed,
+        at_start: true,
+    });
+    while let Some(WalkItem {
+        obj_path,
+        found_at,
+        obj,
+        inherited,
+        declared,
+        at_start,
+    }) = queue.pop_front()
+    {
         let obj_dir = obj_path.parent().unwrap_or(Path::new("/"));
         let origin_dir = found_at.parent().unwrap_or(Path::new("/"));
         let mut own = musl_object_dirs(
@@ -2648,13 +2709,13 @@ fn resolve_musl(
                 path: real.clone(),
             });
             if let Some(child) = child {
-                let found_at = if found.is_absolute() {
-                    found
-                } else {
-                    real.clone()
-                };
-                let declared = child.needed.len();
-                queue.push_back((real, found_at, child, own.clone(), declared, loads_at_start));
+                queue.push_back(WalkItem::child_of(
+                    real,
+                    found,
+                    child,
+                    own.clone(),
+                    loads_at_start,
+                ));
             }
         }
     }
