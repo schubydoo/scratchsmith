@@ -643,6 +643,48 @@ mod tests {
     }
 
     #[test]
+    fn every_list_key_of_a_profile_replaces_the_base_and_an_empty_one_keeps_it() {
+        // Each list key of `layer` with a base value and a different profile value.
+        type Key = (&'static str, &'static str, &'static str);
+        const KEYS: [Key; 14] = [
+            ("cmd", r#"["--base"]"#, r#"["--over"]"#),
+            ("env", r#"["A=base"]"#, r#"["A=over"]"#),
+            ("label", r#"["role=base"]"#, r#"["role=over"]"#),
+            ("healthcheck", r#"["/base"]"#, r#"["/over"]"#),
+            ("add-file", r#"["./base:/base"]"#, r#"["./over:/over"]"#),
+            (
+                "add-binary",
+                r#"["/bin/base:/base"]"#,
+                r#"["/bin/over:/over"]"#,
+            ),
+            ("locale", r#"["en_US.UTF-8"]"#, r#"["C.UTF-8"]"#),
+            ("include", r#"["libbase.so"]"#, r#"["libover.so"]"#),
+            ("nss", r#"["files", "dns"]"#, r#"["files"]"#),
+            ("packages", r#"["report"]"#, r#"["image"]"#),
+            ("deny", r#"["libbase.so"]"#, r#"["libover.so"]"#),
+            ("require", r#"["libbase.so"]"#, r#"["libover.so"]"#),
+            ("hooks.pre-pack", r#"[["base"]]"#, r#"[["over"]]"#),
+            ("hooks.post-pack", r#"[["base"]]"#, r#"[["over"]]"#),
+        ];
+        let body = |value: fn(&Key) -> &'static str| {
+            KEYS.iter()
+                .map(|k| format!("{} = {}\n", k.0, value(k)))
+                .collect::<String>()
+        };
+        let (base_body, over_body) = (body(|k| k.1), body(|k| k.2));
+        let base: Config = toml::from_str(&base_body).unwrap();
+        let over: Config = toml::from_str(&over_body).unwrap();
+        let file: Config = toml::from_str(&format!(
+            "{base_body}[profile.over]\n{over_body}[profile.empty]\n{}",
+            body(|_| "[]")
+        ))
+        .unwrap();
+        // Only list keys are set, so the layered config is the profile's or the base's whole.
+        assert_eq!(file.clone().select_profile("over").unwrap(), over);
+        assert_eq!(file.select_profile("empty").unwrap(), base);
+    }
+
+    #[test]
     fn unknown_profile_is_a_clear_error() {
         let cfg: Config = toml::from_str("[profile.ci]\nstrip = true\n").unwrap();
         let err = cfg.select_profile("prod").unwrap_err();

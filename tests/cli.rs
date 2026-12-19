@@ -1482,29 +1482,190 @@ fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
     // `packages`: a lookup that ran gives a `packages` list in the JSON report or, on a host
     // with no dpkg or rpm, a report warning that starts with `--packages`. `none` runs no
     // lookup, so the report has neither.
-    let looked_up = |(ok, stdout, stderr): (bool, String, String)| {
-        assert!(ok, "{stderr}");
+    let (report, none) = ("packages = [\"report\"]\n", "packages = [\"none\"]\n");
+    for (case, config, extra, want) in [
+        ("cli-none", report, &["--packages", "none"][..], false),
+        ("cli-report", none, &["--packages", "report"][..], true),
+        ("file-report", report, &[][..], true),
+        ("file-none", none, &[][..], false),
+    ] {
+        let (ok, stdout, stderr) = pack(case, config, extra);
+        assert!(ok, "{case}: {stderr}");
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        let warned = report["warnings"].as_array().is_some_and(|w| {
+        let (packages, warnings) = (&report["packages"], &report["warnings"]);
+        let warned = warnings.as_array().is_some_and(|w| {
             w.iter()
                 .any(|w| w.as_str().is_some_and(|s| s.starts_with("--packages")))
         });
-        report["packages"].is_array() || warned
+        assert_eq!(
+            packages.is_array() || warned,
+            want,
+            "{case}: packages {packages}, warnings {warnings}"
+        );
+    }
+}
+
+// The image config and the layer's paths of a packed OCI archive.
+fn oci_config_and_paths(archive: &std::path::Path) -> (serde_json::Value, Vec<String>) {
+    let mut blobs = std::collections::HashMap::new();
+    let mut ar = tar::Archive::new(std::fs::File::open(archive).unwrap());
+    for entry in ar.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let path = entry.path().unwrap().to_string_lossy().into_owned();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut body).unwrap();
+        blobs.insert(path, body);
+    }
+    let blob = |digest: &serde_json::Value| {
+        let hex = digest.as_str().unwrap().strip_prefix("sha256:").unwrap();
+        &blobs[&format!("blobs/sha256/{hex}")]
     };
-    let report = "packages = [\"report\"]\n";
-    let none = "packages = [\"none\"]\n";
-    assert!(!looked_up(pack(
-        "cli-none",
-        report,
-        &["--packages", "none"]
-    )));
-    assert!(looked_up(pack(
-        "cli-report",
-        none,
-        &["--packages", "report"]
-    )));
-    assert!(looked_up(pack("file-report", report, &[])));
-    assert!(!looked_up(pack("file-none", none, &[])));
+    let json = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).unwrap();
+    let manifest = json(blob(&json(&blobs["index.json"])["manifests"][0]["digest"]));
+    let config = json(blob(&manifest["config"]["digest"]));
+    let mut paths = Vec::new();
+    for layer in manifest["layers"].as_array().unwrap() {
+        let gz = flate2::read::GzDecoder::new(&blob(&layer["digest"])[..]);
+        for entry in tar::Archive::new(gz).entries().unwrap() {
+            let path = entry
+                .unwrap()
+                .path()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            paths.push(path.trim_start_matches("./").to_string());
+        }
+    }
+    (config, paths)
+}
+
+#[test]
+fn every_other_cli_list_replaces_the_config_files() {
+    // The add-binary source is the fixture, so it must be a glibc program that resolves.
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let conf = dir.join("app.conf");
+    std::fs::write(&conf, "x").unwrap();
+    let src = conf.to_str().unwrap();
+    let cfg = dir.join("scratchsmith.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "cmd = [\"file-arg\"]\nenv = [\"FROM=file\"]\nhealthcheck = [\"/file-check\"]\n\
+             add-file = [\"{src}:/etc/from-file\"]\n\
+             add-binary = [\"{bin}:/usr/local/bin/from-file\"]\n"
+        ),
+    )
+    .unwrap();
+    let pack = |name: &str, extra: &[&str]| {
+        let archive = dir.join(format!("{name}.oci.tar"));
+        let mut args = vec![
+            "pack",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--packages",
+            "none",
+        ];
+        args.extend(["--oci-archive", archive.to_str().unwrap()]);
+        args.extend(extra);
+        args.push(bin);
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: {stderr}");
+        oci_config_and_paths(&archive)
+    };
+    let has = |paths: &[String], want: &str| paths.iter().any(|p| p == want);
+    // With no flag, the file's lists reach the image.
+    let (config, paths) = pack("file", &[]);
+    let image = &config["config"];
+    assert_eq!(image["Cmd"], serde_json::json!(["file-arg"]), "{image}");
+    assert!(
+        image["Env"]
+            .as_array()
+            .unwrap()
+            .contains(&"FROM=file".into()),
+        "{image}"
+    );
+    assert_eq!(
+        image["Healthcheck"]["Test"],
+        serde_json::json!(["CMD", "/file-check"])
+    );
+    assert!(has(&paths, "etc/from-file"), "{paths:?}");
+    assert!(has(&paths, "usr/local/bin/from-file"), "{paths:?}");
+    // Each flag replaces its list whole.
+    let (add_file, add_binary) = (
+        format!("{src}:/etc/from-cli"),
+        format!("{bin}:/usr/local/bin/from-cli"),
+    );
+    let (config, paths) = pack(
+        "cli",
+        &[
+            "--cmd",
+            "cli-arg",
+            "--env",
+            "FROM=cli",
+            "--healthcheck",
+            "/cli-check",
+            "--add-file",
+            &add_file,
+            "--add-binary",
+            &add_binary,
+        ],
+    );
+    let image = &config["config"];
+    assert_eq!(image["Cmd"], serde_json::json!(["cli-arg"]), "{image}");
+    let env = image["Env"].as_array().unwrap();
+    assert!(env.contains(&"FROM=cli".into()), "{image}");
+    assert!(!env.contains(&"FROM=file".into()), "{image}");
+    assert_eq!(
+        image["Healthcheck"]["Test"],
+        serde_json::json!(["CMD", "/cli-check"])
+    );
+    assert!(
+        has(&paths, "etc/from-cli") && !has(&paths, "etc/from-file"),
+        "{paths:?}"
+    );
+    assert!(
+        has(&paths, "usr/local/bin/from-cli") && !has(&paths, "usr/local/bin/from-file"),
+        "{paths:?}"
+    );
+    // `locale` and `include` show in their refusals, which name the merged list's entry.
+    for (key, file_value, flag, cli_value) in [
+        ("locale", "file/bad", "--locale", "cli/bad"),
+        (
+            "include",
+            "libfilemissing.so.9",
+            "--include",
+            "libclimissing.so.9",
+        ),
+    ] {
+        let cfg = dir.join(format!("{key}.toml"));
+        std::fs::write(&cfg, format!("{key} = [\"{file_value}\"]\n")).unwrap();
+        let out = dir.join(format!("{key}-rootfs"));
+        let output = run(&[
+            "pack",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--no-build",
+            "--packages",
+            "none",
+            "-o",
+            out.to_str().unwrap(),
+            flag,
+            cli_value,
+            bin,
+        ]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{key}: {stderr}");
+        assert!(
+            stderr.contains(cli_value) && !stderr.contains(file_value),
+            "{key}: {stderr}"
+        );
+    }
 }
 
 #[test]
