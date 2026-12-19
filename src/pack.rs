@@ -1260,6 +1260,20 @@ impl PackOptions {
     fn sysroot(&self) -> Sysroot {
         Sysroot::new(self.sysroot.path())
     }
+
+    /// Hand what the build learned to the pack: the image path and the report's `source`, the
+    /// warnings first among the report's, and the labels that the user did not set.
+    pub fn apply_fetched(&mut self, fetched: &crate::fetch::Fetched) {
+        let key = |label: &str| label.split_once('=').map(|(k, _)| k.to_string());
+        let set: Vec<_> = self.image.labels.iter().filter_map(|l| key(l)).collect();
+        for label in &fetched.labels {
+            if !key(label).is_some_and(|k| set.contains(&k)) {
+                self.image.labels.push(label.clone());
+            }
+        }
+        self.notes.splice(0..0, fetched.warnings.iter().cloned());
+        self.source = Some(fetched.source.clone());
+    }
 }
 
 /// Where a pack delivers its result. Every sink shares the resolve → stage pipeline and
@@ -2129,6 +2143,54 @@ mod tests {
     use crate::test_support::required;
 
     const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
+
+    #[test]
+    fn apply_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
+        let source = crate::fetch::PackedSource {
+            image_path: "/usr/local/bin/hello".into(),
+            report: crate::fetch::SourceReport {
+                ecosystem: crate::fetch::Ecosystem::Go,
+                spec: "example.com/hello@v1.0.0".into(),
+                name: "example.com/hello".into(),
+                version: "v1.0.0".into(),
+                digest: None,
+                builder: "host:go1.24.7".into(),
+                verified: vec![],
+            },
+            fetch_ms: 7,
+        };
+        let fetched = crate::fetch::Fetched {
+            binary: "/tmp/x/bin/hello".into(),
+            source: source.clone(),
+            warnings: vec!["GOOS=windows is ignored: pack go builds for Linux".into()],
+            labels: vec![
+                "org.opencontainers.image.source=https://example.com/hello".into(),
+                "org.opencontainers.image.version=v1.0.0".into(),
+            ],
+            _dir: tempfile::tempdir().unwrap(),
+        };
+        let mut opts = PackOptions {
+            notes: vec!["a note from the pack".into()],
+            ..Default::default()
+        };
+        opts.image.labels = vec!["org.opencontainers.image.version=1.0".into()];
+        opts.apply_fetched(&fetched);
+        assert_eq!(
+            opts.image.labels,
+            [
+                "org.opencontainers.image.version=1.0",
+                "org.opencontainers.image.source=https://example.com/hello",
+            ]
+        );
+        assert_eq!(
+            opts.notes,
+            [
+                "GOOS=windows is ignored: pack go builds for Linux",
+                "a note from the pack",
+            ]
+        );
+        assert_eq!(opts.source, Some(source));
+    }
 
     // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch
     // a real glibc program read only this.

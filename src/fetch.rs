@@ -270,23 +270,7 @@ pub struct Fetched {
     pub warnings: Vec<String>,
     /// Labels for the image, `KEY=VALUE`: the module and its version.
     pub labels: Vec<String>,
-    _dir: tempfile::TempDir,
-}
-
-impl Fetched {
-    /// Hand what the build learned to the pack: the image path and the report's `source`, the
-    /// warnings first among the report's, and the labels that the user did not set.
-    pub fn apply(&self, opts: &mut crate::pack::PackOptions) {
-        let key = |label: &str| label.split_once('=').map(|(k, _)| k.to_string());
-        let set: Vec<_> = opts.image.labels.iter().filter_map(|l| key(l)).collect();
-        for label in &self.labels {
-            if !key(label).is_some_and(|k| set.contains(&k)) {
-                opts.image.labels.push(label.clone());
-            }
-        }
-        opts.notes.splice(0..0, self.warnings.iter().cloned());
-        opts.source = Some(self.source.clone());
-    }
+    pub(crate) _dir: tempfile::TempDir,
 }
 
 // The settings `go env` reports, as the user's environment and go env file set them.
@@ -779,54 +763,6 @@ mod tests {
                 "{spec}"
             );
         }
-    }
-
-    #[test]
-    fn apply_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
-        let source = PackedSource {
-            image_path: "/usr/local/bin/hello".into(),
-            report: SourceReport {
-                ecosystem: Ecosystem::Go,
-                spec: "example.com/hello@v1.0.0".into(),
-                name: "example.com/hello".into(),
-                version: "v1.0.0".into(),
-                digest: None,
-                builder: "host:go1.24.7".into(),
-                verified: vec![],
-            },
-            fetch_ms: 7,
-        };
-        let fetched = Fetched {
-            binary: "/tmp/x/bin/hello".into(),
-            source: source.clone(),
-            warnings: vec!["GOOS=windows is ignored: pack go builds for Linux".into()],
-            labels: vec![
-                "org.opencontainers.image.source=https://example.com/hello".into(),
-                "org.opencontainers.image.version=v1.0.0".into(),
-            ],
-            _dir: tempfile::tempdir().unwrap(),
-        };
-        let mut opts = crate::pack::PackOptions {
-            notes: vec!["a note from the pack".into()],
-            ..Default::default()
-        };
-        opts.image.labels = vec!["org.opencontainers.image.version=1.0".into()];
-        fetched.apply(&mut opts);
-        assert_eq!(
-            opts.image.labels,
-            [
-                "org.opencontainers.image.version=1.0",
-                "org.opencontainers.image.source=https://example.com/hello",
-            ]
-        );
-        assert_eq!(
-            opts.notes,
-            [
-                "GOOS=windows is ignored: pack go builds for Linux",
-                "a note from the pack",
-            ]
-        );
-        assert_eq!(opts.source, Some(source));
     }
 
     #[test]
