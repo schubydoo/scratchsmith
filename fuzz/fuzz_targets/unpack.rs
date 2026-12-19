@@ -1,4 +1,7 @@
 #![no_main]
+// The clippy.toml tempdir ban guards production code: a fuzz input's throwaway dir needs no
+// owner-only mode.
+#![allow(clippy::disallowed_methods)]
 //! Fuzz the OCI-archive unpacker (`unpack::run`) — the untrusted-input boundary for an image you
 //! did not build. Drives the tar reader, `index.json`/manifest JSON parsing, gzip layer
 //! decompression, the whiteout string branching (`.wh.` / `.wh..wh..opq`), and the path-safety

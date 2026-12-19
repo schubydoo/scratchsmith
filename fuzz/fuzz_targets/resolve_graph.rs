@@ -1,4 +1,7 @@
 #![no_main]
+// The clippy.toml tempdir ban guards production code: a fuzz input's throwaway dir needs no
+// owner-only mode.
+#![allow(clippy::disallowed_methods)]
 //! Fuzz the ld.so-faithful resolution engine (`resolve_with`): the ':' split of RPATH/RUNPATH,
 //! $ORIGIN token expansion, the search-order BFS (RPATH is inherited, RUNPATH is not), and
 //! soname lookup.
