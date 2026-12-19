@@ -1561,8 +1561,8 @@ impl LinkInfoSource for OnceSource<'_> {
     }
 }
 
-// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
-// objects above it: `Inherited` for glibc, the musl `needed_by` search path for musl.
+/// One object on a library walk's queue, glibc's or musl's. `I` is what it inherits from the
+/// objects above it: `Inherited` for glibc, the musl `needed_by` search path for musl.
 struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
@@ -1584,7 +1584,7 @@ struct WalkItem<I> {
 }
 
 impl<I> WalkItem<I> {
-    // The queue item for `child`, read at `real` and found at `found`.
+    /// The queue item for `child`, read at `real` and found at `found`.
     fn child_of(
         real: PathBuf,
         found: PathBuf,
@@ -1699,9 +1699,8 @@ fn walk(
         )
     });
 
-    // Breadth-first walk. Each item carries the transitive RPATH dirs contributed
-    // by its ancestors — RPATH is inherited down the tree, RUNPATH is not. The two lists are
-    // the split entries and the whole-string fallbacks (see `literal_dirs`).
+    // Breadth-first walk. Each item carries the RPATH state it inherits (`Inherited`): RPATH
+    // is inherited down the tree, RUNPATH is not.
     let mut visited = HashSet::new();
     visited.insert(root_path.clone());
     // Each name a loaded object answers to, with its real file. The first object loaded wins.
