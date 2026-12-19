@@ -117,16 +117,16 @@ fn cgo_without_source(path: &Path) -> anyhow::Error {
 }
 
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
-// prefix. `/` is the host root and the default, so it reads as unset.
-fn sysroot_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>> {
+// prefix, and `/` under any spelling is the host root, the default.
+fn sysroot_dir(dir: Option<PathBuf>) -> Result<crate::resolver::Root> {
     let Some(dir) = dir else {
-        return Ok(None);
+        return Ok(crate::resolver::Root::host());
     };
     let real = std::fs::canonicalize(&dir)
         .ok()
         .filter(|real| real.is_dir())
         .ok_or_else(|| UsageError(format!("--sysroot {} is not a directory", printable(&dir))))?;
-    Ok((real != Path::new("/")).then_some(real))
+    Ok(crate::resolver::Root::new(real))
 }
 
 /// Mark an error from a value check as a usage error. The text, cause chain included, is kept.
@@ -1118,7 +1118,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             format,
         } => {
             let root = sysroot_dir(sysroot)?;
-            let report = crate::graph::build(&binary, &include, root.as_deref())?;
+            let report = crate::graph::build(&binary, &include, &root)?;
             match format {
                 Format::Text => println!("{}", report.to_text()),
                 Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
@@ -1321,6 +1321,23 @@ mod tests {
     use crate::registry::{IndexEntry, IndexOutcome, PushedDigest};
     use clap::error::ErrorKind;
     use clap::CommandFactory;
+
+    // TASK-482. No `--sysroot`, `/`, and a link to `/` are all the host; a real directory is
+    // a sysroot at its canonical path.
+    #[test]
+    fn sysroot_dir_maps_slash_to_the_host() {
+        assert!(sysroot_dir(None).unwrap().is_host());
+        assert!(sysroot_dir(Some(PathBuf::from("/"))).unwrap().is_host());
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("slash");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        assert!(sysroot_dir(Some(link)).unwrap().is_host());
+        let dir = tmp.path().join("root");
+        std::fs::create_dir(&dir).unwrap();
+        let root = sysroot_dir(Some(dir.clone())).unwrap();
+        assert!(!root.is_host());
+        assert_eq!(root.path(), std::fs::canonicalize(&dir).unwrap());
+    }
 
     #[test]
     fn a_signed_index_warns_once_for_each_tag_source_and_names_its_digest() {

@@ -89,7 +89,7 @@ fn build(dir: &Path) -> Option<Built> {
 
 fn opts() -> PackOptions {
     PackOptions {
-        sysroot: Some(PathBuf::from(CROSS_ROOT)),
+        sysroot: scratchsmith::resolver::Root::new(CROSS_ROOT),
         ..Default::default()
     }
 }

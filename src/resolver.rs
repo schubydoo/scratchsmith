@@ -134,7 +134,7 @@ pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
 /// cannot lead to a host file (TASK-562). There, anything but a regular file is refused
 /// unread. At `/` this is `std::fs::read`.
 pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
-    if root == Path::new("/") {
+    if is_host(root) {
         return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
     }
     match read_bounded_open(root, path, true, DEVICE_READ_CAP)? {
@@ -435,17 +435,78 @@ pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
 // Emulate the ld.so search order.
 // ---------------------------------------------------------------------------
 
+/// The root a pack reads its files under: the host's `/`, or a `--sysroot` directory. A
+/// choice between the host's own walk and the confined one in [`canonical_in`] asks
+/// [`Root::is_host`], or, in a helper that takes the root as a plain path, the crate-private
+/// `is_host` that it wraps, so "host" has one spelling. The guard in `rpm::build_database`
+/// keeps its own test against `/` on purpose: it refuses to build a database there.
+///
+/// There is no `Deref` to `Path`, so a test such as `as_os_str().is_empty()` needs an explicit
+/// [`Root::path`] call and cannot slip in through `Deref` in place of `is_host`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Root(PathBuf);
+
+impl Root {
+    /// The host's `/`.
+    pub fn host() -> Self {
+        Root(PathBuf::from("/"))
+    }
+
+    /// The root at `dir`, which the caller has made canonical (`--sysroot` is), so a
+    /// root that is `/` under another spelling cannot pass for a sysroot. A `dir` that is not
+    /// absolute (empty, say) is a caller bug: `is_host` would take it for a sysroot. Release
+    /// builds do not check this, and rely on `refuse_relative_root` to make the in-root reads
+    /// fail closed.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        debug_assert!(
+            dir.is_absolute(),
+            "a root must be absolute: {}",
+            dir.display()
+        );
+        Root(dir)
+    }
+
+    /// Whether this is the host's `/`.
+    pub fn is_host(&self) -> bool {
+        is_host(&self.0)
+    }
+
+    /// The root as a path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Default for Root {
+    fn default() -> Self {
+        Root::host()
+    }
+}
+
+impl AsRef<Path> for Root {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Whether `root`, a root the walks take as a path, is the host's `/`: the one test behind
+/// [`Root::is_host`].
+pub(crate) fn is_host(root: &Path) -> bool {
+    root == Path::new("/")
+}
+
 /// A pinned root filesystem to resolve against, plus the loader's default search
 /// dirs under it. Pinning the root (rather than trusting the host) is what makes
 /// resolution reproducible; the host environment is never consulted.
 pub struct Sysroot {
-    root: PathBuf,
+    root: Root,
     default_dirs: Vec<PathBuf>,
 }
 
 impl Sysroot {
     /// The root every absolute path is read under.
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &Root {
         &self.root
     }
 
@@ -464,7 +525,10 @@ impl Sysroot {
             "usr/lib/aarch64-linux-gnu",
         ];
         let default_dirs = rel.iter().map(|d| root.join(d)).collect();
-        Sysroot { root, default_dirs }
+        Sysroot {
+            root: Root::new(root),
+            default_dirs,
+        }
     }
 }
 
@@ -531,9 +595,9 @@ pub struct Resolution {
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.
     pub musl: Option<MuslSearch>,
-    /// The target sysroot the libraries were found under, canonical. Empty for the host
-    /// root `/`. A host path under it sits in the image without the prefix (`image_path`).
-    pub sysroot: PathBuf,
+    /// The target sysroot the libraries were found under, canonical, or the host's `/`. A
+    /// host path under a sysroot sits in the image without the prefix (`image_path`).
+    pub sysroot: Root,
     /// The ELF type (`e_type`) read from each library a binary named and from the loader, by
     /// real path. The stager reads each file again to copy it, and a link swapped in between
     /// would ship any host file, so it checks every copy with no pin entry against this
@@ -731,17 +795,14 @@ impl Eq for Pins {}
 impl Resolution {
     /// The root its files are read under: the `--sysroot` root, or `/`.
     pub fn root(&self) -> &Path {
-        match self.sysroot.as_os_str().is_empty() {
-            true => Path::new("/"),
-            false => &self.sysroot,
-        }
+        self.sysroot.path()
     }
 
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
     /// `host` itself when there is no sysroot or the file is outside it (a binary or an
     /// `--include` the user named on the host).
     pub fn image_path(&self, host: &Path) -> PathBuf {
-        if self.sysroot.as_os_str().is_empty() {
+        if self.sysroot.is_host() {
             return host.to_path_buf();
         }
         match host.strip_prefix(&self.sysroot) {
@@ -1097,10 +1158,7 @@ fn open_flags_in(
     refuse_relative_root(root)?;
     // A path outside the root is a host path by design: a binary outside `--sysroot`, and the
     // `$ORIGIN` libraries beside it.
-    let rel = path
-        .strip_prefix(root)
-        .ok()
-        .filter(|_| root != Path::new("/"));
+    let rel = path.strip_prefix(root).ok().filter(|_| !is_host(root));
     let Some(rel) = rel else {
         return host(path);
     };
@@ -1143,7 +1201,7 @@ pub(crate) fn lstat_in(
     use rustix::fs::{AtFlags, FileType, OFlags};
     use std::os::unix::ffi::OsStrExt;
     refuse_relative_root(root)?;
-    if !path.starts_with(root) || root == Path::new("/") {
+    if !path.starts_with(root) || is_host(root) {
         let md = std::fs::symlink_metadata(path)?;
         let kind = FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md));
         let value = md
@@ -1208,7 +1266,7 @@ impl Drop for HeldRoot {
 pub(crate) fn hold_root(root: &Path) -> HeldRoot {
     use rustix::fs::{Mode, OFlags};
     let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let opened = match root.is_absolute() && root != Path::new("/") {
+    let opened = match root.is_absolute() && !is_host(root) {
         true => rustix::fs::open(root, at, Mode::empty()).ok(),
         false => None,
     };
@@ -1635,9 +1693,9 @@ fn walk(
     includes: &[String],
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
-    let root_path = locate(&sysroot.root, binary)?;
+    let root_path = locate(sysroot.root.path(), binary)?;
     let mut root_info = source
-        .read_in(&sysroot.root, &root_path)
+        .read_in(sysroot.root.path(), &root_path)
         .map_err(|e| match e.is::<UnparsableElf>() {
             true => {
                 let cause: Vec<_> = e.chain().skip(1).map(ToString::to_string).collect();
@@ -1666,10 +1724,10 @@ fn walk(
     }
     let libs = lib_values(sysroot, &root_info, source);
 
-    let mut resolution = Resolution::default();
-    if sysroot.root != Path::new("/") {
-        resolution.sysroot = sysroot.root.clone();
-    }
+    let mut resolution = Resolution {
+        sysroot: sysroot.root.clone(),
+        ..Resolution::default()
+    };
 
     // The loader answers to its PT_INTERP string and its DT_SONAME.
     let mut loader_names: Vec<(String, PathBuf)> = Vec::new();
@@ -1775,8 +1833,20 @@ fn walk(
                 }
             }
         }
-        let own_rpaths = build_dirs(used_rpaths, origin_dir, &sysroot.root, &root_info, &libs);
-        let runpath_dirs = build_dirs(&obj.runpaths, origin_dir, &sysroot.root, &root_info, &libs);
+        let own_rpaths = build_dirs(
+            used_rpaths,
+            origin_dir,
+            sysroot.root.path(),
+            &root_info,
+            &libs,
+        );
+        let runpath_dirs = build_dirs(
+            &obj.runpaths,
+            origin_dir,
+            sysroot.root.path(),
+            &root_info,
+            &libs,
+        );
         // Index for index with the dirs above, so a hit in `search` names its entry.
         let own_rpath_gaps = entry_gaps(used_rpaths, "RPATH", &obj_path, &root_info, &libs);
         let runpath_gaps = entry_gaps(&obj.runpaths, "RUNPATH", &obj_path, &root_info, &libs);
@@ -1798,12 +1868,17 @@ fn walk(
             &root_info,
             &libs,
         );
-        let own_literals =
-            literal_dirs(used_rpaths, origin_dir, &sysroot.root, &root_info, &libs[0]);
+        let own_literals = literal_dirs(
+            used_rpaths,
+            origin_dir,
+            sysroot.root.path(),
+            &root_info,
+            &libs[0],
+        );
         let runpath_literals = literal_dirs(
             &obj.runpaths,
             origin_dir,
-            &sysroot.root,
+            sysroot.root.path(),
             &root_info,
             &libs[0],
         );
@@ -1903,9 +1978,9 @@ fn walk(
             // SONAME, so it stages from there as in 1.x.
             let in_literals = |dirs: &[PathBuf], not_cached: &mut Vec<String>| {
                 if i < declared {
-                    find_cached(soname, dirs, source, not_cached, &sysroot.root)
+                    find_cached(soname, dirs, source, not_cached, sysroot.root.path())
                 } else {
-                    find_lib(soname, dirs, obj_dir, &sysroot.root)
+                    find_lib(soname, dirs, obj_dir, sysroot.root.path())
                 }
             };
             let mut not_cached = Vec::new();
@@ -1919,10 +1994,17 @@ fn walk(
             // When every copy is of another arch, the first stays the pick, as before, and a
             // warning says the image cannot load it: refusing would fail a pack that passes.
             let mut skipped = Vec::new();
-            let fits = |path: &Path| arch_fits(source, &sysroot.root, path, &root_info);
+            let fits = |path: &Path| arch_fits(source, sysroot.root.path(), path, &root_info);
             let found = already
                 .or_else(|| {
-                    find_fitting(soname, &search, obj_dir, &sysroot.root, &fits, &mut skipped)
+                    find_fitting(
+                        soname,
+                        &search,
+                        obj_dir,
+                        sysroot.root.path(),
+                        &fits,
+                        &mut skipped,
+                    )
                 })
                 .or_else(|| in_literals(&literals, &mut not_cached))
                 .or_else(|| {
@@ -1930,7 +2012,7 @@ fn walk(
                         soname,
                         &sysroot.default_dirs,
                         obj_dir,
-                        &sysroot.root,
+                        sysroot.root.path(),
                         &fits,
                         &mut skipped,
                     )
@@ -1946,7 +2028,7 @@ fn walk(
                 // The note says the image's cache loads it, so check that ldconfig caches it.
                 let lib = (
                     soname.clone(),
-                    cache_miss(soname, &hit, source, &sysroot.root),
+                    cache_miss(soname, &hit, source, sysroot.root.path()),
                 );
                 match gaps.iter_mut().find(|(g, _)| g == gap) {
                     Some((_, libs)) if !libs.iter().any(|(s, _)| s == soname) => libs.push(lib),
@@ -1956,13 +2038,13 @@ fn walk(
             }
             // A walk that fails inside the sysroot is a missing library, never a host one. The
             // arch check reads the walked file, so a link out of the root reads no host file.
-            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            let walked = found.and_then(|f| Some((canonical_in(sysroot.root.path(), &f)?, f)));
             // A skipped copy the walk does not take gives its pin back now, not when the walk
             // ends, so a wrong-arch directory early on the path does not hold a slot per library.
             let picked = walked.as_ref().map(|(real, _)| real.as_path());
             for copy in &skipped {
-                if canonical_in(&sysroot.root, copy).as_deref() != picked {
-                    source.release(&sysroot.root, copy);
+                if canonical_in(sysroot.root.path(), copy).as_deref() != picked {
+                    source.release(sysroot.root.path(), copy);
                 }
             }
             if let Some((real, path)) = walked.as_ref().filter(|(real, _)| !matched && !fits(real))
@@ -1981,7 +2063,7 @@ fn walk(
                          path.",
                         soname.escape_debug(),
                         printable(path),
-                        arch_of(source, &sysroot.root, real),
+                        arch_of(source, sysroot.root.path(), real),
                         printable(&root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
@@ -1991,11 +2073,16 @@ fn walk(
                 for hint in not_cached {
                     push_unique(&mut resolution.hints, hint);
                 }
-                for hint in cpu_copy_hints(soname, &search, &search_cpu, &sysroot.root) {
+                for hint in cpu_copy_hints(soname, &search, &search_cpu, sysroot.root.path()) {
                     push_unique(&mut resolution.hints, hint);
                 }
-                for hint in hwcaps_hints(soname, searched_dirs(), source, &root_info, &sysroot.root)
-                {
+                for hint in hwcaps_hints(
+                    soname,
+                    searched_dirs(),
+                    source,
+                    &root_info,
+                    sysroot.root.path(),
+                ) {
                     push_unique(&mut resolution.hints, hint);
                 }
                 // RUNPATH hides an ancestor's RPATH from this object. If the library sits
@@ -2003,7 +2090,7 @@ fn walk(
                 // names the cause and nothing more: the soname stays missing. An inherited
                 // whole-string dir counts only as a RUNPATH entry of this object would count.
                 if !searches_rpath {
-                    let probe = find_lib(soname, &inherited_rpaths, obj_dir, &sysroot.root)
+                    let probe = find_lib(soname, &inherited_rpaths, obj_dir, sysroot.root.path())
                         .or_else(|| in_literals(&inherited_literals, &mut Vec::new()));
                     if let Some(hit) = probe {
                         let dir = hit.parent().unwrap_or(Path::new("/"));
@@ -2040,7 +2127,7 @@ fn walk(
                 cpu: &search_cpu,
                 gaps: &search_gaps,
                 default_dirs: &sysroot.default_dirs,
-                root: &sysroot.root,
+                root: sysroot.root.path(),
             };
             if let Some(note) = (!matched)
                 .then(|| cpu_copy_note(soname, &found, &reach, source))
@@ -2053,7 +2140,7 @@ fn walk(
                     let at = HwcapsAt {
                         source,
                         root_info: &root_info,
-                        root: &sysroot.root,
+                        root: sysroot.root.path(),
                     };
                     hwcaps_note(soname, &found, searched_dirs(), &at)
                 })
@@ -2099,7 +2186,7 @@ fn walk(
             refuse_unless_regular(&obj_path, soname, &real, i < declared)?;
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
             // A FIFO swapped in after that stat is not waited on (TASK-562).
-            let (read, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
+            let (read, pin) = source.read_pinned_in(sysroot.root.path(), &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
             // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
             // fails any other type with "cannot dynamically load executable". The name came out
@@ -2387,9 +2474,9 @@ fn walk_musl_library(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let read = |path: &Path| -> Result<(PathBuf, ElfInfo)> {
-        let real = locate(&sysroot.root, path)?;
+        let real = locate(sysroot.root.path(), path)?;
         let info = source
-            .read_in(&sysroot.root, &real)?
+            .read_in(sysroot.root.path(), &real)?
             .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&real)))?;
         Ok((real, info))
     };
@@ -2425,7 +2512,7 @@ fn walk_musl_library(
         &program_info,
         &program_path,
         program_path.parent().unwrap_or(Path::new("/")),
-        &sysroot.root,
+        sysroot.root.path(),
         &mut Vec::new(),
     );
     // The library loads through the program's loader, which also names the path file.
@@ -2482,15 +2569,15 @@ fn resolve_musl(
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
 
-    let mut resolution = Resolution::default();
-    if sysroot.root != Path::new("/") {
-        resolution.sysroot = sysroot.root.clone();
-    }
+    let mut resolution = Resolution {
+        sysroot: sysroot.root.clone(),
+        ..Resolution::default()
+    };
     let path_file = musl_path_file(interp, arch);
     // Each system dir as the image names it, and as it sits under the sysroot.
-    let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(&sysroot.root, &path_file)
+    let system: Vec<(PathBuf, PathBuf)> = musl_system_dirs(sysroot.root.path(), &path_file)
         .into_iter()
-        .map(|dir| (reroot(&sysroot.root, &dir), dir))
+        .map(|dir| (reroot(sysroot.root.path(), &dir), dir))
         .collect();
     let mut search = MuslSearch {
         path_file,
@@ -2553,7 +2640,7 @@ fn resolve_musl(
             &obj,
             &obj_path,
             origin_dir,
-            &sysroot.root,
+            sysroot.root.path(),
             &mut resolution.notes,
         );
         own.extend(inherited.iter().cloned());
@@ -2597,16 +2684,16 @@ fn resolve_musl(
             }
             // musl opens the first file of that name and does not skip one of another class or
             // machine: it fails to load it instead. Measured with musl 1.2.5 on Alpine 3.21.
-            let own_hit = find_lib(name, &own, obj_dir, &sysroot.root);
+            let own_hit = find_lib(name, &own, obj_dir, sysroot.root.path());
             let system_hit = match (&own_hit, bare) {
                 (None, true) => system
                     .iter()
                     .map(|(host, image)| (host.join(name), image))
-                    .find(|(candidate, _)| exists_in(&sysroot.root, candidate)),
+                    .find(|(candidate, _)| exists_in(sysroot.root.path(), candidate)),
                 _ => None,
             };
             let found = own_hit.or_else(|| system_hit.as_ref().map(|(c, _)| c.clone()));
-            let walked = found.and_then(|f| Some((canonical_in(&sysroot.root, &f)?, f)));
+            let walked = found.and_then(|f| Some((canonical_in(sysroot.root.path(), &f)?, f)));
             let Some((real, found)) = walked else {
                 crate::verbose::line(|| {
                     format!("{} needs `{name}`: not found", obj_path.display())
@@ -2648,7 +2735,7 @@ fn resolve_musl(
             // The name came out of an ELF. Refuse a file that is not a regular one before the
             // read opens it, as the glibc walk does.
             refuse_unless_regular(&obj_path, name, &real, i < declared)?;
-            let (child, pin) = source.read_pinned_in(&sysroot.root, &real, i < declared)?;
+            let (child, pin) = source.read_pinned_in(sysroot.root.path(), &real, i < declared)?;
             resolution.pins.insert(real.clone(), pin);
             match child.as_ref().and_then(|c| c.libc) {
                 // musl loads its own libc in place of any file that looks like a libc (rule 8),
@@ -2671,7 +2758,7 @@ fn resolve_musl(
             if let Some(c) = &child {
                 resolution.elf_types.insert(real.clone(), c.e_type);
             }
-            if !arch_fits(source, &sysroot.root, &real, root_info) {
+            if !arch_fits(source, sysroot.root.path(), &real, root_info) {
                 let effect = arch_effect(i < declared);
                 push_unique(
                     &mut resolution.arch_warnings,
@@ -2681,7 +2768,7 @@ fn resolve_musl(
                          Put a {4} copy first on the search path.",
                         name.escape_debug(),
                         printable(&found),
-                        arch_of(source, &sysroot.root, &real),
+                        arch_of(source, sysroot.root.path(), &real),
                         printable(root_path),
                         arch_label(root_info.is_64, root_info.machine),
                     ),
@@ -2738,7 +2825,10 @@ fn find_loader(
     // One path for the read, the messages and the return, with no host re-walk after the
     // in-root walk (TASK-503). The read opens it inside the root, so a link swapped in after
     // the walk cannot lead it to a host file (TASK-558).
-    let loader = canonical_in(&sysroot.root, &reroot(&sysroot.root, Path::new(interp)));
+    let loader = canonical_in(
+        sysroot.root.path(),
+        &reroot(sysroot.root.path(), Path::new(interp)),
+    );
     let Some(loader) = loader.filter(|loader| loader.exists()) else {
         crate::verbose::line(|| format!("the interpreter {interp} is not in the sysroot"));
         return Ok(None);
@@ -2763,7 +2853,7 @@ fn find_loader(
     // A corrupt loader fails here, before the walk, so the error is the same whether or
     // not a library lists it as DT_NEEDED.
     let (parsed, pin) = source
-        .read_pinned_in(&sysroot.root, &loader, true)
+        .read_pinned_in(sysroot.root.path(), &loader, true)
         .with_context(|| {
             format!(
                 "the program interpreter (PT_INTERP) `{}`",
@@ -3018,7 +3108,12 @@ fn cpu_entries(
                     entry: entry.to_owned(),
                     dirs: X86_64_CPU_PLATFORMS
                         .iter()
-                        .map(|&p| (p, entry_dir_as(entry, origin_dir, &sysroot.root, p, lib)))
+                        .map(|&p| {
+                            (
+                                p,
+                                entry_dir_as(entry, origin_dir, sysroot.root.path(), p, lib),
+                            )
+                        })
                         .collect(),
                 })
         })
@@ -3299,7 +3394,7 @@ fn expand_tokens_as(raw: &str, origin_dir: &Path, platform: &str, lib: &str) -> 
 // (decision-036, option B).
 fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSource) -> Vec<String> {
     let fallback = if root_info.is_64 { "lib64" } else { "lib" };
-    let root = canonical(&sysroot.root);
+    let root = canonical(sysroot.root.path());
     let glibc = sysroot
         .default_dirs
         .iter()
@@ -3470,7 +3565,7 @@ fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
     // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
     // (TASK-364). Expand the chroot name, then put the root back in front.
-    if from_origin && root != Path::new("/") {
+    if from_origin && !is_host(root) {
         if let Ok(rel) = origin_dir.strip_prefix(root) {
             let chroot_origin = Path::new("/").join(rel);
             let expanded = expand_tokens_as(entry, &chroot_origin, platform, lib);
@@ -3510,7 +3605,7 @@ fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) ->
 // Whether `path` names a file once its links are walked inside `root` (see `canonical_in`).
 // At `/` that is the host's own walk.
 fn exists_in(root: &Path, path: &Path) -> bool {
-    if root == Path::new("/") {
+    if is_host(root) {
         path.exists()
     } else {
         canonical_in(root, path).is_some_and(|real| real.exists())
@@ -3531,7 +3626,7 @@ fn find_fitting(
         return find_lib(soname, search, origin_dir, root);
     }
     for candidate in search.iter().map(|dir| dir.join(soname)) {
-        let real = if root == Path::new("/") {
+        let real = if is_host(root) {
             candidate.clone()
         } else {
             match canonical_in(root, &candidate) {
@@ -3586,7 +3681,7 @@ fn arch_label(is_64: bool, machine: u16) -> String {
 // Reroot an absolute path inside the sysroot. Paths already under the root (e.g.
 // $ORIGIN results) are left alone so we do not double-root them.
 fn reroot(root: &Path, path: &Path) -> PathBuf {
-    if root == Path::new("/") || path.starts_with(root) {
+    if is_host(root) || path.starts_with(root) {
         return path.to_path_buf();
     }
     match path.strip_prefix("/") {
@@ -3732,7 +3827,7 @@ fn canonical(path: &Path) -> PathBuf {
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     const MAX_LINKS: usize = 40;
-    if root == Path::new("/") {
+    if is_host(root) {
         return Some(canonical(path));
     }
     let Ok(rel) = path.strip_prefix(root) else {
@@ -3785,7 +3880,7 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
 /// Where a file named on the command line really is, when it may lie under the `--sysroot`
 /// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
 /// link in the root cannot lead to a host file. Any other path, and every path with `root` at
-/// `/` or empty (a resolution with no sysroot), is the host's walk. `None` when it is missing.
+/// `/` (the host), is the host's walk. `None` when it is missing.
 pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs),
@@ -3824,7 +3919,8 @@ pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
 // the host's walk either. The shortest ancestor whose host walk lands in the root is where
 // the root starts, and the rest is walked in the root.
 pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
-    if root.as_os_str().is_empty() || root == Path::new("/") {
+    // A root that is not absolute (empty, say) holds no absolute path.
+    if is_host(root) || !root.is_absolute() {
         return None;
     }
     let abs = std::path::absolute(path).ok()?;
@@ -3871,6 +3967,21 @@ pub(crate) fn push_unique(v: &mut Vec<String>, item: String) {
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::{dso_bytes, required};
+
+    // TASK-482. Only `/` is the host: a canonical directory is a sysroot, and a resolution
+    // with none set reads the host.
+    #[test]
+    fn only_slash_is_the_host_root() {
+        assert!(Root::host().is_host());
+        assert!(Root::new("/").is_host());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        assert!(!Root::new(&dir).is_host());
+        assert!(!Sysroot::new(&dir).root().is_host());
+        let host = Resolution::default();
+        assert!(host.sysroot.is_host());
+        assert_eq!(host.root(), Path::new("/"));
+    }
 
     thread_local! {
         // TASK-563: a swap of a directory for a link, armed for one helper's read.

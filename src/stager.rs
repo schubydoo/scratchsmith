@@ -70,7 +70,7 @@ pub struct ExtrasFrom<'a> {
 
 impl ExtrasFrom<'_> {
     fn sysroot(&self) -> bool {
-        self.root != Path::new("/")
+        !crate::resolver::is_host(self.root)
     }
 
     // A regular file at `image` under a `--sysroot` root, read inside the root.
@@ -446,7 +446,7 @@ pub fn stage_added_files_in(
         // readlink below see the root's entry, not one the host's walk reaches.
         // A source under the root that its walk cannot name keeps its spelling from the root,
         // never the host's, even through a host alias of the root (TASK-563).
-        let named = match root == Path::new("/") {
+        let named = match crate::resolver::is_host(root) {
             true => None,
             false => crate::resolver::named_in(root, &file.src)
                 .or_else(|| crate::resolver::under_root(root, &file.src)),
@@ -461,7 +461,7 @@ pub fn stage_added_files_in(
         // it reads from the directory's fd there, so a directory swapped for a host link after
         // the walk above cannot show a host link's value (TASK-563).
         let (_, link) = crate::resolver::lstat_in(root, named).map_err(|e| {
-            let in_root = root != Path::new("/") && named.starts_with(root);
+            let in_root = !crate::resolver::is_host(root) && named.starts_with(root);
             let hint = match e.kind() == std::io::ErrorKind::NotFound && in_root {
                 true => ": it is not in the --sysroot root, or a link in the root leads outside it",
                 false => "",
@@ -519,7 +519,7 @@ pub fn stage_added_files_in(
 
         // A symlinked source stages the file it names, found under `--sysroot` as the root
         // sees it. A link there that leads outside the root, or to nothing, is refused.
-        let src = match root == Path::new("/") {
+        let src = match crate::resolver::is_host(root) {
             true => file.src.clone(),
             false => crate::resolver::locate(root, &file.src).with_context(|| {
                 format!(
@@ -534,7 +534,7 @@ pub fn stage_added_files_in(
         }
         // `locate` walked every link under a root, so the entry itself is asked there, from
         // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
-        let kind = match root == Path::new("/") {
+        let kind = match crate::resolver::is_host(root) {
             true => std::fs::metadata(&src).map(|md| {
                 rustix::fs::FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md))
             }),
@@ -693,7 +693,7 @@ fn stage_locales_with_host(
             );
         }
         let target = staged_path(dest, &image, true)?;
-        if root != Path::new("/") {
+        if !crate::resolver::is_host(root) {
             let at = root.join(image.strip_prefix("/").unwrap_or(&image));
             if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
                 copy_dir_into(root, &dir, &target).with_context(|| {
@@ -1090,9 +1090,9 @@ pub fn stage_default_includes(
                     let src = dir.join(name);
                     // Under --sysroot a module's links are walked inside the root: the host's
                     // copy would not match the staged libc.
-                    let real = match resolution.sysroot.as_os_str().is_empty() {
+                    let real = match resolution.sysroot.is_host() {
                         true => std::fs::canonicalize(&src).ok(),
-                        false => crate::resolver::canonical_in(&resolution.sysroot, &src),
+                        false => crate::resolver::canonical_in(resolution.sysroot.path(), &src),
                     };
                     #[cfg(test)]
                     if let (Some(real), Some(swap)) =
@@ -1111,7 +1111,7 @@ pub fn stage_default_includes(
                         // `canonical_in` passed through unwalked is only missing.
                         Some((Err(e), real))
                             if e.kind() == std::io::ErrorKind::NotFound
-                                && (resolution.sysroot.as_os_str().is_empty()
+                                && (resolution.sysroot.is_host()
                                     || real.starts_with(&resolution.sysroot)) =>
                         {
                             return Err(e).with_context(|| nss_changed(&real));
@@ -1583,8 +1583,7 @@ fn stage_files_at(
     // that same absolute path is the default entrypoint.
     // Under `--sysroot` the binary is already its real path in the root (TASK-339), and the
     // host's walk could leave the root through a link swapped in since.
-    let in_root =
-        !resolution.sysroot.as_os_str().is_empty() && binary.starts_with(&resolution.sysroot);
+    let in_root = !resolution.sysroot.is_host() && binary.starts_with(&resolution.sysroot);
     let binary_host = match in_root {
         true => binary.to_path_buf(),
         false => std::fs::canonicalize(binary)
@@ -2583,7 +2582,7 @@ mod tests {
         make_file(&root.join("in/ld.so"), &bytes);
         std::os::unix::fs::symlink("../host", root.join("d")).unwrap();
         let with_loader = |source: PathBuf| Resolution {
-            sysroot: root.clone(),
+            sysroot: crate::resolver::Root::new(root.clone()),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib/ld.so"),
                 source,
@@ -2721,7 +2720,7 @@ mod tests {
         .unwrap();
         fs::copy(&libc.path, host.join("libc.so.6")).unwrap();
         let res = Resolution {
-            sysroot: root.clone(),
+            sysroot: crate::resolver::Root::new(root.clone()),
             libs: vec![ResolvedLib {
                 soname: "libc.so.6".into(),
                 path: root.join("d/libc.so.6"),
@@ -2743,7 +2742,7 @@ mod tests {
         make_file(&root.join("in/exe"), b"binary");
         make_file(&root.join("in/ld.so"), b"LOADER");
         let res = |loader: &Path| Resolution {
-            sysroot: root.clone(),
+            sysroot: crate::resolver::Root::new(root.clone()),
             interpreter: Some(ResolvedInterp {
                 image_path: PathBuf::from("/lib/ld.so"),
                 source: loader.to_path_buf(),
@@ -4170,7 +4169,7 @@ mod tests {
             let lib = make_file(&root.join("lib/libx.so.1"), &original);
             make_file(&base.join("host/libx.so.1"), &original);
             let mut res = with_lib("libx.so.1", &lib);
-            res.sysroot = root.clone();
+            res.sysroot = crate::resolver::Root::new(root.clone());
             res.pins
                 .insert(lib.clone(), Some(Pin::Digest(sha256(&original))));
             crate::resolver::tests::swap_dir(&root.join("lib"), &base.join("host"));
@@ -5178,7 +5177,7 @@ mod tests {
                 make_file(&base.join("host").join(m), &secret);
             }
             let res = Resolution {
-                sysroot: base.join("root"),
+                sysroot: crate::resolver::Root::new(base.join("root")),
                 libs: vec![ResolvedLib {
                     soname: "libc.so.6".into(),
                     path: make_file(&libdir.join("libc.so.6"), &tiny_so(62)),
@@ -5219,7 +5218,7 @@ mod tests {
         let loader = make_file(&root.join("lib64/ld-linux-x86-64.so.2"), &tiny_so(62));
         let libc = make_file(&base.join("app/lib/libc.so.6"), &tiny_so(62));
         let res = Resolution {
-            sysroot: root,
+            sysroot: crate::resolver::Root::new(root),
             interpreter: Some(crate::resolver::ResolvedInterp {
                 image_path: PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
                 source: loader,
@@ -5589,7 +5588,7 @@ mod tests {
         assert_eq!(tree.unwrap().named, None);
         // Under `--sysroot` the name is the image's, without the root.
         let res = Resolution {
-            sysroot: root.clone(),
+            sysroot: crate::resolver::Root::new(root.clone()),
             ..Default::default()
         };
         let dest = tmp.path().join("sysroot");

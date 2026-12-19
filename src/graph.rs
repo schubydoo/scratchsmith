@@ -3,7 +3,7 @@
 //! audit view: it stages nothing.
 
 use crate::report::{DepGraphReport, DepNode};
-use crate::resolver::{self, push_unique, Resolution, Sysroot};
+use crate::resolver::{self, push_unique, Resolution, Root, Sysroot};
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,15 +12,14 @@ use std::path::Path;
 /// its dependency graph: one node per resolved object, keyed by real path, with edges
 /// pointing at real paths. Keying by path (not soname) means every edge resolves to a
 /// node and two objects never collide on one key.
-pub fn build(binary: &Path, includes: &[String], sysroot: Option<&Path>) -> Result<DepGraphReport> {
-    let root = sysroot.unwrap_or(Path::new("/"));
+pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraphReport> {
     // A binary under the root is found as the root sees it, as the resolver finds it, so the
     // graph's root node is the file the resolver read (TASK-339).
-    let real = match sysroot {
-        Some(root) => resolver::locate(root, binary)?,
-        None => binary.to_path_buf(),
+    let real = match root.is_host() {
+        true => binary.to_path_buf(),
+        false => resolver::locate(root.path(), binary)?,
     };
-    let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root), includes)?;
+    let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_hints();
     Ok(report(&real, resolution))
 }
@@ -84,10 +83,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         root: root_id,
         interpreter: resolution.interpreter_path(),
         libc: resolution.libc(),
-        sysroot: match resolution.sysroot.as_os_str().is_empty() {
-            true => "/".to_string(),
-            false => resolution.sysroot.display().to_string(),
-        },
+        sysroot: resolution.sysroot.path().display().to_string(),
         nodes,
         missing: resolution.missing,
     }
@@ -190,7 +186,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(built.success());
-        let report = build(&exe, &[], None).unwrap();
+        let report = build(&exe, &[], &Root::host()).unwrap();
+        assert_eq!(report.sysroot, "/");
         let root = &report.nodes[0];
         assert_eq!(root.needs.len(), 1, "{:?}", report.nodes);
         let loader = report
@@ -200,6 +197,20 @@ mod tests {
             .unwrap_or_else(|| panic!("no node for {}: {:?}", root.needs[0], report.nodes));
         assert_eq!(loader.name, "ld-musl-x86_64.so.1");
         assert!(report.missing.is_empty());
+    }
+
+    // TASK-482. A host pack reports its sysroot as `/`, and a `--sysroot` pack as the root.
+    #[test]
+    fn the_report_names_the_host_root_as_slash() {
+        let host = report(Path::new("/app"), Resolution::default());
+        assert_eq!(host.sysroot, "/");
+        let json = serde_json::to_value(&host).unwrap();
+        assert_eq!(json["sysroot"], "/");
+        let res = Resolution {
+            sysroot: Root::new("/srv/root"),
+            ..Resolution::default()
+        };
+        assert_eq!(report(Path::new("/app"), res).sysroot, "/srv/root");
     }
 
     #[test]
