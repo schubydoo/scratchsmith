@@ -1041,7 +1041,15 @@ fn dispatch(cli: Cli) -> Result<()> {
             binary,
             fail_on,
             format,
-        } => crate::lint::run(&binary, &fail_on, format),
+        } => {
+            let report = crate::lint::run(&binary, &fail_on)?;
+            // The report prints first, so a failing gate still leaves it whole on stdout.
+            match format {
+                Format::Text => println!("{}", report.to_text()),
+                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+            }
+            crate::lint::check_gates(&report)
+        }
         Command::Index {
             target,
             sources,

@@ -189,12 +189,11 @@ fn write_rows(
     write!(f, "  Fortify: {fortify}")
 }
 
-/// Analyze and print the hardening report (the `lint` subcommand). When `gates` are
-/// given, fail (non-zero) if any is violated, naming the offending checks — without
-/// a gate, lint only reports and always succeeds. The report prints first, in either
-/// format, so a failing gate still leaves the whole report on stdout. `no-fortify` cannot be
-/// checked on a musl binary, so it fails there as in 2.2.0, with a warning that says why.
-pub fn run(binary: &Path, gates: &[Gate], format: crate::cli::Format) -> Result<()> {
+/// Analyze the binary into the hardening report (the `lint` subcommand). The caller prints
+/// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
+/// `no-fortify` cannot be checked on a musl binary, so it fails there as in 2.2.0, with a
+/// warning that says why.
+pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
     let hardening = analyze_read(binary, &bytes)?;
@@ -215,17 +214,19 @@ pub fn run(binary: &Path, gates: &[Gate], format: crate::cli::Format) -> Result<
             crate::display::printable(binary)
         );
     }
-    match format {
-        crate::cli::Format::Text => println!("{}", text(&hardening, report.fortify_detectable)),
-        crate::cli::Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-    }
+    Ok(report)
+}
+
+/// Fail (non-zero) if the report violates any `--fail-on` gate, naming the offending checks.
+/// Without a gate, lint only reports and always succeeds.
+pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     if !report.violations.is_empty() {
         bail!("hardening gate failed: {}", report.violations.join(", "));
     }
     Ok(())
 }
 
-fn text(hardening: &Hardening, fortify_detectable: bool) -> String {
+pub(crate) fn text(hardening: &Hardening, fortify_detectable: bool) -> String {
     let mut out = String::new();
     write_rows(hardening, fortify_detectable, &mut out).expect("writing to a String cannot fail");
     out
