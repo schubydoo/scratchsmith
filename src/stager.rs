@@ -1063,6 +1063,27 @@ pub fn stage_default_includes(
     dest: &Path,
     nss: &NssSelection,
 ) -> Result<IncludeReport> {
+    let mut hooks = NssHooks {
+        after_walk: |_: &Path| {},
+        after_check: |_: &Path| {},
+    };
+    stage_default_includes_with(resolution, dest, nss, &mut hooks)
+}
+
+// Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Release passes no-ops.
+struct NssHooks<W, C> {
+    // Between the walk of a module's links and its open.
+    after_walk: W,
+    // Between a module's check and its copy.
+    after_check: C,
+}
+
+fn stage_default_includes_with(
+    resolution: &Resolution,
+    dest: &Path,
+    nss: &NssSelection,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
+) -> Result<IncludeReport> {
     let mut report = IncludeReport::default();
 
     // musl has no NSS and reads passwd and group itself, so a musl image gets the two files
@@ -1083,7 +1104,7 @@ pub fn stage_default_includes(
     let modules = nss.modules();
     if !modules.is_empty() {
         match glibc(resolution) {
-            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report)?,
+            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report, hooks)?,
             // Said plainly, not as a fault: a default `pack go` program is static.
             None => report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
@@ -1111,11 +1132,20 @@ fn stage_nss_modules(
     libc: &ResolvedLib,
     modules: &[&str],
     report: &mut IncludeReport,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
     let libc_info = crate::resolver::read_elf_info_in(resolution.root(), &libc.path)?;
     for name in modules {
-        stage_nss_module(resolution, dest, &dir.join(name), name, &libc_info, report)?;
+        stage_nss_module(
+            resolution,
+            dest,
+            &dir.join(name),
+            name,
+            &libc_info,
+            report,
+            hooks,
+        )?;
     }
     Ok(())
 }
@@ -1128,19 +1158,17 @@ fn stage_nss_module(
     name: &str,
     libc_info: &crate::resolver::ElfInfo,
     report: &mut IncludeReport,
+    hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let root = resolution.root();
-    let Some((file, real)) = open_nss_module(resolution, src)? else {
+    let Some((file, real)) = open_nss_module(resolution, src, &mut hooks.after_walk)? else {
         report
             .warnings
             .push(format!("NSS module not found: {name}"));
         return Ok(());
     };
     let read = check_nss_module(name, &real, &file, libc_info)?;
-    #[cfg(test)]
-    if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
-        swap(&real);
-    }
+    (hooks.after_check)(&real);
     // A module that is also a library of the binary (libresolv, or a libnss_*
     // in its DT_NEEDED) lands on the same image path as that library, so it
     // copies from the same pin, or this copy would replace the pinned one
@@ -1172,6 +1200,7 @@ fn stage_nss_module(
 fn open_nss_module(
     resolution: &Resolution,
     src: &Path,
+    mut after_walk: impl FnMut(&Path),
 ) -> Result<Option<(std::fs::File, PathBuf)>> {
     let root = resolution.root();
     // Under --sysroot a module's links are walked inside the root: the host's
@@ -1180,9 +1209,8 @@ fn open_nss_module(
         true => std::fs::canonicalize(src).ok(),
         false => crate::resolver::canonical_in(resolution.sysroot.path(), src),
     };
-    #[cfg(test)]
-    if let (Some(real), Some(swap)) = (&real, tests::AFTER_NSS_WALK.with(std::cell::Cell::get)) {
-        swap(real);
+    if let Some(real) = &real {
+        after_walk(real);
     }
     // The open stays in the root too, so a link swapped in after the walk cannot
     // lead to a host file (TASK-562). It does not wait on a FIFO.
@@ -2430,12 +2458,6 @@ mod tests {
         assert!(format!("{err:#}").starts_with("creating "), "{err:#}");
     }
 
-    // Runs between an NSS module's check and its copy, to swap the file there (TASK-410).
-    thread_local! {
-        pub(super) static AFTER_NSS_CHECK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
-    }
-
     // Runs between a locale entry's listing and its open (TASK-562).
     thread_local! {
         pub(super) static BEFORE_LOCALE_OPEN: std::cell::Cell<Option<fn(&Path)>> =
@@ -2928,12 +2950,6 @@ mod tests {
         let msg = format!("{:#}", result.expect_err("a link is refused"));
         assert!(msg.contains("is neither a file nor a directory"), "{msg}");
         assert!(!base.join("dest/LC_CTYPE").exists());
-    }
-
-    // Runs between an NSS module's walk in the root and its open (TASK-562).
-    thread_local! {
-        pub(super) static AFTER_NSS_WALK: std::cell::Cell<Option<fn(&Path)>> =
-            const { std::cell::Cell::new(None) };
     }
 
     // Build a fake source file with known bytes and return its canonical path.
@@ -5197,9 +5213,11 @@ mod tests {
         assert!(pin.is_some(), "a regular file is held open");
         res.elf_types.insert(resolv.clone(), info.unwrap().e_type);
         res.pins.insert(resolv.clone(), pin);
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(truncate)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: truncate,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed in place since scratchsmith read it")
@@ -5228,9 +5246,11 @@ mod tests {
             fs::write(real, bytes).unwrap();
         }
         let (_tmp, res, dest) = nss_fixture();
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(swap)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: swap,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         result.unwrap();
         let dir = res.libs[0].path.parent().unwrap();
         assert_eq!(
@@ -5249,9 +5269,11 @@ mod tests {
             fs::write(real, bytes).unwrap();
         }
         let (_tmp, res, dest) = nss_fixture();
-        AFTER_NSS_CHECK.with(|hook| hook.set(Some(write_in_place)));
-        let result = stage_default_includes(&res, &dest, &NssSelection::default());
-        AFTER_NSS_CHECK.with(|hook| hook.set(None));
+        let mut hooks = NssHooks {
+            after_walk: |_: &Path| {},
+            after_check: write_in_place,
+        };
+        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed while scratchsmith packed it"),
@@ -5295,9 +5317,12 @@ mod tests {
             };
             let dest = base.join("dest");
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-            AFTER_NSS_WALK.with(|hook| hook.set(Some(swap)));
-            let result = stage_default_includes(&res, &dest, &NssSelection::default());
-            AFTER_NSS_WALK.with(|hook| hook.set(None));
+            let mut hooks = NssHooks {
+                after_walk: swap,
+                after_check: |_: &Path| {},
+            };
+            let result =
+                stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert!(
                 walk_files(&dest)
