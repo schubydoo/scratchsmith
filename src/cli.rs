@@ -2,6 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::printable;
+use crate::report::TextReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
@@ -980,10 +981,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 let report = crate::pack::pack(&binary, &opts, sink.clone())?;
                 // The report prints first, so a failed post-pack hook still leaves CI the
                 // digest of what was delivered.
-                match format {
-                    Format::Text => println!("{}", report.to_text()),
-                    Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-                }
+                emit(&report, format)?;
                 if hooks.has(crate::hooks::Stage::PostPack) {
                     let post_pack = || -> Result<()> {
                         let mut file = tempfile::NamedTempFile::new()
@@ -1009,10 +1007,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         } => {
             let report = crate::lint::run(&binary, &fail_on)?;
             // The report prints first, so a failing gate still leaves it whole on stdout.
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             crate::lint::check_gates(&report)
         }
         Command::Index {
@@ -1028,10 +1023,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             let pushed = target.clone();
             let report = index_report(target, outcome, sign)
                 .with_context(|| format!("the index {pushed} was pushed, but it is not signed"))?;
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             Ok(())
         }
         Command::Verify {
@@ -1056,10 +1048,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 sbom: sbom.then(|| sbom_format.unwrap_or(SbomFormat::CyclonedxJson)),
             };
             let report = crate::verify::run(&request)?;
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             Ok(())
         }
         Command::Graph {
@@ -1070,10 +1059,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         } => {
             let root = sysroot_dir(sysroot)?;
             let report = crate::graph::build(&binary, &include, &root)?;
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             // Print the graph first, then fail loudly on any unresolved dependency so a
             // text-mode CI gate does not pass on a binary that could not be packed.
             crate::graph::check_complete(&report)
@@ -1088,10 +1074,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 eprintln!("warning: {warning}");
             }
             let report = crate::diff::build(&before, &after)?;
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             // With --exit-code, drift is a failure so CI can gate on it (like `git diff`).
             if exit_code && report.has_changes() {
                 bail!("rootfs directories differ");
@@ -1115,13 +1098,20 @@ fn dispatch(cli: Cli) -> Result<()> {
                     crate::unpack::shown_archive_text(path)
                 );
             }
-            match format {
-                Format::Text => println!("{}", report.to_text()),
-                Format::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-            }
+            emit(&report, format)?;
             Ok(())
         }
     }
+}
+
+// The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
+// newline.
+fn emit(report: &(impl TextReport + serde::Serialize), format: Format) -> Result<()> {
+    match format {
+        Format::Text => println!("{}", report.to_text()),
+        Format::Json => println!("{}", serde_json::to_string_pretty(report)?),
+    }
+    Ok(())
 }
 
 // Where a config boolean that came out true is set, and how to turn it off. Profiles OR
