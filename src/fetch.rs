@@ -16,7 +16,7 @@ const GO_INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
 const GO_FLAGS: &str = "-trimpath -mod=readonly";
 
 /// Where to get Go; `doctor` names it too.
-pub const GO_URL: &str = "https://go.dev/dl/";
+pub(crate) const GO_URL: &str = "https://go.dev/dl/";
 
 fn go_hint() -> String {
     format!("pack go needs the Go toolchain on PATH: {GO_URL}")

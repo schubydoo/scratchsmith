@@ -342,10 +342,10 @@ fn run_tool(tool: Tool, args: &[OsString], io: Io) -> Result<()> {
     run_tool_capture(tool, args, io).map(|_| ())
 }
 
-/// Where to get syft, grype and cosign; `doctor` names them too.
-pub const SYFT_URL: &str = "https://github.com/anchore/syft";
-pub const GRYPE_URL: &str = "https://github.com/anchore/grype";
-pub const COSIGN_URL: &str = "https://github.com/sigstore/cosign";
+// Where to get syft, grype and cosign; `doctor` names them too.
+pub(crate) const SYFT_URL: &str = "https://github.com/anchore/syft";
+pub(crate) const GRYPE_URL: &str = "https://github.com/anchore/grype";
+pub(crate) const COSIGN_URL: &str = "https://github.com/sigstore/cosign";
 
 // The tools this module runs.
 #[derive(Clone, Copy)]

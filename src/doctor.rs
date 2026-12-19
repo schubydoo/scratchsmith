@@ -28,6 +28,7 @@ struct Tool {
 // How `doctor` asks a tool for its version.
 #[derive(PartialEq, Eq)]
 enum Probe {
+    // `locate`: PATH, then the system sbins where ldconfig usually lives.
     OnPath,
     // Where `--init` looks, not PATH: see `tini_status`.
     Tini,
@@ -542,6 +543,16 @@ mod tests {
         let names: Vec<_> = probe_with(fake_new_rpm).iter().map(|s| s.name).collect();
         let tools: Vec<_> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(names, tools);
+    }
+
+    #[test]
+    fn only_tini_and_rpm_have_their_own_probe() {
+        for tool in TOOLS {
+            let tini = tool.probe == Probe::Tini;
+            let rpm = tool.probe == Probe::Rpm;
+            assert_eq!(tini, tool.name == "tini", "{}", tool.name);
+            assert_eq!(rpm, tool.name == "rpm", "{}", tool.name);
+        }
     }
 
     #[test]
