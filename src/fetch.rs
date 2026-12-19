@@ -313,8 +313,8 @@ struct GoEnv {
     cc: String,
 }
 
-// Every go call goes through here. GOTOOLCHAIN=local stops go from downloading and running
-// another toolchain. Set nothing else: each call adds its own environment.
+// Every go call in this module goes through here. GOTOOLCHAIN=local stops go from downloading
+// and running another toolchain. Set nothing else: each call adds its own environment.
 fn go_command() -> Command {
     let mut command = Command::new("go");
     command.env("GOTOOLCHAIN", "local");
