@@ -579,7 +579,7 @@ jobs:
     # and lists each failed lint. A push to main has no head_ref, so the job skips there.
     # cargo-semver-checks needs nightly rustdoc JSON, which the action installs and manages.
     name: semver-checks (informational)
-    if: github.event.pull_request.draft != true && github.head_ref == 'release'
+    if: github.event.pull_request.draft != true && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10 # slowest of 12 green runs ~75s; 10-minute floor
     steps:
