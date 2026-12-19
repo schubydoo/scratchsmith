@@ -3,7 +3,8 @@
 
 ``.github/workflows/security.yml`` pins jactionlint by ``JACTIONLINT_VERSION`` and by the
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
-``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way.
+``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way,
+and its ``usage diff`` job pins usage.
 Renovate bumps the version through the ``# renovate:`` annotation, but it cannot rewrite the sha256:
 the ``github-releases`` datasource exposes the git-tag commit, not the asset's file hash.
 GitHub publishes a per-asset SHA-256 (the ``digest`` field of a release asset), so this
@@ -90,6 +91,17 @@ PINS: tuple[WorkflowPin, ...] = (
         sha_re=re.compile(r'DUCKDB_SHA256:\s*"([0-9a-f]{64})"'),
         tag=lambda v: f"v{v}",
         asset=lambda v: "duckdb-cli-linux-amd64.tar.gz",
+    ),
+    # The CLI of the `usage diff` job in ci.yml. Its version follows the usage-lib pin in
+    # Cargo.toml.
+    WorkflowPin(
+        path=".github/workflows/ci.yml",
+        owner="jdx",
+        repo="usage",
+        version_re=re.compile(r'USAGE_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'USAGE_SHA256:\s*"([0-9a-f]{64})"'),
+        tag=lambda v: f"v{v}",
+        asset=lambda v: "usage-x86_64-unknown-linux-musl.tar.gz",
     ),
 )
 

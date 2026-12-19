@@ -87,6 +87,11 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 [dev-dependencies]
 # Deterministic mock registry for the identity-token exchange test (no live network).
 wiremock = "=0.6.5"
+# The usage spec of the CLI, for the `usage diff --breaking` contract check (tests/usage_spec.rs).
+# Only the clap conversion: the default docs features pull in a template engine. The exact pin
+# matches USAGE_VERSION in ci.yml, because the committed released spec and the current one must
+# come from the same version. Bump both together.
+usage-lib = { version = "=7.6.1", default-features = false, features = ["clap"] }
 
 # fuzz/ is a member so that it shares Cargo.lock. default-members keeps a bare cargo command
 # at the root on the scratchsmith crate alone.
