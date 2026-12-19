@@ -3516,7 +3516,7 @@ fn cpu_entries(
 }
 
 // One hint for each CPU-specific copy of a missing bare `soname`. `search` and `cpu` are index
-// for index, as `search` and `search_gaps` are in the walk.
+// for index, as `dirs` and `gaps` are in a `SearchDirs`.
 fn cpu_copy_hints(
     soname: &str,
     search: &[PathBuf],
