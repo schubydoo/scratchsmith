@@ -1083,87 +1083,7 @@ pub fn stage_default_includes(
     let modules = nss.modules();
     if !modules.is_empty() {
         match glibc(resolution) {
-            Some(libc) => {
-                let dir = libc.path.parent().unwrap_or(Path::new("/"));
-                let root = resolution.root();
-                let libc_info = crate::resolver::read_elf_info_in(root, &libc.path)?;
-                for name in modules {
-                    let src = dir.join(name);
-                    // Under --sysroot a module's links are walked inside the root: the host's
-                    // copy would not match the staged libc.
-                    let real = match resolution.sysroot.is_host() {
-                        true => std::fs::canonicalize(&src).ok(),
-                        false => crate::resolver::canonical_in(resolution.sysroot.path(), &src),
-                    };
-                    #[cfg(test)]
-                    if let (Some(real), Some(swap)) =
-                        (&real, tests::AFTER_NSS_WALK.with(std::cell::Cell::get))
-                    {
-                        swap(real);
-                    }
-                    // The open stays in the root too, so a link swapped in after the walk cannot
-                    // lead to a host file (TASK-562). It does not wait on a FIFO.
-                    let opened =
-                        real.map(|real| (crate::resolver::open_in(root, &real, true), real));
-                    let (file, real) = match opened {
-                        Some((Ok(file), real)) => (file, real),
-                        // The walk proved it there (the host's, or the one inside the root), so
-                        // the root changed under the pack. A host path outside the root that
-                        // `canonical_in` passed through unwalked is only missing.
-                        Some((Err(e), real))
-                            if e.kind() == std::io::ErrorKind::NotFound
-                                && (resolution.sysroot.is_host()
-                                    || real.starts_with(&resolution.sysroot)) =>
-                        {
-                            return Err(e).with_context(|| nss_changed(&real));
-                        }
-                        Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => {
-                            report
-                                .warnings
-                                .push(format!("NSS module not found: {name}"));
-                            continue;
-                        }
-                        Some((Err(e), real)) => {
-                            return Err(e)
-                                .with_context(|| format!("cannot read {}", printable(&real)));
-                        }
-                        None => {
-                            report
-                                .warnings
-                                .push(format!("NSS module not found: {name}"));
-                            continue;
-                        }
-                    };
-                    let read = check_nss_module(name, &real, &file, &libc_info)?;
-                    #[cfg(test)]
-                    if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
-                        swap(&real);
-                    }
-                    // A module that is also a library of the binary (libresolv, or a libnss_*
-                    // in its DT_NEEDED) lands on the same image path as that library, so it
-                    // copies from the same pin, or this copy would replace the pinned one
-                    // (TASK-405). Any other copies from the file just checked, never opened
-                    // again by name.
-                    let pin = resolution.pins.get(&real);
-                    let image = resolution.image_path(&src);
-                    let staged = match pin {
-                        Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
-                        None => copy_from_handle(&real, &file, None, dest, &image)?,
-                    };
-                    // A write in place can still change the file after its check, so the copy
-                    // must be the bytes just checked (TASK-410). A held module's copy is refused
-                    // by its stamp in `copy_from_handle` instead (TASK-574).
-                    if pin.is_none() {
-                        let digest = resolution.pins.digest(&real).unwrap_or(&read);
-                        check_staged_digest(&real, &staged, Some(digest))?;
-                    }
-                    // The same check on the copy, so a link swapped in after the first
-                    // read does not ship (TASK-370).
-                    check_staged_nss(name, &real, &staged, &libc_info)?;
-                    crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
-                    report.staged.push(src);
-                }
-            }
+            Some(libc) => stage_nss_modules(resolution, dest, libc, &modules, &mut report)?,
             // Said plainly, not as a fault: a default `pack go` program is static.
             None => report.warnings.push(
                 "no NSS modules staged: the binary links no libc, as a static program such as a \
@@ -1182,6 +1102,106 @@ pub fn stage_default_includes(
     }
 
     Ok(report)
+}
+
+// The NSS modules `modules`, from libc's directory.
+fn stage_nss_modules(
+    resolution: &Resolution,
+    dest: &Path,
+    libc: &ResolvedLib,
+    modules: &[&str],
+    report: &mut IncludeReport,
+) -> Result<()> {
+    let dir = libc.path.parent().unwrap_or(Path::new("/"));
+    let libc_info = crate::resolver::read_elf_info_in(resolution.root(), &libc.path)?;
+    for name in modules {
+        stage_nss_module(resolution, dest, &dir.join(name), name, &libc_info, report)?;
+    }
+    Ok(())
+}
+
+// One NSS module: check, copy, digest, re-check. The TOCTOU guards rely on that order.
+fn stage_nss_module(
+    resolution: &Resolution,
+    dest: &Path,
+    src: &Path,
+    name: &str,
+    libc_info: &crate::resolver::ElfInfo,
+    report: &mut IncludeReport,
+) -> Result<()> {
+    let root = resolution.root();
+    let Some((file, real)) = open_nss_module(resolution, src)? else {
+        report
+            .warnings
+            .push(format!("NSS module not found: {name}"));
+        return Ok(());
+    };
+    let read = check_nss_module(name, &real, &file, libc_info)?;
+    #[cfg(test)]
+    if let Some(swap) = tests::AFTER_NSS_CHECK.with(std::cell::Cell::get) {
+        swap(&real);
+    }
+    // A module that is also a library of the binary (libresolv, or a libnss_*
+    // in its DT_NEEDED) lands on the same image path as that library, so it
+    // copies from the same pin, or this copy would replace the pinned one
+    // (TASK-405). Any other copies from the file just checked, never opened
+    // again by name.
+    let pin = resolution.pins.get(&real);
+    let image = resolution.image_path(src);
+    let staged = match pin {
+        Some(pin) => copy_pinned(&real, Some(pin), root, dest, &image)?,
+        None => copy_from_handle(&real, &file, None, dest, &image)?,
+    };
+    // A write in place can still change the file after its check, so the copy
+    // must be the bytes just checked (TASK-410). A held module's copy is refused
+    // by its stamp in `copy_from_handle` instead (TASK-574).
+    if pin.is_none() {
+        let digest = resolution.pins.digest(&real).unwrap_or(&read);
+        check_staged_digest(&real, &staged, Some(digest))?;
+    }
+    // The same check on the copy, so a link swapped in after the first
+    // read does not ship (TASK-370).
+    check_staged_nss(name, &real, &staged, libc_info)?;
+    crate::verbose::line(|| format!("staged the NSS module {}", src.display()));
+    report.staged.push(src.to_path_buf());
+    Ok(())
+}
+
+// Walk a module's links and open what they reach, with its real path. `None` when it is
+// missing.
+fn open_nss_module(
+    resolution: &Resolution,
+    src: &Path,
+) -> Result<Option<(std::fs::File, PathBuf)>> {
+    let root = resolution.root();
+    // Under --sysroot a module's links are walked inside the root: the host's
+    // copy would not match the staged libc.
+    let real = match resolution.sysroot.is_host() {
+        true => std::fs::canonicalize(src).ok(),
+        false => crate::resolver::canonical_in(resolution.sysroot.path(), src),
+    };
+    #[cfg(test)]
+    if let (Some(real), Some(swap)) = (&real, tests::AFTER_NSS_WALK.with(std::cell::Cell::get)) {
+        swap(real);
+    }
+    // The open stays in the root too, so a link swapped in after the walk cannot
+    // lead to a host file (TASK-562). It does not wait on a FIFO.
+    let opened = real.map(|real| (crate::resolver::open_in(root, &real, true), real));
+    match opened {
+        Some((Ok(file), real)) => Ok(Some((file, real))),
+        // The walk proved it there (the host's, or the one inside the root), so
+        // the root changed under the pack. A host path outside the root that
+        // `canonical_in` passed through unwalked is only missing.
+        Some((Err(e), real))
+            if e.kind() == std::io::ErrorKind::NotFound
+                && (resolution.sysroot.is_host() || real.starts_with(&resolution.sysroot)) =>
+        {
+            Err(e).with_context(|| nss_changed(&real))
+        }
+        Some((Err(e), _)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Some((Err(e), real)) => Err(e).with_context(|| format!("cannot read {}", printable(&real))),
+        None => Ok(None),
+    }
 }
 
 // The minimal /etc/passwd and /etc/group.
@@ -1269,46 +1289,8 @@ pub fn strip_and_measure_with(
     strip: Option<&str>,
     upx: bool,
 ) -> Result<SizeReport> {
-    // The ELF files we placed: the binary, the loader, and every resolved library. UPX
-    // compresses the executable ONLY — compressing the loader or a shared library would
-    // break startup — so it is applied to the binary (the first target) alone.
-    // Each target is (file to measure, path the report shows).
-    let shown = |p: PathBuf| {
-        let label = display_image_path(dest, &p);
-        (p, label)
-    };
     let binary = staged_path(dest, &tree.entrypoint, false)?;
-    let mut targets: Vec<(PathBuf, String)> = vec![shown(binary.clone())];
-    // Measure the loader where stage_files put it (strip rewrites in place, so never the
-    // raw join), but keep reporting it by its PT_INTERP string, as `interpreter` does.
-    match (&tree.loader, &resolution.interpreter) {
-        (Some(loader), Some(interp)) => {
-            let label = display_image_path(dest, &under(dest, &interp.image_path));
-            targets.push((under(dest, loader), label));
-        }
-        (None, None) => {}
-        // `stage_files` fills both from one resolution; a mismatch would skip the loader.
-        _ => bail!("the staged tree and the resolution disagree about the loader"),
-    }
-    // Measure where the walk resolved the library, but label it by its own path, as the
-    // loader is labelled above.
-    for lib in &resolution.libs {
-        // The loader reached again by its real path is the same file, already counted above.
-        if tree.loader.is_some() && is_loader_alias(resolution, lib) {
-            continue;
-        }
-        let image = resolution.image_path(&lib.path);
-        let staged = staged_path(dest, &image, false)?;
-        targets.push((staged, display_image_path(dest, &under(dest, &image))));
-    }
-    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
-    for module in extra {
-        if is_shared_object_name(module) && !is_lib(module) {
-            let image = resolution.image_path(module);
-            let staged = staged_path(dest, &image, false)?;
-            targets.push((staged, display_image_path(dest, &under(dest, &image))));
-        }
-    }
+    let targets = size_targets(dest, tree, resolution, extra, &binary)?;
 
     let mut report = SizeReport {
         stripped: strip.is_some(),
@@ -1344,6 +1326,55 @@ pub fn strip_and_measure_with(
         });
     }
     Ok(report)
+}
+
+// The ELF files we placed: the binary, the loader, and every resolved library, then the
+// shared objects of `extra`. UPX compresses the executable ONLY — compressing the loader or
+// a shared library would break startup — so it is applied to the binary (the first target)
+// alone. Each target is (file to measure, path the report shows).
+fn size_targets(
+    dest: &Path,
+    tree: &StagedTree,
+    resolution: &Resolution,
+    extra: &[PathBuf],
+    binary: &Path,
+) -> Result<Vec<(PathBuf, String)>> {
+    let shown = |p: PathBuf| {
+        let label = display_image_path(dest, &p);
+        (p, label)
+    };
+    let mut targets: Vec<(PathBuf, String)> = vec![shown(binary.to_path_buf())];
+    // Measure the loader where stage_files put it (strip rewrites in place, so never the
+    // raw join), but keep reporting it by its PT_INTERP string, as `interpreter` does.
+    match (&tree.loader, &resolution.interpreter) {
+        (Some(loader), Some(interp)) => {
+            let label = display_image_path(dest, &under(dest, &interp.image_path));
+            targets.push((under(dest, loader), label));
+        }
+        (None, None) => {}
+        // `stage_files` fills both from one resolution; a mismatch would skip the loader.
+        _ => bail!("the staged tree and the resolution disagree about the loader"),
+    }
+    // Measure where the walk resolved the library, but label it by its own path, as the
+    // loader is labelled above.
+    for lib in &resolution.libs {
+        // The loader reached again by its real path is the same file, already counted above.
+        if tree.loader.is_some() && is_loader_alias(resolution, lib) {
+            continue;
+        }
+        let image = resolution.image_path(&lib.path);
+        let staged = staged_path(dest, &image, false)?;
+        targets.push((staged, display_image_path(dest, &under(dest, &image))));
+    }
+    let is_lib = |p: &Path| resolution.libs.iter().any(|l| l.path == p);
+    for module in extra {
+        if is_shared_object_name(module) && !is_lib(module) {
+            let image = resolution.image_path(module);
+            let staged = staged_path(dest, &image, false)?;
+            targets.push((staged, display_image_path(dest, &under(dest, &image))));
+        }
+    }
+    Ok(targets)
 }
 
 // The argument bytes one strip call may carry: half of Linux's smallest ARG_MAX (128 KiB),
@@ -1592,8 +1623,57 @@ fn stage_files_at(
         );
     }
 
-    // Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
-    // that same absolute path is the default entrypoint.
+    let binary_real = stage_binary(binary, resolution, dest, at)?;
+
+    // The path the USER named is not always the real one. `pack /usr/bin/python3` follows a
+    // link to python3.13, and the image then has no /usr/bin/python3 at all, which is a
+    // surprise for anything that execs the name rather than the target. Put the link back,
+    // unless the caller asked for the flattening default. Its target IS staged (just above),
+    // so it can never dangle, and the entrypoint stays the real path either way.
+    //
+    // The value is RELATIVE, like every other link the stager writes. An absolute value
+    // resolves against the host root whenever the tree is not mounted as `/`, which is the
+    // whole of the `--no-build --output DIR` case.
+    // A binary placed with `at` has no name of its own in the image to link back.
+    let named = match at {
+        Some(_) => None,
+        None => Some(resolution.image_path(&named_binary_path(named.unwrap_or(binary))?)),
+    }
+    .filter(|named| *named != binary_real);
+    let named_linked = named.is_some() && symlinks != SymlinkMode::CopyAll;
+    if let Some(named) = named.as_ref().filter(|_| named_linked) {
+        stage_name_link(dest, named, &binary_real)?;
+    }
+
+    let loader = stage_loader(resolution, dest)?;
+
+    stage_libs(resolution, dest, loader.as_deref())?;
+    if let Some(search) = &resolution.musl {
+        for (at, real) in &search.links {
+            let at = resolution.image_path(at);
+            link_found_path(dest, &at, &resolution.image_path(real))?;
+        }
+    }
+
+    Ok(StagedTree {
+        root: dest.to_path_buf(),
+        entrypoint: binary_real,
+        loader,
+        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
+        machine: None,
+        named,
+        named_linked,
+    })
+}
+
+// Mirror the binary at its real path so any $ORIGIN-relative RPATH still resolves;
+// that same absolute path is the default entrypoint. Returns that image path.
+fn stage_binary(
+    binary: &Path,
+    resolution: &Resolution,
+    dest: &Path,
+    at: Option<&Path>,
+) -> Result<PathBuf> {
     // Under `--sysroot` the binary is already its real path in the root (TASK-339), and the
     // host's walk could leave the root through a link swapped in since.
     let in_root = !resolution.sysroot.is_host() && binary.starts_with(&resolution.sysroot);
@@ -1615,38 +1695,28 @@ fn stage_files_at(
             binary_real.display()
         )
     });
+    Ok(binary_real)
+}
 
-    // The path the USER named is not always the real one. `pack /usr/bin/python3` follows a
-    // link to python3.13, and the image then has no /usr/bin/python3 at all, which is a
-    // surprise for anything that execs the name rather than the target. Put the link back,
-    // unless the caller asked for the flattening default. Its target IS staged (just above),
-    // so it can never dangle, and the entrypoint stays the real path either way.
-    //
-    // The value is RELATIVE, like every other link the stager writes. An absolute value
-    // resolves against the host root whenever the tree is not mounted as `/`, which is the
-    // whole of the `--no-build --output DIR` case.
-    // A binary placed with `at` has no name of its own in the image to link back.
-    let named = match at {
-        Some(_) => None,
-        None => Some(resolution.image_path(&named_binary_path(named.unwrap_or(binary))?)),
+// Link the name the user gave to the staged binary, unless that path is staged already.
+fn stage_name_link(dest: &Path, named: &Path, binary_real: &Path) -> Result<()> {
+    if !is_staged(dest, named) {
+        let dir = named.parent().unwrap_or(Path::new("/"));
+        place_symlink(dest, named, &relative_link_value(dir, binary_real))?;
+        crate::verbose::line(|| {
+            format!(
+                "linked {} to the binary {}",
+                named.display(),
+                binary_real.display()
+            )
+        });
     }
-    .filter(|named| *named != binary_real);
-    let named_linked = named.is_some() && symlinks != SymlinkMode::CopyAll;
-    if let Some(named) = named.as_ref().filter(|_| named_linked) {
-        if !is_staged(dest, named) {
-            let dir = named.parent().unwrap_or(Path::new("/"));
-            place_symlink(dest, named, &relative_link_value(dir, &binary_real))?;
-            crate::verbose::line(|| {
-                format!(
-                    "linked {} to the binary {}",
-                    named.display(),
-                    binary_real.display()
-                )
-            });
-        }
-    }
+    Ok(())
+}
 
-    // The kernel execs PT_INTERP verbatim, so the loader must live where that path resolves.
+// The kernel execs PT_INTERP verbatim, so the loader must live where that path resolves.
+// Returns where it was staged.
+fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>> {
     let loader = match &resolution.interpreter {
         Some(interp) => {
             let target = interp_target(dest, &interp.image_path)?;
@@ -1669,59 +1739,55 @@ fn stage_files_at(
         }
         None => None,
     };
+    Ok(loader)
+}
 
-    // Each library: place the real file, then recreate the soname symlink the loader
-    // looks up when the real file name differs (the versioned-soname case).
+// Each library: place the real file, then recreate the soname symlink the loader
+// looks up when the real file name differs (the versioned-soname case).
+fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<()> {
     for lib in &resolution.libs {
-        let image = resolution.image_path(&lib.path);
-        // On a merged-/usr host the loader has two names: PT_INTERP (`/lib64/...`) and the
-        // real path libc's DT_NEEDED resolves to. One host file stays one file in the image.
-        match loader.as_ref().filter(|_| is_loader_alias(resolution, lib)) {
-            Some(loader) => {
-                link_to_loader(dest, &image, loader)?;
-                crate::verbose::line(|| {
-                    format!("linked {} to the interpreter", lib.path.display())
-                });
-            }
-            None => {
-                let pin = resolution.pins.get(&lib.path);
-                let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
-                let digest = resolution.pins.digest(&lib.path);
-                check_staged_digest(&lib.path, &staged, digest)?;
-                if !resolution.pins.holds(&lib.path) {
-                    let e_type = resolution.elf_types.get(&lib.path).copied();
-                    check_staged_copy(&lib.path, &staged, e_type)?;
-                }
-                crate::verbose::line(|| format!("staged {}", lib.path.display()));
-            }
-        }
-        if lib.path.file_name() != Some(OsStr::new(&lib.soname)) {
-            symlink_soname(dest, &image, &lib.soname)?;
-            crate::verbose::line(|| {
-                format!(
-                    "linked the soname `{}` to {}",
-                    lib.soname,
-                    lib.path.display()
-                )
-            });
-        }
+        stage_lib(resolution, dest, lib, loader)?;
     }
-    if let Some(search) = &resolution.musl {
-        for (at, real) in &search.links {
-            let at = resolution.image_path(at);
-            link_found_path(dest, &at, &resolution.image_path(real))?;
-        }
-    }
+    Ok(())
+}
 
-    Ok(StagedTree {
-        root: dest.to_path_buf(),
-        entrypoint: binary_real,
-        loader,
-        // `pack` sets it from the ELF read it already did, so a read error there fails loud.
-        machine: None,
-        named,
-        named_linked,
-    })
+fn stage_lib(
+    resolution: &Resolution,
+    dest: &Path,
+    lib: &ResolvedLib,
+    loader: Option<&Path>,
+) -> Result<()> {
+    let image = resolution.image_path(&lib.path);
+    // On a merged-/usr host the loader has two names: PT_INTERP (`/lib64/...`) and the
+    // real path libc's DT_NEEDED resolves to. One host file stays one file in the image.
+    match loader.filter(|_| is_loader_alias(resolution, lib)) {
+        Some(loader) => {
+            link_to_loader(dest, &image, loader)?;
+            crate::verbose::line(|| format!("linked {} to the interpreter", lib.path.display()));
+        }
+        None => {
+            let pin = resolution.pins.get(&lib.path);
+            let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
+            let digest = resolution.pins.digest(&lib.path);
+            check_staged_digest(&lib.path, &staged, digest)?;
+            if !resolution.pins.holds(&lib.path) {
+                let e_type = resolution.elf_types.get(&lib.path).copied();
+                check_staged_copy(&lib.path, &staged, e_type)?;
+            }
+            crate::verbose::line(|| format!("staged {}", lib.path.display()));
+        }
+    }
+    if lib.path.file_name() != Some(OsStr::new(&lib.soname)) {
+        symlink_soname(dest, &image, &lib.soname)?;
+        crate::verbose::line(|| {
+            format!(
+                "linked the soname `{}` to {}",
+                lib.soname,
+                lib.path.display()
+            )
+        });
+    }
+    Ok(())
 }
 
 // The image path for the name the user gave. `std::path::absolute` keeps a `..`, so
@@ -3287,6 +3353,21 @@ mod tests {
             "loader must be at its PT_INTERP path"
         );
         assert_eq!(fs::read(&staged_loader).unwrap(), b"LOADER");
+    }
+
+    // The loader is staged before the libraries, so a pack where both fail names the loader.
+    #[test]
+    fn the_loader_is_staged_before_the_libraries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        let binary = make_file(&src.join("app"), b"binary");
+        let mut res = with_interp("/lib64/ld.so", &src.join("gone-ld.so"));
+        res.libs = with_lib("libgone.so.1", &src.join("libgone.so.1")).libs;
+        let err = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("gone-ld.so"), "{err}");
+        assert!(!err.contains("libgone"), "{err}");
     }
 
     // A musl resolution under `src`: the loader, and the system dirs its search used.
