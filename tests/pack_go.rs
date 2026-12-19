@@ -176,6 +176,72 @@ fn other_refusals_exit_2_before_any_build() {
     }
 }
 
+// The refusals that run last, the sink rules and the push reference, still come before the
+// build. The fake `go` marks any call, and the last pack shows that it would.
+#[test]
+fn the_last_refusals_start_no_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join("built");
+    let path = fake_tools(
+        tmp.path(),
+        &[("go", &format!("touch '{}'\nexit 1", mark.display()))],
+    );
+    let archive = tmp.path().join("x.oci.tar");
+    let archive = archive.to_str().unwrap();
+    let go = ["pack", "go", "a.com/b@v1.0.0"];
+    let cases: [(&[&str], &str); 10] = [
+        (&["--sign"], "--sign needs a push target"),
+        (&["--sign", "--oci-archive", archive], "Drop --oci-archive"),
+        (&["--push-untagged"], "--push-untagged needs a push target"),
+        (
+            &["--push", "localhost:5000/Bad:1"],
+            "invalid image reference",
+        ),
+        (
+            &["--push", "localhost:5000/x:1", "--push-untagged"],
+            "drop `:1` from localhost:5000/x:1",
+        ),
+        (
+            &["--smoke", "--oci-archive", archive],
+            "isn't supported with --oci-archive",
+        ),
+        (
+            &["--upx", "--scan-fail-on", "high"],
+            "cannot go with --scan-fail-on",
+        ),
+        (
+            &["--locale", "C.utf8", "--locale", "C.utf8"],
+            "given more than once",
+        ),
+        (
+            &["--add-file", "./a:/etc/x", "--add-file", "./b:/etc/x"],
+            "/etc/x is given more than once",
+        ),
+        (&["--max-size", "big"], "invalid size 'big'"),
+    ];
+    for (extra, says) in cases {
+        let out = scratchsmith()
+            .args(go)
+            .args(extra)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{extra:?}: {}", stderr(&out));
+        assert!(!mark.exists(), "{extra:?} started a build");
+    }
+    let rootfs = tmp.path().join("rootfs");
+    scratchsmith()
+        .args(go)
+        .arg("-n")
+        .arg("-o")
+        .arg(&rootfs)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(mark.exists(), "the fake go was never called");
+}
+
 #[test]
 fn one_positional_go_is_still_a_file() {
     let tmp = tempfile::tempdir().unwrap();
