@@ -2027,9 +2027,7 @@ fn walk(
             // error named a copy. `check_lib_policy` runs after `stager::stage`, so the
             // --require/--deny gate was never reached rather than blind.
             //
-            // No library is a FIFO, a device or a socket, and the name came out of an ELF. A
-            // FIFO with no writer blocks the open forever, and one with a writer never has to
-            // end. Refuse it before the read opens it. An unreadable path is left to the read.
+            // A name out of an ELF that reaches a file that is not a regular one is refused unread.
             refuse_unless_regular(&obj_path, soname, &real, i < declared)?;
             // A corrupt ELF fails here. A corrupt loader already failed at PT_INTERP above.
             // A FIFO swapped in after that stat is not waited on (TASK-562).
@@ -6532,6 +6530,28 @@ pub(crate) mod tests {
         );
     }
 
+    // An --include is the operator's: a FIFO named there is not refused as a declared name.
+    #[test]
+    fn an_included_fifo_is_not_refused_as_a_declared_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let exe = root.join("app/exe");
+        touch(&exe);
+        let fifo = root.join("plug/plugin.fifo");
+        fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+        mkfifo(&fifo);
+        // The scripted read opens nothing and finds no ELF, so the FIFO is a leaf.
+        let infos = HashMap::from([(canonical(&exe), elf(&[], &[], &[], None))]);
+        let res = resolve_with(
+            &exe,
+            &Sysroot::new(root),
+            &["/plug/plugin.fifo".to_string()],
+            &MapSource { infos },
+        )
+        .unwrap();
+        assert_eq!(res.libs.len(), 1, "{res:?}");
+    }
+
     #[test]
     fn an_included_fifo_that_starts_like_an_elf_fails_in_2_0() {
         // 1.x did not warn for a file that is not a regular file, and kept it as a leaf.
@@ -10509,15 +10529,31 @@ pub(crate) mod tests {
             let exe = setup(root);
             let fifo = root.join("lib/libfifo.so.1");
             mkfifo(&fifo);
-            // No leaf scan: it would read the FIFO. The scripted read would find no ELF.
-            let infos = HashMap::from([
+            // Scripted facts for the binary and the loader, real reads for the rest, so a read
+            // that ran would open the FIFO and block.
+            struct ScriptedOrRead(HashMap<PathBuf, ElfInfo>);
+            impl LinkInfoSource for ScriptedOrRead {
+                fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
+                    match self.0.get(&canonical(path)) {
+                        Some(info) => Ok(Some(info.clone())),
+                        None => GoblinSource.read(path),
+                    }
+                }
+            }
+            let src = ScriptedOrRead(HashMap::from([
                 (canonical(&exe), bin(&["libfifo.so.1"], &[], &[])),
                 (
                     canonical(&root.join(LOADER.trim_start_matches('/'))),
                     elf(&[], &[], &[], None),
                 ),
-            ]);
-            let err = resolve_err(&exe, root, &[], &MapSource { infos });
+            ]));
+            let (exe2, root2) = (exe.clone(), root.clone());
+            let err = returns(move || {
+                format!(
+                    "{:#}",
+                    resolve_with(&exe2, &Sysroot::new(&root2), &[], &src).unwrap_err()
+                )
+            });
             assert_eq!(
                 err,
                 format!(
@@ -10553,6 +10589,72 @@ pub(crate) mod tests {
                     canonical(&exe).display(),
                     lib.display()
                 )
+            );
+        }
+
+        // An --include is the operator's: a FIFO named there is not refused as a declared name.
+        #[test]
+        fn an_included_fifo_is_not_refused_as_a_declared_name() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let fifo = root.join("plug/plugin.fifo");
+            fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+            mkfifo(&fifo);
+            // No leaf scan: it would read the FIFO. The scripted read finds no ELF, a leaf.
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&[], &[], &[])),
+                (
+                    canonical(&root.join(LOADER.trim_start_matches('/'))),
+                    elf(&[], &[], &[], None),
+                ),
+            ]);
+            let res = resolve_with(
+                &exe,
+                &Sysroot::new(root),
+                &["/plug/plugin.fifo".to_string()],
+                &MapSource { infos },
+            )
+            .unwrap();
+            assert_eq!(res.libs.len(), 1, "{res:?}");
+        }
+
+        #[test]
+        fn a_wrong_arch_library_warns_by_how_it_loads() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let i386 = || {
+                let mut info = elf(&[], &[], &[], None);
+                info.is_64 = false;
+                info.machine = goblin::elf::header::EM_386;
+                info
+            };
+            touch(&root.join("lib/libz.so.1"));
+            touch(&root.join("plug/plugin.so"));
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&["libz.so.1"], &[], &[])),
+                (canonical(&root.join("lib/libz.so.1")), i386()),
+                (canonical(&root.join("plug/plugin.so")), i386()),
+            ]);
+            let res = resolve_with(
+                &exe,
+                &Sysroot::new(root),
+                &["/plug/plugin.so".to_string()],
+                &with_leaves(root, infos),
+            )
+            .unwrap();
+            let warns = &res.arch_warnings;
+            assert_eq!(warns.len(), 2, "{warns:?}");
+            assert!(
+                warns.iter().any(|w| w.starts_with("`libz.so.1`")
+                    && w.contains("musl will not load it and the image cannot start")),
+                "{warns:?}"
+            );
+            assert!(
+                warns.iter().any(|w| w.starts_with("`/plug/plugin.so`")
+                    && w.contains("musl will not load it and the program cannot open it")),
+                "{warns:?}"
             );
         }
 
