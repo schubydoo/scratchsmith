@@ -319,8 +319,8 @@ impl Config {
 }
 
 /// The list rule for a profile over the base and a CLI flag over the file: a non-empty list
-/// replaces the base's whole, and an empty one keeps it. A method on the overriding list, so a
-/// call reads `over.or_base(base)`, as `Option::or` does.
+/// replaces the base list whole, and an empty one keeps it. A method on the overriding list, so
+/// a call reads `over.or_base(base)`, as `Option::or` does.
 pub(crate) trait OrBase {
     fn or_base(self, base: Self) -> Self;
 }
@@ -618,6 +618,28 @@ mod tests {
         let ci = cfg.select_profile("ci").unwrap().hooks;
         assert_eq!(ci.pre_pack, vec![vec!["true".to_string()]]);
         assert_eq!(ci.post_pack, vec![vec!["./upload.sh".to_string()]]);
+    }
+
+    #[test]
+    fn a_profile_deny_and_require_replace_the_base_and_empty_ones_keep_it() {
+        let cfg: Config = toml::from_str(
+            r#"
+            deny = ["libssl.so.3"]
+            require = ["libc.so.6"]
+            [profile.strict]
+            deny = ["libcrypto.so.3"]
+            require = ["libm.so.6"]
+            [profile.plain]
+            strip = true
+        "#,
+        )
+        .unwrap();
+        let strict = cfg.clone().select_profile("strict").unwrap();
+        assert_eq!(strict.deny, ["libcrypto.so.3"]);
+        assert_eq!(strict.require, ["libm.so.6"]);
+        let plain = cfg.select_profile("plain").unwrap();
+        assert_eq!(plain.deny, ["libssl.so.3"]);
+        assert_eq!(plain.require, ["libc.so.6"]);
     }
 
     #[test]

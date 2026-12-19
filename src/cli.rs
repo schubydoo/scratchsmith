@@ -573,8 +573,8 @@ fn dispatch(cli: Cli) -> Result<()> {
             };
             // Where an explicit value is set, before any default, for the musl refusals (`nss`,
             // `locale`) and the SBOM warning below: the command line, the selected profile, or
-            // the base. A selected profile's value wins over the base's, so the profile is named when it
-            // sets one.
+            // the base. A selected profile's value wins over the base's, so the profile is named
+            // when it sets one.
             let set_in = |cli_set: bool, pick: fn(&crate::config::Config) -> bool| {
                 if cli_set {
                     return Some("the command line".to_string());

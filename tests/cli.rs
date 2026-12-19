@@ -1427,15 +1427,78 @@ fn a_cli_nss_list_replaces_the_config_files() {
             String::from_utf8_lossy(&output.stderr)
         );
         let nsswitch = std::fs::read_to_string(out.join("etc/nsswitch.conf")).unwrap();
-        nsswitch
-            .lines()
-            .find(|l| l.starts_with("hosts:"))
-            .unwrap()
-            .to_string()
+        let line = nsswitch.lines().find(|l| l.starts_with("hosts:")).unwrap();
+        line.split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>()
     };
     // No --nss keeps the file's list, and a --nss list replaces it whole.
-    assert_eq!(hosts("file", &[]), "hosts:          files dns");
-    assert_eq!(hosts("cli", &["--nss", "files"]), "hosts:          files");
+    assert_eq!(hosts("file", &[]), ["hosts:", "files", "dns"]);
+    assert_eq!(hosts("cli", &["--nss", "files"]), ["hosts:", "files"]);
+}
+
+#[test]
+fn a_cli_deny_require_or_packages_list_replaces_the_config_files() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = |name: &str, config: &str, extra: &[&str]| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let cfg = dir.join("scratchsmith.toml");
+        std::fs::write(&cfg, config).unwrap();
+        let out = dir.join("rootfs");
+        let mut args = vec!["pack", "--config", cfg.to_str().unwrap(), "--no-build"];
+        args.extend(["--format", "json", "-o", out.to_str().unwrap()]);
+        args.extend(extra);
+        args.push(bin);
+        let output = run(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), stdout, stderr)
+    };
+    // The file's gate alone passes, so a failure below comes from the CLI's gate.
+    for (name, config, extra) in [
+        (
+            "deny",
+            "deny = [\"libnothere.so\"]\n",
+            &["--deny", "libc.so.6"],
+        ),
+        (
+            "require",
+            "require = [\"libc.so.6\"]\n",
+            &["--require", "libnothere.so"],
+        ),
+    ] {
+        let (ok, _, stderr) = pack(&format!("{name}-file"), config, &[]);
+        assert!(ok, "{name} from the file alone: {stderr}");
+        let (ok, _, stderr) = pack(&format!("{name}-cli"), config, extra);
+        assert!(!ok, "the CLI {name} list must replace the file's");
+        assert!(stderr.contains("library policy failed"), "{name}: {stderr}");
+    }
+    // `packages`: a lookup that ran shows as a list in the report or, on a host with no dpkg
+    // or rpm, as a `--packages` warning. `none` runs no lookup and says nothing.
+    let looked_up = |(ok, stdout, stderr): (bool, String, String)| {
+        assert!(ok, "{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        report["packages"].is_array() || stderr.contains("--packages")
+    };
+    let report = "packages = [\"report\"]\n";
+    let none = "packages = [\"none\"]\n";
+    assert!(!looked_up(pack(
+        "cli-none",
+        report,
+        &["--packages", "none"]
+    )));
+    assert!(looked_up(pack(
+        "cli-report",
+        none,
+        &["--packages", "report"]
+    )));
+    assert!(looked_up(pack("file-report", report, &[])));
+    assert!(!looked_up(pack("file-none", none, &[])));
 }
 
 #[test]
