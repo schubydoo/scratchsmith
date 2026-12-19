@@ -1104,7 +1104,8 @@ fn dispatch(cli: Cli) -> Result<()> {
     }
 }
 
-// The only place a report reaches stdout: pretty JSON or its text, one trailing newline.
+// The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
+// newline.
 fn emit(report: &(impl TextReport + serde::Serialize), format: Format) -> Result<()> {
     match format {
         Format::Text => println!("{}", report.to_text()),

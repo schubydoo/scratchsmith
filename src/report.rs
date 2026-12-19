@@ -75,7 +75,8 @@ pub struct Timings {
 
 /// A report a subcommand prints with `--format text`; `--format json` serializes it.
 pub trait TextReport {
-    /// The `--format text` rendering. It escapes every untrusted name it shows.
+    /// The `--format text` rendering. An impl must escape every untrusted name it shows:
+    /// the caller prints the result as it is.
     fn to_text(&self) -> String;
 }
 
