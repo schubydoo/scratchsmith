@@ -56,8 +56,19 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - **Surgical changes**: touch only what the task needs, match surrounding style, minimal diffs for small fixes.
 - **Check before reporting**: read `git log`, `gh`, or the code itself. A status line in a doc is a cache, not truth. If tests fail, say so.
 - Deferred todos go in the `scratch/` backlog. **Do not open GitHub issues unasked**.
+- That `scratch/` backlog is the maintainer's local Backlog.md plan of record. It is gitignored, so a fresh clone has none. Contributors report bugs and ideas in GitHub issues, but an agent still opens no issue unasked. Never run `backlog init`, because it rewrites `AGENTS.md` and `CLAUDE.md`.
 - Code comments: terse, explain the non-obvious *why*, then stop.
 
 ## What NOT to include here
 
 Per-release state, open-PR status, and one-off task notes belong in the maintainer's scratch notes, not this file. No file-by-file dumps or generated API docs (link instead). Do not restate things an agent learns in-session.
+
+<!-- BACKLOG.MD GUIDELINES START -->
+<!-- backlog.md-instructions-version: 2.0.0 -->
+<h2>Backlog.md</h2>
+<p>This project uses Backlog.md for tasks (plans, acceptance criteria, Q&amp;A), drafts, milestones, docs and project decisions.</p>
+<ul>
+<li><code>backlog agent-instructions</code> — Start here for Backlog work.</li>
+<li><code>backlog &lt;command&gt; --help</code> — Commands and options (record changes via CLI only).</li>
+</ul>
+<!-- BACKLOG.MD GUIDELINES END -->
