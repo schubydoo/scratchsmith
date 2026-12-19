@@ -1322,6 +1322,23 @@ mod tests {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
 
+    // TASK-482. No `--sysroot`, `/`, and a link to `/` are all the host; a real directory is
+    // a sysroot at its canonical path.
+    #[test]
+    fn sysroot_dir_maps_slash_to_the_host() {
+        assert!(sysroot_dir(None).unwrap().is_host());
+        assert!(sysroot_dir(Some(PathBuf::from("/"))).unwrap().is_host());
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("slash");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        assert!(sysroot_dir(Some(link)).unwrap().is_host());
+        let dir = tmp.path().join("root");
+        std::fs::create_dir(&dir).unwrap();
+        let root = sysroot_dir(Some(dir.clone())).unwrap();
+        assert!(!root.is_host());
+        assert_eq!(root.path(), std::fs::canonicalize(&dir).unwrap());
+    }
+
     #[test]
     fn a_signed_index_warns_once_for_each_tag_source_and_names_its_digest() {
         let digest = format!("sha256:{}", "a".repeat(64));

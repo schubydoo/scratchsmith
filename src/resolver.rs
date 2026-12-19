@@ -441,8 +441,8 @@ pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
 /// `is_host` that it wraps, so "host" has one spelling. The guard in `rpm::build_database`
 /// keeps its own test against `/` on purpose: it refuses to build a database there.
 ///
-/// There is no `Deref` to `Path`, so a test such as `as_os_str().is_empty()` cannot stand in
-/// for `is_host`: read the path through [`Root::path`] or `AsRef<Path>`.
+/// There is no `Deref` to `Path`, so a test such as `as_os_str().is_empty()` needs an explicit
+/// [`Root::path`] call and cannot slip in through `Deref` in place of `is_host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root(PathBuf);
 
@@ -454,7 +454,9 @@ impl Root {
 
     /// The root at `dir`, which the caller has made canonical (`--sysroot` is), so a
     /// root that is `/` under another spelling cannot pass for a sysroot. A `dir` that is not
-    /// absolute (empty, say) is a caller bug: `is_host` would take it for a sysroot.
+    /// absolute (empty, say) is a caller bug: `is_host` would take it for a sysroot. Release
+    /// builds do not check this, and rely on `refuse_relative_root` to make the in-root reads
+    /// fail closed.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         let dir = dir.into();
         debug_assert!(
