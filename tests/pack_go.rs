@@ -27,10 +27,11 @@ fn stderr(out: &Output) -> String {
 fn two_positionals_parse_as_ecosystem_then_source() {
     // The golden `cli_surface.txt` sorts its entries, so it cannot see this order.
     use clap::Parser;
-    use scratchsmith::cli::{Cli, Command};
+    use scratchsmith::cli::{Cli, Command, PackArgs};
     let cli = Cli::try_parse_from(["scratchsmith", "pack", "go", "a.com/b@v1.0.0"]).unwrap();
     match cli.command {
-        Some(Command::Pack { binary, source, .. }) => {
+        Some(Command::Pack(pack)) => {
+            let PackArgs { binary, source, .. } = *pack;
             assert_eq!(binary.as_deref(), Some(Path::new("go")));
             assert_eq!(source.as_deref(), Some("a.com/b@v1.0.0"));
         }
@@ -38,7 +39,8 @@ fn two_positionals_parse_as_ecosystem_then_source() {
     }
     let cli = Cli::try_parse_from(["scratchsmith", "pack", "./go"]).unwrap();
     match cli.command {
-        Some(Command::Pack { binary, source, .. }) => {
+        Some(Command::Pack(pack)) => {
+            let PackArgs { binary, source, .. } = *pack;
             assert_eq!(binary.as_deref(), Some(Path::new("./go")));
             assert_eq!(source, None);
         }
