@@ -1406,8 +1406,9 @@ fn pack_nss_files_only_through_the_cli() {
 
 #[test]
 fn a_cli_nss_list_replaces_the_config_files() {
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
+    // A musl pack refuses any nss value, so the fixture must link glibc.
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
@@ -1556,6 +1557,7 @@ fn every_other_cli_list_replaces_the_config_files() {
         &cfg,
         format!(
             "cmd = [\"file-arg\"]\nenv = [\"FROM=file\"]\nhealthcheck = [\"/file-check\"]\n\
+             label = [\"role=file\"]\n\
              add-file = [\"{src}:/etc/from-file\"]\n\
              add-binary = [\"{bin}:/usr/local/bin/from-file\"]\n"
         ),
@@ -1594,6 +1596,7 @@ fn every_other_cli_list_replaces_the_config_files() {
         image["Healthcheck"]["Test"],
         serde_json::json!(["CMD", "/file-check"])
     );
+    assert_eq!(image["Labels"]["role"], "file", "{image}");
     assert!(has(&paths, "etc/from-file"), "{paths:?}");
     assert!(has(&paths, "usr/local/bin/from-file"), "{paths:?}");
     // Each flag replaces its list whole.
@@ -1610,6 +1613,8 @@ fn every_other_cli_list_replaces_the_config_files() {
             "FROM=cli",
             "--healthcheck",
             "/cli-check",
+            "--label",
+            "role=cli",
             "--add-file",
             &add_file,
             "--add-binary",
@@ -1625,6 +1630,7 @@ fn every_other_cli_list_replaces_the_config_files() {
         image["Healthcheck"]["Test"],
         serde_json::json!(["CMD", "/cli-check"])
     );
+    assert_eq!(image["Labels"]["role"], "cli", "{image}");
     assert!(
         has(&paths, "etc/from-cli") && !has(&paths, "etc/from-file"),
         "{paths:?}"
