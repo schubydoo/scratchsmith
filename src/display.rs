@@ -2,8 +2,8 @@
 //! name, soname, interpreter or registry string can hold a newline, a terminal escape or a bidi
 //! control, and printed raw it could forge a line of scratchsmith's own output. `clippy.toml` bans
 //! `str::escape_debug` and `char::escape_debug` everywhere but `escape_for_display` (test modules,
-//! integration tests and fuzz targets are exempt), so production code escapes through these
-//! helpers and a fix here reaches every call.
+//! integration tests and fuzz targets are exempt). The ban cannot catch `{:?}` formatting, which
+//! uses the same escape, so a fix here does not reach a `{:?}` of untrusted text (TASK-627).
 //! `unpack`'s `shown` keeps its own bounded, quoted scheme, and `diff::report_path` its own for
 //! non-UTF-8 names.
 
