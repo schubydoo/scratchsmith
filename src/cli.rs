@@ -1,5 +1,6 @@
 //! Command-line surface and dispatch.
 
+use crate::config::OrBase;
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -570,8 +571,10 @@ fn dispatch(cli: Cli) -> Result<()> {
                     (None, _) => "the command line".to_string(),
                 }
             };
-            // Where an explicit `nss` or `locale` value is set, before any default, for the
-            // musl refusals: the command line, the selected profile, or the base.
+            // Where an explicit value is set, before any default, for the musl refusals (`nss`,
+            // `locale`) and the SBOM warning below: the command line, the selected profile, or
+            // the base. A selected profile's value wins over the base's, so the profile is named
+            // when it sets one.
             let set_in = |cli_set: bool, pick: fn(&crate::config::Config) -> bool| {
                 if cli_set {
                     return Some("the command line".to_string());
@@ -597,20 +600,9 @@ fn dispatch(cli: Cli) -> Result<()> {
             };
             let smoke_set = bool_set(|c| c.smoke);
             let sign_set = bool_set(|c| c.sign);
-            // Where `sbom-file` and `sbom-format` are set, for the warning below. A selected
-            // profile's value wins over the base's, so the profile is named when it sets one.
-            let key_in = |pick: fn(&crate::config::Config) -> bool| {
-                let path = config.as_ref()?;
-                match &profile {
-                    Some(name) if file.profile.get(name).is_some_and(pick) => {
-                        Some(format!("{} [profile.{name}]", printable(path)))
-                    }
-                    _ if pick(&file) => Some(printable(path)),
-                    _ => None,
-                }
-            };
-            let sbom_file_in = key_in(|c| c.sbom_file.is_some());
-            let sbom_format_in = key_in(|c| c.sbom_format.is_some());
+            // The file's place only: the warning names a set flag itself.
+            let sbom_file_in = set_in(false, |c| c.sbom_file.is_some());
+            let sbom_format_in = set_in(false, |c| c.sbom_format.is_some());
             let file = match &profile {
                 Some(name) => file.select_profile(name).map_err(usage)?,
                 None => file,
@@ -771,61 +763,37 @@ fn dispatch(cli: Cli) -> Result<()> {
                     init: init || file_init,
                     tmp: tmp || file_tmp,
                 },
-                add_files: if add_file.is_empty() {
-                    file_add_file
-                } else {
-                    add_file
-                }
-                .iter()
-                .map(|spec| crate::stager::AddFile::parse(spec).map_err(usage))
-                .collect::<Result<Vec<_>>>()?,
-                add_binaries: if add_binary.is_empty() {
-                    file_add_binary
-                } else {
-                    add_binary
-                }
-                .iter()
-                .map(|spec| crate::stager::AddFile::parse_as(spec, "--add-binary").map_err(usage))
-                .collect::<Result<Vec<_>>>()?,
-                locales: if locale.is_empty() {
-                    file_locale
-                } else {
-                    locale
-                },
+                add_files: add_file
+                    .or_base(file_add_file)
+                    .iter()
+                    .map(|spec| crate::stager::AddFile::parse(spec).map_err(usage))
+                    .collect::<Result<Vec<_>>>()?,
+                add_binaries: add_binary
+                    .or_base(file_add_binary)
+                    .iter()
+                    .map(|spec| {
+                        crate::stager::AddFile::parse_as(spec, "--add-binary").map_err(usage)
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+                locales: locale.or_base(file_locale),
                 symlinks: symlinks.or(file_symlinks).unwrap_or_default(),
-                includes: if include.is_empty() {
-                    file_include
-                } else {
-                    include
-                },
-                nss: crate::stager::NssSelection::from_modules(if nss.is_empty() {
-                    &file_nss
-                } else {
-                    &nss
-                })
-                .map_err(usage)?,
+                includes: include.or_base(file_include),
+                nss: crate::stager::NssSelection::from_modules(&nss.or_base(file_nss))
+                    .map_err(usage)?,
                 sysroot: sysroot_dir(sysroot.or(file_sysroot))?,
-                deny: if deny.is_empty() { file_deny } else { deny },
-                require: if require.is_empty() {
-                    file_require
-                } else {
-                    require
-                },
+                deny: deny.or_base(file_deny),
+                require: require.or_base(file_require),
                 image: crate::image::ImageConfig {
                     entrypoint: entrypoint
                         .or(file_entrypoint)
                         .map(|e| vec![e])
                         .unwrap_or_default(),
-                    cmd: if cmd.is_empty() { file_cmd } else { cmd },
-                    env: if env.is_empty() { file_env } else { env },
+                    cmd: cmd.or_base(file_cmd),
+                    env: env.or_base(file_env),
                     workdir: workdir.or(file_workdir),
                     user: user.or(file_user),
-                    labels: if label.is_empty() { file_label } else { label },
-                    healthcheck: if healthcheck.is_empty() {
-                        file_healthcheck
-                    } else {
-                        healthcheck
-                    },
+                    labels: label.or_base(file_label),
+                    healthcheck: healthcheck.or_base(file_healthcheck),
                 },
                 sign: sign || file_sign,
                 push_untagged: push_untagged || file_push_untagged,
@@ -838,13 +806,10 @@ fn dispatch(cli: Cli) -> Result<()> {
                 nss_set_in,
                 locale_set_in,
                 packages: {
-                    let selection =
-                        crate::packages::PackagesSelection::from_outputs(if packages.is_empty() {
-                            &file_packages
-                        } else {
-                            &packages
-                        })
-                        .map_err(usage)?;
+                    let selection = crate::packages::PackagesSelection::from_outputs(
+                        &packages.or_base(file_packages),
+                    )
+                    .map_err(usage)?;
                     match format {
                         Format::Text => selection.for_text_report(),
                         Format::Json => selection,
