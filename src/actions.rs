@@ -274,6 +274,7 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let (reader, writer) = std::io::pipe()?;
     let to = std::fs::File::from(sink.try_clone()?);
     let (tx, done) = mpsc::channel();
+    // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
         pump(reader, to, Neutraliser::for_hooks());
         let _ = tx.send(());
@@ -306,6 +307,7 @@ fn route() -> std::io::Result<Routed> {
         let (reader, writer) = std::io::pipe()?;
         let to = std::fs::File::from(original.try_clone()?);
         let tx = tx.clone();
+        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
             pump(reader, to, Neutraliser::default());
             let _ = tx.send(());
