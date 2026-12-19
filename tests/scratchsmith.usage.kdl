@@ -1,0 +1,240 @@
+name scratchsmith
+bin scratchsmith
+unknown_flags error
+arg_required_else_help #true
+args_override_self #false
+usage "Usage: scratchsmith [OPTIONS] [COMMAND]"
+flag --completions {
+    arg <SHELL> {
+        choices bash zsh fish
+    }
+}
+flag --verbose global=#true
+cmd pack display_order=2 args_override_self=#false unknown_flags=value {
+    flag --config {
+        arg <FILE>
+    }
+    flag --profile {
+        arg <NAME>
+    }
+    flag --smoke conflicts=--no-build
+    flag "-n --no-build"
+    flag "-o --output" {
+        arg <DIR>
+    }
+    flag --oci-archive conflicts=--no-build {
+        arg <FILE>
+    }
+    flag --push {
+        conflicts "--no-build" "--oci-archive"
+        arg <REF>
+    }
+    flag --sign
+    flag --push-untagged
+    flag --entrypoint {
+        arg <PATH>
+    }
+    flag --cmd var=#true allow_hyphen_values=#true {
+        arg <ARG>… var=#true
+    }
+    flag --env var=#true {
+        arg "<KEY=VALUE>…" var=#true
+    }
+    flag --workdir {
+        arg <DIR>
+    }
+    flag --user {
+        arg <USER>
+    }
+    flag --runtime {
+        arg <RUNTIME> {
+            choices docker podman nerdctl
+        }
+    }
+    flag --label var=#true {
+        arg "<KEY=VALUE>…" var=#true
+    }
+    flag --healthcheck var=#true allow_hyphen_values=#true {
+        arg <CMD>… var=#true
+    }
+    flag --strip
+    flag --upx
+    flag --max-size {
+        arg <SIZE>
+    }
+    flag --sbom
+    flag --sbom-file {
+        arg <FILE>
+    }
+    flag --sbom-format {
+        arg <SBOM_FORMAT> {
+            choices cyclonedx-json spdx-json
+        }
+    }
+    flag --scan
+    flag --scan-fail-on {
+        arg <SEVERITY> {
+            choices negligible low medium high critical
+        }
+    }
+    flag --ca-certs
+    flag --tz
+    flag --init
+    flag --tmp
+    flag --add-file var=#true {
+        arg "<SRC[:DST]>…" var=#true
+    }
+    flag --add-binary var=#true {
+        arg "<SRC[:DST]>…" var=#true
+    }
+    flag --locale var=#true {
+        arg <NAME>… var=#true
+    }
+    flag --symlinks {
+        arg <MODE> {
+            choices {
+                choice copy-all
+                choice preserve
+                choice copy-unsafe
+                choice skip-unsafe
+            }
+        }
+    }
+    flag --include var=#true {
+        arg <LIB>… var=#true
+    }
+    flag --sysroot {
+        arg <DIR>
+    }
+    flag --nss var=#true {
+        arg <MODULES>… var=#true delimiter=, {
+            choices {
+                choice files
+                choice dns
+                choice none
+            }
+        }
+    }
+    flag --packages var=#true {
+        arg <OUTPUTS>… var=#true delimiter=, {
+            choices {
+                choice report
+                choice sbom
+                choice image
+                choice none
+            }
+        }
+    }
+    flag --deny var=#true {
+        arg <SONAME>… var=#true
+    }
+    flag --require var=#true {
+        arg <SONAME>… var=#true
+    }
+    flag --watch {
+        conflicts "--push" "--no-build"
+    }
+    flag --cgo
+    flag --no-hooks
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg "[BINARY]" required=#false
+    arg "[SOURCE]" required=#false
+    complete binary type=path
+    complete file type=path
+    complete dir type=path
+}
+cmd lint display_order=3 args_override_self=#false unknown_flags=error {
+    flag --fail-on var=#true {
+        arg <CHECK>… var=#true {
+            choices no-pie no-relro partial-relro no-nx no-canary no-fortify
+        }
+    }
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BINARY>
+    complete binary type=path
+}
+cmd doctor display_order=4 args_override_self=#false unknown_flags=error
+cmd index display_order=5 args_override_self=#false unknown_flags=error {
+    flag --sign
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <TARGET>
+    arg <SOURCES>… var=#true var_min=1
+}
+cmd graph display_order=6 args_override_self=#false unknown_flags=error {
+    flag --include var=#true {
+        arg <LIB>… var=#true
+    }
+    flag --sysroot {
+        arg <DIR>
+    }
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BINARY>
+    complete binary type=path
+    complete dir type=path
+}
+cmd diff display_order=7 args_override_self=#false unknown_flags=error {
+    flag --exit-code
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <BEFORE>
+    arg <AFTER>
+    complete before type=path
+    complete after type=path
+}
+cmd unpack display_order=8 args_override_self=#false unknown_flags=error {
+    flag --platform {
+        arg "<OS/ARCH[/VARIANT]>"
+    }
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <ARCHIVE>
+    arg <OUTPUT>
+    complete archive type=path
+    complete output type=path
+}
+cmd verify display_order=9 args_override_self=#false unknown_flags=error {
+    flag --certificate-identity {
+        arg <ID>
+    }
+    flag --certificate-identity-regexp {
+        arg <REGEX>
+    }
+    flag --certificate-oidc-issuer required=#true {
+        arg <URL>
+    }
+    flag --sbom
+    flag --sbom-format {
+        arg <SBOM_FORMAT> {
+            choices cyclonedx-json spdx-json
+        }
+    }
+    flag --format default=text {
+        arg <FORMAT> {
+            choices text json
+        }
+    }
+    arg <IMAGE>
+    group identity "--certificate-identity" "--certificate-identity-regexp" required=#true
+}

@@ -162,6 +162,19 @@ A change that breaks one of these is wrong, even with every test green:
    the PR ready for review to start the rest of CI.
    `tests/docs_coverage.rs` fails when a long flag, a `scratchsmith.toml` key, or an action
    input or output reaches no doc. Document it in the same PR (see the test for where).
+   `tests/cli_surface.rs` and `tests/usage_spec.rs` pin the CLI surface in golden files. After a
+   reviewed CLI change, regenerate both with `BLESS=1 cargo test --test cli_surface --test usage_spec`.
+   Neither golden records help text, so a help edit needs no regen.
+   The `usage diff (CLI contract)` job then compares the new spec with the spec of the last
+   release and fails on a breaking change. Such a change needs the deprecation cycle in
+   [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that cycle, in a major, and a
+   security-exception refusal land with a re-baseline in the same PR: copy
+   `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
+   prints a warning that the released spec changed, and the maintainer reviews it.
+   After a usage version bump, regenerate the released spec from the last tag. Export the tag to a
+   temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock` and `tests/usage_spec.rs` into
+   it, and run `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there. Then
+   copy its `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
 3. **Add a changeset** for any user-facing change (see below).
 4. Open the PR and fill in the template.
 

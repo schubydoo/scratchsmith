@@ -82,6 +82,12 @@ type = "PrepareRelease"
 type = "Command"
 command = "cargo update --workspace" # resync Cargo.lock to the bumped version
 
+# The release's CLI spec becomes the baseline of the `usage diff` CI job. The file is tracked,
+# so the `git commit -am` below takes it. tests/usage_spec.rs keeps the source spec current.
+[[workflows.steps]]
+type = "Command"
+command = "cp tests/scratchsmith.usage.kdl tests/scratchsmith.released.usage.kdl"
+
 [[workflows.steps]]
 type = "Command"
 command = 'git commit -am "chore: prepare release $version"'
