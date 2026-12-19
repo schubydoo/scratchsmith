@@ -2,7 +2,8 @@
 //! file name, soname, interpreter or registry string can hold a newline, a terminal escape or
 //! a bidi control, and printed raw it could forge a line of scratchsmith's own output. Most
 //! modules escape through these helpers. Some code still calls `escape_debug` directly
-//! (TASK-551), and `diff::report_path` and `unpack`'s `shown` keep their own bounded schemes.
+//! (TASK-551). `unpack`'s `shown` keeps its own bounded, quoted scheme, and
+//! `diff::report_path` its own for non-UTF-8 names.
 
 use std::path::Path;
 
