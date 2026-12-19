@@ -227,6 +227,7 @@ fn install_handler() {
         // `Signals` is made on its own thread: dropped, it would leave its signals caught by no
         // one, so a failed spawn has to leave nothing registered and the default actions in place.
         let (ready, installed) = std::sync::mpsc::channel();
+        // Must not read the environment: see the thread rule on `registry::registry_clients`.
         let spawned = std::thread::Builder::new()
             .name("signals".into())
             .spawn(move || match signal_hook::iterator::Signals::new(caught) {
