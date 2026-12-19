@@ -27,10 +27,11 @@ fn stderr(out: &Output) -> String {
 fn two_positionals_parse_as_ecosystem_then_source() {
     // The golden `cli_surface.txt` sorts its entries, so it cannot see this order.
     use clap::Parser;
-    use scratchsmith::cli::{Cli, Command};
+    use scratchsmith::cli::{Cli, Command, PackArgs};
     let cli = Cli::try_parse_from(["scratchsmith", "pack", "go", "a.com/b@v1.0.0"]).unwrap();
     match cli.command {
-        Some(Command::Pack { binary, source, .. }) => {
+        Some(Command::Pack(pack)) => {
+            let PackArgs { binary, source, .. } = *pack;
             assert_eq!(binary.as_deref(), Some(Path::new("go")));
             assert_eq!(source.as_deref(), Some("a.com/b@v1.0.0"));
         }
@@ -38,7 +39,8 @@ fn two_positionals_parse_as_ecosystem_then_source() {
     }
     let cli = Cli::try_parse_from(["scratchsmith", "pack", "./go"]).unwrap();
     match cli.command {
-        Some(Command::Pack { binary, source, .. }) => {
+        Some(Command::Pack(pack)) => {
+            let PackArgs { binary, source, .. } = *pack;
             assert_eq!(binary.as_deref(), Some(Path::new("./go")));
             assert_eq!(source, None);
         }
@@ -174,6 +176,72 @@ fn other_refusals_exit_2_before_any_build() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
     }
+}
+
+// The refusals that run last, the sink rules and the push reference, still come before the
+// build. The fake `go` marks any call, and the last pack shows that it would.
+#[test]
+fn the_last_refusals_start_no_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join("built");
+    let path = fake_tools(
+        tmp.path(),
+        &[("go", &format!("touch '{}'\nexit 1", mark.display()))],
+    );
+    let archive = tmp.path().join("x.oci.tar");
+    let archive = archive.to_str().unwrap();
+    let go = ["pack", "go", "a.com/b@v1.0.0"];
+    let cases: [(&[&str], &str); 10] = [
+        (&["--sign"], "--sign needs a push target"),
+        (&["--sign", "--oci-archive", archive], "Drop --oci-archive"),
+        (&["--push-untagged"], "--push-untagged needs a push target"),
+        (
+            &["--push", "localhost:5000/Bad:1"],
+            "invalid image reference",
+        ),
+        (
+            &["--push", "localhost:5000/x:1", "--push-untagged"],
+            "drop `:1` from localhost:5000/x:1",
+        ),
+        (
+            &["--smoke", "--oci-archive", archive],
+            "isn't supported with --oci-archive",
+        ),
+        (
+            &["--upx", "--scan-fail-on", "high"],
+            "cannot go with --scan-fail-on",
+        ),
+        (
+            &["--locale", "C.utf8", "--locale", "C.utf8"],
+            "given more than once",
+        ),
+        (
+            &["--add-file", "./a:/etc/x", "--add-file", "./b:/etc/x"],
+            "/etc/x is given more than once",
+        ),
+        (&["--max-size", "big"], "invalid size 'big'"),
+    ];
+    for (extra, says) in cases {
+        let out = scratchsmith()
+            .args(go)
+            .args(extra)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{extra:?}: {}", stderr(&out));
+        assert!(!mark.exists(), "{extra:?} started a build");
+    }
+    let rootfs = tmp.path().join("rootfs");
+    scratchsmith()
+        .args(go)
+        .arg("-n")
+        .arg("-o")
+        .arg(&rootfs)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(mark.exists(), "the fake go was never called");
 }
 
 #[test]

@@ -1814,6 +1814,52 @@ fn cli_delivery_sink_beats_a_config_push_target() {
     );
 }
 
+// A CLI sink takes the place of a config or profile `push`. That push is not a valid
+// reference, so a pack that took it would refuse it (exit 2). One that took the CLI sink goes
+// on to the binary, which does not exist (exit 1).
+#[test]
+fn a_cli_sink_beats_a_config_or_profile_push() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = "/nonexistent/scratchsmith-xyz";
+    let cfg = |name: &str, body: String| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let bad = "push = \"localhost:5000/Bad:1\"\n";
+    let base = cfg("base.toml", format!("binary = \"{bin}\"\n{bad}"));
+    let profile = cfg(
+        "profile.toml",
+        format!("binary = \"{bin}\"\n\n[profile.ci]\n{bad}"),
+    );
+    let archive = tmp.path().join("x.oci.tar");
+    let rootfs = tmp.path().join("rootfs");
+    let sinks: [&[&str]; 3] = [
+        &["--push", "localhost:5000/x:1"],
+        &["--oci-archive", archive.to_str().unwrap()],
+        &["--no-build", "-o", rootfs.to_str().unwrap()],
+    ];
+    for config in [
+        vec!["pack", "--config", &base],
+        vec!["pack", "--config", &profile, "--profile", "ci"],
+    ] {
+        let out = run(&config);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{config:?}: {stderr}");
+        assert!(stderr.contains("invalid image reference"), "{stderr}");
+        for sink in sinks {
+            let args = [config.as_slice(), sink].concat();
+            let out = run(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(
+                !stderr.contains("Bad"),
+                "{args:?} took the config push: {stderr}"
+            );
+        }
+    }
+}
+
 #[test]
 fn config_smoke_with_no_build_fails_loud() {
     let tmp = tempfile::tempdir().unwrap();

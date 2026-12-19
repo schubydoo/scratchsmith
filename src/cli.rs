@@ -165,202 +165,203 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// The flags and positionals of `pack`.
+#[derive(clap::Args, Debug)]
+pub struct PackArgs {
+    /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
+    /// ecosystem to build SOURCE with instead: `go`.
+    pub binary: Option<PathBuf>,
+    /// A program to build and pack, after the ecosystem word: for `go`, a Go package and an
+    /// exact version, `<package>@<version>`. Needs `go`. To build the `[fetch]` source in
+    /// --config instead, pass no positional.
+    #[arg(value_name = "SOURCE")]
+    pub source: Option<String>,
+    /// Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands
+    /// run on this host: pass only a file you trust.
+    #[arg(long, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    /// Apply a named `[profile.<name>]` from the config (layered over its base). Needs --config.
+    #[arg(long, value_name = "NAME", requires = "config")]
+    pub profile: Option<String>,
+    /// After loading, run the image once and fail if the binary can't start. Needs the
+    /// default load sink, not --no-build, --oci-archive or --push.
+    #[arg(long, conflicts_with = "no_build")]
+    pub smoke: bool,
+    /// Stage the rootfs only; build no image. Requires --output.
+    #[arg(short = 'n', long, requires = "output")]
+    pub no_build: bool,
+    /// Directory to stage into (with --no-build).
+    #[arg(short = 'o', long, value_name = "DIR", requires = "no_build")]
+    pub output: Option<PathBuf>,
+    /// Write a daemonless OCI-archive tarball instead of loading into the container engine.
+    #[arg(long, value_name = "FILE", conflicts_with = "no_build")]
+    pub oci_archive: Option<PathBuf>,
+    /// Push the image straight to a registry reference, daemonless (uses your docker login).
+    #[arg(long, value_name = "REF", conflicts_with_all = ["no_build", "oci_archive"])]
+    pub push: Option<String>,
+    /// Sign the pushed image with cosign (keyless) and attest the SBOM, if one was
+    /// generated. Requires a push target, --push or `push` in the config (cosign signs a
+    /// registry image by digest).
+    // No clap `requires = "push"`: a config `push` is a target too, and clap cannot see it.
+    // The sink check after the config merge refuses a pack with no target.
+    #[arg(long)]
+    pub sign: bool,
+    /// Push the image by its digest only, creating or moving no image tag. The push
+    /// reference then names just the repository, with no tag. Requires a push target,
+    /// --push or `push` in the config. With --sign, cosign still stores its signature under
+    /// a `sha256-<hex>` tag.
+    #[arg(long = "push-untagged")]
+    pub push_untagged: bool,
+    /// Image entrypoint (defaults to the packed binary's real path, after symlinks).
+    #[arg(long, value_name = "PATH")]
+    pub entrypoint: Option<String>,
+    /// Default argument for the entrypoint; repeatable. Flag-like values are
+    /// allowed, so `--cmd --version` passes `--version` through.
+    #[arg(long = "cmd", value_name = "ARG", allow_hyphen_values = true)]
+    pub cmd: Vec<String>,
+    /// Environment entry `KEY=VALUE`; repeatable.
+    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::image::env_pair)]
+    pub env: Vec<String>,
+    /// Working directory inside the image.
+    #[arg(long, value_name = "DIR")]
+    pub workdir: Option<String>,
+    /// Image user `UID[:GID]` (defaults to a non-root user). Root warns. An empty or
+    /// whitespace-only uid is deprecated, and 3.0 refuses it.
+    #[arg(long, value_name = "USER")]
+    pub user: Option<String>,
+    /// Container engine for the default load + `--smoke` run (docker/podman/nerdctl;
+    /// default docker). Ignored by `--oci-archive`/`--push`, which are daemonless.
+    #[arg(long, value_enum, value_name = "RUNTIME")]
+    pub runtime: Option<crate::image::Runtime>,
+    /// OCI image label `KEY=VALUE`; repeatable.
+    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::image::label_pair)]
+    pub label: Vec<String>,
+    /// HEALTHCHECK command; repeatable, exec form (must be runnable in the scratch
+    /// image, e.g. the packed binary). Flag-like values pass through.
+    #[arg(long = "healthcheck", value_name = "CMD", allow_hyphen_values = true)]
+    pub healthcheck: Vec<String>,
+    /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
+    /// architecture, the target's binutils strip or llvm-strip).
+    #[arg(long)]
+    pub strip: bool,
+    /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
+    /// --scan-fail-on for a Go program. With --sbom or --scan it is deprecated, and 3.0
+    /// refuses it.
+    #[arg(long)]
+    pub upx: bool,
+    /// Fail the pack if the staged image (payload, NSS files, extras, added files, locales
+    /// and package records) exceeds this size, e.g. `12MB` or `512KiB`.
+    #[arg(long = "max-size", value_name = "SIZE")]
+    pub max_size: Option<String>,
+    /// Generate an SBOM of the packed rootfs (requires syft).
+    #[arg(long)]
+    pub sbom: bool,
+    /// SBOM output path (with --sbom; defaults to sbom.json).
+    #[arg(long = "sbom-file", value_name = "FILE")]
+    pub sbom_file: Option<PathBuf>,
+    /// SBOM format (with --sbom; defaults to cyclonedx-json).
+    #[arg(long = "sbom-format", value_enum)]
+    pub sbom_format: Option<crate::supplychain::SbomFormat>,
+    /// Vulnerability-scan the packed rootfs with grype (the files, even with --sbom).
+    #[arg(long)]
+    pub scan: bool,
+    /// Fail the pack if grype finds a vuln at or above this severity (implies --scan).
+    #[arg(long = "scan-fail-on", value_enum, value_name = "SEVERITY")]
+    pub scan_fail_on: Option<crate::supplychain::Severity>,
+    /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from
+    /// /etc/ssl/cert.pem).
+    #[arg(long = "ca-certs")]
+    pub ca_certs: bool,
+    /// Add the resolved local timezone (/etc/localtime).
+    #[arg(long)]
+    pub tz: bool,
+    /// Add a minimal init (tini) as pid 1 wrapping the entrypoint.
+    #[arg(long)]
+    pub init: bool,
+    /// Add an empty, world-writable /tmp (mode 1777, owned by root). An existing /tmp directory is
+    /// kept and set to 1777. A /tmp that is not a directory fails the pack.
+    #[arg(long)]
+    pub tmp: bool,
+    /// Copy a host file into the image: `SRC:DST`, or `SRC` to keep its own absolute
+    /// path. Regular files only, unless --symlinks keeps a symlink as a link; repeatable.
+    #[arg(long = "add-file", value_name = "SRC[:DST]")]
+    pub add_file: Vec<String>,
+    /// Copy a host ELF into the image with the shared libraries it needs, resolved as for
+    /// the packed binary: `SRC:DST`, or `SRC` to keep its own absolute path. Repeatable.
+    #[arg(long = "add-binary", value_name = "SRC[:DST]")]
+    pub add_binary: Vec<String>,
+    /// Stage a compiled glibc locale at /usr/lib/locale, e.g. en_US.UTF-8; repeatable.
+    /// Set the locale to use with --env LANG=...
+    #[arg(long = "locale", value_name = "NAME")]
+    pub locale: Vec<String>,
+    /// What a symlink you name becomes in the image (the packed binary's own path, and
+    /// each --add-file source). Default: copy-all, which copies the target's content.
+    #[arg(long = "symlinks", value_name = "MODE")]
+    pub symlinks: Option<crate::stager::SymlinkMode>,
+    /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin;
+    /// repeatable.
+    #[arg(long = "include", value_name = "LIB")]
+    pub include: Vec<String>,
+    /// Read the libraries, the loader and the NSS modules under this root directory instead
+    /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
+    /// host (or the other way round). A file under it sits in the image without the prefix.
+    /// Not with --cgo.
+    #[arg(long = "sysroot", value_name = "DIR")]
+    pub sysroot: Option<PathBuf>,
+    /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
+    /// files, dns; or none). Fewer modules trim CVE surface. Default: files,dns.
+    #[arg(
+        long = "nss",
+        value_enum,
+        value_delimiter = ',',
+        value_name = "MODULES"
+    )]
+    pub nss: Vec<crate::stager::NssModule>,
+    /// Where to record the distribution packages that own the bundled files
+    /// (comma-separated: report, sbom, image; or none). Default: report,sbom. With the
+    /// text report, the default skips report. sbom runs only with --sbom or --scan.
+    #[arg(
+        long = "packages",
+        value_enum,
+        value_delimiter = ',',
+        value_name = "OUTPUTS"
+    )]
+    pub packages: Vec<crate::packages::PackagesOutput>,
+    /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules
+    /// and --add-binary libraries are all in scope. Matches any soname or file name the
+    /// library has in the image; repeatable.
+    #[arg(long = "deny", value_name = "SONAME")]
+    pub deny: Vec<String>,
+    /// Fail the pack if this library does NOT ship (same scope as --deny); repeatable.
+    #[arg(long = "require", value_name = "SONAME")]
+    pub require: Vec<String>,
+    /// Pack again each time the binary changes, until interrupted. For the default load
+    /// and --oci-archive only. Not with --format json, a program built from a source, or
+    /// `[hooks]`.
+    #[arg(long, conflicts_with_all = ["push", "no_build"])]
+    pub watch: bool,
+    /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
+    /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
+    /// libc, packed with its libraries. The module's C code can copy any file you can read
+    /// into the image: use it only for code you trust.
+    #[arg(long)]
+    pub cgo: bool,
+    /// Skip the `[hooks]` commands of the config file for this pack.
+    #[arg(long)]
+    pub no_hooks: bool,
+    /// Report format.
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    pub format: Format,
+}
+
 #[derive(Subcommand, Debug)]
-// Pack carries many flags, dwarfing Lint/Doctor. This enum is parsed once at startup,
-// so the size difference is irrelevant; boxing it would only add noise.
-#[allow(clippy::large_enum_variant)]
 // non_exhaustive: the library API is not a stable contract (COMPATIBILITY.md), and new
 // subcommands land in minor releases — marking it so keeps that a non-breaking library change.
 #[non_exhaustive]
 pub enum Command {
     /// Pack a dynamic ELF binary, or a Go program built from its module, into a minimal
     /// scratch image.
-    Pack {
-        /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
-        /// ecosystem to build SOURCE with instead: `go`.
-        binary: Option<PathBuf>,
-        /// A program to build and pack, after the ecosystem word: for `go`, a Go package and an
-        /// exact version, `<package>@<version>`. Needs `go`. To build the `[fetch]` source in
-        /// --config instead, pass no positional.
-        #[arg(value_name = "SOURCE")]
-        source: Option<String>,
-        /// Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands
-        /// run on this host: pass only a file you trust.
-        #[arg(long, value_name = "FILE")]
-        config: Option<PathBuf>,
-        /// Apply a named `[profile.<name>]` from the config (layered over its base). Needs --config.
-        #[arg(long, value_name = "NAME", requires = "config")]
-        profile: Option<String>,
-        /// After loading, run the image once and fail if the binary can't start. Needs the
-        /// default load sink, not --no-build, --oci-archive or --push.
-        #[arg(long, conflicts_with = "no_build")]
-        smoke: bool,
-        /// Stage the rootfs only; build no image. Requires --output.
-        #[arg(short = 'n', long, requires = "output")]
-        no_build: bool,
-        /// Directory to stage into (with --no-build).
-        #[arg(short = 'o', long, value_name = "DIR", requires = "no_build")]
-        output: Option<PathBuf>,
-        /// Write a daemonless OCI-archive tarball instead of loading into the container engine.
-        #[arg(long, value_name = "FILE", conflicts_with = "no_build")]
-        oci_archive: Option<PathBuf>,
-        /// Push the image straight to a registry reference, daemonless (uses your docker login).
-        #[arg(long, value_name = "REF", conflicts_with_all = ["no_build", "oci_archive"])]
-        push: Option<String>,
-        /// Sign the pushed image with cosign (keyless) and attest the SBOM, if one was
-        /// generated. Requires a push target, --push or `push` in the config (cosign signs a
-        /// registry image by digest).
-        // No clap `requires = "push"`: a config `push` is a target too, and clap cannot see it.
-        // The sink check after the config merge refuses a pack with no target.
-        #[arg(long)]
-        sign: bool,
-        /// Push the image by its digest only, creating or moving no image tag. The push
-        /// reference then names just the repository, with no tag. Requires a push target,
-        /// --push or `push` in the config. With --sign, cosign still stores its signature under
-        /// a `sha256-<hex>` tag.
-        #[arg(long = "push-untagged")]
-        push_untagged: bool,
-        /// Image entrypoint (defaults to the packed binary's real path, after symlinks).
-        #[arg(long, value_name = "PATH")]
-        entrypoint: Option<String>,
-        /// Default argument for the entrypoint; repeatable. Flag-like values are
-        /// allowed, so `--cmd --version` passes `--version` through.
-        #[arg(long = "cmd", value_name = "ARG", allow_hyphen_values = true)]
-        cmd: Vec<String>,
-        /// Environment entry `KEY=VALUE`; repeatable.
-        #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::image::env_pair)]
-        env: Vec<String>,
-        /// Working directory inside the image.
-        #[arg(long, value_name = "DIR")]
-        workdir: Option<String>,
-        /// Image user `UID[:GID]` (defaults to a non-root user). Root warns. An empty or
-        /// whitespace-only uid is deprecated, and 3.0 refuses it.
-        #[arg(long, value_name = "USER")]
-        user: Option<String>,
-        /// Container engine for the default load + `--smoke` run (docker/podman/nerdctl;
-        /// default docker). Ignored by `--oci-archive`/`--push`, which are daemonless.
-        #[arg(long, value_enum, value_name = "RUNTIME")]
-        runtime: Option<crate::image::Runtime>,
-        /// OCI image label `KEY=VALUE`; repeatable.
-        #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::image::label_pair)]
-        label: Vec<String>,
-        /// HEALTHCHECK command; repeatable, exec form (must be runnable in the scratch
-        /// image, e.g. the packed binary). Flag-like values pass through.
-        #[arg(long = "healthcheck", value_name = "CMD", allow_hyphen_values = true)]
-        healthcheck: Vec<String>,
-        /// Strip symbols from the binary and libraries (strip --strip-unneeded; for another
-        /// architecture, the target's binutils strip or llvm-strip).
-        #[arg(long)]
-        strip: bool,
-        /// Compress the packed binary with UPX (it self-decompresses at runtime). Not with
-        /// --scan-fail-on for a Go program. With --sbom or --scan it is deprecated, and 3.0
-        /// refuses it.
-        #[arg(long)]
-        upx: bool,
-        /// Fail the pack if the staged image (payload, NSS files, extras, added files, locales
-        /// and package records) exceeds this size, e.g. `12MB` or `512KiB`.
-        #[arg(long = "max-size", value_name = "SIZE")]
-        max_size: Option<String>,
-        /// Generate an SBOM of the packed rootfs (requires syft).
-        #[arg(long)]
-        sbom: bool,
-        /// SBOM output path (with --sbom; defaults to sbom.json).
-        #[arg(long = "sbom-file", value_name = "FILE")]
-        sbom_file: Option<PathBuf>,
-        /// SBOM format (with --sbom; defaults to cyclonedx-json).
-        #[arg(long = "sbom-format", value_enum)]
-        sbom_format: Option<crate::supplychain::SbomFormat>,
-        /// Vulnerability-scan the packed rootfs with grype (the files, even with --sbom).
-        #[arg(long)]
-        scan: bool,
-        /// Fail the pack if grype finds a vuln at or above this severity (implies --scan).
-        #[arg(long = "scan-fail-on", value_enum, value_name = "SEVERITY")]
-        scan_fail_on: Option<crate::supplychain::Severity>,
-        /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from
-        /// /etc/ssl/cert.pem).
-        #[arg(long = "ca-certs")]
-        ca_certs: bool,
-        /// Add the resolved local timezone (/etc/localtime).
-        #[arg(long)]
-        tz: bool,
-        /// Add a minimal init (tini) as pid 1 wrapping the entrypoint.
-        #[arg(long)]
-        init: bool,
-        /// Add an empty, world-writable /tmp (mode 1777, owned by root). An existing /tmp directory is
-        /// kept and set to 1777. A /tmp that is not a directory fails the pack.
-        #[arg(long)]
-        tmp: bool,
-        /// Copy a host file into the image: `SRC:DST`, or `SRC` to keep its own absolute
-        /// path. Regular files only, unless --symlinks keeps a symlink as a link; repeatable.
-        #[arg(long = "add-file", value_name = "SRC[:DST]")]
-        add_file: Vec<String>,
-        /// Copy a host ELF into the image with the shared libraries it needs, resolved as for
-        /// the packed binary: `SRC:DST`, or `SRC` to keep its own absolute path. Repeatable.
-        #[arg(long = "add-binary", value_name = "SRC[:DST]")]
-        add_binary: Vec<String>,
-        /// Stage a compiled glibc locale at /usr/lib/locale, e.g. en_US.UTF-8; repeatable.
-        /// Set the locale to use with --env LANG=...
-        #[arg(long = "locale", value_name = "NAME")]
-        locale: Vec<String>,
-        /// What a symlink you name becomes in the image (the packed binary's own path, and
-        /// each --add-file source). Default: copy-all, which copies the target's content.
-        #[arg(long = "symlinks", value_name = "MODE")]
-        symlinks: Option<crate::stager::SymlinkMode>,
-        /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin;
-        /// repeatable.
-        #[arg(long = "include", value_name = "LIB")]
-        include: Vec<String>,
-        /// Read the libraries, the loader and the NSS modules under this root directory instead
-        /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
-        /// host (or the other way round). A file under it sits in the image without the prefix.
-        /// Not with --cgo.
-        #[arg(long = "sysroot", value_name = "DIR")]
-        sysroot: Option<PathBuf>,
-        /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
-        /// files, dns; or none). Fewer modules trim CVE surface. Default: files,dns.
-        #[arg(
-            long = "nss",
-            value_enum,
-            value_delimiter = ',',
-            value_name = "MODULES"
-        )]
-        nss: Vec<crate::stager::NssModule>,
-        /// Where to record the distribution packages that own the bundled files
-        /// (comma-separated: report, sbom, image; or none). Default: report,sbom. With the
-        /// text report, the default skips report. sbom runs only with --sbom or --scan.
-        #[arg(
-            long = "packages",
-            value_enum,
-            value_delimiter = ',',
-            value_name = "OUTPUTS"
-        )]
-        packages: Vec<crate::packages::PackagesOutput>,
-        /// Fail the pack if this library ships. Resolved libraries, the loader, NSS modules
-        /// and --add-binary libraries are all in scope. Matches any soname or file name the
-        /// library has in the image; repeatable.
-        #[arg(long = "deny", value_name = "SONAME")]
-        deny: Vec<String>,
-        /// Fail the pack if this library does NOT ship (same scope as --deny); repeatable.
-        #[arg(long = "require", value_name = "SONAME")]
-        require: Vec<String>,
-        /// Pack again each time the binary changes, until interrupted. For the default load
-        /// and --oci-archive only. Not with --format json, a program built from a source, or
-        /// `[hooks]`.
-        #[arg(long, conflicts_with_all = ["push", "no_build"])]
-        watch: bool,
-        /// Build the Go program with cgo on (pack go or `[fetch]` only; not with --sysroot).
-        /// Needs the C compiler Go uses, and gives a dynamic binary linked against this host's
-        /// libc, packed with its libraries. The module's C code can copy any file you can read
-        /// into the image: use it only for code you trust.
-        #[arg(long)]
-        cgo: bool,
-        /// Skip the `[hooks]` commands of the config file for this pack.
-        #[arg(long)]
-        no_hooks: bool,
-        /// Report format.
-        #[arg(long, value_enum, default_value_t = Format::Text)]
-        format: Format,
-    },
+    Pack(Box<PackArgs>),
     /// Report a binary's ELF hardening posture (PIE/RELRO/NX/canary/FORTIFY).
     Lint {
         /// Path to the binary to inspect.
@@ -506,499 +507,13 @@ fn dispatch(cli: Cli) -> Result<()> {
             "no command given; run with --help to see available commands".into()
         ));
     };
+    run_command(command)
+}
+
+// Run one subcommand.
+fn run_command(command: Command) -> Result<()> {
     match command {
-        Command::Pack {
-            binary,
-            source,
-            config,
-            profile,
-            smoke,
-            no_build,
-            output,
-            oci_archive,
-            push,
-            sign,
-            push_untagged,
-            entrypoint,
-            cmd,
-            env,
-            workdir,
-            user,
-            runtime,
-            label,
-            healthcheck,
-            strip,
-            upx,
-            max_size,
-            sbom,
-            sbom_file,
-            sbom_format,
-            scan,
-            scan_fail_on,
-            ca_certs,
-            tz,
-            init,
-            tmp,
-            add_file,
-            add_binary,
-            locale,
-            symlinks,
-            include,
-            sysroot,
-            nss,
-            packages,
-            deny,
-            require,
-            watch,
-            cgo,
-            no_hooks,
-            format,
-        } => {
-            // Load the config file (if any), apply a selected profile, then let CLI flags win.
-            let file = match &config {
-                Some(path) => crate::config::Config::load(path)?,
-                None => crate::config::Config::default(),
-            };
-            // Where the label and env lists come from, for the refusal of a bad entry. A CLI
-            // list replaces the file's, and a selected profile's list replaces the base's.
-            let list_from = |cli: &[String], pick: fn(&crate::config::Config) -> &Vec<String>| {
-                let in_profile = profile.as_ref().and_then(|n| file.profile.get(n));
-                match (&config, &profile) {
-                    _ if !cli.is_empty() => "the command line".to_string(),
-                    (Some(path), Some(name)) if in_profile.is_some_and(|p| !pick(p).is_empty()) => {
-                        format!("{} [profile.{name}]", printable(path))
-                    }
-                    (Some(path), _) => printable(path),
-                    (None, _) => "the command line".to_string(),
-                }
-            };
-            // Where an explicit value is set, before any default, for the musl refusals (`nss`,
-            // `locale`) and the SBOM warning below: the command line, the selected profile, or
-            // the base. A selected profile's value wins over the base's, so the profile is named
-            // when it sets one.
-            let set_in = |cli_set: bool, pick: fn(&crate::config::Config) -> bool| {
-                if cli_set {
-                    return Some("the command line".to_string());
-                }
-                let path = config.as_ref()?;
-                match &profile {
-                    Some(name) if file.profile.get(name).is_some_and(pick) => {
-                        Some(format!("{} [profile.{name}]", printable(path)))
-                    }
-                    _ if pick(&file) => Some(printable(path)),
-                    _ => None,
-                }
-            };
-            let nss_set_in = set_in(!nss.is_empty(), |c| !c.nss.is_empty());
-            let locale_set_in = set_in(!locale.is_empty(), |c| !c.locale.is_empty());
-            let label_from = list_from(&label, |c| &c.label);
-            let env_from = list_from(&env, |c| &c.env);
-            // Where `smoke` and `sign` are set, for the refusals below: in the base, in the
-            // selected profile, or in both.
-            let bool_set = |pick: fn(&crate::config::Config) -> bool| {
-                let in_profile = profile.as_ref().and_then(|n| file.profile.get(n));
-                (pick(&file), in_profile.is_some_and(pick))
-            };
-            let smoke_set = bool_set(|c| c.smoke);
-            let sign_set = bool_set(|c| c.sign);
-            // The file's place only: the warning names a set flag itself.
-            let sbom_file_in = set_in(false, |c| c.sbom_file.is_some());
-            let sbom_format_in = set_in(false, |c| c.sbom_format.is_some());
-            let file = match &profile {
-                Some(name) => file.select_profile(name).map_err(usage)?,
-                None => file,
-            };
-            // Every key by name and no `..`, so a key added to `Config` fails to compile here
-            // until this pack reads it, rather than parse and do nothing.
-            let crate::config::Config {
-                binary: file_binary,
-                entrypoint: file_entrypoint,
-                cmd: file_cmd,
-                env: file_env,
-                workdir: file_workdir,
-                user: file_user,
-                label: file_label,
-                healthcheck: file_healthcheck,
-                strip: file_strip,
-                upx: file_upx,
-                smoke: file_smoke,
-                sbom: file_sbom,
-                sbom_file: file_sbom_file,
-                sbom_format: file_sbom_format,
-                scan: file_scan,
-                scan_fail_on: file_scan_fail_on,
-                ca_certs: file_ca_certs,
-                tz: file_tz,
-                init: file_init,
-                tmp: file_tmp,
-                add_file: file_add_file,
-                add_binary: file_add_binary,
-                locale: file_locale,
-                symlinks: file_symlinks,
-                include: file_include,
-                sysroot: file_sysroot,
-                nss: file_nss,
-                packages: file_packages,
-                deny: file_deny,
-                require: file_require,
-                sign: file_sign,
-                push_untagged: file_push_untagged,
-                push: file_push,
-                max_size: file_max_size,
-                runtime: file_runtime,
-                fetch: file_fetch,
-                hooks: file_hooks,
-                // Already applied: select_profile layered the chosen profile over the base.
-                profile: _,
-            } = file;
-            let target = pack_target(
-                binary,
-                source,
-                cgo,
-                file_binary,
-                file_fetch,
-                config.as_deref(),
-                profile.as_deref(),
-            )?;
-            if matches!(target, Target::Fetch(_, true))
-                && (sysroot.is_some() || file_sysroot.is_some())
-            {
-                bail!(UsageError(
-                    "--cgo (or `cgo = true` in [fetch]) links the program against this host's \
-                     libc, and --sysroot (or the `sysroot` key) would stage another root's \
-                     libraries beside it. Drop the sysroot, or pack a program built against \
-                     that root by its path"
-                        .into()
-                ));
-            }
-            let hooks_from = config.as_deref().map_or("the config".into(), printable);
-            let hooks_from = match &profile {
-                Some(name) => format!("{hooks_from} with [profile.{name}]"),
-                None => hooks_from,
-            };
-            let hooks =
-                crate::hooks::Plan::new(file_hooks, no_hooks, &hooks_from).map_err(UsageError)?;
-            if !hooks.is_empty() {
-                // A hook after the build could change the program after its source was
-                // checked, and the report, labels and SBOM would still name that source.
-                if matches!(target, Target::Fetch(..)) {
-                    bail!(UsageError(
-                        "[hooks] cannot run with a program built from a source yet: a hook \
-                         could change the program after scratchsmith checked where it came \
-                         from. Pass --no-hooks, or set `enabled = false` in [hooks]"
-                            .into()
-                    ));
-                }
-                // A pre-pack hook that rebuilds the binary would set off the watch again.
-                if watch {
-                    bail!(UsageError(
-                        "[hooks] cannot run with --watch: a hook that writes the binary would \
-                         start the next pack, and the next. Pass --no-hooks, or set \
-                         `enabled = false` in [hooks]"
-                            .into()
-                    ));
-                }
-            }
-            if watch && matches!(target, Target::Fetch(..)) {
-                bail!(UsageError(
-                    "--watch packs again each time the binary file changes, and a program built \
-                     from a source has no file to watch. Drop --watch, or pack the built binary \
-                     by its path"
-                        .into()
-                ));
-            }
-
-            // An SBOM path or format with no --sbom is dropped. Say so in the report rather than
-            // refuse: a refusal would tighten validation, and a config can set them once for
-            // packs that pass --sbom only some of the time.
-            let mut notes = Vec::new();
-            if !(sbom || file_sbom) {
-                for (cli_set, file_in, flag, key) in [
-                    (
-                        sbom_file.is_some(),
-                        sbom_file_in,
-                        "--sbom-file",
-                        "sbom-file",
-                    ),
-                    (
-                        sbom_format.is_some(),
-                        sbom_format_in,
-                        "--sbom-format",
-                        "sbom-format",
-                    ),
-                ] {
-                    let what = if cli_set {
-                        flag.to_string()
-                    } else if let Some(at) = file_in {
-                        format!("`{key}` in {at}")
-                    } else {
-                        continue;
-                    };
-                    notes.push(format!(
-                        "{what} is set, but --sbom is not on, so no SBOM is written and it does \
-                         nothing. Add --sbom, or remove {what}"
-                    ));
-                }
-            }
-
-            let mut opts = crate::pack::PackOptions {
-                smoke: smoke || file_smoke,
-                strip: strip || file_strip, // either source enabling an option is enough
-                upx: upx || file_upx,
-                sbom: (sbom || file_sbom).then(|| crate::supplychain::SbomRequest {
-                    path: sbom_file
-                        .or(file_sbom_file)
-                        .unwrap_or_else(|| PathBuf::from("sbom.json")),
-                    format: sbom_format
-                        .or(file_sbom_format)
-                        .unwrap_or(crate::supplychain::SbomFormat::CyclonedxJson),
-                }),
-                scan: {
-                    let fail_on = scan_fail_on.or(file_scan_fail_on);
-                    (scan || file_scan || fail_on.is_some())
-                        .then_some(crate::supplychain::ScanRequest { fail_on })
-                },
-                extras: crate::stager::RuntimeExtras {
-                    ca_certs: ca_certs || file_ca_certs,
-                    tz: tz || file_tz,
-                    init: init || file_init,
-                    tmp: tmp || file_tmp,
-                },
-                add_files: add_file
-                    .or_base(file_add_file)
-                    .iter()
-                    .map(|spec| crate::stager::AddFile::parse(spec).map_err(usage))
-                    .collect::<Result<Vec<_>>>()?,
-                add_binaries: add_binary
-                    .or_base(file_add_binary)
-                    .iter()
-                    .map(|spec| {
-                        crate::stager::AddFile::parse_as(spec, "--add-binary").map_err(usage)
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-                locales: locale.or_base(file_locale),
-                symlinks: symlinks.or(file_symlinks).unwrap_or_default(),
-                includes: include.or_base(file_include),
-                nss: crate::stager::NssSelection::from_modules(&nss.or_base(file_nss))
-                    .map_err(usage)?,
-                sysroot: sysroot_dir(sysroot.or(file_sysroot))?,
-                deny: deny.or_base(file_deny),
-                require: require.or_base(file_require),
-                image: crate::image::ImageConfig {
-                    entrypoint: entrypoint
-                        .or(file_entrypoint)
-                        .map(|e| vec![e])
-                        .unwrap_or_default(),
-                    cmd: cmd.or_base(file_cmd),
-                    env: env.or_base(file_env),
-                    workdir: workdir.or(file_workdir),
-                    user: user.or(file_user),
-                    labels: label.or_base(file_label),
-                    healthcheck: healthcheck.or_base(file_healthcheck),
-                },
-                sign: sign || file_sign,
-                push_untagged: push_untagged || file_push_untagged,
-                max_size: max_size
-                    .or(file_max_size)
-                    .map(|s| crate::report::parse_size(&s).map_err(usage))
-                    .transpose()?,
-                runtime: runtime.or(file_runtime).unwrap_or_default(),
-                notes,
-                nss_set_in,
-                locale_set_in,
-                packages: {
-                    let selection = crate::packages::PackagesSelection::from_outputs(
-                        &packages.or_base(file_packages),
-                    )
-                    .map_err(usage)?;
-                    match format {
-                        Format::Text => selection.for_text_report(),
-                        Format::Json => selection,
-                    }
-                },
-                // Set after the build below, once every refusal has run.
-                source: None,
-            };
-
-            // Refuse here, not in a sink path: the effective config is complete and every sink
-            // is still ahead. clap checked the flags, so this catches the config-file keys.
-            crate::image::require_pairs(&opts.image, &label_from, &env_from).map_err(usage)?;
-            // TASK-401 (F301, decision-084): `pack go` builds a Go program, so its gate on a
-            // UPX-compressed program is refused before the build. A path is read in the pack.
-            if opts.upx
-                && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())
-                && matches!(target, Target::Fetch(..))
-            {
-                bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
-            }
-            // A name check needs no file, so it comes before the build and the hooks too. A
-            // name from the config file is named by its key and file, not by the flag.
-            let locale_config = opts
-                .locale_set_in
-                .as_deref()
-                .filter(|at| *at != "the command line");
-            for name in &opts.locales {
-                crate::stager::validate_locale_name(name, locale_config)?;
-            }
-            let mut seen = std::collections::HashSet::new();
-            if let Some(dup) = opts.locales.iter().find(|l| !seen.insert(l.as_str())) {
-                let what = match locale_config {
-                    Some(at) => format!("`locale` in {at}"),
-                    None => "--locale".to_string(),
-                };
-                bail!(UsageError(format!(
-                    "{what}: {dup} is given more than once; give each locale only once"
-                )));
-            }
-            // Path equality compares components, so `/etc//x` and `/etc/./x` match `/etc/x`.
-            // The stager still refuses a collision with a file the pack staged itself.
-            let mut seen = std::collections::HashSet::new();
-            if let Some(dup) = opts
-                .add_files
-                .iter()
-                .find(|f| !seen.insert(f.dst.as_path()))
-            {
-                bail!(UsageError(format!(
-                    "--add-file: {} is given more than once; give each image path only once",
-                    printable(&dup.dst.components().collect::<std::path::PathBuf>())
-                )));
-            }
-            // `seen` holds the --add-file paths, so this also catches one given to both flags.
-            if let Some(dup) = opts
-                .add_binaries
-                .iter()
-                .find(|f| !seen.insert(f.dst.as_path()))
-            {
-                bail!(UsageError(format!(
-                    "--add-binary: {} is given more than once, or also to --add-file; give each \
-                     image path only once",
-                    printable(&dup.dst.components().collect::<std::path::PathBuf>())
-                )));
-            }
-
-            // An explicit CLI delivery sink always wins; `push` from the config/profile is only
-            // the default when no CLI sink flag was given — otherwise a `[profile.ci]` `push`
-            // would silently override `--oci-archive`/`--no-build` and turn a local pack into a
-            // registry publish.
-            let sink = if let Some(reference) = push {
-                crate::pack::Sink::Push(reference)
-            } else if let Some(archive) = oci_archive {
-                crate::pack::Sink::OciArchive(archive)
-            } else if no_build {
-                // clap guarantees output is present when no_build is set.
-                crate::pack::Sink::Rootfs(output.expect("--no-build requires --output"))
-            } else if let Some(reference) = file_push {
-                crate::pack::Sink::Push(reference)
-            } else {
-                crate::pack::Sink::EngineLoad
-            };
-            // Parse the push reference now: the sink parses it again, but only after staging
-            // the whole rootfs, and a typo should not cost a full pack to find.
-            if let crate::pack::Sink::Push(reference) = &sink {
-                reference
-                    .parse::<oci_client::Reference>()
-                    .with_context(|| format!("invalid image reference {reference:?}"))
-                    .map_err(usage)?;
-                if opts.push_untagged {
-                    crate::registry::untagged_reference(reference).map_err(usage)?;
-                }
-            }
-            // Every sink and --watch rule, before any staging. clap catches the flag pairs it
-            // can; what reaches here came from the config, so two refusals name where it is set.
-            if let Some(conflict) = sink.conflict(&opts, watch, matches!(format, Format::Json)) {
-                use crate::pack::{Conflict, Sink};
-                bail!(UsageError(match conflict {
-                    // A profile cannot turn a base `smoke` off, so the advice says where it is.
-                    Conflict::SmokeNoBuild => format!(
-                        "--smoke needs a built image, so it isn't supported with --no-build. {}, \
-                         or drop --no-build and -o",
-                        bool_set_in("smoke", config.as_deref(), profile.as_deref(), smoke_set)
-                    ),
-                    // A CLI sink beats a config `push`, so setting one there would not help. The
-                    // second part is what to drop: -o needs --no-build.
-                    Conflict::SignWithoutPush => {
-                        let set_in = if sign_set == (false, false) {
-                            "drop --sign".to_string()
-                        } else {
-                            let in_file = bool_set_in(
-                                "sign",
-                                config.as_deref(),
-                                profile.as_deref(),
-                                sign_set,
-                            );
-                            if sign {
-                                format!("drop --sign, and {in_file}")
-                            } else {
-                                in_file
-                            }
-                        };
-                        match &sink {
-                            Sink::OciArchive(_) => {
-                                cli_sink_sign("--oci-archive", "--oci-archive", &set_in)
-                            }
-                            Sink::Rootfs(_) => {
-                                cli_sink_sign("--no-build", "--no-build and -o", &set_in)
-                            }
-                            _ => format!("{conflict}: {set_in}"),
-                        }
-                    }
-                    // As for --sign: a CLI sink beats a config `push`, so that advice is only
-                    // for the Docker sink. The last part names where the flag is set.
-                    Conflict::UntaggedWithoutPush => {
-                        let drop_it = match (push_untagged, file_push_untagged) {
-                            (true, true) => {
-                                "drop --push-untagged and remove `push-untagged = true`"
-                            }
-                            (true, false) => "drop --push-untagged",
-                            _ => "remove `push-untagged = true`",
-                        };
-                        match &sink {
-                            Sink::OciArchive(_) => cli_sink_untagged("--oci-archive", drop_it),
-                            Sink::Rootfs(_) => cli_sink_untagged("--no-build and -o", drop_it),
-                            _ => format!(
-                                "--push-untagged needs a push target. Pass --push or set `push` \
-                                 in the config, or {drop_it}"
-                            ),
-                        }
-                    }
-                    other => other.to_string(),
-                }));
-            }
-            // Build last, after every flag and config refusal: a build can take minutes. The
-            // checks that read the binary or the --sysroot root come after it.
-            let (binary, _fetched) = match target {
-                Target::Path(path) => (path, None),
-                Target::Fetch(spec, cgo) => {
-                    let fetched = crate::fetch::fetch_go(&spec, cgo)?;
-                    fetched.apply(&mut opts);
-                    (fetched.binary.clone(), Some(fetched))
-                }
-            };
-            // After every flag and config refusal, so such a pack runs nothing. The checks
-            // that read the binary come after it, because the hook may write the binary.
-            hooks.run(crate::hooks::Stage::PrePack, &binary, None)?;
-            let pack_once = || -> Result<()> {
-                let report = crate::pack::pack(&binary, &opts, sink.clone())?;
-                // The report prints first, so a failed post-pack hook still leaves CI the
-                // digest of what was delivered.
-                emit(&report, format)?;
-                if hooks.has(crate::hooks::Stage::PostPack) {
-                    let post_pack = || -> Result<()> {
-                        let mut file = tempfile::NamedTempFile::new()
-                            .context("creating the report file for the post-pack hook")?;
-                        serde_json::to_writer_pretty(&mut file, &report)
-                            .context("writing the report file for the post-pack hook")?;
-                        hooks.run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
-                    };
-                    post_pack().with_context(|| delivered(&report))?;
-                }
-                Ok(())
-            };
-            if !watch {
-                return pack_once();
-            }
-            crate::watch::run(&binary, pack_once)
-        }
+        Command::Pack(args) => run_pack(*args),
         Command::Doctor => crate::doctor::run(),
         Command::Lint {
             binary,
@@ -1102,6 +617,621 @@ fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
     }
+}
+
+// Where pack's values come from, for the refusals and warnings that name them: the config file
+// and profile, and where a list or flag is set. Traced on the base config, before the profile
+// is layered over it.
+struct Trace {
+    config: Option<PathBuf>,
+    profile: Option<String>,
+    nss_set_in: Option<String>,
+    locale_set_in: Option<String>,
+    label_from: String,
+    env_from: String,
+    // (in the base, in the selected profile), for `bool_set_in`.
+    smoke_set: (bool, bool),
+    sign_set: (bool, bool),
+    sbom_file_in: Option<String>,
+    sbom_format_in: Option<String>,
+}
+
+// The delivery flags: the CLI sinks, the config's `push`, and the flags the sink refusals name.
+struct SinkFlags {
+    push: Option<String>,
+    oci_archive: Option<PathBuf>,
+    no_build: bool,
+    output: Option<PathBuf>,
+    file_push: Option<String>,
+    sign: bool,
+    push_untagged: bool,
+    file_push_untagged: bool,
+}
+
+// A pack after the config merge.
+struct PackRequest {
+    target: Target,
+    hooks: crate::hooks::Plan,
+    opts: crate::pack::PackOptions,
+    trace: Trace,
+    watch: bool,
+    format: Format,
+}
+
+// Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal runs before
+// the build and the pre-pack hook, so such a refusal runs nothing. Refusals that read the binary
+// or the sysroot come later, in pack::pack.
+fn run_pack(mut args: PackArgs) -> Result<()> {
+    let (mut file, trace) = load_pack_config(&mut args)?;
+    let (target, hooks) = resolve_target(&mut args, &mut file, &trace)?;
+    let flags = sink_flags(&mut args, &mut file);
+    let (watch, format) = (args.watch, args.format);
+    let opts = merge_pack_options(args, file, &trace)?;
+    let request = PackRequest {
+        target,
+        hooks,
+        opts,
+        trace,
+        watch,
+        format,
+    };
+    validate_pack_request(&request)?;
+    let sink = select_sink(flags, &request)?;
+    deliver(request, sink)
+}
+
+// Load the config file (if any), trace where its values are set, then apply a selected profile.
+// CLI flags win later, in the merge.
+fn load_pack_config(args: &mut PackArgs) -> Result<(crate::config::Config, Trace)> {
+    let config = args.config.take();
+    let profile = args.profile.take();
+    let file = match &config {
+        Some(path) => crate::config::Config::load(path)?,
+        None => crate::config::Config::default(),
+    };
+    // Where the label and env lists come from, for the refusal of a bad entry. A CLI
+    // list replaces the file's, and a selected profile's list replaces the base's.
+    let list_from = |cli: &[String], pick: fn(&crate::config::Config) -> &Vec<String>| {
+        let in_profile = profile.as_ref().and_then(|n| file.profile.get(n));
+        match (&config, &profile) {
+            _ if !cli.is_empty() => "the command line".to_string(),
+            (Some(path), Some(name)) if in_profile.is_some_and(|p| !pick(p).is_empty()) => {
+                format!("{} [profile.{name}]", printable(path))
+            }
+            (Some(path), _) => printable(path),
+            (None, _) => "the command line".to_string(),
+        }
+    };
+    // Where an explicit value is set, before any default, for the musl refusals (`nss`,
+    // `locale`) and the SBOM warning: the command line, the selected profile, or the base. A
+    // selected profile's value wins over the base's, so the profile is named when it sets one.
+    let set_in = |cli_set: bool, pick: fn(&crate::config::Config) -> bool| {
+        if cli_set {
+            return Some("the command line".to_string());
+        }
+        let path = config.as_ref()?;
+        match &profile {
+            Some(name) if file.profile.get(name).is_some_and(pick) => {
+                Some(format!("{} [profile.{name}]", printable(path)))
+            }
+            _ if pick(&file) => Some(printable(path)),
+            _ => None,
+        }
+    };
+    // Where `smoke` and `sign` are set, for the sink refusals: in the base, in the selected
+    // profile, or in both.
+    let bool_set = |pick: fn(&crate::config::Config) -> bool| {
+        let in_profile = profile.as_ref().and_then(|n| file.profile.get(n));
+        (pick(&file), in_profile.is_some_and(pick))
+    };
+    let nss_set_in = set_in(!args.nss.is_empty(), |c| !c.nss.is_empty());
+    let locale_set_in = set_in(!args.locale.is_empty(), |c| !c.locale.is_empty());
+    let label_from = list_from(&args.label, |c| &c.label);
+    let env_from = list_from(&args.env, |c| &c.env);
+    let smoke_set = bool_set(|c| c.smoke);
+    let sign_set = bool_set(|c| c.sign);
+    // The file's place only: the warning names a set flag itself.
+    let sbom_file_in = set_in(false, |c| c.sbom_file.is_some());
+    let sbom_format_in = set_in(false, |c| c.sbom_format.is_some());
+    let file = match &profile {
+        Some(name) => file.select_profile(name).map_err(usage)?,
+        None => file,
+    };
+    let trace = Trace {
+        config,
+        profile,
+        nss_set_in,
+        locale_set_in,
+        label_from,
+        env_from,
+        smoke_set,
+        sign_set,
+        sbom_file_in,
+        sbom_format_in,
+    };
+    Ok((file, trace))
+}
+
+// What to pack and the hooks around it, with the refusals that need only those two. It takes
+// the config's `binary`, `[fetch]` and `[hooks]`, so the merge skips them.
+fn resolve_target(
+    args: &mut PackArgs,
+    file: &mut crate::config::Config,
+    trace: &Trace,
+) -> Result<(Target, crate::hooks::Plan)> {
+    let target = pack_target(
+        args.binary.take(),
+        args.source.take(),
+        args.cgo,
+        file.binary.take(),
+        file.fetch.take(),
+        trace.config.as_deref(),
+        trace.profile.as_deref(),
+    )?;
+    if matches!(target, Target::Fetch(_, true))
+        && (args.sysroot.is_some() || file.sysroot.is_some())
+    {
+        bail!(UsageError(
+            "--cgo (or `cgo = true` in [fetch]) links the program against this host's \
+             libc, and --sysroot (or the `sysroot` key) would stage another root's \
+             libraries beside it. Drop the sysroot, or pack a program built against \
+             that root by its path"
+                .into()
+        ));
+    }
+    let hooks_from = trace
+        .config
+        .as_deref()
+        .map_or("the config".into(), printable);
+    let hooks_from = match &trace.profile {
+        Some(name) => format!("{hooks_from} with [profile.{name}]"),
+        None => hooks_from,
+    };
+    let hooks =
+        crate::hooks::Plan::new(std::mem::take(&mut file.hooks), args.no_hooks, &hooks_from)
+            .map_err(UsageError)?;
+    if !hooks.is_empty() {
+        // A hook after the build could change the program after its source was
+        // checked, and the report, labels and SBOM would still name that source.
+        if matches!(target, Target::Fetch(..)) {
+            bail!(UsageError(
+                "[hooks] cannot run with a program built from a source yet: a hook \
+                 could change the program after scratchsmith checked where it came \
+                 from. Pass --no-hooks, or set `enabled = false` in [hooks]"
+                    .into()
+            ));
+        }
+        // A pre-pack hook that rebuilds the binary would set off the watch again.
+        if args.watch {
+            bail!(UsageError(
+                "[hooks] cannot run with --watch: a hook that writes the binary would \
+                 start the next pack, and the next. Pass --no-hooks, or set \
+                 `enabled = false` in [hooks]"
+                    .into()
+            ));
+        }
+    }
+    if args.watch && matches!(target, Target::Fetch(..)) {
+        bail!(UsageError(
+            "--watch packs again each time the binary file changes, and a program built \
+             from a source has no file to watch. Drop --watch, or pack the built binary \
+             by its path"
+                .into()
+        ));
+    }
+    Ok((target, hooks))
+}
+
+// An SBOM path or format with no --sbom is dropped. Say so in the report rather than refuse: a
+// refusal would tighten validation, and a config can set them once for packs that pass --sbom
+// only some of the time.
+fn sbom_notes(args: &PackArgs, file: &crate::config::Config, trace: &Trace) -> Vec<String> {
+    let mut notes = Vec::new();
+    if args.sbom || file.sbom {
+        return notes;
+    }
+    for (cli_set, file_in, flag, key) in [
+        (
+            args.sbom_file.is_some(),
+            &trace.sbom_file_in,
+            "--sbom-file",
+            "sbom-file",
+        ),
+        (
+            args.sbom_format.is_some(),
+            &trace.sbom_format_in,
+            "--sbom-format",
+            "sbom-format",
+        ),
+    ] {
+        let what = if cli_set {
+            flag.to_string()
+        } else if let Some(at) = file_in {
+            format!("`{key}` in {at}")
+        } else {
+            continue;
+        };
+        notes.push(format!(
+            "{what} is set, but --sbom is not on, so no SBOM is written and it does \
+             nothing. Add --sbom, or remove {what}"
+        ));
+    }
+    notes
+}
+
+// The delivery flags. The config's `push` counts only when no CLI sink is given, so it is kept
+// apart from the merged options.
+fn sink_flags(args: &mut PackArgs, file: &mut crate::config::Config) -> SinkFlags {
+    SinkFlags {
+        push: args.push.take(),
+        oci_archive: args.oci_archive.take(),
+        no_build: args.no_build,
+        output: args.output.take(),
+        file_push: file.push.take(),
+        sign: args.sign,
+        push_untagged: args.push_untagged,
+        file_push_untagged: file.push_untagged,
+    }
+}
+
+// Each CLI flag over the config's value. Every key by name and no `..`, so a key added to
+// `Config` fails to compile here until this pack reads it, rather than parse and do nothing.
+fn merge_pack_options(
+    args: PackArgs,
+    file: crate::config::Config,
+    trace: &Trace,
+) -> Result<crate::pack::PackOptions> {
+    let notes = sbom_notes(&args, &file, trace);
+    let crate::config::Config {
+        // Taken by `resolve_target` and `sink_flags`.
+        binary: _,
+        fetch: _,
+        hooks: _,
+        push: _,
+        entrypoint: file_entrypoint,
+        cmd: file_cmd,
+        env: file_env,
+        workdir: file_workdir,
+        user: file_user,
+        label: file_label,
+        healthcheck: file_healthcheck,
+        strip: file_strip,
+        upx: file_upx,
+        smoke: file_smoke,
+        sbom: file_sbom,
+        sbom_file: file_sbom_file,
+        sbom_format: file_sbom_format,
+        scan: file_scan,
+        scan_fail_on: file_scan_fail_on,
+        ca_certs: file_ca_certs,
+        tz: file_tz,
+        init: file_init,
+        tmp: file_tmp,
+        add_file: file_add_file,
+        add_binary: file_add_binary,
+        locale: file_locale,
+        symlinks: file_symlinks,
+        include: file_include,
+        sysroot: file_sysroot,
+        nss: file_nss,
+        packages: file_packages,
+        deny: file_deny,
+        require: file_require,
+        sign: file_sign,
+        push_untagged: file_push_untagged,
+        max_size: file_max_size,
+        runtime: file_runtime,
+        // Already applied: select_profile layered the chosen profile over the base.
+        profile: _,
+    } = file;
+    let opts = crate::pack::PackOptions {
+        smoke: args.smoke || file_smoke,
+        strip: args.strip || file_strip, // either source enabling an option is enough
+        upx: args.upx || file_upx,
+        sbom: sbom_request(
+            args.sbom || file_sbom,
+            args.sbom_file.or(file_sbom_file),
+            args.sbom_format.or(file_sbom_format),
+        ),
+        scan: scan_request(
+            args.scan || file_scan,
+            args.scan_fail_on.or(file_scan_fail_on),
+        ),
+        extras: crate::stager::RuntimeExtras {
+            ca_certs: args.ca_certs || file_ca_certs,
+            tz: args.tz || file_tz,
+            init: args.init || file_init,
+            tmp: args.tmp || file_tmp,
+        },
+        add_files: add_files(&args.add_file.or_base(file_add_file), "--add-file")?,
+        add_binaries: add_files(&args.add_binary.or_base(file_add_binary), "--add-binary")?,
+        locales: args.locale.or_base(file_locale),
+        symlinks: args.symlinks.or(file_symlinks).unwrap_or_default(),
+        includes: args.include.or_base(file_include),
+        nss: crate::stager::NssSelection::from_modules(&args.nss.or_base(file_nss))
+            .map_err(usage)?,
+        sysroot: sysroot_dir(args.sysroot.or(file_sysroot))?,
+        deny: args.deny.or_base(file_deny),
+        require: args.require.or_base(file_require),
+        image: crate::image::ImageConfig {
+            entrypoint: args
+                .entrypoint
+                .or(file_entrypoint)
+                .map(|e| vec![e])
+                .unwrap_or_default(),
+            cmd: args.cmd.or_base(file_cmd),
+            env: args.env.or_base(file_env),
+            workdir: args.workdir.or(file_workdir),
+            user: args.user.or(file_user),
+            labels: args.label.or_base(file_label),
+            healthcheck: args.healthcheck.or_base(file_healthcheck),
+        },
+        sign: args.sign || file_sign,
+        push_untagged: args.push_untagged || file_push_untagged,
+        max_size: args
+            .max_size
+            .or(file_max_size)
+            .map(|s| crate::report::parse_size(&s).map_err(usage))
+            .transpose()?,
+        runtime: args.runtime.or(file_runtime).unwrap_or_default(),
+        notes,
+        nss_set_in: trace.nss_set_in.clone(),
+        locale_set_in: trace.locale_set_in.clone(),
+        packages: packages_for(&args.packages.or_base(file_packages), args.format)?,
+        // Set after the build, once every refusal has run.
+        source: None,
+    };
+    Ok(opts)
+}
+
+// The SBOM to write, if on: the path and format given, or the defaults.
+fn sbom_request(
+    on: bool,
+    path: Option<PathBuf>,
+    format: Option<crate::supplychain::SbomFormat>,
+) -> Option<crate::supplychain::SbomRequest> {
+    on.then(|| crate::supplychain::SbomRequest {
+        path: path.unwrap_or_else(|| PathBuf::from("sbom.json")),
+        format: format.unwrap_or(crate::supplychain::SbomFormat::CyclonedxJson),
+    })
+}
+
+// The scan to run, if on. A `fail_on` gate turns it on.
+fn scan_request(
+    on: bool,
+    fail_on: Option<crate::supplychain::Severity>,
+) -> Option<crate::supplychain::ScanRequest> {
+    (on || fail_on.is_some()).then_some(crate::supplychain::ScanRequest { fail_on })
+}
+
+// The `--add-file` or `--add-binary` specs, parsed. A bad one is a usage refusal.
+fn add_files(specs: &[String], flag: &str) -> Result<Vec<crate::stager::AddFile>> {
+    specs
+        .iter()
+        .map(|spec| crate::stager::AddFile::parse_as(spec, flag).map_err(usage))
+        .collect()
+}
+
+// The `--packages` outputs. The text report has no `packages` field, so its default skips it.
+fn packages_for(
+    outputs: &[crate::packages::PackagesOutput],
+    format: Format,
+) -> Result<crate::packages::PackagesSelection> {
+    let selection = crate::packages::PackagesSelection::from_outputs(outputs).map_err(usage)?;
+    Ok(match format {
+        Format::Text => selection.for_text_report(),
+        Format::Json => selection,
+    })
+}
+
+// The refusals of the merged options that need no file. They come before the build and the
+// hooks too.
+fn validate_pack_request(request: &PackRequest) -> Result<()> {
+    let opts = &request.opts;
+    // The effective config is complete and every sink is still ahead. clap checked the flags,
+    // so this catches the config-file keys.
+    crate::image::require_pairs(
+        &opts.image,
+        &request.trace.label_from,
+        &request.trace.env_from,
+    )
+    .map_err(usage)?;
+    // TASK-401 (F301, decision-084): `pack go` builds a Go program, so its gate on a
+    // UPX-compressed program is refused before the build. A path is read in the pack.
+    if opts.upx
+        && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())
+        && matches!(request.target, Target::Fetch(..))
+    {
+        bail!(UsageError(crate::pack::GO_UPX_SCAN_GATE.into()));
+    }
+    // A name from the config file is named by its key and file, not by the flag.
+    let locale_config = opts
+        .locale_set_in
+        .as_deref()
+        .filter(|at| *at != "the command line");
+    for name in &opts.locales {
+        crate::stager::validate_locale_name(name, locale_config)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(dup) = opts.locales.iter().find(|l| !seen.insert(l.as_str())) {
+        let what = match locale_config {
+            Some(at) => format!("`locale` in {at}"),
+            None => "--locale".to_string(),
+        };
+        bail!(UsageError(format!(
+            "{what}: {dup} is given more than once; give each locale only once"
+        )));
+    }
+    // Path equality compares components, so `/etc//x` and `/etc/./x` match `/etc/x`.
+    // The stager still refuses a collision with a file the pack staged itself.
+    let mut seen = std::collections::HashSet::new();
+    if let Some(dup) = opts
+        .add_files
+        .iter()
+        .find(|f| !seen.insert(f.dst.as_path()))
+    {
+        bail!(UsageError(format!(
+            "--add-file: {} is given more than once; give each image path only once",
+            printable(&dup.dst.components().collect::<std::path::PathBuf>())
+        )));
+    }
+    // `seen` holds the --add-file paths, so this also catches one given to both flags.
+    if let Some(dup) = opts
+        .add_binaries
+        .iter()
+        .find(|f| !seen.insert(f.dst.as_path()))
+    {
+        bail!(UsageError(format!(
+            "--add-binary: {} is given more than once, or also to --add-file; give each \
+             image path only once",
+            printable(&dup.dst.components().collect::<std::path::PathBuf>())
+        )));
+    }
+    Ok(())
+}
+
+// Where the image goes, with the refusals of that choice. An explicit CLI delivery sink always
+// wins; `push` from the config/profile is only the default when no CLI sink flag was given —
+// otherwise a `[profile.ci]` `push` would silently override `--oci-archive`/`--no-build` and
+// turn a local pack into a registry publish.
+fn select_sink(flags: SinkFlags, request: &PackRequest) -> Result<crate::pack::Sink> {
+    let sink = if let Some(reference) = flags.push.clone() {
+        crate::pack::Sink::Push(reference)
+    } else if let Some(archive) = flags.oci_archive.clone() {
+        crate::pack::Sink::OciArchive(archive)
+    } else if flags.no_build {
+        // clap guarantees output is present when no_build is set.
+        crate::pack::Sink::Rootfs(flags.output.clone().expect("--no-build requires --output"))
+    } else if let Some(reference) = flags.file_push.clone() {
+        crate::pack::Sink::Push(reference)
+    } else {
+        crate::pack::Sink::EngineLoad
+    };
+    // Parse the push reference now: the sink parses it again, but only after staging
+    // the whole rootfs, and a typo should not cost a full pack to find.
+    if let crate::pack::Sink::Push(reference) = &sink {
+        reference
+            .parse::<oci_client::Reference>()
+            .with_context(|| format!("invalid image reference {reference:?}"))
+            .map_err(usage)?;
+        if request.opts.push_untagged {
+            crate::registry::untagged_reference(reference).map_err(usage)?;
+        }
+    }
+    // Every sink and --watch rule, before any staging. clap catches the flag pairs it
+    // can; what reaches here came from the config, so two refusals name where it is set.
+    let json = matches!(request.format, Format::Json);
+    if let Some(conflict) = sink.conflict(&request.opts, request.watch, json) {
+        bail!(UsageError(conflict_message(
+            conflict,
+            &sink,
+            &flags,
+            &request.trace
+        )));
+    }
+    Ok(sink)
+}
+
+// The refusal text for a sink conflict, naming where a config value is set.
+fn conflict_message(
+    conflict: crate::pack::Conflict,
+    sink: &crate::pack::Sink,
+    flags: &SinkFlags,
+    trace: &Trace,
+) -> String {
+    use crate::pack::{Conflict, Sink};
+    let (config, profile) = (trace.config.as_deref(), trace.profile.as_deref());
+    match conflict {
+        // A profile cannot turn a base `smoke` off, so the advice says where it is.
+        Conflict::SmokeNoBuild => format!(
+            "--smoke needs a built image, so it isn't supported with --no-build. {}, \
+             or drop --no-build and -o",
+            bool_set_in("smoke", config, profile, trace.smoke_set)
+        ),
+        // A CLI sink beats a config `push`, so setting one there would not help. The
+        // second part is what to drop: -o needs --no-build.
+        Conflict::SignWithoutPush => {
+            let set_in = if trace.sign_set == (false, false) {
+                "drop --sign".to_string()
+            } else {
+                let in_file = bool_set_in("sign", config, profile, trace.sign_set);
+                if flags.sign {
+                    format!("drop --sign, and {in_file}")
+                } else {
+                    in_file
+                }
+            };
+            match sink {
+                Sink::OciArchive(_) => cli_sink_sign("--oci-archive", "--oci-archive", &set_in),
+                Sink::Rootfs(_) => cli_sink_sign("--no-build", "--no-build and -o", &set_in),
+                _ => format!("{conflict}: {set_in}"),
+            }
+        }
+        // As for --sign: a CLI sink beats a config `push`, so that advice is only
+        // for the Docker sink. The last part names where the flag is set.
+        Conflict::UntaggedWithoutPush => {
+            let drop_it = match (flags.push_untagged, flags.file_push_untagged) {
+                (true, true) => "drop --push-untagged and remove `push-untagged = true`",
+                (true, false) => "drop --push-untagged",
+                _ => "remove `push-untagged = true`",
+            };
+            match sink {
+                Sink::OciArchive(_) => cli_sink_untagged("--oci-archive", drop_it),
+                Sink::Rootfs(_) => cli_sink_untagged("--no-build and -o", drop_it),
+                _ => format!(
+                    "--push-untagged needs a push target. Pass --push or set `push` \
+                     in the config, or {drop_it}"
+                ),
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+// Build last, after every flag and config refusal: a build can take minutes. Then the pre-pack
+// hook, the pack, the report and the post-pack hook, once or on each change with --watch.
+fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
+    let PackRequest {
+        target,
+        hooks,
+        mut opts,
+        trace: _,
+        watch,
+        format,
+    } = request;
+    // The checks that read the binary or the --sysroot root come after the build.
+    let (binary, _fetched) = match target {
+        Target::Path(path) => (path, None),
+        Target::Fetch(spec, cgo) => {
+            let fetched = crate::fetch::fetch_go(&spec, cgo)?;
+            fetched.apply(&mut opts);
+            (fetched.binary.clone(), Some(fetched))
+        }
+    };
+    // After every flag and config refusal, so such a pack runs nothing. The checks
+    // that read the binary come after it, because the hook may write the binary.
+    hooks.run(crate::hooks::Stage::PrePack, &binary, None)?;
+    let pack_once = || -> Result<()> {
+        let report = crate::pack::pack(&binary, &opts, sink.clone())?;
+        // The report prints first, so a failed post-pack hook still leaves CI the
+        // digest of what was delivered.
+        emit(&report, format)?;
+        if hooks.has(crate::hooks::Stage::PostPack) {
+            let post_pack = || -> Result<()> {
+                let mut file = tempfile::NamedTempFile::new()
+                    .context("creating the report file for the post-pack hook")?;
+                serde_json::to_writer_pretty(&mut file, &report)
+                    .context("writing the report file for the post-pack hook")?;
+                hooks.run(crate::hooks::Stage::PostPack, &binary, Some(file.path()))
+            };
+            post_pack().with_context(|| delivered(&report))?;
+        }
+        Ok(())
+    };
+    if !watch {
+        return pack_once();
+    }
+    crate::watch::run(&binary, pack_once)
 }
 
 // The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
@@ -1461,7 +1591,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Some(Command::Pack {
+            Some(Command::Pack(pack)) if matches!(*pack, PackArgs {
                 sign: true,
                 push_untagged: true,
                 push: None,

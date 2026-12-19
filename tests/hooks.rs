@@ -273,6 +273,74 @@ fn bad_values_and_conflicts_exit_2_before_anything_runs() {
     }
 }
 
+// The refusals that run last, the sink rules and the push reference, come before the
+// pre-pack hook too. The last pack shows that the hook would run.
+#[test]
+fn the_last_refusals_run_no_hook() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
+    )
+    .unwrap();
+    let cases: [(&[&str], &str); 8] = [
+        (&["--sign"], "--sign needs a push target"),
+        (&["--sign", "--oci-archive", "x.tar"], "Drop --oci-archive"),
+        (
+            &["--push-untagged", "-n", "-o", "rootfs"],
+            "Drop --no-build and -o",
+        ),
+        (
+            &["--push", "localhost:5000/Bad:1"],
+            "invalid image reference",
+        ),
+        (
+            &["--push", "localhost:5000/x:1", "--push-untagged"],
+            "drop `:1` from localhost:5000/x:1",
+        ),
+        (
+            &["--smoke", "--oci-archive", "x.tar"],
+            "isn't supported with --oci-archive",
+        ),
+        (
+            &["--add-file", "./a:/etc/x", "--add-file", "./b:/etc/x"],
+            "/etc/x is given more than once",
+        ),
+        (&["--max-size", "big"], "invalid size 'big'"),
+    ];
+    for (extra, want) in cases {
+        let mut args = vec!["pack", "--config", "s.toml"];
+        args.extend_from_slice(extra);
+        args.push("/nonexistent/scratchsmith-xyz");
+        let out = scratchsmith(tmp.path(), &args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{extra:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains(want),
+            "{extra:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(!tmp.path().join("ran").exists(), "{extra:?} ran the hook");
+    }
+    scratchsmith(
+        tmp.path(),
+        &[
+            "pack",
+            "--config",
+            "s.toml",
+            "-n",
+            "-o",
+            "rootfs",
+            "/nonexistent/scratchsmith-xyz",
+        ],
+    );
+    assert!(tmp.path().join("ran").exists(), "the hook never ran");
+}
+
 #[test]
 fn a_killed_pack_stops_the_running_hook() {
     let Some(fixture) = small_fixture() else {
