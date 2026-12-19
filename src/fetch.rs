@@ -382,8 +382,13 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         .env("CGO_ENABLED", if cgo { "1" } else { "0" })
         .env("GOFLAGS", GO_FLAGS)
         .env("GOTOOLCHAIN", "local");
-    let status =
-        crate::proc::run_streaming(&mut command, "go install", GO_HINT, GO_INSTALL_LIMIT, false)?;
+    let status = crate::proc::run_streaming(
+        &mut command,
+        "go install",
+        GO_HINT,
+        GO_INSTALL_LIMIT,
+        crate::proc::Output::Step,
+    )?;
     if !status.success() {
         bail!("go install {target} failed ({status}); its messages are above");
     }
