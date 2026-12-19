@@ -576,19 +576,20 @@ fn bare_entry_error(kind: &str, entry: &str) -> String {
 
 /// clap `value_parser` for `--label`: refuses a value with no `=`, so the CLI exits 2.
 pub fn label_pair(s: &str) -> Result<String, String> {
-    if s.contains('=') {
-        Ok(s.to_string())
-    } else {
-        Err(bare_entry_error("a label", s))
-    }
+    named_pair("a label", s)
 }
 
 /// clap `value_parser` for `--env`, as `label_pair`.
 pub fn env_pair(s: &str) -> Result<String, String> {
+    named_pair("an env entry", s)
+}
+
+// The body of both parsers: clap takes one function per flag. `kind` as in `bare_entry_error`.
+fn named_pair(kind: &str, s: &str) -> Result<String, String> {
     if s.contains('=') {
         Ok(s.to_string())
     } else {
-        Err(bare_entry_error("an env entry", s))
+        Err(bare_entry_error(kind, s))
     }
 }
 

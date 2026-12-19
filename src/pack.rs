@@ -870,18 +870,29 @@ fn bundled_files(
 // On an Alpine host the database is apk's, which `--packages` cannot read yet. Saying so
 // beats "this host has neither", which reads as a host with no package manager.
 fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
+    let needs = needs_database(asked);
     if apk {
         format!(
-            "--packages {asked} needs a dpkg or rpm database to name the packages, and {whose} \
-             uses apk, which `--packages` does not read yet. Remove {asked} from \
+            "{needs} {whose} uses apk, which `--packages` does not read yet. Remove {asked} from \
              --packages to pack without it"
         )
     } else {
-        format!(
-            "--packages {asked} needs a dpkg or rpm database to name the packages, and {whose} \
-             has neither. Remove {asked} from --packages to pack without it"
-        )
+        format!("{needs} {whose} has neither. Remove {asked} from --packages to pack without it")
     }
+}
+
+// The opening clause of every error for a selection that needs records it cannot get.
+fn needs_database(asked: &str) -> String {
+    format!("--packages {asked} needs a dpkg or rpm database to name the packages, and")
+}
+
+// The database is there, but the tool that reads it is not.
+fn missing_tool_error(asked: &str, why: &str, tool: &str) -> String {
+    format!(
+        "{} {why}. Install {tool} on this host, or remove {asked} from --packages to pack \
+         without it",
+        needs_database(asked)
+    )
 }
 
 // The root whose package database names the owners: `--sysroot` in the canonical form the
@@ -962,11 +973,7 @@ fn lookup_owners(
             let why =
                 format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
             if selection.requires_records() {
-                bail!(
-                    "--packages {asked} needs a dpkg or rpm database to name the packages, and \
-                     {why}. Install {tool} on this host, or remove {asked} from --packages to \
-                     pack without it"
-                );
+                bail!("{}", missing_tool_error(asked, &why, tool));
             }
             if selection.explicit {
                 warnings.push(format!(
@@ -2727,6 +2734,31 @@ mod tests {
         assert!(no_database_warning(false, "this host").contains("no dpkg or rpm database"));
         assert_eq!(database_owner(Path::new("/")), "this host");
         assert_eq!(database_owner(Path::new("/srv/r")), "--sysroot /srv/r");
+    }
+
+    #[test]
+    fn the_no_database_errors_keep_their_full_text() {
+        assert_eq!(
+            no_records_error("sbom", true, "this host"),
+            "--packages sbom needs a dpkg or rpm database to name the packages, and this host \
+             uses apk, which `--packages` does not read yet. Remove sbom from --packages to pack \
+             without it"
+        );
+        assert_eq!(
+            no_records_error("image", false, "--sysroot /srv/r"),
+            "--packages image needs a dpkg or rpm database to name the packages, and --sysroot \
+             /srv/r has neither. Remove image from --packages to pack without it"
+        );
+        assert_eq!(
+            missing_tool_error(
+                "sbom",
+                "this host has a rpm database, but this host has no `rpm` to read it",
+                "rpm"
+            ),
+            "--packages sbom needs a dpkg or rpm database to name the packages, and this host has \
+             a rpm database, but this host has no `rpm` to read it. Install rpm on this host, or \
+             remove sbom from --packages to pack without it"
+        );
     }
 
     #[test]
