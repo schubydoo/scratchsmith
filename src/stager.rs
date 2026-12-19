@@ -1072,18 +1072,29 @@ pub fn stage(
     Ok(tree)
 }
 
-/// How [`stage_with_includes`] places the files. Named fields, so `at` and `named` cannot be
-/// swapped by position.
+/// Where the binary and its link land in the image. Named fields, so `at` and `named` cannot
+/// be swapped by position.
 #[derive(Debug, Clone, Copy)]
-pub struct StageOptions<'a> {
+pub struct Placement<'a> {
     /// How links among the resolved files are kept (`--symlinks`).
     pub symlinks: SymlinkMode,
-    /// The NSS modules to stage (`--nss`). Read by [`stage_with_includes`] only.
-    pub nss: &'a NssSelection,
-    /// The image path for the binary instead of its own.
+    /// Places the binary at this image path instead of its own, for a program built in a
+    /// temporary directory (`pack go`). Its libraries are found as before.
     pub at: Option<&'a Path>,
-    /// The path the user named, where the link back to the binary goes.
+    /// The path the user named when `binary` is already its real path, as under `--sysroot`,
+    /// where the binary is found in the root (TASK-339). The link back to the binary goes here;
+    /// with `None`, at `binary`. Ignored when `at` is set: a binary placed with `at` has no
+    /// name of its own in the image to link back.
     pub named: Option<&'a Path>,
+}
+
+/// What [`stage_with_includes`] stages: the placement and the NSS modules.
+#[derive(Debug, Clone, Copy)]
+pub struct StageOptions<'a> {
+    /// Where the binary and its link go.
+    pub place: Placement<'a>,
+    /// The NSS modules to stage (`--nss`).
+    pub nss: &'a NssSelection,
 }
 
 /// [`stage`] plus [`stage_default_includes`], with the cache built last. `binary` is as for
@@ -1091,19 +1102,14 @@ pub struct StageOptions<'a> {
 /// after they are copied is what lists them. glibc loads them by name, so a module in a directory
 /// that only the binary's RUNPATH reaches is found through the cache alone.
 ///
-/// `at` places the binary at that image path instead of its own, for a program built in a
-/// temporary directory (`pack go`). Its libraries are found as before.
-///
-/// `named` is the path the user named when `binary` is already its real path, as under
-/// `--sysroot`, where the binary is found in the root (TASK-339). The link back to the
-/// binary goes at `named`; with `None`, at `binary`.
+/// [`Placement`] says where the binary and its link go.
 pub fn stage_with_includes(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
     opts: StageOptions,
 ) -> Result<(StagedTree, IncludeReport)> {
-    let tree = stage_files_at(binary, resolution, dest, opts)?;
+    let tree = stage_files_at(binary, resolution, dest, opts.place)?;
     let includes = stage_default_includes(resolution, dest, opts.nss)?;
     configure_loader(dest, resolution)?;
     Ok((tree, includes))
@@ -1348,7 +1354,7 @@ impl std::fmt::Display for SizeReport {
 }
 
 /// What [`strip_and_measure_with`] does to the staged files besides measuring them.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SizeOptions<'a> {
     /// Other files staged at their host paths, as [`IncludeReport::staged`] lists them.
     pub extra: &'a [PathBuf],
@@ -1686,28 +1692,25 @@ fn stage_files(
     dest: &Path,
     symlinks: SymlinkMode,
 ) -> Result<StagedTree> {
-    let opts = StageOptions {
+    let place = Placement {
         symlinks,
-        nss: &NssSelection::NONE,
         at: None,
         named: None,
     };
-    stage_files_at(binary, resolution, dest, opts)
+    stage_files_at(binary, resolution, dest, place)
 }
 
-// `opts.nss` is not read here: the NSS modules are [`stage_default_includes`]'s.
 fn stage_files_at(
     binary: &Path,
     resolution: &Resolution,
     dest: &Path,
-    opts: StageOptions,
+    place: Placement,
 ) -> Result<StagedTree> {
-    let StageOptions {
+    let Placement {
         symlinks,
         at,
         named,
-        ..
-    } = opts;
+    } = place;
     // Never build an image known to be broken; the caller must fix the deps first.
     if !resolution.missing.is_empty() {
         bail!(
@@ -3491,10 +3494,12 @@ mod tests {
             &Resolution::default(),
             &dest,
             StageOptions {
-                symlinks: SymlinkMode::CopyAll,
+                place: Placement {
+                    symlinks: SymlinkMode::CopyAll,
+                    at: None,
+                    named: None,
+                },
                 nss: &NssSelection::default(),
-                at: None,
-                named: None,
             },
         )
         .unwrap();
@@ -3668,9 +3673,8 @@ mod tests {
             &link,
             &res,
             &dest,
-            StageOptions {
+            Placement {
                 symlinks: SymlinkMode::Preserve,
-                nss: &NssSelection::NONE,
                 at: Some(Path::new("/usr/local/bin/tool")),
                 named: None,
             },
@@ -3697,10 +3701,12 @@ mod tests {
         let dest = tmp.path().join("dest");
         let (at, named) = (Path::new("/usr/local/bin/app"), Path::new("/usr/bin/app"));
         let opts = StageOptions {
-            symlinks: SymlinkMode::Preserve,
+            place: Placement {
+                symlinks: SymlinkMode::Preserve,
+                at: Some(at),
+                named: Some(named),
+            },
             nss: &NssSelection::NONE,
-            at: Some(at),
-            named: Some(named),
         };
         let (tree, _) = stage_with_includes(&binary, &Resolution::default(), &dest, opts).unwrap();
         // The binary's image path.
@@ -3736,7 +3742,17 @@ mod tests {
         assert_eq!(fs::read(&alias).unwrap(), b"LOADER");
 
         // The report lists the loader once, by its PT_INTERP path.
-        let report = strip_and_measure_with(&dest, &tree, &res, SizeOptions::default()).unwrap();
+        let report = strip_and_measure_with(
+            &dest,
+            &tree,
+            &res,
+            SizeOptions {
+                extra: &[],
+                strip: None,
+                upx: false,
+            },
+        )
+        .unwrap();
         assert_eq!(report.entries.len(), 2, "{report}");
         assert_eq!(
             report.total_after,
@@ -3835,10 +3851,19 @@ mod tests {
             let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
             let staged = dest.join("escaped/ld.so");
             assert_eq!(fs::read(&staged).unwrap(), b"LOADER");
-            // strip_and_measure must measure the loader where staging put it, yet report it
+            // strip_and_measure_with must measure the loader where staging put it, yet report it
             // under the same label as before.
-            let report =
-                strip_and_measure_with(&dest, &tree, &res, SizeOptions::default()).unwrap();
+            let report = strip_and_measure_with(
+                &dest,
+                &tree,
+                &res,
+                SizeOptions {
+                    extra: &[],
+                    strip: None,
+                    upx: false,
+                },
+            )
+            .unwrap();
             let entry = report.entries.iter().find(|e| e.path == label);
             let entry = entry.unwrap_or_else(|| panic!("{pt}: {:?}", report.entries));
             assert_eq!(entry.after, fs::metadata(&staged).unwrap().len(), "{pt}");
@@ -3857,7 +3882,17 @@ mod tests {
         let res = with_interp("/lib64/ld.so", &loader);
         let mut tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
         tree.loader = None;
-        let err = strip_and_measure_with(&dest, &tree, &res, SizeOptions::default()).unwrap_err();
+        let err = strip_and_measure_with(
+            &dest,
+            &tree,
+            &res,
+            SizeOptions {
+                extra: &[],
+                strip: None,
+                upx: false,
+            },
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("disagree about the loader"),
             "{err}"
@@ -3877,8 +3912,17 @@ mod tests {
         ] {
             let res = with_interp(pt, &loader);
             let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
-            let report =
-                strip_and_measure_with(&dest, &tree, &res, SizeOptions::default()).unwrap();
+            let report = strip_and_measure_with(
+                &dest,
+                &tree,
+                &res,
+                SizeOptions {
+                    extra: &[],
+                    strip: None,
+                    upx: false,
+                },
+            )
+            .unwrap();
             // Entries run binary, loader, libs. The label is the unnormalised string.
             let entry = &report.entries[1];
             assert_eq!(entry.path, pt);
@@ -4681,8 +4725,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some("strip"),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap();
@@ -4764,8 +4809,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap();
@@ -4807,8 +4853,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap_err();
@@ -4841,8 +4888,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap();
@@ -4866,8 +4914,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap_err();
@@ -4897,8 +4946,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap_err();
@@ -4937,8 +4987,9 @@ mod tests {
             &tree,
             &res,
             SizeOptions {
+                extra: &[],
                 strip: Some(&program),
-                ..Default::default()
+                upx: false,
             },
         )
         .unwrap_err();
@@ -4990,7 +5041,17 @@ mod tests {
 
         let res = with_lib("libfoo.so.1", &real);
         let tree = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
-        let report = strip_and_measure_with(&dest, &tree, &res, SizeOptions::default()).unwrap();
+        let report = strip_and_measure_with(
+            &dest,
+            &tree,
+            &res,
+            SizeOptions {
+                extra: &[],
+                strip: None,
+                upx: false,
+            },
+        )
+        .unwrap();
 
         // In the image, the link names `outside` under the root, so the library lands there.
         let staged = under(&dest, &outside).join("lib/libfoo.so.1.2.3");
@@ -5873,13 +5934,12 @@ mod tests {
             ..Default::default()
         };
         let dest = tmp.path().join("sysroot");
-        let opts = StageOptions {
+        let place = Placement {
             symlinks: SymlinkMode::CopyAll,
-            nss: &NssSelection::NONE,
             at: None,
             named: Some(&link),
         };
-        let tree = stage_files_at(&real, &res, &dest, opts);
+        let tree = stage_files_at(&real, &res, &dest, place);
         assert_eq!(
             tree.unwrap().named.as_deref(),
             Some(Path::new("/usr/bin/id"))

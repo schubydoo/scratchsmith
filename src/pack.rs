@@ -274,10 +274,12 @@ fn build_rootfs(binary: &Path, dest: &Path, opts: &PackOptions) -> Result<Staged
         &resolution,
         dest,
         stager::StageOptions {
-            symlinks: opts.symlinks,
+            place: stager::Placement {
+                symlinks: opts.symlinks,
+                at: opts.source.as_ref().map(|s| s.image_path.as_path()),
+                named: named.as_deref(),
+            },
             nss: &opts.nss,
-            at: opts.source.as_ref().map(|s| s.image_path.as_path()),
-            named: named.as_deref(),
         },
     )?;
     tree.machine = Some(info.machine);

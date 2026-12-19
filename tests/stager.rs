@@ -5,7 +5,7 @@
 use scratchsmith::resolver::{resolve, Sysroot};
 use scratchsmith::stager::{
     stage, stage_default_includes, stage_with_includes, strip_and_measure_with, NssSelection,
-    SizeOptions, StageOptions, SymlinkMode,
+    Placement, SizeOptions, StageOptions, SymlinkMode,
 };
 use std::path::Path;
 
@@ -83,10 +83,12 @@ fn the_cache_lists_the_nss_modules() {
         &resolution,
         &dest,
         StageOptions {
-            symlinks: SymlinkMode::CopyAll,
+            place: Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: None,
+                named: None,
+            },
             nss: &NssSelection::default(),
-            at: None,
-            named: None,
         },
     )
     .expect("staging");
@@ -129,8 +131,9 @@ fn strip_reduces_payload_size() {
         &tree,
         &resolution,
         SizeOptions {
+            extra: &[],
             strip: Some("strip"),
-            ..Default::default()
+            upx: false,
         },
     )
     .expect("strip+measure");
@@ -165,8 +168,9 @@ fn a_batched_strip_matches_a_strip_per_file_byte_for_byte() {
         &tree,
         &resolution,
         SizeOptions {
+            extra: &[],
             strip: Some("strip"),
-            ..Default::default()
+            upx: false,
         },
     )
     .expect("strip");
@@ -208,10 +212,12 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         &resolution,
         &dest,
         StageOptions {
-            symlinks: SymlinkMode::CopyAll,
+            place: Placement {
+                symlinks: SymlinkMode::CopyAll,
+                at: None,
+                named: None,
+            },
             nss: &NssSelection::default(),
-            at: None,
-            named: None,
         },
     )
     .expect("stage");
@@ -263,8 +269,9 @@ fn upx_compresses_the_binary_only() {
         &tree,
         &resolution,
         SizeOptions {
+            extra: &[],
+            strip: None,
             upx: true,
-            ..Default::default()
         },
     )
     .expect("upx");
