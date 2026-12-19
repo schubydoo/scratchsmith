@@ -1607,7 +1607,8 @@ mod tests {
     }
 
     // The `--format json` contract: each report's JSON Schema, as serde writes it, against
-    // its golden. See `check_schema_golden` for the failure and the regen.
+    // its golden. See `check_schema_goldens` for the failure and the regen. A new report (a
+    // new `emit` call in `cli.rs`) gets a line here.
     #[test]
     fn report_schema_goldens_match() {
         fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
@@ -1616,7 +1617,7 @@ mod tests {
                 .into_generator();
             serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
         }
-        for (golden, schema) in [
+        crate::test_support::check_schema_goldens(vec![
             ("pack_report.schema.json", schema::<PackReport>()),
             ("index_report.schema.json", schema::<IndexReport>()),
             ("verify_report.schema.json", schema::<VerifyReport>()),
@@ -1624,8 +1625,65 @@ mod tests {
             ("graph_report.schema.json", schema::<DepGraphReport>()),
             ("diff_report.schema.json", schema::<DiffReport>()),
             ("unpack_report.schema.json", schema::<UnpackReport>()),
-        ] {
-            crate::test_support::check_schema_golden(golden, schema);
+        ]);
+    }
+
+    // schemars writes a unit enum three ways, by which variants have a doc comment. The
+    // goldens must not see the difference.
+    #[test]
+    fn a_schema_enum_reads_the_same_whatever_its_doc_comments() {
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum NoneDocumented {
+            C,
+            A,
+            B,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum OneDocumented {
+            C,
+            /// Documented.
+            A,
+            B,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum AllDocumented {
+            /// Documented.
+            C,
+            /// Documented.
+            A,
+            /// Documented.
+            B,
+        }
+        let raw = [
+            serde_json::to_value(schemars::schema_for!(NoneDocumented)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(OneDocumented)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(AllDocumented)).unwrap(),
+        ];
+        // The three shapes the fold handles, so the test cannot pass on one shape alone.
+        assert!(raw[0].get("enum").is_some(), "{}", raw[0]);
+        assert!(raw[1]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i.get("enum").is_some()));
+        assert!(raw[2]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i.get("const").is_some()));
+        for mut schema in raw {
+            crate::test_support::normalize(&mut schema);
+            assert_eq!(
+                schema,
+                serde_json::json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "enum": ["A", "B", "C"],
+                    "type": "string",
+                })
+            );
         }
     }
 }

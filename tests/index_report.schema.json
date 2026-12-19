@@ -50,6 +50,5 @@
     "signed",
     "warnings"
   ],
-  "title": "IndexReport",
   "type": "object"
 }

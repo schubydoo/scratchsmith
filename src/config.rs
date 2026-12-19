@@ -778,13 +778,13 @@ mod tests {
     }
 
     // The `scratchsmith.toml` contract: the JSON Schema of what serde reads, against its
-    // golden. See `check_schema_golden` for the failure and the regen.
+    // golden. See `check_schema_goldens` for the failure and the regen.
     #[test]
     fn config_schema_golden_matches() {
         let schema = schemars::schema_for!(Config);
-        crate::test_support::check_schema_golden(
+        crate::test_support::check_schema_goldens(vec![(
             "config.schema.json",
             serde_json::to_value(schema).unwrap(),
-        );
+        )]);
     }
 }

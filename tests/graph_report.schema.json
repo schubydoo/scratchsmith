@@ -82,6 +82,5 @@
     "root",
     "sysroot"
   ],
-  "title": "DepGraphReport",
   "type": "object"
 }

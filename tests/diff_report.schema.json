@@ -96,6 +96,5 @@
     "size_after",
     "size_before"
   ],
-  "title": "DiffReport",
   "type": "object"
 }

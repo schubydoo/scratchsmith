@@ -401,6 +401,5 @@
     "timings",
     "warnings"
   ],
-  "title": "PackReport",
   "type": "object"
 }

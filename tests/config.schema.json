@@ -68,26 +68,26 @@
     },
     "NssModule": {
       "enum": [
-        "files",
         "dns",
+        "files",
         "none"
       ],
       "type": "string"
     },
     "PackagesOutput": {
       "enum": [
-        "report",
-        "sbom",
         "image",
-        "none"
+        "none",
+        "report",
+        "sbom"
       ],
       "type": "string"
     },
     "Runtime": {
       "enum": [
         "docker",
-        "podman",
-        "nerdctl"
+        "nerdctl",
+        "podman"
       ],
       "type": "string"
     },
@@ -100,19 +100,19 @@
     },
     "Severity": {
       "enum": [
-        "negligible",
+        "critical",
+        "high",
         "low",
         "medium",
-        "high",
-        "critical"
+        "negligible"
       ],
       "type": "string"
     },
     "SymlinkMode": {
       "enum": [
         "copy-all",
-        "preserve",
         "copy-unsafe",
+        "preserve",
         "skip-unsafe"
       ],
       "type": "string"
@@ -355,6 +355,5 @@
       ]
     }
   },
-  "title": "Config",
   "type": "object"
 }

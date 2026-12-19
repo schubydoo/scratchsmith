@@ -5,7 +5,7 @@
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
 //! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder, and
-//! `check_schema_golden`, the check of the JSON Schema goldens of the contract.
+//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -222,68 +222,87 @@ pub fn dead(stat: &str) -> bool {
         .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
 }
 
-/// Compare the JSON Schema of a contract surface (a `--format json` report or
-/// `scratchsmith.toml`) with its golden `tests/<golden>`. `BLESS=1` rewrites the golden.
-/// Doc comments and field order are not part of the contract, so `normalize` drops them
-/// first: a doc edit or a moved field needs no regen.
-pub fn check_schema_golden(golden: &str, mut schema: serde_json::Value) {
-    normalize(&mut schema);
-    let path = format!("{}/tests/{golden}", env!("CARGO_MANIFEST_DIR"));
-    if std::env::var_os("BLESS").is_some() {
-        let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
-        std::fs::write(&path, text).expect("writing the schema golden");
-        return;
-    }
-    let expected: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).expect("parsing the schema golden"),
-        Err(e) => panic!("reading tests/{golden}: {e}. Write it with BLESS=1."),
-    };
+/// Compare the JSON Schema of each contract surface (a `--format json` report or
+/// `scratchsmith.toml`) with its golden `tests/<golden>`, and fail once with every change.
+/// `BLESS=1` rewrites the goldens. What is not part of the contract (doc comments, field
+/// order, Rust type names) is dropped first by `normalize`, so such an edit needs no regen.
+pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
     let mut changes = Vec::new();
-    schema_changes("", Some(&expected), Some(&schema), &mut changes);
+    for (golden, mut schema) in schemas {
+        normalize(&mut schema);
+        let path = format!("{}/tests/{golden}", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("BLESS").is_some() {
+            let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+            std::fs::write(&path, text).expect("writing the schema golden");
+            continue;
+        }
+        let expected: serde_json::Value = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).expect("parsing the schema golden"),
+            Err(e) => panic!("reading tests/{golden}: {e}. Write it with BLESS=1."),
+        };
+        let mut found = Vec::new();
+        schema_changes("", Some(&expected), Some(&schema), &mut found);
+        if !found.is_empty() {
+            changes.push(format!("tests/{golden}:\n{}", found.join("\n")));
+        }
+    }
     assert!(
         changes.is_empty(),
-        "\n\nThe JSON Schema changed vs tests/{golden}:\n{}\n\
+        "\n\nThe JSON Schema changed:\n{}\n\
          If this is an INTENTIONAL, reviewed change:\n  \
          1. A removed or renamed field or key, a changed type, a field that is no longer\n     \
-            optional, a removed enum value or a changed default is a MAJOR change and needs\n     \
-            the deprecation cycle in COMPATIBILITY.md.\n  \
+            optional, a report field that may now be left out (it leaves `required`), a\n     \
+            removed enum value or a changed default is a MAJOR change and needs the\n     \
+            deprecation cycle in COMPATIBILITY.md.\n  \
          2. An added field, key or enum value is additive. Check that it is, then regenerate\n     \
-            the goldens: BLESS=1 cargo test --lib schema_golden\n",
+            the goldens: BLESS=1 cargo test --lib schema_golden\n  \
+         3. A changed `$defs` name alone comes from a renamed Rust type and is not a contract\n     \
+            change. Regenerate the goldens.\n",
         changes.join("\n")
     );
 }
 
-fn normalize(v: &mut serde_json::Value) {
+/// The schema without what is not part of the contract: `description`s (doc comments),
+/// `title`s (Rust type names) and the order of `required` and `enum`. A unit enum is always
+/// one sorted `enum`: schemars writes it as a `oneOf` when a variant has a doc comment, with
+/// a `const` for each documented variant and one `enum` of the rest.
+pub fn normalize(v: &mut serde_json::Value) {
     use serde_json::{json, Value};
     match v {
         Value::Object(map) => {
-            // Only a string: an object here is a property that is named `description`.
-            if map.get("description").is_some_and(Value::is_string) {
-                map.remove("description");
+            // Only a string: an object here is a property with that name.
+            for key in ["description", "title"] {
+                if map.get(key).is_some_and(Value::is_string) {
+                    map.remove(key);
+                }
             }
             map.values_mut().for_each(normalize);
-            if let Some(Value::Array(required)) = map.get_mut("required") {
-                required.sort_by_key(Value::to_string);
-            }
-            // schemars writes a unit enum with a documented variant as a `oneOf` of `const`s
-            // and one without as an `enum`. Write both as an `enum`, so a variant's doc comment
-            // does not change the golden.
-            let consts: Option<Vec<Value>> = match map.get("oneOf") {
+            let values: Option<Vec<Value>> = match map.get("oneOf") {
                 Some(Value::Array(items)) => items
                     .iter()
                     .map(|item| match item.as_object() {
                         Some(o) if o.len() == 2 && o.get("type") == Some(&json!("string")) => {
-                            o.get("const").cloned()
+                            match (o.get("const"), o.get("enum")) {
+                                (Some(one), None) => Some(vec![one.clone()]),
+                                (None, Some(Value::Array(some))) => Some(some.clone()),
+                                _ => None,
+                            }
                         }
                         _ => None,
                     })
-                    .collect(),
+                    .collect::<Option<Vec<Vec<Value>>>>()
+                    .map(|lists| lists.concat()),
                 _ => None,
             };
-            if let Some(consts) = consts {
+            if let Some(values) = values {
                 map.remove("oneOf");
-                map.insert("enum".into(), Value::Array(consts));
+                map.insert("enum".into(), Value::Array(values));
                 map.insert("type".into(), json!("string"));
+            }
+            for key in ["required", "enum"] {
+                if let Some(Value::Array(list)) = map.get_mut(key) {
+                    list.sort_by_key(Value::to_string);
+                }
             }
         }
         Value::Array(items) => items.iter_mut().for_each(normalize),

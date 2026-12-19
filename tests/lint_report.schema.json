@@ -37,8 +37,8 @@
     "Relro": {
       "enum": [
         "full",
-        "partial",
-        "none"
+        "none",
+        "partial"
       ],
       "type": "string"
     }
@@ -85,6 +85,5 @@
     "libc",
     "violations"
   ],
-  "title": "LintReport",
   "type": "object"
 }

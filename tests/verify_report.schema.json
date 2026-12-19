@@ -48,6 +48,5 @@
     "requested",
     "signature"
   ],
-  "title": "VerifyReport",
   "type": "object"
 }
