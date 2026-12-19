@@ -56,6 +56,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - **Surgical changes**: touch only what the task needs, match surrounding style, minimal diffs for small fixes.
 - **Check before reporting**: read `git log`, `gh`, or the code itself. A status line in a doc is a cache, not truth. If tests fail, say so.
 - Deferred todos go in the `scratch/` backlog. **Do not open GitHub issues unasked**.
+- The Backlog.md backlog is the maintainer's local plan of record: it is gitignored and absent in a fresh clone. Contributors use GitHub issues. Never run `backlog init`, because it rewrites `AGENTS.md` and `CLAUDE.md`.
 - Code comments: terse, explain the non-obvious *why*, then stop.
 
 ## What NOT to include here
