@@ -570,15 +570,15 @@ jobs:
 
   semver:
     # INFORMATIONAL ONLY: deliberately NOT in ci-required-checks below, so it never blocks
-    # merge. It runs only on knope's release PR (head branch `release` in this repo, so a fork's
-    # `release` branch does not match). The Rust LIBRARY
-    # API is out of contract (COMPATIBILITY.md): the crate is `pub` for its own tests, not
-    # as a supported API. Cargo.toml's version changes only at release prep (knope), so on
-    # an ordinary PR the check compares two copies of the same version, assumes a patch,
-    # and was nearly always red. On the release PR it checks the real next version against
-    # the last crates.io release. The maintainer's release preflight reads this job's log
-    # and lists each failed lint. A push to main has no head_ref, so the job skips there.
-    # cargo-semver-checks needs nightly rustdoc JSON, which the action installs and manages.
+    # merge. It runs only on knope's release PR (head branch `release` in this repo, so a
+    # fork's `release` branch does not match). The Rust LIBRARY API is out of contract
+    # (COMPATIBILITY.md): the crate is `pub` for its own tests, not as a supported API.
+    # Cargo.toml's version changes only at release prep (knope), so on an ordinary PR the
+    # check compares two copies of the same version, assumes a patch, and was nearly always
+    # red. On the release PR it checks the real next version against the last crates.io
+    # release. The maintainer's release preflight reads this job's log and lists each failed
+    # lint. A push to main has no head_ref, so the job skips there. cargo-semver-checks
+    # needs nightly rustdoc JSON, which the action installs and manages.
     name: semver-checks (informational)
     if: github.event.pull_request.draft != true && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
