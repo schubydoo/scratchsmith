@@ -905,12 +905,19 @@ impl Resolution {
         // With no musl loader of ours, theirs is dropped: no loader in the image reads a path
         // file, and `pack` refuses an added program that loads through musl when ours does not.
         if let (Some(ours), Some(theirs)) = (&mut self.musl, musl) {
-            for dir in theirs.system_dirs {
+            let MuslSearch {
+                // A function of the loader and arch alone, and theirs runs through our loader
+                // (an added program shares our PT_INTERP, an added library walks with it).
+                path_file: _,
+                system_dirs,
+                links,
+            } = theirs;
+            for dir in system_dirs {
                 if !ours.system_dirs.contains(&dir) {
                     ours.system_dirs.push(dir);
                 }
             }
-            for link in theirs.links {
+            for link in links {
                 if !ours.links.contains(&link) {
                     ours.links.push(link);
                 }

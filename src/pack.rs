@@ -3296,6 +3296,11 @@ mod tests {
             libc: None,
         };
         let versions = Default::default();
+        // Their walk pins what it read, as a real walk does, so the record survives only when
+        // the pins merge comes after the record loops.
+        theirs
+            .pins
+            .insert(lib.clone(), Some(resolver::Pin::Digest([7; 32])));
         theirs
             .objects
             .insert(lib, resolver::Object { info, versions });
