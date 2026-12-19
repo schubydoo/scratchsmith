@@ -1,7 +1,8 @@
 //! Escaping for untrusted names in scratchsmith's output. A security-relevant defense: a
 //! file name, soname, interpreter or registry string can hold a newline, a terminal escape or
-//! a bidi control, and printed raw it could forge a line of scratchsmith's own output. Every
-//! module escapes through these helpers, so this one small file is the place to audit.
+//! a bidi control, and printed raw it could forge a line of scratchsmith's own output. Most
+//! modules escape through these helpers. Some code still calls `escape_debug` directly
+//! (TASK-551), and `diff::report_path` and `unpack`'s `shown` keep their own bounded schemes.
 
 use std::path::Path;
 
