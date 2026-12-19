@@ -1307,12 +1307,13 @@ struct Clients {
 /// clients build, and `setenv` is sound only while no other thread reads the environment
 /// through libc (`getenv`, `environ`). Rust `std::env` readers take std's env lock, which
 /// `set_var` holds, so they are safe; a libc reader takes no lock. The runtime's blocking pool
-/// runs `getaddrinfo`, which reads the environment, so the runtime starts after this.
+/// runs `getaddrinfo`, which on glibc reads the environment, so the runtime starts after this.
 /// The threads that can be alive here: the two pump threads from `actions::route` under
 /// GitHub Actions, a hook's filter thread from `actions::hook_output` that a process the hook
-/// left running keeps open, and `proc`'s `signals` thread once a child has run. They only
-/// read pipes, write files or wait for a signal. Any thread added must keep off the
-/// environment too.
+/// left running keeps open, and `proc`'s `signals` thread once a child has run. The pipe-drain
+/// threads that a timed-out tool (`supplychain`) or `doctor` leaves behind could join them.
+/// They only read pipes, write files, or wait for and pass on a signal. Any thread added must
+/// keep off the environment too.
 fn registry_clients(endpoint: &str) -> Result<Clients> {
     let build = || -> Result<Clients> {
         Ok(Clients {
