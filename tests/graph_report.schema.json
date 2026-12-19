@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "DepNode": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "needs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "missing",
+        "name",
+        "needs"
+      ],
+      "type": "object"
+    },
+    "Libc": {
+      "enum": [
+        "glibc",
+        "musl"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "interpreter": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "libc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Libc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "missing": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/DepNode"
+      },
+      "type": "array"
+    },
+    "root": {
+      "type": "string"
+    },
+    "sysroot": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "interpreter",
+    "libc",
+    "missing",
+    "nodes",
+    "root",
+    "sysroot"
+  ],
+  "type": "object"
+}

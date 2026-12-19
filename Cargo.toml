@@ -11,8 +11,10 @@ readme = "README.md"
 keywords = ["container", "oci", "docker", "elf", "supply-chain"]
 categories = ["command-line-utilities"]
 # Ship only what a `cargo install` needs — src is self-contained (no build.rs, no include_str!),
-# so keep docs/, .github/, CLAUDE.md, Formula/, mkdocs.yml etc. out of the published crate.
-include = ["src/**/*.rs", "README.md", "LICENSE", "CHANGELOG.md"]
+# so keep docs/, .github/, CLAUDE.md, Formula/, mkdocs.yml etc. out of the published crate. The
+# one exception is the JSON Schema goldens that the unit tests read, so that `cargo test` passes
+# on the package too.
+include = ["src/**/*.rs", "tests/*.schema.json", "README.md", "LICENSE", "CHANGELOG.md"]
 
 # The Rust library API is deliberately NOT a stability contract (COMPATIBILITY.md); only the
 # CLI flags, scratchsmith.toml keys, --format json fields, and exit codes are. Adding a CLI
@@ -92,6 +94,9 @@ wiremock = "=0.6.5"
 # matches USAGE_VERSION in ci.yml, because the committed released spec and the current one must
 # come from the same version. Bump both together.
 usage-lib = { version = "=7.6.1", default-features = false, features = ["clap"] }
+# The JSON Schemas of the `--format json` reports and of scratchsmith.toml, for the contract
+# goldens. Unit tests only: every derive is `cfg_attr(test)`, so the shipped build has none.
+schemars = "=1.2.3"
 
 # fuzz/ is a member so that it shares Cargo.lock. default-members keeps a bare cargo command
 # at the root on the scratchsmith crate alone.

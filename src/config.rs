@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 /// `--oci-archive` and `-n -o`, the display-only `--format`, `--watch` and `--no-hooks` stay
 /// CLI-only.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)] // an unknown key is a typo, not a silent no-op
 pub struct Config {
     /// The binary to pack, if not given on the command line.
@@ -131,6 +132,7 @@ pub struct Config {
 /// The `[fetch]` table: the program to build, given as on the command line,
 /// `pack <ecosystem> <source>`. Both keys are required, so the table says what it builds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fetch {
     /// `go`.
@@ -144,6 +146,7 @@ pub struct Fetch {
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Hooks {
     /// Run in order before the pack reads the binary.
@@ -772,5 +775,16 @@ mod tests {
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }
+    }
+
+    // The `scratchsmith.toml` contract: the JSON Schema of what serde reads, against its
+    // golden. See `check_schema_goldens` for the failure and the regen.
+    #[test]
+    fn config_schema_golden_matches() {
+        let schema = schemars::schema_for!(Config);
+        crate::test_support::check_schema_goldens(vec![(
+            "config.schema.json",
+            serde_json::to_value(schema).unwrap(),
+        )]);
     }
 }

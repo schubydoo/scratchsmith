@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "IndexManifest": {
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "digest",
+        "platform",
+        "source"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "manifests": {
+      "items": {
+        "$ref": "#/$defs/IndexManifest"
+      },
+      "type": "array"
+    },
+    "pushed": {
+      "type": "string"
+    },
+    "signed": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "manifests",
+    "pushed",
+    "signed",
+    "warnings"
+  ],
+  "type": "object"
+}

@@ -23,6 +23,7 @@ pub const IMAGE_BIN_DIR: &str = "/usr/local/bin";
 
 /// A source of programs with its own build tool. Today only Go modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive] // another ecosystem is a later, additive change
 pub enum Ecosystem {
@@ -230,6 +231,7 @@ fn is_version_element(s: &str) -> bool {
 
 /// The `source` object of the pack report: where a fetched program came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SourceReport {
     /// `go`.
     pub ecosystem: Ecosystem,

@@ -63,6 +63,7 @@ pub struct ElfInfo {
 /// A C library, as the musl backend tells one from another. The JSON reports name it
 /// `"glibc"` or `"musl"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Libc {
     /// GNU libc.

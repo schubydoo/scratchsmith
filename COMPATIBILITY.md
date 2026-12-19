@@ -138,11 +138,19 @@ change:
   `a_fetch_table_parses_and_a_profile_replaces_it_whole` and
   `a_hooks_table_parses_and_a_profile_layers_each_key` cover the `[fetch]` and `[hooks]` tables,
   `a_profile_layers_over_the_base` and its siblings cover the `[profile.<name>]` tables, and
-  `#[serde(deny_unknown_fields)]` rejects a renamed/removed key.
+  `#[serde(deny_unknown_fields)]` rejects a renamed/removed key. `config_schema_golden_matches`
+  compares the JSON Schema of the whole file (each key and its type) with
+  `tests/config.schema.json`. It pins a serde default only where schemars can write it: for
+  `nss`, `packages`, `hooks` and `profile` it pins only that the key is optional.
 - **`--format json`**: `json_report_schema_is_stable`, `index_report_schema_is_stable`,
   `verify_report_schema_is_stable`, `dep_graph_json_schema_is_stable`,
   `diff_report_schema_is_stable`, `unpack_report_schema_is_stable`, and
-  `lint_report_schema_is_stable` pin the exact key sets.
+  `lint_report_schema_is_stable` pin the exact key sets. `report_schema_goldens_match`
+  compares the JSON Schema of each report (each field and its type) with
+  `tests/<name>_report.schema.json`. After a reviewed change, regenerate the schema goldens
+  with `BLESS=1 cargo test --lib schema_golden`. In the schema, a package's `type` and
+  `verify`'s `attestation` are plain strings, and `source.verified` is a list of strings. So a
+  change of their values does not change the golden. Review such a change by hand.
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
   holds.

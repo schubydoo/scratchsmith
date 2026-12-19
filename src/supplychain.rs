@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// SBOM output format. CycloneDX is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")] // match the CLI value names (cyclonedx-json / spdx-json)
 #[non_exhaustive] // may gain formats in a minor; not a stable exhaustive library API
 pub enum SbomFormat {
@@ -233,6 +234,7 @@ fn identity_args(identity: &CertificateIdentity, issuer: &str) -> [OsString; 4] 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Deserialize,
 )]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Severity {
     Negligible,
@@ -251,6 +253,7 @@ pub struct ScanRequest {
 
 /// Vulnerability counts by severity from a grype scan. Serialized into the pack report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ScanSummary {
     pub critical: usize,
     pub high: usize,

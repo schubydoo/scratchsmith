@@ -35,6 +35,7 @@ pub struct ImageConfig {
 /// Podman and nerdctl accept the same `load -i` / `run --rm` invocations as Docker, so
 /// they're drop-in. The daemonless sinks (`--oci-archive`, `--push`) don't use a runtime at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain runtimes in a minor; not a stable exhaustive library API
 pub enum Runtime {

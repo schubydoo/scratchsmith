@@ -23,6 +23,7 @@ use std::process::Command;
 
 /// A place the package data can go, selectable with `--packages` / the `packages` config key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain outputs in a minor; not a stable exhaustive library API
 pub enum PackagesOutput {
@@ -121,6 +122,7 @@ impl PackagesSelection {
 
 /// One distribution package that owns at least one bundled file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Package {
     /// The binary package name, e.g. `libc6`.
     pub name: String,

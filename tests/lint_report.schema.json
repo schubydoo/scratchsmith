@@ -1,0 +1,89 @@
+{
+  "$defs": {
+    "Hardening": {
+      "properties": {
+        "canary": {
+          "type": "boolean"
+        },
+        "fortify": {
+          "type": "boolean"
+        },
+        "nx": {
+          "type": "boolean"
+        },
+        "pie": {
+          "type": "boolean"
+        },
+        "relro": {
+          "$ref": "#/$defs/Relro"
+        }
+      },
+      "required": [
+        "canary",
+        "fortify",
+        "nx",
+        "pie",
+        "relro"
+      ],
+      "type": "object"
+    },
+    "Libc": {
+      "enum": [
+        "glibc",
+        "musl"
+      ],
+      "type": "string"
+    },
+    "Relro": {
+      "enum": [
+        "full",
+        "none",
+        "partial"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "binary": {
+      "type": "string"
+    },
+    "fail_on": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fortify_detectable": {
+      "type": "boolean"
+    },
+    "hardening": {
+      "$ref": "#/$defs/Hardening"
+    },
+    "libc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Libc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "violations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "binary",
+    "fail_on",
+    "fortify_detectable",
+    "hardening",
+    "libc",
+    "violations"
+  ],
+  "type": "object"
+}

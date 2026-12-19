@@ -49,6 +49,7 @@ pub fn human_size(bytes: u64) -> String {
 /// apart. The phases are measured one after another, so they add up to a little less than
 /// `total_ms`; the rest is the work between them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Timings {
     /// Fetching and building the program (`pack go`). `null` for a binary on disk.
     pub fetch_ms: Option<u64>,
@@ -83,6 +84,7 @@ pub trait TextReport {
 /// The outcome of a pack, emitted as text or JSON. Fields are stable so the JSON can
 /// gate CI.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PackReport {
     /// Image tag when an image was built (loaded into the container engine).
     pub tag: Option<String>,
@@ -192,6 +194,7 @@ impl TextReport for PackReport {
 
 /// One per-arch child listed in a pushed image index.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct IndexManifest {
     /// The source reference the user supplied.
     pub source: String,
@@ -204,6 +207,7 @@ pub struct IndexManifest {
 /// The outcome of assembling a multi-arch image index (`index` subcommand). Fields are
 /// stable so the JSON can gate CI, like `PackReport`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct IndexReport {
     /// The index reference that was pushed (the target tag).
     pub pushed: String,
@@ -245,6 +249,7 @@ impl TextReport for IndexReport {
 /// The outcome of a passing `verify`. A failing check prints no report: the error and the
 /// exit code carry it. Fields are a contract, like `IndexReport`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct VerifyReport {
     /// The image reference as given.
     pub requested: String,
@@ -308,6 +313,7 @@ impl TextReport for VerifyReport {
 
 /// The `lint --format json` report. Its fields are a v2 contract, like `PackReport`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct LintReport {
     /// The binary's path as given on the command line (lossy UTF-8).
     pub binary: String,
@@ -333,6 +339,7 @@ impl TextReport for LintReport {
 /// One object in a dependency graph (`graph` subcommand): a resolved file plus the
 /// objects it directly needs, referenced by real path so every edge resolves to a node.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DepNode {
     /// The object's real path — its unique id in the graph.
     pub id: String,
@@ -350,6 +357,7 @@ pub struct DepNode {
 /// diamonds and cycles terminate. Fields are stable so the JSON can gate CI, like
 /// `PackReport`.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DepGraphReport {
     /// The root object's id (the binary's real path).
     pub root: String,
@@ -453,6 +461,7 @@ fn branch(idx: usize, total: usize) -> (bool, &'static str) {
 /// One file in a directory diff (`diff` subcommand): its path relative to the rootfs root
 /// and its size in bytes.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DiffFile {
     pub path: String,
     pub size: u64,
@@ -460,6 +469,7 @@ pub struct DiffFile {
 
 /// A path in both trees whose permission bits differ, as four octal digits (`0755`).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DiffMode {
     pub path: String,
     pub before: String,
@@ -471,6 +481,7 @@ pub struct DiffMode {
 /// directories in only one tree, plus each side's total file size. Fields are stable so the
 /// JSON can gate CI.
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DiffReport {
     /// Files present in the second tree but not the first.
     pub added: Vec<DiffFile>,
@@ -569,6 +580,7 @@ impl TextReport for DiffReport {
 /// The outcome of extracting an OCI image archive (`unpack` subcommand): where it came
 /// from, where it landed, and how much. Fields are stable so the JSON can gate CI.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct UnpackReport {
     /// The OCI archive that was extracted.
     pub source: String,
@@ -1592,5 +1604,86 @@ mod tests {
             sorted_keys(&json),
             ["dir", "files", "layers", "source", "stripped_setid"]
         );
+    }
+
+    // The `--format json` contract: each report's JSON Schema, as serde writes it, against
+    // its golden. See `check_schema_goldens` for the failure and the regen. A new report (a
+    // new `emit` call in `cli.rs`) gets a line here.
+    #[test]
+    fn report_schema_goldens_match() {
+        fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+            let generator = schemars::generate::SchemaSettings::default()
+                .for_serialize()
+                .into_generator();
+            serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
+        }
+        crate::test_support::check_schema_goldens(vec![
+            ("pack_report.schema.json", schema::<PackReport>()),
+            ("index_report.schema.json", schema::<IndexReport>()),
+            ("verify_report.schema.json", schema::<VerifyReport>()),
+            ("lint_report.schema.json", schema::<LintReport>()),
+            ("graph_report.schema.json", schema::<DepGraphReport>()),
+            ("diff_report.schema.json", schema::<DiffReport>()),
+            ("unpack_report.schema.json", schema::<UnpackReport>()),
+        ]);
+    }
+
+    // schemars writes a unit enum three ways, by which variants have a doc comment. The
+    // goldens must not see the difference.
+    #[test]
+    fn a_schema_enum_reads_the_same_whatever_its_doc_comments() {
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum NoneDocumented {
+            C,
+            A,
+            B,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum OneDocumented {
+            C,
+            /// Documented.
+            A,
+            B,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum AllDocumented {
+            /// Documented.
+            C,
+            /// Documented.
+            A,
+            /// Documented.
+            B,
+        }
+        let raw = [
+            serde_json::to_value(schemars::schema_for!(NoneDocumented)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(OneDocumented)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(AllDocumented)).unwrap(),
+        ];
+        // The three shapes the fold handles, so the test cannot pass on one shape alone.
+        assert!(raw[0].get("enum").is_some(), "{}", raw[0]);
+        assert!(raw[1]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i.get("enum").is_some()));
+        assert!(raw[2]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i.get("const").is_some()));
+        for mut schema in raw {
+            crate::test_support::normalize(&mut schema);
+            assert_eq!(
+                schema,
+                serde_json::json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "enum": ["A", "B", "C"],
+                    "type": "string",
+                })
+            );
+        }
     }
 }

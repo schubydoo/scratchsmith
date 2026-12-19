@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "dir": {
+      "type": "string"
+    },
+    "files": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "layers": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source": {
+      "type": "string"
+    },
+    "stripped_setid": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "dir",
+    "files",
+    "layers",
+    "source",
+    "stripped_setid"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "ManifestKind": {
+      "enum": [
+        "image",
+        "index"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "attestation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "identity": {
+      "type": "string"
+    },
+    "identity_is_regexp": {
+      "type": "boolean"
+    },
+    "image": {
+      "type": "string"
+    },
+    "issuer": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ManifestKind"
+    },
+    "requested": {
+      "type": "string"
+    },
+    "signature": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "attestation",
+    "identity",
+    "identity_is_regexp",
+    "image",
+    "issuer",
+    "kind",
+    "requested",
+    "signature"
+  ],
+  "type": "object"
+}

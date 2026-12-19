@@ -270,6 +270,7 @@ impl PushedDigest {
 /// Whether a manifest is a single image or an image index (a multi-arch list). The value
 /// names are a `verify --format json` contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ManifestKind {
     Image,

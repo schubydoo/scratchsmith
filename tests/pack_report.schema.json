@@ -1,0 +1,405 @@
+{
+  "$defs": {
+    "Ecosystem": {
+      "enum": [
+        "go"
+      ],
+      "type": "string"
+    },
+    "Libc": {
+      "enum": [
+        "glibc",
+        "musl"
+      ],
+      "type": "string"
+    },
+    "Package": {
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "arch",
+        "files",
+        "name",
+        "source",
+        "type",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ScanSummary": {
+      "properties": {
+        "critical": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "high": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "low": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "medium": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "negligible": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "critical",
+        "high",
+        "low",
+        "medium",
+        "negligible",
+        "total",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "SizeEntry": {
+      "properties": {
+        "after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "before",
+        "path"
+      ],
+      "type": "object"
+    },
+    "SizeReport": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SizeEntry"
+          },
+          "type": "array"
+        },
+        "stripped": {
+          "type": "boolean"
+        },
+        "total_after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upx": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "stripped",
+        "total_after",
+        "total_before",
+        "upx"
+      ],
+      "type": "object"
+    },
+    "SourceReport": {
+      "properties": {
+        "builder": {
+          "type": "string"
+        },
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ecosystem": {
+          "$ref": "#/$defs/Ecosystem"
+        },
+        "name": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "verified": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "builder",
+        "digest",
+        "ecosystem",
+        "name",
+        "spec",
+        "verified",
+        "version"
+      ],
+      "type": "object"
+    },
+    "Timings": {
+      "properties": {
+        "deliver_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fetch_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resolve_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sbom_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scan_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sign_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "smoke_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stage_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deliver_ms",
+        "fetch_ms",
+        "resolve_ms",
+        "sbom_ms",
+        "scan_ms",
+        "sign_ms",
+        "smoke_ms",
+        "stage_ms",
+        "total_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "archive": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entrypoint": {
+      "type": "string"
+    },
+    "interpreter": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "libc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Libc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "packages": {
+      "items": {
+        "$ref": "#/$defs/Package"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pushed": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sbom": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScanSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signed": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size": {
+      "$ref": "#/$defs/SizeReport"
+    },
+    "smoke_ok": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "staged_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sysroot": {
+      "type": "string"
+    },
+    "tag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timings": {
+      "$ref": "#/$defs/Timings"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "archive",
+    "entrypoint",
+    "interpreter",
+    "libc",
+    "packages",
+    "pushed",
+    "sbom",
+    "scan",
+    "signed",
+    "size",
+    "smoke_ok",
+    "source",
+    "staged_dir",
+    "sysroot",
+    "tag",
+    "timings",
+    "warnings"
+  ],
+  "type": "object"
+}
