@@ -4,6 +4,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::display::escape_for_display;
+
 /// An image platform: the `os`, `architecture` and optional `variant` of an OCI platform object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {
@@ -152,7 +154,7 @@ impl FromStr for Platform {
             _ => Err(format!(
                 "`{}` is not a platform: write it as os/arch or os/arch/variant in lower case, \
                  such as linux/arm64 or linux/arm/v7",
-                s.escape_debug()
+                escape_for_display(s)
             )),
         }
     }

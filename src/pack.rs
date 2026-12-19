@@ -339,7 +339,7 @@ fn add_binary_libs(
 ) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for add in added {
-        let shown = add.src.display().to_string().escape_debug().to_string();
+        let shown = display::printable(&add.src);
         // Found as the root sees it, like the packed binary (TASK-331).
         let src = match sysroot.root().is_host() {
             true => add.src.clone(),
@@ -500,13 +500,13 @@ fn added_binary_fits(
         if added.interpreter != main.interpreter {
             let ours = main.interpreter.as_deref().map_or_else(
                 || "no interpreter (it is static)".to_string(),
-                |i| format!("`{}`", i.escape_debug()),
+                |i| format!("`{}`", display::escape_for_display(i)),
             );
             bail!(
                 "--add-binary {shown} loads through `{}`, and the packed binary through {ours}. \
                  The image stages one loader, so add a build of {shown} that uses the packed \
                  binary's loader",
-                theirs.escape_debug()
+                display::escape_for_display(theirs)
             );
         }
     }
@@ -546,7 +546,7 @@ fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str
             "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
              the program's own directory in the image. Stage it in its real directory, as \
              `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
-            real.display().to_string().escape_debug()
+            display::printable(real)
         );
     }
     Ok(())
@@ -858,9 +858,9 @@ fn glibc_gaps(
         warnings.push(format!(
             "{} needs {version} from {file}, which the staged {file} does not define{staged_note}, \
              so it will not start. {fix}",
-            path.display().to_string().escape_debug(),
-            version = version.escape_debug(),
-            file = file.escape_debug(),
+            display::printable(path),
+            version = display::escape_for_display(version),
+            file = display::escape_for_display(file),
         ));
     }
     warnings
@@ -1051,7 +1051,7 @@ fn lookup_owners(
                     owners
                         .unasked
                         .iter()
-                        .map(|p| p.escape_debug().to_string())
+                        .map(|p| display::escape_for_display(p))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
@@ -1636,7 +1636,7 @@ fn finish_staging(
                     warnings.push(format!(
                         "--packages: the SBOM and the scan see no package records. {}. Set \
                          --packages report to pack without them and without this warning",
-                        cause.escape_debug()
+                        display::escape_for_display(&cause)
                     ));
                     None
                 }
