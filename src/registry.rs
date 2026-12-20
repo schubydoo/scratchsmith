@@ -1325,7 +1325,9 @@ struct Clients {
 /// The threads that can be alive here: the two pump threads from `actions::route` under
 /// GitHub Actions, a hook's filter thread from `actions::hook_output` that a process the hook
 /// left running keeps open, and `proc`'s `signals` thread once a child has run. The pipe-drain
-/// threads that a timed-out tool (`supplychain`) or `doctor` leaves behind could join them.
+/// threads that a timed-out tool (`supplychain`) or `doctor` leaves behind could join them, and
+/// so could `rpm`'s two `rpmdb --exportdb` readers when a process rpmdb left holds a pipe open
+/// (a `--packages` pack before this push, or an earlier pack under `--watch`).
 /// They only read pipes, write files, or wait for and pass on a signal. Any thread added must
 /// keep off the environment too.
 fn registry_clients(endpoint: &str) -> Result<Clients> {

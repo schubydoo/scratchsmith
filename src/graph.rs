@@ -8,8 +8,8 @@ use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Resolve `binary` against the host root (honoring `--include` like `pack`) and build
-/// its dependency graph: one node per resolved object, keyed by real path, with edges
+/// Resolve `binary` against `root`, the host or the `--sysroot` (honoring `--include` like
+/// `pack`), and build its dependency graph: one node per resolved object, keyed by real path, with edges
 /// pointing at real paths. Keying by path (not soname) means every edge resolves to a
 /// node and two objects never collide on one key.
 pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraphReport> {

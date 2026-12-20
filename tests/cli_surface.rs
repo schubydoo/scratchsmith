@@ -7,9 +7,11 @@
 //! COMPATIBILITY.md (it ships alongside this test).
 //!
 //! Scope caveat: this captures the surface clap *declares*. Effective defaults applied later
-//! in `dispatch()` via `.unwrap_or(...)` — e.g. `--sbom-format` defaulting to `cyclonedx-json`,
-//! or `--scan-fail-on` implying `--scan` — are NOT in this snapshot. A change to one of those
-//! dispatch-applied defaults won't trip this test, so review those deliberately.
+//! in code — e.g. `--sbom-format` defaulting to `cyclonedx-json` (`sbom_request`, and
+//! `run_command` for `verify`), `--scan-fail-on` implying `--scan` (`scan_request`), or the
+//! config merge in `merge_pack_options` — are NOT in this snapshot. Nor are the refusals of
+//! `validate_pack_request` and `select_sink`. A change to one of those won't trip this test,
+//! so review those deliberately.
 //!
 //! After an INTENTIONAL, reviewed surface change, regenerate the golden:
 //!   BLESS=1 cargo test --test cli_surface

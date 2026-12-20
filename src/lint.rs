@@ -193,8 +193,8 @@ fn write_rows(
 
 /// Analyze the binary into the hardening report (the `lint` subcommand). The caller prints
 /// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
-/// `no-fortify` cannot be checked on a musl binary, so it fails there as in 2.2.0, with a
-/// warning that says why.
+/// `no-fortify` cannot be checked on a musl binary, so `check_gates` fails it there as in
+/// 2.2.0, and this prints a warning that says why.
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;

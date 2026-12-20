@@ -308,10 +308,11 @@ pub fn owners_in(
     }
 }
 
-/// A lookup that found the owners and failed only on their records (rpm 4.11 has no
-/// `rpmdb --exportdb`). It reads as the cause alone, so the error text is the one a failed
-/// lookup always gave. A caller that can do without the records takes `owners` from it, with
-/// no records, rather than asking the database again.
+/// A lookup that found the owners and failed only on their records: any failed
+/// `rpmdb --exportdb` read, such as rpm 4.11's, which has no `--exportdb`. It reads as the
+/// cause alone, so the error text is the one a failed lookup always gave. A caller that can do
+/// without the records takes `owners` from it, with no records, rather than asking the
+/// database again.
 #[derive(Debug)]
 pub struct RecordsFailed {
     pub owners: Owners,

@@ -107,7 +107,9 @@ jobs:
       # archive, and GitHub's build attestation. The attestation proves that the release
       # workflow of jdx/arbitre built it from the commit of this tag. release-plz runs that
       # workflow on a push to main, so the certificate names refs/heads/main, not the tag:
-      # --source-digest binds it to the tag's commit instead. The archive is unpacked in
+      # --source-digest binds it to the tag's commit instead. The tag's commit is looked up at
+      # run time, but the sha256 pin is what fixes the archive: a moved tag cannot change what
+      # runs, it can only make the attestation check fail. The archive is unpacked in
       # RUNNER_TEMP, outside the checkout that arbitre lints.
       - name: Install arbitre (version, sha256 and attestation pinned)
         env:

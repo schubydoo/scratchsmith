@@ -94,7 +94,7 @@ impl ExtrasFrom<'_> {
         self.sysroot().then(|| {
             format!(
                 "{flag}: --sysroot {} has no {image}, so this host's is staged",
-                crate::display::printable(self.root)
+                printable(self.root)
             )
         })
     }
@@ -146,8 +146,8 @@ pub fn stage_runtime_extras_in(
     stage_runtime_extras_with(dest, extras, from, &mut |_: &Path| {})
 }
 
-// `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Release
-// passes a no-op.
+// `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Every
+// non-test caller passes a no-op.
 fn stage_runtime_extras_with(
     dest: &Path,
     extras: &RuntimeExtras,
@@ -270,7 +270,7 @@ fn find_tini_in(
             bail!(crate::error::UsageError(format!(
                 "--init: --sysroot {} has no tini, and this host's tini is built for {}, not \
                  {}. Install tini in the root, or drop --init",
-                crate::display::printable(from.root),
+                printable(from.root),
                 goblin::elf::header::machine_to_str(crate::resolver::host_machine()),
                 goblin::elf::header::machine_to_str(machine),
             )));
@@ -455,7 +455,8 @@ pub fn stage_added_files_in(
     stage_added_files_with(dest, files, mode, flag, root, &mut hooks)
 }
 
-// Where the race tests swap an --add-file source's directory (TASK-563). Release passes no-ops.
+// Where the race tests swap an --add-file source's directory (TASK-563). Non-test callers pass
+// no-ops.
 struct AddFileHooks<W, L, K> {
     // Between a source's walk in the root and its lstat.
     after_walk: W,
@@ -551,12 +552,8 @@ fn stage_added_files_with(
         // sees it. A link there that leads outside the root, or to nothing, is refused.
         let src = match crate::resolver::is_host(root) {
             true => file.src.clone(),
-            false => crate::resolver::locate(root, &file.src).with_context(|| {
-                format!(
-                    "{flag}: cannot read {}",
-                    crate::display::printable(&file.src)
-                )
-            })?,
+            false => crate::resolver::locate(root, &file.src)
+                .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?,
         };
         (hooks.after_locate)(&src);
         // `locate` walked every link under a root, so the entry itself is asked there, from
@@ -709,7 +706,7 @@ fn stage_locales_with_host(
         let name = validate_locale_name(name, None)?;
         let image = Path::new(LOCALE_ROOT).join(name);
         if is_staged(dest, &image) {
-            // A name repeated on the command line is refused in dispatch, so this is something
+            // A name given twice is refused in `cli::validate_pack_request`, so this is something
             // else in the tree: an --add-file, or a reused --no-build output dir. Not usage.
             bail!(
                 "--locale: {name} is already in the image; --locale will not replace what is \
@@ -729,7 +726,7 @@ fn stage_locales_with_host(
                 "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so it comes from \
                  this host, and the root's libc may not read it. Compile it in the root to \
                  match",
-                crate::display::printable(root)
+                printable(root)
             ));
         }
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
@@ -839,8 +836,8 @@ fn copy_dir_into(root: &Path, src: &Path, target: &Path) -> Result<()> {
     copy_dir_into_with(root, src, target, &mut |_: &Path| {})
 }
 
-// `before_open` runs where a race test swaps an entry for a link (TASK-562). Release passes a
-// no-op.
+// `before_open` runs where a race test swaps an entry for a link (TASK-562). Every non-test
+// caller passes a no-op.
 fn copy_dir_into_with(
     root: &Path,
     src: &Path,
@@ -1124,7 +1121,8 @@ pub fn stage_default_includes(
     stage_default_includes_with(resolution, dest, nss, &mut hooks)
 }
 
-// Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Release passes no-ops.
+// Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Non-test callers
+// pass no-ops.
 struct NssHooks<W, C> {
     // Between the walk of a module's links and its open.
     after_walk: W,
@@ -1601,7 +1599,7 @@ fn check_staged_nss(
         staged,
         e.context(format!(
             "{} changed while scratchsmith packed it",
-            crate::display::printable(real)
+            printable(real)
         )),
     )
 }
@@ -1643,7 +1641,7 @@ fn check_nss_module(
             "the NSS module `{name}` beside libc resolved to {}, and {what}. Refusing it, \
              because that name can point at any host file. Put glibc's own module there, or \
              leave it out with `--nss`.",
-            crate::display::printable(real)
+            printable(real)
         )
     };
     // fstat on the open file: the open did not wait on a FIFO.
@@ -2294,7 +2292,7 @@ fn check_staged_digest(src: &Path, staged: &Path, digest: Option<&[u8; 32]>) -> 
             "{} changed while scratchsmith packed it: the copy is not the file that was read \
              when its dependencies were resolved. Refusing it, because a link swapped in at \
              that path can name any host file.",
-            crate::display::printable(src)
+            printable(src)
         ),
     )
 }
@@ -2325,7 +2323,7 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
             "{} changed while scratchsmith packed it: it was {} when its dependencies were \
              resolved, and the copy is {now}. Refusing it, because a link swapped in at that \
              path can name any host file.",
-            crate::display::printable(src),
+            printable(src),
             crate::resolver::elf_type_name(e_type)
         ),
     )
@@ -2352,8 +2350,8 @@ fn symlink_soname(root: &Path, real_abs: &Path, soname: &str) -> Result<()> {
         format!(
             "soname {}: linking {} -> {}",
             crate::display::escape_for_display(soname),
-            crate::display::printable(&link),
-            crate::display::printable(&target)
+            printable(&link),
+            printable(&target)
         )
     })?;
     Ok(())
@@ -2467,7 +2465,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                 bail!(
                     "{} has {err}, where a library has one DT_SONAME entry. Refusing it as a \
                  crafted file. Leave the file out of the image.",
-                    crate::display::printable(&image)
+                    printable(&image)
                 )
             }
             read => read.with_context(reading)?,
@@ -2483,7 +2481,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                 "{} has the soname {}{cut}, and its `..` would have ldconfig make a link outside \
                  the library's directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
-                crate::display::printable(&image),
+                printable(&image),
                 crate::display::escape_for_display(&String::from_utf8_lossy(kept))
             );
         }

@@ -74,8 +74,9 @@ fn exit_codes_follow_the_v1_contract() {
 
 #[test]
 fn post_parse_usage_refusals_exit_2() {
-    // Each refusal here needs the config or another flag, so clap cannot make it, and dispatch
-    // or the sink makes it before any pack work starts. The binary need not exist.
+    // Each refusal here needs the config or another flag, so clap cannot make it, and the CLI's
+    // request checks (`validate_pack_request`) or its sink choice (`select_sink`) make it before
+    // any pack work starts. The binary need not exist.
     let tmp = tempfile::tempdir().unwrap();
     let cfg = |name: &str, body: &str| {
         let path = tmp.path().join(name);
@@ -545,6 +546,26 @@ fn doctor_exits_1_on_a_full_stdout_under_actions() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains("error: writing stdout failed: No space left on device"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn doctor_exits_1_on_a_closed_stdout_pipe_under_actions() {
+    // `| head` after head has exited: the read end is closed before the run, so every write
+    // fails, whatever the output's length. A live head that takes the whole output is no failure.
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(writer)
+        .output()
+        .expect("failed to run scratchsmith binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error: writing stdout failed: Broken pipe"),
         "{stderr}"
     );
 }
@@ -1420,7 +1441,7 @@ fn pack_oci_archive_writes_the_file() {
 
 #[test]
 fn pack_nss_files_only_through_the_cli() {
-    // Exercises `--nss` from the command line (the CLI-supplied selection path in dispatch)
+    // Exercises `--nss` from the command line (the CLI-supplied selection path in the option merge)
     // via the daemonless -n -o sink — no Docker needed.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
@@ -3348,7 +3369,7 @@ fn watch_refuses_the_sinks_and_formats_it_cannot_serve() {
         skip_required("no id binary to pack");
         return;
     };
-    // `--format` has a default, so clap cannot own this pair; dispatch refuses it before
+    // `--format` has a default, so clap cannot own this pair; `select_sink` refuses it before
     // the first pack.
     let out = run(&["pack", "--watch", "--format", "json", bin]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -3358,7 +3379,7 @@ fn watch_refuses_the_sinks_and_formats_it_cannot_serve() {
         "{stderr}"
     );
 
-    // A `push` that arrives from the config is caught in dispatch too.
+    // A `push` that arrives from the config is caught in `select_sink` too.
     let tmp = tempfile::tempdir().unwrap();
     let cfg = tmp.path().join("scratchsmith.toml");
     std::fs::write(
