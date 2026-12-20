@@ -26,8 +26,9 @@ that names the highest missing version:
 
 Pack on a host whose glibc is as new as the one the binary was built against.
 
-The sink is where `pack` delivers the image: Docker, an OCI archive, a registry or a rootfs
-directory. The default sink loads into Docker. To load with **podman** or **nerdctl** instead (and run
+The sink is where `pack` delivers the image: a container engine, an OCI archive, a registry or a
+rootfs directory. The default sink loads into the container engine, which is Docker unless you
+choose another. To load with **podman** or **nerdctl** instead (and run
 `--smoke` with it), pass `--runtime`:
 
 ```sh
