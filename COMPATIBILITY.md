@@ -45,8 +45,8 @@ A breaking change to any of these requires a new **major** version. This page is
       run that already exits `2` for a usage error still exits `2`. A write to a closed pipe counts
       too: after `head` exits, the next write into `| head` fails. clap's own text (`--help`,
       `--version` and a parse error) is not covered and keeps its own exit code. Outside Actions, a
-      failed write to standard output can still end the run with a panic, which aborts the
-      release build (SIGABRT, which a shell reports as `134`).
+      failed write to standard output can still end the run with a panic, which in a release
+      binary aborts the process (SIGABRT, which a shell reports as `134`).
 
   The exceptions and history:
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
@@ -90,7 +90,7 @@ A breaking change to any of these requires a new **major** version. This page is
 |--------|------|------|
 | **Additive**: a new flag, subcommand, optional config key, or JSON field | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so to make a crash exit `1` changes none. |
+| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
 A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
@@ -104,8 +104,9 @@ when the rpm package records fail, with a warning unless the cause is rpm 4.11. 
 fail is a major change. The rule does not cover input that scratchsmith accepted and now refuses.
 That is tightened validation and a major change, or the security exception. It does not cover a
 change between two non-zero codes. A crash, such as an abort by SIGABRT, is not an exit code that
-the contract promises, so to make a crash exit `1` is not such a change. Each use needs a fix
-changeset that names the old and the new code, and a History entry under the exit codes.
+the contract promises. So making a crash exit `1` needs no exception, and it is not a use of this
+rule. Each use needs a fix changeset that names the old and the new code, and a History entry
+under the exit codes.
 
 ## The deprecation cycle
 

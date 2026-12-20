@@ -4,7 +4,7 @@ Scratchsmith keeps its contract in
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
 Only a major version can change it, except for the security refusals that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
-a wrong exit `0` that its
+a wrong exit `0` that COMPATIBILITY.md's
 [rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#classifying-a-change)
 allows. Nothing else on it disappears without notice. This page lists everything on the way out,
 and what you write instead.
