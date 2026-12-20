@@ -5031,10 +5031,10 @@ pub(crate) mod tests {
         let at = elf
             .section_headers
             .iter()
-            .position(|h| h.sh_type == verneed);
-        let (Some(at), true) = (at, elf.is_64 && elf.little_endian) else {
-            return crate::test_support::skip_optional("/usr/bin/id has no version needs");
-        };
+            .position(|h| h.sh_type == verneed)
+            .filter(|_| elf.is_64 && elf.little_endian);
+        let why = "/usr/bin/id is not a 64-bit little-endian ELF with version needs";
+        let at = required!(at, why);
         let sh = &elf.section_headers[at];
         let header = elf.header.e_shoff as usize + at * elf.header.e_shentsize as usize;
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());

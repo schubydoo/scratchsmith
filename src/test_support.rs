@@ -44,6 +44,9 @@
 /// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
 ///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
 ///   and the resolver tests that compare `walk_in_root` with it).
+/// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
+///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
+///   `src/lint.rs` and `src/resolver.rs` rely on.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///

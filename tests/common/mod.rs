@@ -25,8 +25,8 @@ pub mod differential;
 ///
 /// `/usr/bin/id` is ~50 KB and packs almost instantly, where packing the ~130 MB debug binary
 /// dominated their runtime (30-45s each in CI). On the usual hosts it is linked against glibc,
-/// exercises the NSS staging, and prints a checkable `uid=`. The `/bin/id` fallback can be
-/// musl, so a test that needs glibc uses [`glibc_fixture`].
+/// exercises the NSS staging, and prints a checkable `uid=`. On a musl host such as Alpine it
+/// is busybox, so a test that needs glibc uses [`glibc_fixture`].
 ///
 /// `None` when absent, so a caller skips rather than panicking on a minimal host. The one
 /// dogfood test still packs scratchsmith itself, to prove the real binary works.
@@ -48,8 +48,8 @@ pub fn small_fixture_str() -> Option<&'static str> {
 
 /// `small_fixture_str` and its loader (`PT_INTERP`), when it is a dynamic glibc program.
 ///
-/// The `/bin/id` fallback is musl busybox on Alpine, so a test that needs a glibc pack (the
-/// `libc` field, an `ldconfig` run, the glibc loader) asks for this one instead.
+/// On a musl host such as Alpine the fixture is musl busybox, so a test that needs a glibc pack
+/// (the `libc` field, an `ldconfig` run, the glibc loader) asks for this one instead.
 pub fn glibc_fixture() -> Option<(&'static str, String)> {
     let bin = small_fixture_str()?;
     let info = scratchsmith::resolver::read_elf_info(Path::new(bin)).ok()?;
