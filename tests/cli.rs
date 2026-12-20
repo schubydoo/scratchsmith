@@ -495,7 +495,7 @@ fn a_config_file_that_does_not_parse_exits_1() {
 #[test]
 fn doctor_exits_zero_and_reports_tools() {
     let out = run(&["doctor"]);
-    // doctor always exits 0; missing tools are informational, not failures.
+    // doctor exits 0 whatever tools are missing; they are informational, not failures.
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     // ldconfig is present wherever the tests build, so its row must be ok. A MISS row also
@@ -613,7 +613,10 @@ fn doctor_asks_each_tool_its_own_version_command() {
         .env("PATH", &tools)
         .output()
         .unwrap();
-    assert!(out.status.success(), "doctor always exits 0");
+    assert!(
+        out.status.success(),
+        "doctor exits 0 whatever tools are missing"
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     for (name, version) in [("syft", "1.18.1"), ("cosign", "v2.4.1")] {
         let row = stdout
@@ -643,7 +646,10 @@ fn doctor_says_when_an_rpm_is_too_old_for_the_package_records() {
             .env("PATH", &tools)
             .output()
             .unwrap();
-        assert!(out.status.success(), "doctor always exits 0");
+        assert!(
+            out.status.success(),
+            "doctor exits 0 whatever tools are missing"
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         stdout
             .lines()
@@ -693,7 +699,10 @@ fn doctor_stops_a_tool_that_does_not_answer_and_reports_every_tool() {
         .unwrap();
     let elapsed = started.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "doctor always exits 0: {stdout}");
+    assert!(
+        out.status.success(),
+        "doctor exits 0 whatever tools are missing: {stdout}"
+    );
     // Three stuck commands at the 5 s limit each take 15 s, and with no limit 90 s. The bound
     // leaves room for a loaded or coverage runner.
     assert!(

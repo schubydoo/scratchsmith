@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn a_profile_overrides_nss() {
-        // A non-empty `nss` in the profile replaces the base's (the `else { over.nss }` arm).
+        // A non-empty `nss` in the profile replaces the base's (`over.nss.or_base(self.nss)`).
         let base: Config = toml::from_str(
             r#"
             binary = "/usr/bin/app"

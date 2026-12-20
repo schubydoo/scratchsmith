@@ -36,22 +36,23 @@ A breaking change to any of these requires a new **major** version. This page is
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
       error from clap, or a refusal made after the parse. Examples are `--watch --format json`,
       `pack` with no binary, and a config value that conflicts with a flag.
-    - `1` on any other failure, such as a failed pack. When a command runs, a failed write of
-      its output to standard output is a failure too. Under GitHub Actions
-      (`GITHUB_ACTIONS=true`), scratchsmith then prints `error: writing stdout failed: <reason>`
+    - `1` on any other failure, such as a failed pack. Under GitHub Actions
+      (`GITHUB_ACTIONS=true`), a failed write of a command's output to standard output is a
+      failure too. scratchsmith then prints `error: writing stdout failed: <reason>`
       on standard error and exits `1`. Both come at the end of the command. So a push still
       completes, and `pack --watch` does not print the line while it watches. A watch ended by
       Ctrl-C ends by that signal (or, as PID 1, its `128`+n exit), so it never prints the line. A
       run that already exits `2` for a usage error still exits `2`. A write to a closed pipe counts
       too: after `head` exits, the next write into `| head` fails. clap's own text (`--help`,
       `--version` and a parse error) is not covered and keeps its own exit code. Outside Actions, a
-      failed write to standard output can still end the run with a panic.
+      failed write to standard output can still end the run with a panic, which in a release
+      binary aborts the process (SIGABRT, which a shell reports as `134`).
 
   The exceptions and history:
-    - Signals: a run ended by a signal still ends by that signal. New: as PID 1 of a pid
-      namespace, where the kernel drops that signal, it exits `128` plus the signal number,
-      once a tool or hook has started. This is outside the `0`/`1`/`2` contract, and
-      additive.
+    - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
+      ends by that signal. New: as PID 1 of a pid namespace, where the kernel drops that
+      signal, it exits `128` plus the signal number, once a tool or hook has started. This is
+      outside the `0`/`1`/`2` contract, and additive.
     - `pack go` exception: one command-line refusal exits `1`. If no file named `go` exists,
       `pack go` with no source exits `1`. A file of that name can be packed, so this counts as a
       missing file.
@@ -63,10 +64,10 @@ A breaking change to any of these requires a new **major** version. This page is
       `0`, and the output was lost. When it wrote again, the run aborted (SIGABRT, which a shell
       reports as `134`). That abort was a crash, not an exit code the contract promises. From 2.6.4
       both cases exit `1`. That covers a closed pipe too. In a step with `pipefail`, such as
-      `shell: bash`, `scratchsmith ... | head` or `| grep -q` passed before when scratchsmith wrote nothing
-      after the failed write, as with an output small enough to fit in the pipe of scratchsmith's
-      own output filter. Such a step now fails. Only the exit-`0` case shipped as a fix under the
-      wrong-exit-`0` rule.
+      `shell: bash`, `scratchsmith ... | head` or `| grep -q` passed before when scratchsmith
+      wrote nothing after the failed write, as with an output small enough to fit in the pipe of
+      scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case shipped as
+      a fix under the wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
@@ -89,20 +90,23 @@ A breaking change to any of these requires a new **major** version. This page is
 |--------|------|------|
 | **Additive**: a new flag, subcommand, optional config key, or JSON field | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. |
-| **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **patch** | Exit `0` promises success. See the rule below. |
+| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
+| **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
 A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
-returned an error. The run dropped that error and exited `0`. A patch can make such a run exit `1`.
-The rule applies only when the run did not deliver what the command line asked for, such as its
-output, image, push or signature. It also applies only when nothing told the user. A documented
+returned an error. The run dropped that error and exited `0`. A minor or patch can make such a run
+exit `1`. The rule applies only when the run did not deliver what the command line asked for, such
+as its output, image, push or signature. Output that did not reach its reader, a closed pipe
+included, counts as not delivered. It also applies only when nothing told the user. A documented
 tolerance, or one announced by a warning, is behavior, not a dropped error. Examples are a
 best-effort default, a warn-and-continue and a fallback, such as the default `sbom` that turns off
-with a warning when the rpm package records fail. To make such a run fail is a major change. The
-rule does not cover input that scratchsmith accepted and now refuses. That is tightened validation
-and a major change, or the security exception. It does not cover a change between two non-zero
-codes. Each use needs a fix changeset that names the old and the new code, and a History entry under
-the exit codes.
+when the rpm package records fail, with a warning unless the cause is rpm 4.11. To make such a run
+fail is a major change. The rule does not cover input that scratchsmith accepted and now refuses.
+That is tightened validation and a major change, or the security exception. It does not cover a
+change between two non-zero codes. A crash, such as an abort by SIGABRT, is not an exit code that
+the contract promises. So making a crash exit `1` needs no exception, and it is not a use of this
+rule. Each use needs a fix changeset that names the old and the new code, and a History entry
+under the exit codes.
 
 ## The deprecation cycle
 
