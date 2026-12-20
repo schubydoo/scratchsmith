@@ -40,11 +40,12 @@ A breaking change to any of these requires a new **major** version. This page is
       its output to standard output is a failure too. Under GitHub Actions
       (`GITHUB_ACTIONS=true`), scratchsmith then prints `error: writing stdout failed: <reason>`
       on standard error and exits `1`. Both come at the end of the command. So a push still
-      completes, and `pack --watch` prints neither while it watches. A run that already exits `2`
-      for a usage error still exits `2`. A write to a closed pipe counts too: after `head` exits,
-      the next write into `| head` fails. clap's own text (`--help`, `--version` and a parse error)
-      is not covered and keeps its own exit code. Outside Actions, a failed write to standard output
-      can still end the run with a panic.
+      completes, and `pack --watch` does not print the line while it watches. A watch ended by
+      Ctrl-C ends by that signal, so it never prints the line. A run that already exits `2` for a
+      usage error still exits `2`. A write to a closed pipe counts too: after `head` exits, the next
+      write into `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
+      covered and keeps its own exit code. Outside Actions, a failed write to standard output can
+      still end the run with a panic.
 
   The exceptions and history:
     - Signals: a run ended by a signal still ends by that signal. New: as PID 1 of a pid
@@ -58,10 +59,12 @@ A breaking change to any of these requires a new **major** version. This page is
       break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
       refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
     - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
-      standard output exited `0`, and the output was lost. From 2.6.4 it exits `1`. That covers a
-      closed pipe too: in a step with `pipefail`, such as `shell: bash`, `scratchsmith ... | head`
-      or `| grep -q` passed before when the reader exited before the output ended, and now fails. It
-      shipped as a fix under the wrong-exit-`0` rule.
+      standard output did not fail the run. When scratchsmith wrote nothing more, the run exited
+      `0`, and the output was lost. When it wrote again, the run aborted with exit `134`. From 2.6.4
+      both exit `1`. That covers a closed pipe too. In a step with `pipefail`, such as
+      `shell: bash`, `scratchsmith ... | head` or `| grep -q` passed before when scratchsmith wrote
+      nothing after the failed write, as with a short output. Such a step now fails. It shipped as a
+      fix under the wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
@@ -84,12 +87,16 @@ A breaking change to any of these requires a new **major** version. This page is
 |--------|------|------|
 | **Additive**: a new flag, subcommand, optional config key, or JSON field | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch (the wrong-exit-`0` fix below is the one exception). |
+| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it, and exited `0` | **patch** | Exit `0` promises success. See the rule below. |
 
 A wrong exit `0` is a bug, not a contract. When an operation that scratchsmith attempted returned an
 error, and the run dropped that error and exited `0`, a patch can make the run exit `1`. The rule
-covers only that case. It does not cover input that scratchsmith accepted and now refuses: that is
+applies only when the run did not deliver what the command line asked for (its output, image, push
+or signature) and nothing told the user. A documented or deliberate tolerance is behavior, not a
+dropped error: a best-effort default, a warn-and-continue or a fallback. An example is the default
+`sbom` that turns off with a warning when the rpm package records fail. To make such a run fail is a
+major change. The rule also does not cover input that scratchsmith accepted and now refuses: that is
 tightened validation and a major change, or the security exception. It does not cover a change
 between two non-zero codes. Each use needs a fix changeset that names the old and the new code, and
 a History entry under the exit codes.

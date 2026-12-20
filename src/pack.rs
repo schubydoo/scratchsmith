@@ -956,8 +956,8 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // `manager` is a parameter so each of those is testable on any host. It is a function, so
 // `--packages none` probes nothing: "looks nothing up" includes the probe.
 //
-// Returns the selection the rest of the pack goes by, beside the owners: the records failure above
-// can turn `sbom` off, and the records staged later must follow that.
+// Returns the selection the rest of the pack goes by, beside the owners: a failed lookup of the
+// default `sbom` above can turn it off, and the records staged later must follow that.
 fn lookup_owners(
     files: &[(PathBuf, PathBuf)],
     conventions: &[(&str, PathBuf)],
