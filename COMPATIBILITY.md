@@ -57,7 +57,7 @@ A breaking change to any of these requires a new **major** version. This page is
       break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
       refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
     - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
-      standard output exited `0`, and the output was lost. From 2.6.4 it exits `1`. That
+      standard output could exit `0`, and the output was lost. From 2.6.4 it exits `1`. That
       change shipped as a fix, not a break, because exit `0` means success, and such a run did
       not succeed.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
@@ -128,8 +128,8 @@ change:
   (`BLESS=1 cargo test --test cli_surface`). The golden records clap defaults only. A default
   that the code sets, such as the `--packages` default, does not change the golden, so review
   such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
-  a flag's `global` setting. The usage spec in the next item records a conflict and `global`,
-  so its CI job catches a new conflict or a lost `global`. A new `requires` rule changes
+  a flag's `global` setting. The usage spec in the next item records both. So its CI job
+  catches a new conflict or a lost `global`. A new `requires` rule changes
   neither file. It tightens validation, so review it by hand. The golden also lists the
   ecosystem words of `pack`, and
   `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
