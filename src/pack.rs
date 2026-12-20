@@ -959,7 +959,7 @@ fn lookup_owners(
     selection: PackagesSelection,
     root: &Path,
     manager: impl FnOnce() -> Option<packages::Manager>,
-    scan: bool,
+    readers: (bool, bool),
     warnings: &mut Vec<String>,
 ) -> Result<(PackagesSelection, Option<Owners>)> {
     if !selection.any() {
@@ -1012,14 +1012,17 @@ fn lookup_owners(
                 Ok(failed) => {
                     let cause = failed.cause();
                     if cause.downcast_ref::<crate::rpm::NoExportdb>().is_none() {
-                        let scanned = match scan {
-                            true => ", and the scan did not see the packages",
-                            false => "",
+                        let missed = match readers {
+                            (true, true) => {
+                                "the SBOM has no package records, and the scan did not see the \
+                                 packages"
+                            }
+                            (false, true) => "the scan did not see the packages",
+                            _ => "the SBOM has no package records",
                         };
                         // One line: the text report escapes a whole warning that holds a break.
                         warnings.push(format!(
-                            "--packages: the package records failed, so the SBOM has no \
-                             package records{scanned}: {}",
+                            "--packages: the package records failed, so {missed}: {}",
                             lookup_cause(cause, " | ")
                         ));
                     }
@@ -1597,7 +1600,7 @@ fn finish_staging(
         selection,
         &db_root,
         || packages::manager_in(&db_root),
-        opts.scan.is_some(),
+        (opts.sbom.is_some(), opts.scan.is_some()),
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -2451,7 +2454,16 @@ mod tests {
         let root = Path::new("/srv/root");
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(&[], &[], report, root, || None, false, &mut warnings).unwrap();
+        lookup_owners(
+            &[],
+            &[],
+            report,
+            root,
+            || None,
+            (false, false),
+            &mut warnings,
+        )
+        .unwrap();
         assert_eq!(
             warnings,
             [
@@ -2460,7 +2472,16 @@ mod tests {
             ]
         );
         let image = PackagesSelection::from_outputs(&[Image]).unwrap();
-        let err = lookup_owners(&[], &[], image, root, || None, false, &mut warnings).unwrap_err();
+        let err = lookup_owners(
+            &[],
+            &[],
+            image,
+            root,
+            || None,
+            (false, false),
+            &mut warnings,
+        )
+        .unwrap_err();
         assert!(
             err.to_string()
                 .contains("and --sysroot /srv/root has neither"),
@@ -3060,7 +3081,7 @@ mod tests {
                 *selection,
                 Path::new("/"),
                 || None,
-                false,
+                (false, false),
                 &mut warnings,
             );
             (result.map(|(_, owners)| owners), warnings)
@@ -3086,7 +3107,7 @@ mod tests {
             select(&[Off]),
             Path::new("/"),
             probe,
-            false,
+            (false, false),
             &mut warnings,
         );
         assert!(matches!(result, Ok((_, None))) && warnings.is_empty());
@@ -3969,7 +3990,16 @@ mod tests {
         std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(&[], &[], report, &root, || None, false, &mut warnings).unwrap();
+        lookup_owners(
+            &[],
+            &[],
+            report,
+            &root,
+            || None,
+            (false, false),
+            &mut warnings,
+        )
+        .unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("no dpkg or rpm database"),
@@ -3980,7 +4010,16 @@ mod tests {
         std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
         std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
         let mut warnings = Vec::new();
-        lookup_owners(&[], &[], report, &root, || None, false, &mut warnings).unwrap();
+        lookup_owners(
+            &[],
+            &[],
+            report,
+            &root,
+            || None,
+            (false, false),
+            &mut warnings,
+        )
+        .unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("uses apk"), "{warnings:?}");
     }

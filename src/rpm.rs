@@ -253,8 +253,13 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 bail!("{cause:#}, and rpmdb --exportdb failed ({status}). Its messages:{quoted}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-            // every `rpm -qf`, then prints nothing here but an "unknown option" message.
-            Ok(_) if count == 0 => {
+            // every `rpm -qf`, then prints no header, exits 1, and popt says "--exportdb:
+            // unknown option" (LC_ALL=C). Any other failure with no header is no rpm 4.11.
+            Ok(_)
+                if count == 0
+                    && status.code().is_some()
+                    && String::from_utf8_lossy(&messages).contains("unknown option") =>
+            {
                 return Err(NoExportdb(format!(
                     "rpmdb --exportdb failed ({status}). The package records need an rpm that \
                      has --exportdb, which rpm 4.11 does not; --packages report works without \
@@ -271,7 +276,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
 }
 
 /// The records failed as an rpm with no `rpmdb --exportdb` (rpm 4.11) fails: rpmdb printed no
-/// header and failed. The default `--packages` goes without the records quietly for this cause
+/// header, exited with a code, and called the option unknown. The default `--packages` goes without the records quietly for this cause
 /// alone, which the docs name; any other cause warns.
 #[derive(Debug)]
 pub struct NoExportdb(String);

@@ -2751,23 +2751,28 @@ fn the_default_sbom_warns_when_the_records_fail_for_another_cause() {
     let grype = r#"for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
 echo '{"matches":[]}'"#;
     fake_tools(tmp.path(), &[("syft", FAKE_SYFT), ("grype", grype)]);
-    let pack = |name: &str, extra: &[&str]| {
-        let out = rpm
-            .command()
-            .args(["pack", "--no-build", "--format", "json", "--sbom", "-o"])
-            .arg(tmp.path().join(name))
-            .arg("--sbom-file")
-            .arg(tmp.path().join(format!("{name}.json")))
-            .args(extra)
-            .arg(bin)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    // `readers` are the flags that read the records: `--sbom` and `--scan`.
+    let pack = |name: &str, readers: &[&str], json: bool| {
+        let mut cmd = rpm.command();
+        cmd.args(["pack", "--no-build", "-o"])
+            .arg(tmp.path().join(name));
+        if json {
+            cmd.args(["--format", "json"]);
+        }
+        if readers.contains(&"--sbom") {
+            cmd.arg("--sbom-file")
+                .arg(tmp.path().join(format!("{name}.json")));
+        }
+        let out = cmd.args(readers).arg(bin).output().unwrap();
         assert!(
             out.status.success(),
             "{name}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let warning = |name: &str, readers: &[&str]| {
+        let stdout = pack(name, readers, true);
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         // The owners stand, as on rpm 4.11.
         assert_eq!(report["packages"][0]["name"], "a", "{name}: {stdout}");
@@ -2775,36 +2780,72 @@ echo '{"matches":[]}'"#;
         assert_eq!(warnings.len(), 1, "{name}: {stdout}");
         warnings[0].as_str().unwrap().to_string()
     };
-    let said = "--packages: the package records failed, so the SBOM has no package records";
+    let said = "--packages: the package records failed, so the SBOM has no package records: ";
 
-    // rpmdb has --exportdb, so these are not rpm 4.11.
     for (n, (export, cause)) in [
         (
             r#"echo "not a header list at all""#,
-            "did not print a header list",
+            "rpmdb --exportdb did not print a header list",
         ),
         (
             r#"/bin/cat "$FAKE_HEADERS"; echo "rpmdb: the disk went away" >&2; exit 3"#,
             "rpmdb --exportdb failed (exit status: 3)",
+        ),
+        // No header, as on rpm 4.11, but rpmdb knows the option: these are no rpm 4.11.
+        (
+            r#"echo "rpmdb: the disk went away" >&2; exit 3"#,
+            "failed (exit status: 3). Its messages: rpmdb: the disk went away",
+        ),
+        (
+            r#"echo "error: cannot open Packages database in /var/lib/rpm" >&2; exit 1"#,
+            "error: cannot open Packages database",
+        ),
+        (r#"kill -9 $$"#, "rpmdb --exportdb failed (signal: 9"),
+        // The output ends, but rpmdb does not exit: scratchsmith stops it after 5 s.
+        (
+            r#"/bin/cat "$FAKE_HEADERS"; exec >&-; while :; do /bin/sleep 0.1; done"#,
+            "did not exit within 5 seconds",
         ),
     ]
     .into_iter()
     .enumerate()
     {
         rpm.exportdb(export);
-        let warning = pack(&format!("sbom{n}"), &[]);
+        let warning = warning(&format!("sbom{n}"), &["--sbom"]);
         assert!(warning.starts_with(said), "{export}: {warning}");
         assert!(warning.contains(cause), "{export}: {warning}");
-        assert!(!warning.contains("scan"), "{export}: {warning}");
+        assert!(!warning.contains("rpm 4.11"), "{export}: {warning}");
         assert!(!warning.contains('\n'), "{export}: {warning}");
     }
-    // With --scan, the warning says that the scan did not see the packages either.
-    let warning = pack("scan", &["--scan"]);
+
+    // Each reader that missed the packages is named, and only those.
+    rpm.exportdb(r#"echo "error: cannot open Packages database in /var/lib/rpm" >&2; exit 1"#);
+    let both = warning("both", &["--sbom", "--scan"]);
     assert!(
-        warning.starts_with(&format!("{said}, and the scan did not see the packages: ")),
-        "{warning}"
+        both.starts_with(
+            "--packages: the package records failed, so the SBOM has no package records, and \
+             the scan did not see the packages: rpmdb --exportdb failed (exit status: 1)"
+        ),
+        "{both}"
     );
-    assert!(warning.contains("the disk went away"), "{warning}");
+    let scan = warning("scan", &["--scan"]);
+    assert!(
+        scan.starts_with(
+            "--packages: the package records failed, so the scan did not see the packages: \
+             rpmdb --exportdb failed (exit status: 1)"
+        ),
+        "{scan}"
+    );
+    assert!(!scan.contains("SBOM"), "{scan}");
+
+    // The text report: one warning line, with rpmdb's terminal escape escaped.
+    rpm.exportdb(r#"printf 'rpmdb: \033[2Jgone\n' >&2; exit 3"#);
+    let text = pack("text", &["--sbom"], false);
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning:")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].starts_with(&format!("warning: {said}")), "{text}");
+    assert!(lines[0].contains(r"rpmdb: \u{1b}[2Jgone"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text}");
 }
 
 // A `--packages report` pack of `bin` with `extra` flags on the fake rpm host: its JSON report,
