@@ -955,12 +955,13 @@ mod tests {
         for (why, words, ended) in [
             (
                 Unsent::Open,
-                "a process it left behind still held its output open",
+                "rpmdb --exportdb exited, but a process it left behind still held its output open",
                 true,
             ),
             (
                 Unsent::Unchecked,
-                "could not check whether rpmdb still runs",
+                "rpmdb --exportdb's output did not end, and scratchsmith could not check whether \
+                 rpmdb still runs",
                 false,
             ),
             (
@@ -970,22 +971,18 @@ mod tests {
             ),
         ] {
             let (error, reached) = unread_export(why);
-            assert!(error.to_string().contains(words), "{why:?}: {error}");
+            assert_eq!(error.to_string(), words, "{why:?}");
             assert_eq!(reached, ended, "{why:?}");
         }
-        let (unchecked, _) = unread_export(Unsent::Unchecked);
-        assert!(
-            !unchecked.to_string().contains("left behind"),
-            "{unchecked}"
-        );
     }
 
-    // A child without both pipes is refused, and stopped and reaped first: nothing runs on.
+    // A child without both pipes is refused, and stopped and reaped first: nothing runs on. The
+    // sleep is short, so a failed run leaves nothing for long, and the stop beats its end.
     #[test]
     fn take_pipes_stops_and_reaps_a_child_without_its_pipes() {
         let mut command = std::process::Command::new("/bin/sleep");
         command
-            .arg("30")
+            .arg("5")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -997,13 +994,16 @@ mod tests {
             error.to_string().contains("has no stderr or stdout"),
             "{error}"
         );
+        // After the reap, waitid finds no such child (ECHILD), so `life` reports Unknown. An
+        // unreaped zombie would read as Exited. `try_wait` then gives the kept status.
+        assert_eq!(life(&child), Life::Unknown, "not reaped");
         let status = child
             .try_wait()
             .unwrap()
             .expect("take_pipes reaped the child");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     // Each reason a reader stopped short has its own words, and rpmdb's words follow.
