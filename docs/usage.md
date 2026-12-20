@@ -554,6 +554,10 @@ The records depend on the package manager of the build host, or of the root with
 - If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
   it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
   default `sbom` turns off with a warning (see below).
+- If `rpmdb --exportdb` exits but a process that it started keeps its output or its messages
+  open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
+  with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
+  more. If it still holds the output, the records fail as above.
 - Only when `rpmdb` prints no header, exits, and says that `--exportdb` is an unknown option,
   as rpm 4.11 does, the default `sbom` turns off quietly. If the records fail for any other
   reason, the default `sbom` turns off with a warning that names the cause. Such reasons are
