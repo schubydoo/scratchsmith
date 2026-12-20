@@ -5,6 +5,44 @@ All notable changes to Scratchsmith are documented here. This file is generated 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## 2.6.4 (2026-12-20)
+
+### Fixes
+
+#### A failed write to standard output now fails the run under GitHub Actions ([#954](https://github.com/schubydoo/scratchsmith/pull/954))
+
+Under GitHub Actions, when a write to standard output failed, for example on a full disk, scratchsmith could exit 0 and the output was lost. Now, when a command fails to write its output, it prints `error: writing stdout failed:` with the reason on standard error and exits 1. When `head` exits before scratchsmith ends its output, scratchsmith exits 1 the same way (when the pipe takes the whole output first, it exits 0), so a `pipefail` step that runs `scratchsmith ... | head` and passed on 2.6.3 can now fail. A usage error still exits 2. COMPATIBILITY.md now names this fix of a wrong exit 0 as allowed in a minor or patch.
+
+#### The linked-name entrypoint warning fits `--no-build` ([#965](https://github.com/schubydoo/scratchsmith/pull/965))
+
+Through 2.6.3, the warning for a binary named by a link said "the image runs" its real path. It said so under `--no-build --output` too, where no image is built. Now it names the staged entrypoint there. Its fix says to make the link the entrypoint of the image you build from the tree.
+
+#### The rpm 4.11 hint needs rpm 4.11's exact line and exit code ([#968](https://github.com/schubydoo/scratchsmith/pull/968))
+
+Through 2.6.3, any failed `rpmdb --exportdb` that printed no header got the hint that rpm 4.11 has no `--exportdb`. Now the hint needs the whole line `rpmdb: --exportdb: unknown option` and exit code 1, which is what rpm 4.11 gives.
+
+#### A default pack warns when the rpm package records fail for a reason other than rpm 4.11 ([#958](https://github.com/schubydoo/scratchsmith/pull/958))
+
+Through 2.6.3, a failure of the rpm package records turned the default `sbom` output off with no word. The SBOM then had no package records, and `--scan` did not see the packages. Now the pack prints a warning that names the cause. Such a cause is, for example, a header list that scratchsmith cannot parse or an `rpmdb` that does not exit. Only rpm 4.11, which has no `rpmdb --exportdb`, stays quiet, and the exit code does not change.
+
+#### A pack no longer waits for a process that `rpmdb` leaves holding its pipes ([#967](https://github.com/schubydoo/scratchsmith/pull/967))
+
+If a process that `rpmdb --exportdb` started kept its output or its messages open after `rpmdb` exited, 2.6.3 held the pack for the whole life of that process. Now `rpmdb` runs in a process group of its own, which also gets the signals that scratchsmith passes on, and 2 seconds after `rpmdb` exits, scratchsmith kills that group and goes on. If `rpmdb` failed, the error quotes what it said up to that point. If a process outside the group holds the output for more than about 4 seconds, the records now fail, where 2.6.3 waited for it.
+
+#### The rpm records error says when `rpmdb` failed after scratchsmith's SIGTERM ([#968](https://github.com/schubydoo/scratchsmith/pull/968))
+
+When `rpmdb --exportdb` prints something that is not a header list and runs on, scratchsmith sends it SIGTERM. If `rpmdb` caught the signal and exited with a code of its own, such as 1, the error through 2.6.3 did not say that scratchsmith had sent it SIGTERM. Now the error says that `rpmdb` failed after scratchsmith had sent it SIGTERM.
+
+### Security
+
+#### The linked-name warning gives no command for a name that cannot be pasted safely ([#965](https://github.com/schubydoo/scratchsmith/pull/965))
+
+Through 2.6.3, a pasted fix from the linked-name warning could run part of a crafted name. Now only a path of ASCII letters, digits, space and / . _ + - gets a command, and any other path gets the fix in words.
+
+#### The soname check holds a fixed amount of memory, and refuses an ELF with too many sonames ([#957](https://github.com/schubydoo/scratchsmith/pull/957))
+
+Before `ldconfig` runs, `pack` reads the soname of every ELF in the image. Through 2.6.3, that check held every dynamic entry of a file and a copy of the whole name it refused, so a crafted library made it use more memory than the file's size. Now it holds a fixed amount, and it refuses a file with more than 65536 `DT_SONAME` entries to check with exit `1`. A library has one `DT_SONAME` entry.
+
 ## 2.6.3 (2026-12-18)
 
 ### Fixes
