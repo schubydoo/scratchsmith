@@ -27,7 +27,8 @@ pub struct StagedTree {
     /// The path the user named, in the image, when it is not `entrypoint`: a link to the
     /// binary on the host. `None` for a binary placed at a fixed path (`pack go`).
     pub named: Option<PathBuf>,
-    /// `named` is in the image, as a link to the entrypoint (any `--symlinks` but `copy-all`).
+    /// `named` is in the image (any `--symlinks` but `copy-all`): a link to the entrypoint,
+    /// unless something is staged at `named` already. Then no link is made, and that stays.
     pub named_linked: bool,
 }
 

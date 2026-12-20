@@ -1637,16 +1637,25 @@ fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode(
         warnings.filter(|w| w.contains("is a link to")).collect()
     };
     let shown = app.display();
+    // TASK-615: `--no-build` builds no image, so the warning names the staged tree and the
+    // image the user builds from it, and `--entrypoint` only as the way to stop it.
     let copied = link_warnings(&PackOptions::default(), "copy-all");
-    let fix = format!("add `--symlinks copy-unsafe --entrypoint {shown}`");
+    let fix = format!(
+        "keep the link with `--symlinks copy-unsafe` and make {shown} the entrypoint of the \
+         image you build from this tree. `--entrypoint {shown}` stops this warning."
+    );
     assert!(matches!(&copied[..], [w] if w.contains(&fix)), "{copied:?}");
     let kept = PackOptions {
         symlinks: scratchsmith::stager::SymlinkMode::CopyUnsafe,
         ..Default::default()
     };
     let kept = link_warnings(&kept, "copy-unsafe");
-    let fix = format!("add `--entrypoint {shown}`");
+    let fix = format!("To run it as app, make {shown} the entrypoint of the image");
     assert!(matches!(&kept[..], [w] if w.contains(&fix)), "{kept:?}");
+    for w in copied.iter().chain(&kept) {
+        assert!(!w.contains("the image runs"), "{w}");
+        assert!(w.contains("the staged entrypoint is"), "{w}");
+    }
     let set = PackOptions {
         image: ImageConfig {
             entrypoint: vec![bin.display().to_string()],
