@@ -9559,13 +9559,39 @@ pub(crate) mod tests {
     #[test]
     fn ld_library_path_is_ignored() {
         // The lib exists only in a dir named by LD_LIBRARY_PATH; resolution must miss
-        // it, proving the host environment never influences the result.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        // it, proving the host environment never influences the result. The variable is
+        // set only on a child run of this test: set here, it would leak to the tests (and
+        // their children) that run alongside in this process.
+        const ROOT: &str = "SCRATCHSMITH_LD_LIBRARY_PATH_ROOT";
+        let Some(root) = std::env::var_os(ROOT) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "resolver::tests::ld_library_path_is_ignored",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(ROOT, tmp.path())
+                .env("LD_LIBRARY_PATH", tmp.path().join("elsewhere"))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}");
+            assert!(
+                text.contains("1 passed"),
+                "the child must run the test: {text}"
+            );
+            return;
+        };
+        let root = std::path::Path::new(&root);
         let loader = root.join("lib64/ld-linux-x86-64.so.2");
         let exe = root.join("bin/exe");
         let stray_dir = root.join("elsewhere");
         let stray = stray_dir.join("libonlyhere.so");
+        assert_eq!(
+            std::env::var_os("LD_LIBRARY_PATH").as_deref(),
+            Some(stray_dir.as_os_str())
+        );
         for p in [&loader, &exe, &stray] {
             touch(p);
         }
@@ -9582,9 +9608,7 @@ pub(crate) mod tests {
         infos.insert(canonical(&stray), elf(&[], &[], &[], None));
         infos.insert(canonical(&loader), elf(&[], &[], &[], None));
 
-        std::env::set_var("LD_LIBRARY_PATH", &stray_dir);
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
-        std::env::remove_var("LD_LIBRARY_PATH");
         assert!(
             res.missing.contains(&"libonlyhere.so".to_string()),
             "LD_LIBRARY_PATH must be ignored"
