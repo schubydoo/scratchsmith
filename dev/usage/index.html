@@ -1781,8 +1781,9 @@ timings.</p>
 <li><code>tag</code>, <code>archive</code>, <code>pushed</code>, <code>staged_dir</code>: where the image went. The one for the sink you used
   is set and the others are null: the loaded image tag, the <code>--oci-archive</code> path, the <code>--push</code>
   reference, or the <code>--no-build</code> directory.</li>
-<li><code>entrypoint</code>: the packed binary's path in the image. It does not change with <code>--entrypoint</code>
-  or <code>--init</code>.</li>
+<li><code>entrypoint</code>: the packed binary's real path in the image, after symlinks
+  (<code>/usr/local/bin/&lt;name&gt;</code> for a <code>pack go</code> build). It does not change with <code>--entrypoint</code> or
+  <code>--init</code>.</li>
 <li><code>size</code>: <code>entries</code> (each with <code>path</code>, <code>before</code> and <code>after</code> in bytes), <code>total_before</code>,
   <code>total_after</code>, and the booleans <code>stripped</code> and <code>upx</code>. It covers the ELF payload: the binary,
   the loader, the libraries and the NSS modules. An <code>--add-binary</code> program's libraries are
@@ -2931,16 +2932,22 @@ image. Scratchsmith does not check either one.</p>
 <p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils. On
 Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that runs
 <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another name. Then,
-with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. If the path needs quotes in a shell, the fix
-quotes it. A path with a character that breaks or reorders a line stays escaped in the fix, and a
-byte that is not UTF-8 shows as U+FFFD, so such a fix does not paste as it is. A versioned name,
-such as <code>python3</code> for <code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning. With the default
-<code>--symlinks copy-all</code>, the fix is <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps the
-link in the image and runs the program by that name. The warning also comes for a link to a program
-that ignores its name, such as <code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the warning, set
-<code>--entrypoint</code> to it. <code>--cmd</code> does not stop the warning. busybox, toybox and the uutils coreutils
-take the program name as the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU's single-binary
-coreutils does not, and <code>pack</code> cannot tell which program it packed.</p>
+with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. A path with a space, a <code>+</code> or <code>...</code> gets
+single quotes in the fix. A path with any character outside ASCII letters, digits, space and
+<code>/ . _ + -</code> gets the fix in words and no command, because a pasted command could run part of the
+name. The warning's prose shows every path escaped, with U+FFFD in place of the bytes that are not
+UTF-8 and <code>\u{60}</code> in place of a backtick. A path that is not UTF-8 cannot be an entrypoint, so the
+warning says to give the link a UTF-8 path first. A versioned name, such as <code>python3</code> for
+<code>python3.13</code> or <code>clang</code> for <code>clang-18</code>, gets no warning.
+With the default <code>--symlinks copy-all</code>, the fix is
+<code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>. It keeps the link in the image and runs the
+program by that name. The warning also comes for a link to a program that ignores its name, such as
+<code>/bin/sh</code> to <code>dash</code>. To keep the real path and stop the warning, set <code>--entrypoint</code> to it. With
+<code>--no-build</code>, no image is built and <code>--entrypoint</code> sets nothing, so the warning names the entrypoint
+for the image you build from the tree. <code>--entrypoint</code> only stops the warning there. <code>--cmd</code> does not
+stop the warning. busybox, toybox and the uutils coreutils take the program name as the first
+argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU coreutils built as one binary does not, and <code>pack</code>
+cannot tell which program it packed.</p>
 <p><code>--healthcheck</code> (like <code>--cmd</code>) is repeatable, and each token is one argument of a single exec
 command. So <code>--healthcheck /opt/app/bin/app --healthcheck --health</code> is the one command
 <code>["/opt/app/bin/app", "--health"]</code>, not two healthchecks. It is the same as
