@@ -2800,7 +2800,16 @@ echo '{"matches":[]}'"#;
             r#"echo "error: cannot open Packages database in /var/lib/rpm" >&2; exit 1"#,
             "error: cannot open Packages database",
         ),
-        (r#"kill -9 $$"#, "rpmdb --exportdb failed (signal: 9"),
+        // rpm 4.11's own words, but a kill by a signal: no rpm 4.11.
+        (
+            r#"echo "rpmdb: --exportdb: unknown option" >&2; kill -9 $$"#,
+            "rpmdb --exportdb failed (signal: 9",
+        ),
+        // "unknown option" about something else is no rpm 4.11 either.
+        (
+            r#"echo "error: cannot open Packages index using db5 - unknown option (22)" >&2; exit 1"#,
+            "using db5 - unknown option (22)",
+        ),
         // The output ends, but rpmdb does not exit: scratchsmith stops it after 5 s.
         (
             r#"/bin/cat "$FAKE_HEADERS"; exec >&-; while :; do /bin/sleep 0.1; done"#,

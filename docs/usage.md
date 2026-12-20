@@ -553,11 +553,11 @@ The records depend on the package manager of the build host, or of the root with
 - If `rpmdb --exportdb` ends its output but has not exited 5 seconds later, scratchsmith stops
   it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
   default `sbom` turns off with a warning (see below).
-- The default `sbom` turns off quietly only when `rpmdb` prints no header and says that
-  `--exportdb` is an unknown option, as rpm 4.11 does. If the records fail for any other
-  reason, such as that stop, a failed `rpmdb` or a header list that rpm cannot read, the
-  default `sbom` turns off with a warning that names the cause. The SBOM then has no package
-  records, and the scan does not see the packages. The pack does not fail.
+- Only when `rpmdb` prints no header, exits, and says that `--exportdb` is an unknown option,
+  as rpm 4.11 does, the default `sbom` turns off quietly. If the records fail for any other
+  reason, the default `sbom` turns off with a warning that names the cause. Such reasons are
+  that stop, a failed `rpmdb`, or a header list that rpm cannot read. The SBOM then has no
+  package records, and the scan does not see the packages. The pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.
