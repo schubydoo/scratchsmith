@@ -1424,7 +1424,7 @@ fn size_targets(
         (p, label)
     };
     let mut targets: Vec<(PathBuf, String)> = vec![shown(binary.to_path_buf())];
-    // Measure the loader where stage_files put it (strip rewrites in place, so never the
+    // Measure the loader where stage_loader put it (strip rewrites in place, so never the
     // raw join), but keep reporting it by its PT_INTERP string, as `interpreter` does.
     match (&tree.loader, &resolution.interpreter) {
         (Some(loader), Some(interp)) => {
@@ -1432,7 +1432,7 @@ fn size_targets(
             targets.push((under(dest, loader), label));
         }
         (None, None) => {}
-        // `stage_files` fills both from one resolution; a mismatch would skip the loader.
+        // `stage_loader` fills the tree's loader from this interpreter; a mismatch would skip it.
         _ => bail!("the staged tree and the resolution disagree about the loader"),
     }
     // Measure where the walk resolved the library, but label it by its own path, as the
@@ -2166,7 +2166,7 @@ pub(crate) fn is_shared_object_name(path: &Path) -> bool {
 }
 
 // Whether `lib` is the loader itself, found again by its real path (libc's DT_NEEDED on a
-// merged-/usr host). `stage_files` links it and the size report skips it; both ask here.
+// merged-/usr host). `stage_lib` links it and the size report skips it; both ask here.
 fn is_loader_alias(resolution: &Resolution, lib: &ResolvedLib) -> bool {
     resolution
         .interpreter

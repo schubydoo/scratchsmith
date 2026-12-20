@@ -564,8 +564,8 @@ The records depend on the package manager of the build host, or of the root with
   `rpmdb: --exportdb: unknown option` and exits with code 1, the default `sbom` turns off
   quietly. If the records fail for any other reason, the default `sbom` turns off with a
   warning that names the cause. Such reasons are the stop after 5 seconds, an output still held
-  after the kill, a failed `rpmdb`, or a header list that rpm cannot read. The SBOM then has no
-  package records, and the scan does not see the packages. The pack does not fail.
+  after the kill, a failed `rpmdb`, or a header list that scratchsmith cannot parse. The SBOM then
+  has no package records, and the scan does not see the packages. The pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.
@@ -1692,14 +1692,15 @@ File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_E
 `$GITHUB_STEP_SUMMARY`.
 
 Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
-prints `error: writing stdout failed:` with the reason on standard error and exits 1. A write to a
-closed pipe fails too: when `head` exits before scratchsmith ends its output, scratchsmith exits 1.
-`head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. A step with
-no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is
-no bash), which has no `pipefail`. When the
-pipe takes the whole output before `head` exits, no write fails, so scratchsmith exits 0. A usage
-error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
-code.
+prints `error: writing stdout failed:` with the reason on standard error and exits 1. The line and
+the exit code come at the end of the command. So a `--push` still completes, and `pack --watch` does
+not print the line while it watches. A write to a closed pipe fails too: when `head` (or `grep -q`)
+exits before scratchsmith ends its output, scratchsmith exits 1. `head` exits 0, so the step fails
+only where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
+`defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
+`pipefail`. When the pipe takes the whole output before `head` exits, no write fails, so
+scratchsmith exits 0. A usage error still exits 2. clap's own `--help`, `--version` and parse-error
+text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

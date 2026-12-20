@@ -2495,7 +2495,8 @@ impl<'a> GlibcWalk<'a> {
 
 // ---------------------------------------------------------------------------
 // Emulate the musl loader's search (musl 1.2.5, `ldso/dynlink.c`). Chosen only when the
-// binary's PT_INTERP is musl's loader, so the glibc walk above runs as before.
+// binary's PT_INTERP is musl's loader, or for an `--add-binary` library beside such a binary
+// (`resolve_musl_library`), so the glibc walk above runs as before.
 // ---------------------------------------------------------------------------
 
 /// The system search path musl uses when its path file does not exist (`dynlink.c`, `load_library`).

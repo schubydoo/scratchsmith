@@ -1633,8 +1633,8 @@ mod tests {
 
     #[test]
     fn pack_without_binary_or_config_errors_at_dispatch() {
-        // binary is now optional at parse (config may supply it); the requirement is
-        // enforced at dispatch with a clear message.
+        // binary is now optional at parse (config may supply it); `pack_target` enforces
+        // the requirement with a clear message.
         let cli = Cli::try_parse_from(["scratchsmith", "pack"]).unwrap();
         let err = dispatch(cli).unwrap_err();
         assert!(err.to_string().contains("no binary to pack"));

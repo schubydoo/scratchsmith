@@ -578,7 +578,8 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
             .expect("open /dev/full")
     };
     // The error line cannot be written either, and must not panic: the exit code still tells.
-    // Exit 1 here is told apart from the panic's 101. The previous test pins the stderr line.
+    // Exit 1 here is told apart from the panic's 101.
+    // doctor_exits_1_on_a_full_stdout_under_actions pins the stderr line.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
         .env("GITHUB_ACTIONS", "true")
