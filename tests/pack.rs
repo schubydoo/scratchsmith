@@ -2181,7 +2181,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
         skip_required("no docker buildx, so the read-back half does not run");
     }
 
-    // Drive the same thing through the CLI `index` subcommand (covers the dispatch arm,
+    // Drive the same thing through the CLI `index` subcommand (covers the `run_command` arm,
     // report building, and text output — the direct call above skips them).
     let cli_target = "localhost:5098/scratchsmith/idx:cli";
     let cli = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))

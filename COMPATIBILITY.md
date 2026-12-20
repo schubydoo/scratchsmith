@@ -39,10 +39,11 @@ A breaking change to any of these requires a new **major** version. This page is
     - `1` on any other failure, such as a failed pack. When a command runs, a failed write of
       its output to standard output is a failure too. Under GitHub Actions
       (`GITHUB_ACTIONS=true`), scratchsmith then prints `error: writing stdout failed: <reason>`
-      on standard error and exits `1`. A run that already exits `2` for a usage error still
-      exits `2`. A write to a closed pipe counts too: after `head` exits, the next write into
-      `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
-      covered and keeps its own exit code. Outside Actions, a failed write to standard output
+      on standard error and exits `1`. Both come at the end of the command. So a push still
+      completes, and `pack --watch` prints neither while it watches. A run that already exits `2`
+      for a usage error still exits `2`. A write to a closed pipe counts too: after `head` exits,
+      the next write into `| head` fails. clap's own text (`--help`, `--version` and a parse error)
+      is not covered and keeps its own exit code. Outside Actions, a failed write to standard output
       can still end the run with a panic.
 
   The exceptions and history:
@@ -57,9 +58,10 @@ A breaking change to any of these requires a new **major** version. This page is
       break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
       refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
     - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
-      standard output could exit `0`, and the output was lost. From 2.6.4 it exits `1`. That
-      change shipped as a fix, not a break, because exit `0` means success, and such a run did
-      not succeed.
+      standard output exited `0`, and the output was lost. From 2.6.4 it exits `1`. That covers a
+      closed pipe too: in a step with `pipefail`, such as `shell: bash`, `scratchsmith ... | head`
+      or `| grep -q` passed before when the reader exited before the output ended, and now fails. It
+      shipped as a fix under the wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
@@ -82,7 +84,15 @@ A breaking change to any of these requires a new **major** version. This page is
 |--------|------|------|
 | **Additive**: a new flag, subcommand, optional config key, or JSON field | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch. |
+| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch (the wrong-exit-`0` fix below is the one exception). |
+| **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it, and exited `0` | **patch** | Exit `0` promises success. See the rule below. |
+
+A wrong exit `0` is a bug, not a contract. When an operation that scratchsmith attempted returned an
+error, and the run dropped that error and exited `0`, a patch can make the run exit `1`. The rule
+covers only that case. It does not cover input that scratchsmith accepted and now refuses: that is
+tightened validation and a major change, or the security exception. It does not cover a change
+between two non-zero codes. Each use needs a fix changeset that names the old and the new code, and
+a History entry under the exit codes.
 
 ## The deprecation cycle
 
@@ -128,11 +138,10 @@ change:
   (`BLESS=1 cargo test --test cli_surface`). The golden records clap defaults only. A default
   that the code sets, such as the `--packages` default, does not change the golden, so review
   such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
-  a flag's `global` setting. The usage spec in the next item records a conflict and
-  `global`, so its CI job catches a new conflict or a lost `global`. A new `requires` rule changes
-  neither file. It tightens validation, so review it by hand. The golden also lists the
-  ecosystem words of `pack`, and
-  `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
+  a flag's `global` setting. The usage spec in the next item records a conflict and `global`, so its
+  CI job catches a new conflict or a lost `global`. A new `requires` rule changes neither file. It
+  tightens validation, so review it by hand. The golden also lists the ecosystem words of `pack`,
+  and `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
   that each word reads the same in all three places.
 - **CLI surface against the last release**: `tests/usage_spec.rs` keeps the
   [usage](https://usage.jdx.dev) spec of the CLI in `tests/scratchsmith.usage.kdl`
@@ -175,7 +184,11 @@ change:
   `tests/verify.rs`. The `pack go` refusals are pinned by
   `a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config` and
   `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, and the `[hooks]` refusals by
-  `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`.
+  `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`. The failed writes to
+  standard output under Actions are pinned by `doctor_exits_1_on_a_full_stdout_under_actions`,
+  `doctor_exits_1_under_actions_when_stdout_and_stderr_are_full` and
+  `doctor_exits_1_on_a_closed_stdout_pipe_under_actions` in `tests/cli.rs`, and by
+  `a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2` in `src/actions.rs`.
 - **Library API**: a non-blocking `cargo-semver-checks` CI job runs only on the release PR. It
   surfaces `pub`-API changes as a heads-up, and the maintainer's release preflight reads its
   log. It is not a gate, because the library is out of contract.

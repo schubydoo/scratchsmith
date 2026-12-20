@@ -35,7 +35,9 @@ if tests pass — flag it Important:
    root, no emulator for `--smoke`), or a missing external
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —
    never a silent skip that ships a broken image. A silently-skipped step is the worst
-   outcome. No swallowed errors.
+   outcome. No swallowed errors. A run that met an error and dropped it must not exit 0:
+   per `COMPATIBILITY.md`, a patch can turn that wrong exit `0` into exit `1`, and that is
+   not a contract break.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /
    `LD_LIBRARY_PATH`. Same binary + sysroot ⇒ same result, independent of host env. Reading
