@@ -2412,8 +2412,9 @@ fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-// The most bytes of a refused soname, before escaping, that its error shows.
-const SONAME_SHOWN_MAX: usize = 256;
+// The most bytes of a refused soname, before escaping, that its error shows: all that the check
+// copies.
+const SONAME_SHOWN_MAX: usize = crate::ldcache::NAME_KEPT_MAX;
 
 // The host's ldconfig makes a link named for each library's DT_SONAME next to the library, and
 // does not check that the name stays in that directory (F4). glibc 2.39 keeps the link inside
@@ -2425,9 +2426,10 @@ const SONAME_SHOWN_MAX: usize = 256;
 // lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
 // (`ldcache`) makes no link for a name with `/`.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
-// touches (TASK-554), with at most a few blocks and 65536 name starts held at a time, all
-// readings together (TASK-584, TASK-605), and in time linear in the file size, however many
-// DT_SONAME entries share a string (TASK-579). A file with more starts is refused.
+// touches (TASK-554), with at most a few blocks, 65536 name starts (all readings together)
+// and the first 256 bytes of a refused name held at a time (TASK-584, TASK-605), and in time
+// linear in the file size, however many DT_SONAME entries share a string (TASK-579). A file
+// with more starts is refused.
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
     for entry in crate::walk(root) {
@@ -2452,15 +2454,27 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         // The size is read once: bytes appended later are not read, and a file cut short
         // fails the read.
         let size = file.metadata().with_context(reading)?.len();
-        let climbing = crate::ldcache::climbing_soname_read(size, 4096, |buf: &mut [u8], at| {
+        let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
+        let climbing = match crate::ldcache::climbing_soname_read(size, 4096, |buf, at| {
             file.read_exact_at(buf, at)
-        })
-        .with_context(reading)?;
+        }) {
+            Err(err)
+                if err
+                    .get_ref()
+                    .is_some_and(|e| e.is::<crate::ldcache::TooManySonames>()) =>
+            {
+                bail!(
+                    "{} has {err}, where a library has one DT_SONAME entry. Refusing it as a \
+                 crafted file. Leave the file out of the image.",
+                    crate::display::printable(&image)
+                )
+            }
+            read => read.with_context(reading)?,
+        };
         if let Some(soname) = climbing {
-            let image = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
-            // A name with no NUL runs to the end of the file, so only its start is shown.
-            let kept = soname.len().min(SONAME_SHOWN_MAX);
-            let cut = match soname.len() - kept {
+            // A name with no NUL runs to the end of the file, so only its start is kept.
+            let kept = &soname.kept[..soname.kept.len().min(SONAME_SHOWN_MAX)];
+            let cut = match soname.len - kept.len() as u64 {
                 0 => String::new(),
                 n => format!("…(+{n} bytes)"),
             };
@@ -2469,7 +2483,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
                  the library's directory. Refusing it, because the name comes from the file. \
                  Rebuild the library with a plain soname.",
                 crate::display::printable(&image),
-                crate::display::escape_for_display(&String::from_utf8_lossy(&soname[..kept]))
+                crate::display::escape_for_display(&String::from_utf8_lossy(kept))
             );
         }
     }
@@ -5306,6 +5320,32 @@ mod tests {
             );
             refuse_climbing_sonames(&dest).unwrap();
         }
+    }
+
+    // TASK-605: a file with more DT_SONAME entries than the soname check holds is refused, by
+    // its path in the image, with what to do.
+    #[test]
+    fn a_library_with_too_many_sonames_is_refused_before_ldconfig_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("dest");
+        let lib = "/usr/lib/libfoo.so.1.0";
+        let res = Resolution {
+            libs: vec![ResolvedLib {
+                soname: "libfoo.so.1".into(),
+                path: PathBuf::from(lib),
+            }],
+            ..Default::default()
+        };
+        let sonames = std::iter::repeat_n((14, 0), (1 << 16) + 1); // DT_SONAME
+        let bytes = crate::test_support::dso_bytes(62, sonames, b"libfoo.so.1\0".to_vec());
+        make_file(&under(&dest, Path::new(lib)), &bytes);
+        let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
+        assert_eq!(
+            err,
+            "/usr/lib/libfoo.so.1.0 has more than 65536 DT_SONAME entries to check, where a \
+             library has one DT_SONAME entry. Refusing it as a crafted file. Leave the file out \
+             of the image."
+        );
     }
 
     // A file this user may not read is skipped, as in 2.6.1: ldconfig, run as the same user,

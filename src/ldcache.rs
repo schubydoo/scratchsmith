@@ -12,6 +12,7 @@ use goblin::elf::header::{EM_AARCH64, EM_X86_64, ET_DYN};
 use goblin::elf::program_header::{PT_DYNAMIC, PT_LOAD};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -231,13 +232,38 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 /// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
 /// names' start offsets, however many DT_SONAME entries point into one string: each byte is
 /// read a small, fixed number of times, and only the name it returns is copied (TASK-579). It
-/// holds every start; [`climbing_soname_read`] holds at most 65536 and refuses a file with more.
+/// holds every start and copies the whole name; [`climbing_soname_read`] holds at most 65536
+/// starts, refuses a file with more, and copies the name's first `NAME_KEPT_MAX` bytes.
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     match climbing_soname_in(bytes, usize::MAX) {
-        Ok(name) => name,
-        Err(TooManyStarts) => unreachable!("no more than usize::MAX starts fit in memory"),
+        Ok(found) => found.map(|(start, _)| name_at(bytes, start)),
+        Err(TooManySonames) => unreachable!("no more than usize::MAX starts fit in memory"),
     }
 }
+
+/// The most bytes of a name that [`climbing_soname_read`] copies.
+pub const NAME_KEPT_MAX: usize = 256;
+
+/// A name that [`climbing_soname_read`] found: its first `NAME_KEPT_MAX` bytes at most, and the
+/// length of the whole name, which a crafted file can run to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClimbingName {
+    pub kept: Vec<u8>,
+    pub len: u64,
+}
+
+/// The error inside the `InvalidData` error of [`climbing_soname_read`] for a file with more
+/// name starts than it holds.
+#[derive(Debug)]
+pub struct TooManySonames;
+
+impl std::fmt::Display for TooManySonames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "more than {STARTS_HELD} DT_SONAME entries to check")
+    }
+}
+
+impl std::error::Error for TooManySonames {}
 
 /// [`climbing_soname`] over a file of `size` bytes, read in blocks of `block` bytes, and only the
 /// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
@@ -247,26 +273,28 @@ pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
 /// block missing. A `block` of 0 counts as 1.
 ///
 /// The DT_SONAME entries are read as they come, so none is held. Their name starts are held, at
-/// most `STARTS_HELD` (65536) of them, counted over every way the file is read: a file with more
-/// fails the call with an `InvalidData` error, which keeps the memory fixed, besides the name it
-/// returns, and the cost linear in the file size (TASK-605). A linker writes one DT_SONAME entry.
+/// most `STARTS_HELD` (65536) of them, counted over every way the file is read. A file with more
+/// fails the call with an `InvalidData` error that holds [`TooManySonames`]. Only the first
+/// `NAME_KEPT_MAX` bytes of the name found are copied. So the memory it holds is fixed, and the
+/// cost is linear in the file size (TASK-605). A library has one DT_SONAME entry.
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
     read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
-) -> std::io::Result<Option<Vec<u8>>> {
+) -> std::io::Result<Option<ClimbingName>> {
     let bytes = BlockBytes::new(size, block, read);
-    let name = climbing_soname_in(&bytes, STARTS_HELD);
-    match (bytes.error.into_inner(), name) {
+    let found = climbing_soname_in(&bytes, STARTS_HELD).map(|found| {
+        found.map(|(start, end)| ClimbingName {
+            kept: (start..end.min(start + NAME_KEPT_MAX as u64))
+                .filter_map(|at| bytes.at(at))
+                .collect(),
+            len: end - start,
+        })
+    });
+    match (bytes.error.into_inner(), found) {
         (Some(err), _) => Err(err),
-        (None, Ok(name)) => Ok(name),
-        (None, Err(TooManyStarts)) => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "it has more than {STARTS_HELD} DT_SONAME entries to check, where a linker \
-                 writes one; refusing it as a crafted file"
-            ),
-        )),
+        (None, Ok(found)) => Ok(found),
+        (None, Err(err)) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
     }
 }
 
@@ -298,10 +326,6 @@ const BLOCKS_HELD: usize = 8;
 // The most name starts `climbing_soname_read` holds, all readings together: a file with more is
 // refused (TASK-605). Only a crafted file has more than one DT_SONAME entry.
 const STARTS_HELD: usize = 1 << 16;
-
-// A file with more name starts than the check holds.
-#[derive(Debug)]
-struct TooManyStarts;
 
 // The blocks read last, by block number, so the cost follows the blocks touched. After a failed
 // read every byte reads as missing, and `climbing_soname_read` returns the error.
@@ -361,11 +385,15 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
     }
 }
 
-// Passes `found` where each name that `raw_sonames` reads starts, in the order they are found.
-// An offset that two readings find is passed twice: both callers take a repeat.
-fn name_starts<B: SonameBytes + ?Sized>(bytes: &B, found: &mut impl FnMut(u64)) {
+// Passes `found` where each name that `raw_sonames` reads starts, in the order they are found,
+// until `found` breaks. An offset that two readings find is passed twice: both callers take a
+// repeat.
+fn name_starts<B: SonameBytes + ?Sized>(
+    bytes: &B,
+    found: &mut impl FnMut(u64) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
-        return;
+        return ControlFlow::Continue(());
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
     // read both ways.
@@ -383,9 +411,10 @@ fn name_starts<B: SonameBytes + ?Sized>(bytes: &B, found: &mut impl FnMut(u64)) 
     };
     for &wide in widths {
         for &le in orders {
-            soname_starts(bytes, wide, le, found);
+            soname_starts(bytes, wide, le, found)?;
         }
     }
+    ControlFlow::Continue(())
 }
 
 // The name at `start`: its bytes to the first NUL, or to the end of the file.
@@ -402,11 +431,12 @@ fn name_at<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> Vec<u8> {
 // `raw_sonames` over any `SonameBytes`.
 fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
-    name_starts(bytes, &mut |start| {
+    let _ = name_starts(bytes, &mut |start| {
         let name = name_at(bytes, start);
         if !names.contains(&name) {
             names.push(name);
         }
+        ControlFlow::Continue(())
     });
     names
 }
@@ -415,30 +445,29 @@ fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
 // non-NUL bytes, so the names that start in one run share its tail. A `..` part that follows a
 // `/` belongs to every name that starts before that `/`, so each run is scanned once, from the
 // first start in it, for the last such part. A `..` part at the very start of a name is checked
-// on its own, in three bytes. Past `held_max` starts, the file is refused before any name is
-// read.
+// on its own, in three bytes. The name found: where it starts and ends. At the first start past
+// `held_max`, the file is refused before any name is read.
 fn climbing_soname_in<B: SonameBytes + ?Sized>(
     bytes: &B,
     held_max: usize,
-) -> Result<Option<Vec<u8>>, TooManyStarts> {
+) -> Result<Option<(u64, u64)>, TooManySonames> {
     let mut starts = Vec::new();
-    let mut over = false;
-    name_starts(bytes, &mut |start| {
-        if starts.len() < held_max {
-            starts.push(start);
-        } else {
-            over = true;
+    let over = name_starts(bytes, &mut |start| {
+        if starts.len() == held_max {
+            return ControlFlow::Break(());
         }
+        starts.push(start);
+        ControlFlow::Continue(())
     });
-    if over {
-        return Err(TooManyStarts);
+    if over.is_break() {
+        return Err(TooManySonames);
     }
     starts.sort_unstable();
-    Ok(first_climbing(bytes, &starts).map(|start| name_at(bytes, start)))
+    Ok(first_climbing(bytes, &starts))
 }
 
-// The first of the sorted `starts` whose name has a `..` part.
-fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<u64> {
+// The first of the sorted `starts` whose name has a `..` part: where it starts and ends.
+fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<(u64, u64)> {
     // The run scanned last: where it ends, and the `/` before its last `..` part.
     let mut run: Option<(u64, Option<u64>)> = None;
     for &start in starts {
@@ -455,7 +484,7 @@ fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<
             && byte(start + 1) == Some(b'.')
             && matches!(byte(start + 2), None | Some(b'/'));
         if leading || slash.is_some_and(|slash| slash >= start) {
-            return Some(start);
+            return Some((start, end));
         }
     }
     None
@@ -484,14 +513,14 @@ fn scan_run<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> (u64, Option<u64>
     (at, slash)
 }
 
-// Passes `found` where the names start in one byte order. A field past the end of the file
-// reads as zeros.
+// Passes `found` where the names start in one byte order, until it breaks. A field past the end
+// of the file reads as zeros.
 fn soname_starts<B: SonameBytes + ?Sized>(
     bytes: &B,
     wide: bool,
     le: bool,
-    found: &mut impl FnMut(u64),
-) {
+    found: &mut impl FnMut(u64) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let len = bytes.size();
     let field = |at: u64, size: u64| -> u64 {
         // Every byte of a field that starts past the end reads as zero.
@@ -540,10 +569,10 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         loadaddr = 0;
     }
     let Some((dyn_at, dyn_size)) = dynamic else {
-        return;
+        return ControlFlow::Continue(());
     };
     if dyn_size == 0 {
-        return;
+        return ControlFlow::Continue(());
     }
     // The entries up to DT_NULL, each starting inside the file, as ldconfig's `check_ptr` asks.
     // They are read twice, for DT_STRTAB and then for each DT_SONAME, so none is held (TASK-605).
@@ -569,7 +598,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(
             e.1.checked_sub(loadaddr)
         }
     }) else {
-        return;
+        return ControlFlow::Continue(());
     };
     for (tag, val) in entries() {
         if tag != DT_SONAME {
@@ -582,8 +611,9 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         if start > len {
             continue;
         }
-        found(start);
+        found(start)?;
     }
+    ControlFlow::Continue(())
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
@@ -1049,6 +1079,14 @@ pub(crate) mod tests {
         dso_bytes(EM_X86_64, sonames, strings.to_vec())
     }
 
+    // What `climbing_soname_read` returns for the name that `climbing_soname` returns.
+    fn kept(name: Option<Vec<u8>>) -> Option<ClimbingName> {
+        name.map(|name| ClimbingName {
+            kept: name[..name.len().min(NAME_KEPT_MAX)].to_vec(),
+            len: name.len() as u64,
+        })
+    }
+
     fn climbs(name: &[u8]) -> bool {
         name.split(|&b| b == b'/').any(|part| part == b"..")
     }
@@ -1164,7 +1202,7 @@ pub(crate) mod tests {
                 buf.copy_from_slice(&file[at as usize..][..buf.len()]);
                 Ok(())
             });
-            assert_eq!(read.unwrap(), climbing_soname(&file), "block {block}");
+            assert_eq!(read.unwrap(), kept(climbing_soname(&file)), "block {block}");
         }
     }
 
@@ -1173,7 +1211,7 @@ pub(crate) mod tests {
     // `2 * STARTS_HELD + 1` starts point into one 8 MiB tail with no NUL. A check that judged
     // the starts in batches of `STARTS_HELD` read the tail again for each batch.
     #[test]
-    fn past_starts_held_names_the_block_read_refuses_the_file_in_linear_time() {
+    fn past_starts_held_the_block_read_refuses_the_file_in_linear_time() {
         let read_all = |file: &[u8]| {
             let read = std::cell::Cell::new(0u64);
             let got = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
@@ -1190,10 +1228,10 @@ pub(crate) mod tests {
         let (got, read) = read_all(&file);
         let err = got.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert!(
-            err.to_string()
-                .contains("more than 65536 DT_SONAME entries"),
-            "{err}"
+        assert!(err.get_ref().unwrap().is::<TooManySonames>());
+        assert_eq!(
+            err.to_string(),
+            "more than 65536 DT_SONAME entries to check"
         );
         assert!(
             read <= 2 * file.len() as u64,
@@ -1202,7 +1240,48 @@ pub(crate) mod tests {
         );
         // At the limit, the name is judged.
         let file = sonames_into(b"x/..", std::iter::repeat_n(0, STARTS_HELD));
-        assert_eq!(read_all(&file).0.unwrap(), Some(b"x/..".to_vec()));
+        assert_eq!(read_all(&file).0.unwrap(), kept(Some(b"x/..".to_vec())));
+        // A name that runs to the end of the file keeps only its first bytes, and its length.
+        let file = sonames_into(&[&b"../"[..], &[b'a'; 1 << 16]].concat(), [0]);
+        let found = read_all(&file).0.unwrap().unwrap();
+        assert_eq!(
+            found.kept,
+            [&b"../"[..], &[b'a'; NAME_KEPT_MAX - 3]].concat()
+        );
+        assert_eq!(found.len, 3 + (1 << 16));
+    }
+
+    // TASK-605: the starts count over every reading of the file. An unknown class is read both
+    // as ELF32 and as ELF64; here each reading finds 40001 starts, under `STARTS_HELD`, and the
+    // two together are over it.
+    #[test]
+    fn starts_held_counts_every_reading_together() {
+        let tags = vec![(14u64, &b"x"[..]); 40_000]; // DT_SONAME
+        let layout = |wide, at| Layout {
+            tags: &tags,
+            ..plain(wide, at, b"lib.so")
+        };
+        let layouts = [layout(false, 0x100), layout(true, 1 << 20)];
+        let read = |class: u8| {
+            let file = elf(class, 1, &layouts);
+            climbing_soname_read(file.len() as u64, 4096, |buf, at| {
+                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                Ok(())
+            })
+        };
+        let starts = |class: u8| {
+            let mut n = 0;
+            let _ = name_starts(&elf(class, 1, &layouts)[..], &mut |_| {
+                n += 1;
+                ControlFlow::Continue(())
+            });
+            n
+        };
+        assert_eq!([starts(1), starts(2), starts(3)], [40_001, 40_001, 80_002]);
+        assert_eq!(read(1).unwrap(), None);
+        assert_eq!(read(2).unwrap(), None);
+        let err = read(3).unwrap_err();
+        assert!(err.get_ref().unwrap().is::<TooManySonames>(), "{err}");
     }
 
     // TASK-423: one file that holds an ELF32 and an ELF64 reading side by side. The two read
@@ -1361,7 +1440,11 @@ pub(crate) mod tests {
                 buf.copy_from_slice(&file[at as usize..][..buf.len()]);
                 Ok(())
             });
-            assert_eq!(read.unwrap(), Some(b"../x.so".to_vec()), "wide {wide}");
+            assert_eq!(
+                read.unwrap(),
+                kept(Some(b"../x.so".to_vec())),
+                "wide {wide}"
+            );
         }
     }
 
@@ -1421,7 +1504,7 @@ pub(crate) mod tests {
                     buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
                     Ok(())
                 });
-                assert_eq!(got.unwrap(), want, "block {block}");
+                assert_eq!(got.unwrap(), kept(want.clone()), "block {block}");
                 // However often a field in it is read, the reads come to twice the blocks at
                 // most, besides `BLOCKS_HELD` more.
                 let blocks = bytes.len().div_ceil(block);

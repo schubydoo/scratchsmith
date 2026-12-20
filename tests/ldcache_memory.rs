@@ -5,6 +5,7 @@
 //! The counters are global to this test binary, so this file must keep a single test: another
 //! one running beside it would add its own allocations to the peak.
 
+use scratchsmith::ldcache::{ClimbingName, TooManySonames, NAME_KEPT_MAX};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -34,12 +35,11 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 // An ELF64 shared object whose dynamic section holds DT_STRTAB, `others` DT_DEBUG entries,
-// then `sonames` DT_SONAME entries that all name "libx.so", then DT_NULL.
-fn many_sonames(others: usize, sonames: usize) -> Vec<u8> {
+// then `sonames` DT_SONAME entries that all name the start of `strtab`, then DT_NULL.
+fn many_sonames(others: usize, sonames: usize, strtab: &[u8]) -> Vec<u8> {
     let dyn_off = 64 + 2 * 56;
     let dyn_len = (others + sonames + 2) * 16;
     let str_off = dyn_off + dyn_len;
-    let strtab = b"libx.so\0";
     let total = (str_off + strtab.len()) as u64;
     let mut b = b"\x7fELF\x02\x01\x01".to_vec();
     b.resize(16, 0);
@@ -76,40 +76,51 @@ fn many_sonames(others: usize, sonames: usize) -> Vec<u8> {
     b
 }
 
-// The peak of the bytes held while `pack`'s check reads `file` in 4 KiB blocks, and whether it
-// refused the file.
-fn peak_of_check(file: &[u8]) -> (usize, bool) {
+// The peak of the bytes held while `pack`'s check reads `file` in 4 KiB blocks, and what it
+// found.
+fn peak_of_check(file: &[u8]) -> (usize, std::io::Result<Option<ClimbingName>>) {
     let before = HELD.load(Relaxed);
     PEAK.store(before, Relaxed);
     let found = scratchsmith::ldcache::climbing_soname_read(file.len() as u64, 4096, |buf, at| {
         buf.copy_from_slice(&file[at as usize..][..buf.len()]);
         Ok(())
     });
-    let peak = PEAK.load(Relaxed) - before;
-    match &found {
-        Ok(name) => assert_eq!(*name, None),
-        Err(err) => assert!(err.to_string().contains("DT_SONAME"), "{err}"),
-    }
-    (peak, found.is_err())
+    (PEAK.load(Relaxed) - before, found)
 }
 
 // Dynamic sections of 3 MiB and 17 MiB, each with the 65536 DT_SONAME entries the check holds,
 // and one with an entry more, which it refuses, hold the same peak, under 1 MiB. The bound: 8
 // blocks of 4 KiB (32 KiB), and the list of starts, 8 bytes each, which grows by doubling to
 // 512 KiB and so holds 256 KiB + 512 KiB at its last growth: 800 KiB in all. The check that
-// listed every entry and start held 16 bytes per entry more.
+// listed every entry and start held 16 bytes per entry more. A climbing name with no NUL that
+// runs 16 MiB to the end of the file holds no more: only its first `NAME_KEPT_MAX` bytes are
+// copied.
 #[test]
 fn the_soname_check_holds_a_fixed_amount_of_memory() {
     let held = 1 << 16;
-    let cases = [(1 << 17, held), (1 << 20, held), (1 << 20, held + 1)];
-    let (peaks, refused): (Vec<usize>, Vec<bool>) = cases
-        .iter()
-        .map(|&(others, sonames)| peak_of_check(&many_sonames(others, sonames)))
-        .unzip();
+    let lib = b"libx.so\0";
+    let long = [&b"../"[..], &vec![b'a'; 16 << 20]].concat();
+    let cases = [
+        many_sonames(1 << 17, held, lib),
+        many_sonames(1 << 20, held, lib),
+        many_sonames(1 << 20, held + 1, lib),
+        many_sonames(0, 1, &long),
+    ];
+    let (peaks, found): (Vec<usize>, Vec<_>) = cases.iter().map(|f| peak_of_check(f)).unzip();
     assert!(peaks.iter().all(|&p| p < 1 << 20), "peaks {peaks:?}");
     assert!(
         peaks.iter().all(|&p| p <= peaks[0] + (1 << 12)),
         "peaks {peaks:?}"
     );
-    assert_eq!(refused, [false, false, true]);
+    let [a, b, refused, climbing] = <[_; 4]>::try_from(found).unwrap();
+    assert_eq!(a.unwrap(), None);
+    assert_eq!(b.unwrap(), None);
+    assert!(refused
+        .unwrap_err()
+        .get_ref()
+        .unwrap()
+        .is::<TooManySonames>());
+    let climbing = climbing.unwrap().unwrap();
+    assert_eq!(climbing.kept, long[..NAME_KEPT_MAX]);
+    assert_eq!(climbing.len, long.len() as u64);
 }
