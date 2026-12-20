@@ -75,7 +75,7 @@ pub fn load_into_engine(
 /// Write an **OCI image-layout** tarball (`oci-layout` + `index.json` + `blobs/sha256/*`)
 /// with no Docker daemon. `skopeo`, `buildah`, and OCI-aware tooling read this
 /// shape (as does `docker load` where the containerd image store is enabled). The config
-/// and layer blobs are the exact same bytes the docker sink uses — so the image ID is
+/// and layer blobs are the exact same bytes the engine-load sink uses — so the image ID is
 /// identical across sinks; the OCI manifest/index here are new artifacts this path adds.
 pub fn write_oci_archive(
     staged: &StagedTree,
