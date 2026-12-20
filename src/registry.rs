@@ -3017,6 +3017,21 @@ mod tests {
         assert_eq!(probes(&seen), 1);
     }
 
+    // TASK-603. Bearer first: a probe that kept only the last header would see Basic alone, so
+    // the login would hand the password to oci-client and the identity token would fail.
+    #[test]
+    fn the_bearer_challenge_wins_when_a_basic_one_follows_it() {
+        let challenges = [
+            r#"Bearer realm="{realm}",service="mock""#,
+            r#"Basic realm="registry""#,
+        ];
+        for (what, plan) in [("identity token", identity_token()), ("login", password())] {
+            let (got, seen) = auth_via_challenges(plan, &challenges, token_ok());
+            assert_eq!(bearer(got.expect(what)), "tok", "{what}");
+            assert_eq!(probes(&seen), 1, "{what}");
+        }
+    }
+
     // The read is linear: a resync stops at the nearest comma, space or tab, so no character is
     // scanned again for each bad parameter. A quadratic read of this 1 MB challenge takes minutes.
     #[test]
