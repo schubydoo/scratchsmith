@@ -146,7 +146,7 @@ A change that breaks one of these is wrong, even with every test green:
    typos                 # spelling; false positives go in _typos.toml
    cargo deny check      # licenses/advisories
    # when you change a workflow or a composite action (CI adds --online=strict):
-   uvx --from jactionlint==2.7.1 jactionlint --strict-exit --shellcheck shellcheck
+   uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck
    ```
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
    also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
@@ -155,7 +155,7 @@ A change that breaks one of these is wrong, even with every test green:
    (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
-   `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (jactionlint) and
+   `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (arbitre) and
    CodeQL gates run too.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark

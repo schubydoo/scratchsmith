@@ -6,7 +6,7 @@ name: Claude review
 
 # No `concurrency:` on purpose. Every comment on a PR starts this workflow, so a group with
 # cancel-in-progress would cancel a running review each time someone comments.
-# jactionlint ignore=concurrency-limits
+# arbitre ignore=concurrency-limits
 on:
   # A comment starts the review, so this trigger is required.
   issue_comment: # zizmor: ignore[dangerous-triggers]

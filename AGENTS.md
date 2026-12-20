@@ -10,7 +10,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 
 - **Test**: `cargo nextest run` (or `cargo test`). Docker integration tests pack `/usr/bin/id`.
 - **Lint gates (all required in CI)**: `cargo fmt --all --check` · `cargo clippy --all-targets --all-features -- -D warnings` · `cargo deny check` · `typos`.
-- **Workflow lint** (after a change to a workflow or a composite action, including the root `action.yml`): `uvx --from jactionlint==2.7.1 jactionlint --strict-exit --shellcheck shellcheck`. CI runs it in `security.yml` and adds `--online=strict`.
+- **Workflow lint** (after a change to a workflow or a composite action, including the root `action.yml`): `uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck`. CI runs it in `security.yml` and adds `--online=strict`.
 - **Coverage**: `cargo llvm-cov --fail-under-lines 90`. Patch target 80%. Run **`/patch-coverage`** before every PR push. NOTE: `cargo llvm-cov --lib` badly understates `pack.rs` (~13% vs ~92%) because it skips the integration tests. Trust the codecov patch number.
 - **musl-static build**: `cargo zigbuild --target x86_64-unknown-linux-musl` checks the link (what CI's `build (static musl)` job runs; needs `cargo-zigbuild` + `ziglang`). The byte-reproducible shipped artifact comes from `scripts/build-release-binary.sh x86_64-unknown-linux-musl` (see `REPRODUCE.md`).
 - **MSRV**: 1.96. The `msrv` CI job builds with `toolchain: 1.96.0`. Release binaries use the toolchain pinned in `.github/actions/release-build/action.yml`.

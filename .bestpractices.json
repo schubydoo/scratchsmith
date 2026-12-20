@@ -125,9 +125,9 @@
   "no_leaked_credentials_justification": "No valid credentials are committed to the repository; gitleaks scans every push and GitHub secret scanning is enabled.",
 
   "static_analysis_status": "Met",
-  "static_analysis_justification": "Static analysis runs in CI: clippy (`-D warnings`), CodeQL, cargo audit, cargo deny, jactionlint (workflow lint and the zizmor audits), and OpenSSF Scorecard.",
+  "static_analysis_justification": "Static analysis runs in CI: clippy (`-D warnings`), CodeQL, cargo audit, cargo deny, arbitre (workflow lint and the zizmor audits), and OpenSSF Scorecard.",
   "static_analysis_common_vulnerabilities_status": "Met",
-  "static_analysis_common_vulnerabilities_justification": "CodeQL and cargo-audit look for common vulnerability classes; jactionlint runs the zizmor audits of GitHub Actions workflows for common misconfigurations.",
+  "static_analysis_common_vulnerabilities_justification": "CodeQL and cargo-audit look for common vulnerability classes; arbitre runs the zizmor audits of GitHub Actions workflows for common misconfigurations.",
   "static_analysis_fixed_status": "Met",
   "static_analysis_fixed_justification": "Medium-and-higher static-analysis findings are fixed before merge; clippy warnings are hard errors in CI.",
   "static_analysis_often_status": "Met",

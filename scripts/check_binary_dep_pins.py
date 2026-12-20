@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify, or with ``--fix`` refresh, the release-asset sha256 pinned next to a version.
 
-``.github/workflows/security.yml`` pins jactionlint by ``JACTIONLINT_VERSION`` and by the
+``.github/workflows/security.yml`` pins arbitre by ``ARBITRE_VERSION`` and by the
 sha256 of the downloaded tarball (``sha256sum -c`` fails the job on a mismatch). The
 ``pack real tools`` job in ``.github/workflows/ci.yml`` pins ruff, uv and duckdb the same way,
 and its ``usage diff`` job pins usage.
@@ -53,16 +53,16 @@ class WorkflowPin:
 
 
 PINS: tuple[WorkflowPin, ...] = (
-    # The version is bare ("2.7.1"), so the tag is "v" + version. The asset name matches
+    # The version is bare ("3.1.0"), so the tag is "v" + version. The asset name matches
     # the archive that the workflow's run-script downloads.
     WorkflowPin(
         path=".github/workflows/security.yml",
         owner="jdx",
-        repo="jactionlint",
-        version_re=re.compile(r'JACTIONLINT_VERSION:\s*"([^"]+)"'),
-        sha_re=re.compile(r'JACTIONLINT_SHA256:\s*"([0-9a-f]{64})"'),
+        repo="arbitre",
+        version_re=re.compile(r'ARBITRE_VERSION:\s*"([^"]+)"'),
+        sha_re=re.compile(r'ARBITRE_SHA256:\s*"([0-9a-f]{64})"'),
         tag=lambda v: f"v{v}",
-        asset=lambda v: f"jactionlint_{v}_linux_amd64.tar.gz",
+        asset=lambda v: f"arbitre_{v}_linux_amd64.tar.gz",
     ),
     # The three tools the `pack real tools` job in ci.yml packs and runs.
     WorkflowPin(

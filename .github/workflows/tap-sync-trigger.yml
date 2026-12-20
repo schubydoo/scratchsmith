@@ -20,7 +20,7 @@ name: Homebrew tap sync trigger
 
 # No `concurrency:` on purpose. The job runs once, when a packaging-bump PR merges, so
 # there is no newer run to cancel it.
-# jactionlint ignore=concurrency-limits
+# arbitre ignore=concurrency-limits
 on:
   pull_request:
     types: [closed]
