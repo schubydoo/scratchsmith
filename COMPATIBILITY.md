@@ -61,11 +61,10 @@ A breaking change to any of these requires a new **major** version. This page is
     - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
       standard output did not fail the run. When scratchsmith wrote nothing more, the run exited
       `0`, and the output was lost. When it wrote again, the run aborted (SIGABRT, which a shell
-      reports as `134`). That abort was a crash, a panic ended by SIGABRT, not an exit code the
-      contract promises. From 2.6.4 both cases exit `1`. That covers a closed pipe too. In a step
+      reports as `134`). That abort was a crash, not an exit code the contract promises. From 2.6.4 both cases exit `1`. That covers a closed pipe too. In a step
       with `pipefail`, such as `shell: bash`, `scratchsmith ... | head` or `| grep -q` passed before
       when scratchsmith wrote nothing after the failed write, as with an output small enough to fit
-      in the pipe buffer. Such a step now fails. Only the exit-`0` case shipped as a fix under the
+      in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case shipped as a fix under the
       wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
