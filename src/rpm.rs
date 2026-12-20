@@ -254,11 +254,14 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
             // every `rpm -qf`, then prints nothing here but an "unknown option" message.
-            Ok(_) if count == 0 => bail!(
-                "rpmdb --exportdb failed ({status}). The package records need an rpm that has \
-                 --exportdb, which rpm 4.11 does not; --packages report works without them. \
-                 Its messages:{quoted}"
-            ),
+            Ok(_) if count == 0 => {
+                return Err(NoExportdb(format!(
+                    "rpmdb --exportdb failed ({status}). The package records need an rpm that \
+                     has --exportdb, which rpm 4.11 does not; --packages report works without \
+                     them. Its messages:{quoted}"
+                ))
+                .into())
+            }
             _ => bail!("rpmdb --exportdb failed ({status}). Its messages:{quoted}"),
         }
     }
@@ -266,6 +269,20 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     no_header_lost(wanted, &matched)?;
     Ok(kept)
 }
+
+/// The records failed as an rpm with no `rpmdb --exportdb` (rpm 4.11) fails: rpmdb printed no
+/// header and failed. The default `--packages` goes without the records quietly for this cause
+/// alone, which the docs name; any other cause warns.
+#[derive(Debug)]
+pub struct NoExportdb(String);
+
+impl std::fmt::Display for NoExportdb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoExportdb {}
 
 // Whether `status` is an end by one of `signals`, or by the exit code 128 + signal that rpm
 // 4.14 and 4.16 give when they catch it (143 for SIGTERM).

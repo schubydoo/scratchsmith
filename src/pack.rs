@@ -940,7 +940,8 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
-//   and the lookup runs again without records, so the report still names the owners.
+//   and the lookup runs again without records, so the report still names the owners. Only
+//   rpm 4.11 goes quietly; any other cause warns, since the SBOM and the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
 //   same reason. A write error in the output tree still fails the pack.
@@ -958,6 +959,7 @@ fn lookup_owners(
     selection: PackagesSelection,
     root: &Path,
     manager: impl FnOnce() -> Option<packages::Manager>,
+    scan: bool,
     warnings: &mut Vec<String>,
 ) -> Result<(PackagesSelection, Option<Owners>)> {
     if !selection.any() {
@@ -995,7 +997,8 @@ fn lookup_owners(
     let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the records failed
-    // (rpm 4.11), the owners are kept and the pack stays quiet. Any other failure retries once
+    // (rpm 4.11), the owners are kept and the pack stays quiet. Records that failed for another
+    // cause keep the owners too, with a warning. Any other failure retries once
     // without the records (dpkg's failed `-s` then succeeds quietly). A failure that repeats
     // warns below.
     let (selection, found) = match found {
@@ -1006,7 +1009,22 @@ fn lookup_owners(
             };
             // Only the records failed: the owners are known, so the database is not asked again.
             let found = match err.downcast::<packages::RecordsFailed>() {
-                Ok(failed) => Ok(failed.owners),
+                Ok(failed) => {
+                    let cause = failed.cause();
+                    if cause.downcast_ref::<crate::rpm::NoExportdb>().is_none() {
+                        let scanned = match scan {
+                            true => ", and the scan did not see the packages",
+                            false => "",
+                        };
+                        // One line: the text report escapes a whole warning that holds a break.
+                        warnings.push(format!(
+                            "--packages: the package records failed, so the SBOM has no \
+                             package records{scanned}: {}",
+                            lookup_cause(cause, " | ")
+                        ));
+                    }
+                    Ok(failed.owners)
+                }
                 Err(_) => owners(false),
             };
             (without, found)
@@ -1579,6 +1597,7 @@ fn finish_staging(
         selection,
         &db_root,
         || packages::manager_in(&db_root),
+        opts.scan.is_some(),
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -2432,7 +2451,7 @@ mod tests {
         let root = Path::new("/srv/root");
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(&[], &[], report, root, || None, &mut warnings).unwrap();
+        lookup_owners(&[], &[], report, root, || None, false, &mut warnings).unwrap();
         assert_eq!(
             warnings,
             [
@@ -2441,7 +2460,7 @@ mod tests {
             ]
         );
         let image = PackagesSelection::from_outputs(&[Image]).unwrap();
-        let err = lookup_owners(&[], &[], image, root, || None, &mut warnings).unwrap_err();
+        let err = lookup_owners(&[], &[], image, root, || None, false, &mut warnings).unwrap_err();
         assert!(
             err.to_string()
                 .contains("and --sysroot /srv/root has neither"),
@@ -3035,8 +3054,15 @@ mod tests {
         // No dpkg and no rpm on this "host", whatever the real one has.
         let lookup = |selection: &PackagesSelection| {
             let mut warnings = Vec::new();
-            let result =
-                lookup_owners(&[], &[], *selection, Path::new("/"), || None, &mut warnings);
+            let result = lookup_owners(
+                &[],
+                &[],
+                *selection,
+                Path::new("/"),
+                || None,
+                false,
+                &mut warnings,
+            );
             (result.map(|(_, owners)| owners), warnings)
         };
 
@@ -3060,6 +3086,7 @@ mod tests {
             select(&[Off]),
             Path::new("/"),
             probe,
+            false,
             &mut warnings,
         );
         assert!(matches!(result, Ok((_, None))) && warnings.is_empty());
@@ -3942,7 +3969,7 @@ mod tests {
         std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
         let mut warnings = Vec::new();
         let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        lookup_owners(&[], &[], report, &root, || None, false, &mut warnings).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("no dpkg or rpm database"),
@@ -3953,7 +3980,7 @@ mod tests {
         std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
         std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
         let mut warnings = Vec::new();
-        lookup_owners(&[], &[], report, &root, || None, &mut warnings).unwrap();
+        lookup_owners(&[], &[], report, &root, || None, false, &mut warnings).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("uses apk"), "{warnings:?}");
     }
