@@ -1969,9 +1969,9 @@ advisory.</p>
 <li>Only when <code>rpmdb</code> prints no header, prints rpm 4.11's line
   <code>rpmdb: --exportdb: unknown option</code> and exits with code 1, the default <code>sbom</code> turns off
   quietly. If the records fail for any other reason, the default <code>sbom</code> turns off with a
-  warning that names the cause. Such reasons are that stop, a failed <code>rpmdb</code>, or a header list
-  that rpm cannot read. The SBOM then has no package records, and the scan does not see the
-  packages. The pack does not fail.</li>
+  warning that names the cause. Such reasons are the stop after 5 seconds, an output still held
+  after the kill, a failed <code>rpmdb</code>, or a header list that rpm cannot read. The SBOM then has no
+  package records, and the scan does not see the packages. The pack does not fail.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>
@@ -3083,9 +3083,15 @@ printed <code>::add-mask::sha256:</code> blanks every job output that holds a di
 longer than 64 KiB is ended there.</p>
 <p>File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
 <code>$GITHUB_STEP_SUMMARY</code>.</p>
-<p>Under GitHub Actions, a failed write to standard output, a closed pipe such as <code>| head</code> included,
-prints <code>error: writing stdout failed:</code> with the reason on standard error and exits 1. A usage error
-still exits 2.</p>
+<p>Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
+prints <code>error: writing stdout failed:</code> with the reason on standard error and exits 1. A write to a
+closed pipe fails too: when <code>head</code> exits before scratchsmith ends its output, scratchsmith exits 1.
+<code>head</code> exits 0, so the step fails only where <code>pipefail</code> is set, as with <code>shell: bash</code>. A step with
+no <code>shell:</code> key and no <code>defaults.run.shell</code> runs <code>bash -e {0}</code> (or <code>sh -e {0}</code> where there is
+no bash), which has no <code>pipefail</code>. When the
+pipe takes the whole output before <code>head</code> exits, no write fails, so scratchsmith exits 0. A usage
+error still exits 2. clap's own <code>--help</code>, <code>--version</code> and parse-error text keeps its own exit
+code.</p>
 <p>A container that a <code>run:</code> step starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
 image</a>, does not see the runner's variables, so pass
 <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
