@@ -352,7 +352,8 @@ fn park() -> ! {
     }
 }
 
-/// Kill the process group that `own_group` gave `child`: its id is the child's pid. Call it
+/// Kill the process group that `own_group` gave `child`, or `process_group(0)` (`rpm.rs`'s
+/// rpmdb, which has no parent-death SIGKILL): its id is the child's pid. Call it
 /// only while `child` is unreaped, a zombie included. After the reap that pid is free, and the
 /// kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
@@ -377,27 +378,38 @@ pub(crate) fn limit_text(limit: Duration) -> String {
 pub(crate) const STDERR_KEPT: usize = 64 * 1024;
 
 /// Read `pipe` to its end, keeping only its last `max` bytes.
-pub(crate) fn read_tail(mut pipe: impl std::io::Read, max: usize) -> Vec<u8> {
-    let mut kept = Vec::new();
+pub(crate) fn read_tail(pipe: impl std::io::Read, max: usize) -> Vec<u8> {
+    let kept = Mutex::new(Vec::new());
+    read_tail_into(pipe, max, &kept);
+    kept.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `read_tail` into `kept`, so another thread can take what was read so far while the pipe
+/// is still open. Until the end, `kept` can hold up to `2 * max` bytes: keep its last `max`.
+pub(crate) fn read_tail_into(mut pipe: impl std::io::Read, max: usize, kept: &Mutex<Vec<u8>>) {
     let mut chunk = [0u8; 8192];
+    let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                let mut kept = lock();
                 kept.extend_from_slice(&chunk[..n]);
                 // Trim in steps, so a long stream is not shifted on every read.
                 if kept.len() > max.saturating_mul(2) {
-                    kept.drain(..kept.len() - max);
+                    let cut = kept.len() - max;
+                    kept.drain(..cut);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => break,
         }
     }
+    let mut kept = lock();
     if kept.len() > max {
-        kept.drain(..kept.len() - max);
+        let cut = kept.len() - max;
+        kept.drain(..cut);
     }
-    kept
 }
 
 /// The most lines of a child's output that an error quotes, and the most bytes of each.

@@ -180,45 +180,91 @@ pub fn owners(
 }
 
 // The headers of `wanted`, out of `rpmdb --exportdb`, read from its pipe one header at a time
-// (TASK-453): the export holds every package on the host, and only a few are kept. stderr is
-// drained on a thread meanwhile, so a chatty rpmdb cannot fill its pipe and stall.
+// (TASK-453): the export holds every package on the host, and only a few are kept. Both pipes
+// are read on threads, stderr so a chatty rpmdb cannot fill its pipe and stall, and both so a
+// pipe that a process rpmdb left behind holds open cannot hold the pack (TASK-617).
 fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let mut child = rpm_in(root, "rpmdb")
+    let mut command = rpm_in(root, "rpmdb");
+    command
         .arg("--exportdb")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running rpmdb --exportdb")?;
+        .stderr(Stdio::piped());
+    // A group of its own, so what rpmdb leaves behind is killed with it. Not `proc::own_group`:
+    // its parent-death SIGKILL is the lock risk named above `rpm_query`. Watched instead, so a
+    // Ctrl-C, which no longer reaches a group of its own, is passed on to the group.
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")?;
     let stderr = child
         .stderr
         .take()
         .context("rpmdb --exportdb has no stderr")?;
-    let messages =
-        std::thread::spawn(move || crate::proc::read_tail(stderr, crate::proc::STDERR_KEPT));
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (messages_ended, messages) = std::sync::mpsc::channel();
+    let tail = std::sync::Arc::clone(&said);
+    std::thread::spawn(move || {
+        crate::proc::read_tail_into(stderr, crate::proc::STDERR_KEPT, &tail);
+        let _ = messages_ended.send(());
+    });
     let stdout = child
         .stdout
         .take()
         .context("rpmdb --exportdb has no stdout")?;
-    let mut headers = Headers::new(stdout);
-    let kept = keep_wanted(&mut headers, wanted);
-    let ended = headers.ended;
-    let (count, cut_short) = (headers.count, headers.cut_short);
-    // Closing the pipe ends an export that is still writing.
-    drop(headers);
+    let owned: Vec<Nevra> = wanted.iter().map(|&n| n.clone()).collect();
+    let (export_ended, export) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let wanted: Vec<&Nevra> = owned.iter().collect();
+        let mut headers = Headers::new(stdout);
+        let kept = keep_wanted(&mut headers, &wanted);
+        // Closing the pipe ends an export that is still writing.
+        let read = (kept, headers.ended, headers.count, headers.cut_short);
+        drop(headers);
+        let _ = export_ended.send(read);
+    });
+    // A reader thread that `until_sent` stops waiting for is left behind, with its fd, until
+    // the process outside rpmdb's group closes the pipe. Under `pack --watch` that is one
+    // thread and one fd per such pack, accepted: the pack must not wait for that process.
+    let mut grace_spent = false;
+    let (kept, ended, count, cut_short) = match until_sent(&export, &child, &mut grace_spent) {
+        Ok(read) => read,
+        // rpmdb is gone, so its own output is whole, but the pipe stays open.
+        Err(Unsent::Open) => (
+            Err(anyhow!(
+                "rpmdb --exportdb exited, but a process it left behind still held its output open"
+            )),
+            true,
+            0,
+            false,
+        ),
+        // Not read to its end: an early error, so a running rpmdb is stopped.
+        Err(Unsent::ReaderFailed) => (
+            Err(anyhow!("the reader of rpmdb's output failed")),
+            false,
+            0,
+            false,
+        ),
+    };
     // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
     // the stream it is ending by itself, but it gets only `EXIT_AFTER_EXPORT` for that.
     let early_error = kept.is_err() && !ended;
     let signalled = if early_error {
-        matches!(child.try_wait(), Ok(None))
+        life(&child) == Life::Runs
     } else {
-        !exited_within(&mut child, EXIT_AFTER_EXPORT)
+        !exited_within(&child, EXIT_AFTER_EXPORT)
     };
     if signalled {
-        stop(&mut child);
+        stop(&child);
     }
-    let status = child.wait().context("waiting for rpmdb --exportdb")?;
-    let messages = messages.join().unwrap_or_default();
+    let messages_cut = until_sent(&messages, &child, &mut grace_spent).err();
+    let messages = {
+        let said = said.lock().unwrap_or_else(|e| e.into_inner());
+        said[said.len().saturating_sub(crate::proc::STDERR_KEPT)..].to_vec()
+    };
+    // Every kill of the group is done: only now is rpmdb reaped and its pid, the group's id,
+    // free.
+    let status = crate::proc::wait_within(&mut child, "rpmdb --exportdb", Duration::MAX)?
+        .context("waiting for rpmdb --exportdb")?;
+    let said = said_text(&messages, messages_cut);
     // rpmdb can exit by itself between the check and the signal, so only the reaped status
     // tells whether scratchsmith ended it: by the signal it sent, or by the closed pipe. Once the
     // output reached its end, a signalled rpmdb that fails at all was stopped: one that catches
@@ -239,18 +285,14 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 crate::proc::limit_text(EXIT_AFTER_EXPORT)
             ),
         };
-        bail!(
-            "{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}). Its messages:{}",
-            crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES)
-        );
+        bail!("{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}). {said}");
     }
     if !status.success() {
-        let quoted = crate::proc::quote_output(&messages, crate::proc::QUOTED_LINES);
         match kept {
             // Output cut short inside a header is what the failure explains, so the failure
             // wins. Bytes that are no header list are a cause of their own: both are named.
             Err(cause) if !cut_short => {
-                bail!("{cause:#}, and rpmdb --exportdb failed ({status}). Its messages:{quoted}")
+                bail!("{cause:#}, and rpmdb --exportdb failed ({status}). {said}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
             // every `rpm -qf`, then prints no header, exits 1, and popt says "rpmdb: --exportdb:
@@ -264,11 +306,11 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 return Err(NoExportdb(format!(
                     "rpmdb --exportdb failed ({status}). The package records need an rpm that \
                      has --exportdb, which rpm 4.11 does not; --packages report works without \
-                     them. Its messages:{quoted}"
+                     them. {said}"
                 ))
                 .into())
             }
-            _ => bail!("rpmdb --exportdb failed ({status}). Its messages:{quoted}"),
+            _ => bail!("rpmdb --exportdb failed ({status}). {said}"),
         }
     }
     let (kept, matched) = kept?;
@@ -302,23 +344,116 @@ fn ended_by(status: std::process::ExitStatus, signals: &[i32]) -> bool {
 // rpmdb's stdout closes as it exits, so past this an rpmdb at the end of its export is stuck.
 const EXIT_AFTER_EXPORT: Duration = Duration::from_secs(5);
 
-// Stop an rpmdb whose output is no longer read: SIGTERM first, since a SIGKILL to an rpm that
-// reads a Berkeley DB can leave stale locks, then SIGKILL after proc's grace. The caller reaps
-// it.
-fn stop(child: &mut std::process::Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+// rpmdb's own pipes close as it exits, so what holds one past this is a process it left
+// behind. proc's grace, once before the kill of the group and once after it for each pipe,
+// is 6 s at worst (a process outside the group holds both pipes), near the 5 s + 2 s that a
+// stuck rpmdb already costs.
+const PIPES_AFTER_EXIT: Duration = crate::proc::GRACE;
+
+// Why a pipe's reader thread sent nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    // The pipe is still open, held by a process outside rpmdb's group.
+    Open,
+    // The thread ended without sending: it panicked.
+    ReaderFailed,
+}
+
+// What a pipe's reader thread sends on `sent`. While rpmdb runs, the wait has no limit, as the
+// read had before. Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then
+// rpmdb's group is killed, once (`grace_spent`), and the pipe gets `PIPES_AFTER_EXIT` more.
+// rpmdb must not be reaped yet.
+fn until_sent<T>(
+    sent: &std::sync::mpsc::Receiver<T>,
+    child: &std::process::Child,
+    grace_spent: &mut bool,
+) -> Result<T, Unsent> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let gone = loop {
+        match sent.recv_timeout(Duration::from_millis(20)) {
+            Ok(value) => return Ok(value),
+            Err(RecvTimeoutError::Disconnected) => return Err(Unsent::ReaderFailed),
+            Err(RecvTimeoutError::Timeout) => match life(child) {
+                Life::Runs => {}
+                gone => break gone,
+            },
+        }
+    };
+    if !*grace_spent {
+        if let Ok(value) = sent.recv_timeout(PIPES_AFTER_EXIT) {
+            return Ok(value);
+        }
+        // Only an rpmdb known to be unreaped still holds its pid as the group's id.
+        if gone == Life::Exited {
+            crate::proc::kill_group(child);
+        }
+        *grace_spent = true;
     }
-    if !exited_within(child, crate::proc::GRACE) {
-        let _ = child.kill();
+    match sent.recv_timeout(PIPES_AFTER_EXIT) {
+        Ok(value) => Ok(value),
+        Err(RecvTimeoutError::Disconnected) => Err(Unsent::ReaderFailed),
+        Err(RecvTimeoutError::Timeout) => Err(Unsent::Open),
     }
 }
 
-// Whether `child` exits within `limit`. A failed check counts as exited: the reap reports it.
-fn exited_within(child: &mut std::process::Child, limit: Duration) -> bool {
+// "Its messages:" and rpmdb's words, said to be cut when their reader did not reach the end.
+fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
+    let quoted = crate::proc::quote_output(messages, crate::proc::QUOTED_LINES);
+    match cut {
+        None => format!("Its messages:{quoted}"),
+        Some(Unsent::Open) => format!(
+            "Its messages, cut short because a process it left behind still held its stderr \
+             open:{quoted}"
+        ),
+        Some(Unsent::ReaderFailed) => {
+            format!("Its messages, cut short because their reader failed:{quoted}")
+        }
+    }
+}
+
+// Stop an rpmdb whose output is no longer read: SIGTERM to its group first, since a SIGKILL to
+// an rpm that reads a Berkeley DB can leave stale locks, then SIGKILL to the group after proc's
+// grace. The caller reaps it.
+fn stop(child: &std::process::Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+    }
+    // Ended includes a failed check, after which the pid may no longer be held.
+    if !exited_within(child, crate::proc::GRACE) {
+        crate::proc::kill_group(child);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Runs,
+    // Exited and unreaped: its pid is still its group's id.
+    Exited,
+    // The check failed. It counts as ended, and the reap reports it, but the pid may no longer
+    // be held, so its group is not killed.
+    Unknown,
+}
+
+// Whether `child` runs, checked without reaping it: while it is unreaped, its pid stays its
+// group's id, so `kill_group` cannot reach another group.
+fn life(child: &std::process::Child) -> Life {
+    use rustix::process::{waitid, WaitId, WaitIdOptions};
+    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
+        return Life::Unknown;
+    };
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    match waitid(WaitId::Pid(pid), options) {
+        Ok(None) => Life::Runs,
+        Ok(Some(_)) => Life::Exited,
+        Err(_) => Life::Unknown,
+    }
+}
+
+// Whether `child` ends within `limit` (any `life` but `Runs`), without reaping it.
+fn exited_within(child: &std::process::Child, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     loop {
-        if !matches!(child.try_wait(), Ok(None)) {
+        if life(child) != Life::Runs {
             return true;
         }
         if Instant::now() >= until {
@@ -395,11 +530,12 @@ fn in_parallel_with<J: Sync, A: Send>(
 
 // Each `rpm_query` child is not watched by `proc` and not killed on a SIGTERM to scratchsmith:
 // it is a read-only query of about 20 ms, and a SIGKILL to an rpm 4.11 reader can leave
-// stale Berkeley DB locks. `rpmdb --exportdb` stays unwatched for the same lock reason.
-// Ctrl-C reaches the queries and rpmdb through the process group.
-// Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL is the
-// same lock risk. Once scratchsmith is gone, the next write to the closed pipe ends an rpmdb
-// that is still writing; one past its output is left to that Ctrl-C.
+// stale Berkeley DB locks. Ctrl-C reaches the queries through the process group.
+// `rpmdb --exportdb` runs in a group of its own (TASK-617), watched, so a signal to
+// scratchsmith is passed on to that group, then SIGKILL after proc's grace, as `stop` does.
+// Nor is rpmdb spawned with `proc::dies_with_scratchsmith` (TASK-580): that SIGKILL comes with
+// no SIGTERM first, the lock risk. Once scratchsmith is gone, the next write to the closed pipe
+// ends an rpmdb that is still writing.
 // Run one rpm query. `None` is rpm's own "no": exit 1 AND the sentence it prints for that
 // case (`no_answer`, under LC_ALL=C). Exit 1 alone is not enough, because rpm uses it for
 // every failed argument, a database that will not open included, and a broken database must

@@ -4686,6 +4686,11 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     };
     let out = out.unwrap();
     let took = started.elapsed();
+    // A case may start a process outside rpmdb's group on purpose, which no kill of that group
+    // reaches: stop it here, after the pack, so it is not left behind.
+    if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid.left")) {
+        let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    }
     // The pid file is in `tmp`, which this function drops: read it now.
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
         let pid = pid.trim();
@@ -4869,6 +4874,149 @@ fn an_rpmdb_that_fails_on_the_stop_after_its_output_is_stopped() {
         assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");
         assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
     }
+}
+
+#[test]
+fn a_child_that_rpmdb_leaves_holding_a_pipe_does_not_hold_the_pack() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-617. rpmdb prints its export and its words, then exits, but a child it started keeps
+    // its stderr or its stdout open for 30 s. The pack waits a moment for the pipe, then kills
+    // rpmdb's process group, which ends the child, and goes on with all that rpmdb printed.
+    let words = r#"echo "rpmdb: kept words" >&2"#;
+    for (hold, code) in [
+        (">/dev/null", 0),
+        (">/dev/null", 1),
+        ("2>/dev/null", 0),
+        ("2>/dev/null", 1),
+    ] {
+        let case = format!("{hold}, exit {code}");
+        let (out, took) = pack_image_with_export(&format!(
+            r#"/bin/cat "$FAKE_HEADERS"; {words}; /bin/sleep 30 {hold} & echo $! > "$FAKE_PIDFILE"; exit {code}"#
+        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            took.as_secs() < 20,
+            "{case}: the pack waited {took:?} for the child"
+        );
+        if code == 0 {
+            assert!(out.status.success(), "{case}: {stderr}");
+        } else {
+            assert!(!out.status.success(), "{case}: {stderr}");
+            assert!(
+                stderr.contains("failed (exit status: 1)"),
+                "{case}: {stderr}"
+            );
+            assert!(
+                stderr.contains("Its messages: rpmdb: kept words"),
+                "{case}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pipe_held_outside_rpmdbs_group_is_waited_for_a_fixed_time() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    if !std::path::Path::new("/usr/bin/setsid").exists() {
+        return skip_required("no /usr/bin/setsid");
+    }
+    // TASK-617. The child that holds the pipe left rpmdb's group (setsid), so the kill of the
+    // group misses it. The pack still stops waiting at a fixed limit. Cut stderr keeps the
+    // words read so far and says it was cut; held stdout is an error of its own.
+    let words = r#"echo "rpmdb: kept words" >&2"#;
+    let escape = r#"echo $! > "$FAKE_PIDFILE.left""#;
+    let (out, took) = pack_image_with_export(&format!(
+        r#"/bin/cat "$FAKE_HEADERS"; {words}; /usr/bin/setsid /bin/sleep 30 >/dev/null & {escape}; exit 1"#
+    ));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(took.as_secs() < 20, "the pack waited {took:?} for stderr");
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("failed (exit status: 1)"), "{stderr}");
+    assert!(stderr.contains("cut short"), "{stderr}");
+    assert!(stderr.contains("rpmdb: kept words"), "{stderr}");
+
+    let (out, took) = pack_image_with_export(&format!(
+        r#"/bin/cat "$FAKE_HEADERS"; /usr/bin/setsid /bin/sleep 30 2>/dev/null & {escape}; exit 0"#
+    ));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(took.as_secs() < 20, "the pack waited {took:?} for stdout");
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("still held its output open"), "{stderr}");
+}
+
+#[test]
+fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-617. rpmdb runs in a group of its own, which a terminal's signal does not reach, so
+    // scratchsmith passes a SIGTERM on to that group: rpmdb and the child it started both end.
+    let bin = small_fixture().expect("checked above");
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let (rpmdb_file, child_file) = (tmp.path().join("rpmdb.pid"), tmp.path().join("child.pid"));
+    rpm.exportdb(r#"echo $$ > "$FAKE_PIDFILE"; /bin/sleep 30 & echo $! > "$FAKE_CHILDFILE"; wait"#);
+    let mut pack = rpm
+        .command()
+        .args(["pack", "--no-build", "--packages", "image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("FAKE_PIDFILE", &rpmdb_file)
+        .env("FAKE_CHILDFILE", &child_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read_pid = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .filter(|p| p.ends_with('\n'))
+            .map(|p| p.trim().to_string())
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pids = loop {
+        if let (Some(r), Some(c)) = (read_pid(&rpmdb_file), read_pid(&child_file)) {
+            break Some((r, c));
+        }
+        if std::time::Instant::now() >= until {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let kill = |signal: &str, pid: &str| {
+        let _ = Command::new("kill").args([signal, pid]).status();
+    };
+    kill("-TERM", &pack.id().to_string());
+    let status = pack.wait().unwrap();
+    let Some((rpmdb, child)) = pids else {
+        panic!("the fake rpmdb did not start within 30 s");
+    };
+    let ended = |pid: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !gone(pid) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        gone(pid)
+    };
+    let (rpmdb_gone, child_gone) = (ended(&rpmdb), ended(&child));
+    // Leave nothing behind, whatever the asserts say.
+    for (pid, gone) in [(&rpmdb, rpmdb_gone), (&child, child_gone)] {
+        if !gone {
+            kill("-KILL", pid);
+        }
+    }
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert!(rpmdb_gone, "rpmdb {rpmdb} still runs after the pack ended");
+    assert!(
+        child_gone,
+        "rpmdb's child {child} still runs after the pack ended"
+    );
 }
 
 #[test]
