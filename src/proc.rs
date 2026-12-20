@@ -352,7 +352,8 @@ fn park() -> ! {
     }
 }
 
-/// Kill the process group that `own_group` gave `child`: its id is the child's pid. Call it
+/// Kill the process group that `own_group` gave `child`, or `process_group(0)` (`rpm.rs`'s
+/// rpmdb, which has no parent-death SIGKILL): its id is the child's pid. Call it
 /// only while `child` is unreaped, a zombie included. After the reap that pid is free, and the
 /// kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {

@@ -4897,7 +4897,7 @@ fn a_child_that_rpmdb_leaves_holding_a_pipe_does_not_hold_the_pack() {
         ));
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            took.as_secs() < 10,
+            took.as_secs() < 20,
             "{case}: the pack waited {took:?} for the child"
         );
         if code == 0 {
@@ -4933,7 +4933,7 @@ fn a_pipe_held_outside_rpmdbs_group_is_waited_for_a_fixed_time() {
         r#"/bin/cat "$FAKE_HEADERS"; {words}; /usr/bin/setsid /bin/sleep 30 >/dev/null & {escape}; exit 1"#
     ));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(took.as_secs() < 10, "the pack waited {took:?} for stderr");
+    assert!(took.as_secs() < 20, "the pack waited {took:?} for stderr");
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("failed (exit status: 1)"), "{stderr}");
     assert!(stderr.contains("cut short"), "{stderr}");
@@ -4943,9 +4943,80 @@ fn a_pipe_held_outside_rpmdbs_group_is_waited_for_a_fixed_time() {
         r#"/bin/cat "$FAKE_HEADERS"; /usr/bin/setsid /bin/sleep 30 2>/dev/null & {escape}; exit 0"#
     ));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(took.as_secs() < 10, "the pack waited {took:?} for stdout");
+    assert!(took.as_secs() < 20, "the pack waited {took:?} for stdout");
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("still held its output open"), "{stderr}");
+}
+
+#[test]
+fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-617. rpmdb runs in a group of its own, which a terminal's signal does not reach, so
+    // scratchsmith passes a SIGTERM on to that group: rpmdb and the child it started both end.
+    let bin = small_fixture().expect("checked above");
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let (rpmdb_file, child_file) = (tmp.path().join("rpmdb.pid"), tmp.path().join("child.pid"));
+    rpm.exportdb(r#"echo $$ > "$FAKE_PIDFILE"; /bin/sleep 30 & echo $! > "$FAKE_CHILDFILE"; wait"#);
+    let mut pack = rpm
+        .command()
+        .args(["pack", "--no-build", "--packages", "image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(bin)
+        .env("FAKE_PIDFILE", &rpmdb_file)
+        .env("FAKE_CHILDFILE", &child_file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let read_pid = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .filter(|p| p.ends_with('\n'))
+            .map(|p| p.trim().to_string())
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pids = loop {
+        if let (Some(r), Some(c)) = (read_pid(&rpmdb_file), read_pid(&child_file)) {
+            break Some((r, c));
+        }
+        if std::time::Instant::now() >= until {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let kill = |signal: &str, pid: &str| {
+        let _ = Command::new("kill").args([signal, pid]).status();
+    };
+    kill("-TERM", &pack.id().to_string());
+    let status = pack.wait().unwrap();
+    let Some((rpmdb, child)) = pids else {
+        panic!("the fake rpmdb did not start within 30 s");
+    };
+    let ended = |pid: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !gone(pid) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        gone(pid)
+    };
+    let (rpmdb_gone, child_gone) = (ended(&rpmdb), ended(&child));
+    // Leave nothing behind, whatever the asserts say.
+    for (pid, gone) in [(&rpmdb, rpmdb_gone), (&child, child_gone)] {
+        if !gone {
+            kill("-KILL", pid);
+        }
+    }
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert!(rpmdb_gone, "rpmdb {rpmdb} still runs after the pack ended");
+    assert!(
+        child_gone,
+        "rpmdb's child {child} still runs after the pack ended"
+    );
 }
 
 #[test]

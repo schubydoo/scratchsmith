@@ -221,15 +221,25 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         drop(headers);
         let _ = export_ended.send(read);
     });
-    let mut group_killed = false;
-    let (kept, ended, count, cut_short) = match until_sent(&export, &child, &mut group_killed) {
-        Some(read) => read,
+    // A reader thread that `until_sent` stops waiting for is left behind, with its fd, until
+    // the process outside rpmdb's group closes the pipe. Under `pack --watch` that is one
+    // thread and one fd per such pack, accepted: the pack must not wait for that process.
+    let mut grace_spent = false;
+    let (kept, ended, count, cut_short) = match until_sent(&export, &child, &mut grace_spent) {
+        Ok(read) => read,
         // rpmdb is gone, so its own output is whole, but the pipe stays open.
-        None => (
+        Err(Unsent::Open) => (
             Err(anyhow!(
                 "rpmdb --exportdb exited, but a process it left behind still held its output open"
             )),
             true,
+            0,
+            false,
+        ),
+        // Not read to its end: an early error, so a running rpmdb is stopped.
+        Err(Unsent::ReaderFailed) => (
+            Err(anyhow!("the reader of rpmdb's output failed")),
+            false,
             0,
             false,
         ),
@@ -238,14 +248,14 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     // the stream it is ending by itself, but it gets only `EXIT_AFTER_EXPORT` for that.
     let early_error = kept.is_err() && !ended;
     let signalled = if early_error {
-        !exited(&child)
+        life(&child) == Life::Runs
     } else {
         !exited_within(&child, EXIT_AFTER_EXPORT)
     };
     if signalled {
         stop(&child);
     }
-    let messages_cut = until_sent(&messages, &child, &mut group_killed).is_none();
+    let messages_cut = until_sent(&messages, &child, &mut grace_spent).err();
     let messages = {
         let said = said.lock().unwrap_or_else(|e| e.into_inner());
         said[said.len().saturating_sub(crate::proc::STDERR_KEPT)..].to_vec()
@@ -335,48 +345,69 @@ fn ended_by(status: std::process::ExitStatus, signals: &[i32]) -> bool {
 const EXIT_AFTER_EXPORT: Duration = Duration::from_secs(5);
 
 // rpmdb's own pipes close as it exits, so what holds one past this is a process it left
-// behind. proc's grace, twice at most (before and after the kill of the group), keeps the
-// worst case for an rpmdb that did exit near the 5 s + 2 s that a stuck one already costs.
+// behind. proc's grace, once before the kill of the group and once after it for each pipe,
+// is 6 s at worst (a process outside the group holds both pipes), near the 5 s + 2 s that a
+// stuck rpmdb already costs.
 const PIPES_AFTER_EXIT: Duration = crate::proc::GRACE;
+
+// Why a pipe's reader thread sent nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    // The pipe is still open, held by a process outside rpmdb's group.
+    Open,
+    // The thread ended without sending: it panicked.
+    ReaderFailed,
+}
 
 // What a pipe's reader thread sends on `sent`. While rpmdb runs, the wait has no limit, as the
 // read had before. Once rpmdb has exited, the pipe gets `PIPES_AFTER_EXIT` to close; then
-// rpmdb's group is killed, once, and the pipe gets `PIPES_AFTER_EXIT` more. `None`: it is
-// still open, held by a process outside the group. rpmdb must not be reaped yet.
+// rpmdb's group is killed, once (`grace_spent`), and the pipe gets `PIPES_AFTER_EXIT` more.
+// rpmdb must not be reaped yet.
 fn until_sent<T>(
     sent: &std::sync::mpsc::Receiver<T>,
     child: &std::process::Child,
-    group_killed: &mut bool,
-) -> Option<T> {
+    grace_spent: &mut bool,
+) -> Result<T, Unsent> {
     use std::sync::mpsc::RecvTimeoutError;
-    loop {
+    let gone = loop {
         match sent.recv_timeout(Duration::from_millis(20)) {
-            Ok(value) => return Some(value),
-            Err(RecvTimeoutError::Disconnected) => return None,
-            Err(RecvTimeoutError::Timeout) if exited(child) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(value) => return Ok(value),
+            Err(RecvTimeoutError::Disconnected) => return Err(Unsent::ReaderFailed),
+            Err(RecvTimeoutError::Timeout) => match life(child) {
+                Life::Runs => {}
+                gone => break gone,
+            },
         }
-    }
-    if !*group_killed {
+    };
+    if !*grace_spent {
         if let Ok(value) = sent.recv_timeout(PIPES_AFTER_EXIT) {
-            return Some(value);
+            return Ok(value);
         }
-        crate::proc::kill_group(child);
-        *group_killed = true;
+        // Only an rpmdb known to be unreaped still holds its pid as the group's id.
+        if gone == Life::Exited {
+            crate::proc::kill_group(child);
+        }
+        *grace_spent = true;
     }
-    sent.recv_timeout(PIPES_AFTER_EXIT).ok()
+    match sent.recv_timeout(PIPES_AFTER_EXIT) {
+        Ok(value) => Ok(value),
+        Err(RecvTimeoutError::Disconnected) => Err(Unsent::ReaderFailed),
+        Err(RecvTimeoutError::Timeout) => Err(Unsent::Open),
+    }
 }
 
-// "Its messages:" and rpmdb's words, said to be cut when its stderr was still open.
-fn said_text(messages: &[u8], cut: bool) -> String {
+// "Its messages:" and rpmdb's words, said to be cut when their reader did not reach the end.
+fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
     let quoted = crate::proc::quote_output(messages, crate::proc::QUOTED_LINES);
-    if cut {
-        format!(
+    match cut {
+        None => format!("Its messages:{quoted}"),
+        Some(Unsent::Open) => format!(
             "Its messages, cut short because a process it left behind still held its stderr \
              open:{quoted}"
-        )
-    } else {
-        format!("Its messages:{quoted}")
+        ),
+        Some(Unsent::ReaderFailed) => {
+            format!("Its messages, cut short because their reader failed:{quoted}")
+        }
     }
 }
 
@@ -387,28 +418,42 @@ fn stop(child: &std::process::Child) {
     if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
     }
+    // Ended includes a failed check, after which the pid may no longer be held.
     if !exited_within(child, crate::proc::GRACE) {
         crate::proc::kill_group(child);
     }
 }
 
-// Whether `child` has exited, without reaping it: while it is unreaped, its pid stays its
-// group's id, so `kill_group` cannot reach another group. A failed check counts as exited: the
-// reap reports it.
-fn exited(child: &std::process::Child) -> bool {
-    use rustix::process::{waitid, WaitId, WaitIdOptions};
-    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
-        return true;
-    };
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    !matches!(waitid(WaitId::Pid(pid), options), Ok(None))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Runs,
+    // Exited and unreaped: its pid is still its group's id.
+    Exited,
+    // The check failed. It counts as ended, and the reap reports it, but the pid may no longer
+    // be held, so its group is not killed.
+    Unknown,
 }
 
-// Whether `child` exits within `limit`, without reaping it (`exited`).
+// Whether `child` runs, checked without reaping it: while it is unreaped, its pid stays its
+// group's id, so `kill_group` cannot reach another group.
+fn life(child: &std::process::Child) -> Life {
+    use rustix::process::{waitid, WaitId, WaitIdOptions};
+    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
+        return Life::Unknown;
+    };
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    match waitid(WaitId::Pid(pid), options) {
+        Ok(None) => Life::Runs,
+        Ok(Some(_)) => Life::Exited,
+        Err(_) => Life::Unknown,
+    }
+}
+
+// Whether `child` ends within `limit` (any `life` but `Runs`), without reaping it.
 fn exited_within(child: &std::process::Child, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     loop {
-        if exited(child) {
+        if life(child) != Life::Runs {
             return true;
         }
         if Instant::now() >= until {
