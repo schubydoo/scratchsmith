@@ -2069,8 +2069,8 @@ fn sign_pushed(
 // default entrypoint is the real path, so a program that acts on the name it runs as (busybox,
 // toybox, a single-binary coreutils) runs as itself there. A versioned name, such as `python3` for
 // `python3.13` or `clang` for `clang-18`, is the real name up to a digit, `.` or `-`, and is
-// no such program. `cc` for `ccache` is. `keeps_link` says the image
-// keeps the named path as a link, which `--entrypoint` can then name. With no image built
+// no such program. `cc` for `ccache` is. `keeps_link` says the tree keeps the named path (a
+// link, or what was staged there), which `--entrypoint` can then name. With no image built
 // (`--no-build`), `--entrypoint` sets nothing, so the fix is for the image built from the tree.
 fn linked_name_warning(
     named: &Path,
@@ -2109,10 +2109,10 @@ fn linked_name_warning(
             keep_the_link(keeps_link)
         ),
         (None, _) => {
-            // An entrypoint is text, so a name that is not UTF-8 must be renamed first.
+            // An entrypoint is text, so a path that is not UTF-8 must get a UTF-8 path first.
             let rename = match named.to_str() {
                 Some(_) => "",
-                None => "rename the link to a UTF-8 name, as an entrypoint is text, then ",
+                None => "give the link a UTF-8 path, as an entrypoint is text, then ",
             };
             let keep = keep_the_link(keeps_link);
             match builds_image {
@@ -2159,7 +2159,8 @@ fn prose(path: &Path) -> String {
 // nushell and PowerShell all read `'...'` with these characters literally, and no quote can
 // occur to need an escape. Any other character gives `None`, so the fix comes in words: that
 // covers a name that is not UTF-8, controls, bidi, quotes of every kind, backslash, backtick,
-// `!`, `$`, `;`, globs and all non-ASCII. Bare only for `[A-Za-z0-9/_.-]` with no `...` (nushell expands it).
+// `!`, `$`, `;`, globs and all non-ASCII. Bare only for `[A-Za-z0-9/_.-]` with no `...`
+// (nushell expands it).
 fn shell_word(path: &Path) -> Option<String> {
     let raw = path.to_str()?;
     let bare = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
@@ -3874,8 +3875,12 @@ mod tests {
                 let no_command = "characters that cannot be pasted safely, so no command is given";
                 assert!(w.contains(no_command), "{w}");
                 assert!(!w.contains('\n'), "{w}");
-                // An entrypoint is text, so a name that is not UTF-8 must be renamed first.
-                assert_eq!(w.contains("rename the link"), named == lossy, "{w}");
+                // An entrypoint is text, so a path that is not UTF-8 must get a UTF-8 path first.
+                assert_eq!(
+                    w.contains("give the link a UTF-8 path"),
+                    named == lossy,
+                    "{w}"
+                );
             }
         }
         // The whole message for one refused name, so no new span can slip in.
@@ -3918,24 +3923,23 @@ mod tests {
     fn shell_word_gives_a_word_only_for_an_allowlisted_path() {
         // TASK-615: a word only for ASCII letters, digits, space and `/ . _ + -`. Every other
         // character, of any shell's syntax or not ASCII, gives none, so the fix comes in words.
-        let refused = [
-            "'", "\"", "`", "\\", "!", "$", ";", "&", "|", "<", ">", "(", ")", "{", "}", "[", "]",
-            "*", "?", "~", "#", "%", "=", ",", "^", "@", ":", "\t", "\n", "\u{2018}", "\u{2019}",
-            "\u{201a}", "\u{201b}", "\u{201c}", "\u{201d}", "\u{201e}", "\u{fffd}", "é",
-            "\u{202e}",
+        for b in 0u8..128 {
+            let c = char::from(b);
+            let allowed = c.is_ascii_alphanumeric() || " /._+-".contains(c);
+            let path = format!("/srv/a{c}b/id");
+            assert_eq!(shell_word(Path::new(&path)).is_some(), allowed, "{path:?}");
+        }
+        let non_ascii = [
+            "\u{2018}", "\u{2019}", "\u{201a}", "\u{201b}", "\u{201c}", "\u{201d}", "\u{201e}",
+            "\u{fffd}", "é", "\u{202e}",
         ];
-        for c in refused {
+        for c in non_ascii {
             let path = format!("/srv/a{c}b/id");
             assert_eq!(shell_word(Path::new(&path)), None, "{path:?}");
         }
         use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
         assert_eq!(shell_word(lossy), None);
-        let letters = ('a'..='z').chain('A'..='Z').chain('0'..='9');
-        for c in letters.chain([' ', '/', '.', '_', '+', '-']) {
-            let path = format!("/srv/a{c}b/id");
-            assert!(shell_word(Path::new(&path)).is_some(), "{path:?}");
-        }
         // Plain stays bare; a space, a `+` or a `...` (nushell expands it) takes quotes.
         let word = |p: &str| shell_word(Path::new(p));
         assert_eq!(
