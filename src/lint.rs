@@ -404,7 +404,8 @@ mod tests {
             .position(|&t| t == program_header::PT_GNU_STACK);
         let note = types.iter().position(|&t| t == program_header::PT_NOTE);
         let pair = stack.zip(note).filter(|_| elf.is_64 && elf.little_endian);
-        let (stack, note) = required!(pair, "/usr/bin/id has no PT_NOTE to rewrite");
+        let why = "/usr/bin/id is not a 64-bit little-endian ELF with PT_GNU_STACK and PT_NOTE";
+        let (stack, note) = required!(pair, why);
         // Turn the PT_NOTE into a second PT_GNU_STACK. Whichever of the two comes later
         // carries PF_X, and the earlier one does not.
         let rw = program_header::PF_R | program_header::PF_W;
