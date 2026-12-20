@@ -560,11 +560,12 @@ The records depend on the package manager of the build host, or of the root with
   open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
   with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
   more for each pipe it holds. If it still holds the output, the records fail as above.
-- Only when `rpmdb` prints no header, exits with code 1, and says that `--exportdb` is an
-  unknown option, as rpm 4.11 does, the default `sbom` turns off quietly. If the records fail
-  for any other reason, the default `sbom` turns off with a warning that names the cause. Such
-  reasons are that stop, a failed `rpmdb`, or a header list that rpm cannot read. The SBOM
-  then has no package records, and the scan does not see the packages. The pack does not fail.
+- Only when `rpmdb` prints no header, prints rpm 4.11's line
+  `rpmdb: --exportdb: unknown option` and exits with code 1, the default `sbom` turns off
+  quietly. If the records fail for any other reason, the default `sbom` turns off with a
+  warning that names the cause. Such reasons are that stop, a failed `rpmdb`, or a header list
+  that rpm cannot read. The SBOM then has no package records, and the scan does not see the
+  packages. The pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.

@@ -4900,7 +4900,7 @@ fn an_rpmdb_that_exits_with_its_own_code_on_the_stop_names_the_bad_export() {
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("did not print a header list"), "{stderr}");
     assert!(
-        stderr.contains("failed (exit status: 1) after scratchsmith sent it SIGTERM"),
+        stderr.contains("failed (exit status: 1) after scratchsmith had sent it SIGTERM"),
         "{stderr}"
     );
     assert!(!stderr.contains("rpm 4.11"), "{stderr}");

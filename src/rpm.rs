@@ -300,14 +300,14 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         // rpmdb that exits with a code of its own (`trap 'exit 1' TERM`) may have failed by
         // itself or on the signal, so the error keeps the cause and says the signal came first.
         let after = if signalled {
-            " after scratchsmith sent it SIGTERM"
+            " after scratchsmith had sent it SIGTERM"
         } else {
             ""
         };
         match kept {
             // Output cut short inside a header is what the failure explains, so the failure
             // wins. Bytes that are no header list are a cause of their own: both are named.
-            Err(cause) if !cut_short || signalled => {
+            Err(cause) if !cut_short => {
                 bail!("{cause:#}, and rpmdb --exportdb failed ({status}){after}. {said}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
@@ -938,6 +938,32 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each reason a reader stopped short has its own words, and rpmdb's words follow.
+    #[test]
+    fn said_text_names_why_the_messages_are_cut() {
+        for (cut, words) in [
+            (None, "Its messages: rpmdb: gone"),
+            (
+                Some(Unsent::Open),
+                "a process it left behind still held its stderr open",
+            ),
+            (
+                Some(Unsent::Unchecked),
+                "scratchsmith could not check whether rpmdb still runs: rpmdb: gone",
+            ),
+            (
+                Some(Unsent::ReaderFailed),
+                "their reader failed: rpmdb: gone",
+            ),
+        ] {
+            let said = said_text(b"rpmdb: gone\n", cut);
+            assert!(said.contains(words), "{cut:?}: {said}");
+            assert!(said.ends_with("rpmdb: gone"), "{cut:?}: {said}");
+        }
+        let unchecked = said_text(b"x", Some(Unsent::Unchecked));
+        assert!(!unchecked.contains("left behind"), "{unchecked}");
+    }
 
     // TASK-482. Without `--sysroot` rpm and rpmdb get no `--root`; under one they read there.
     #[test]
