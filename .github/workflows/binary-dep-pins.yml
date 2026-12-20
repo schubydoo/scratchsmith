@@ -1,7 +1,7 @@
 name: Binary dep pins
 
 # Verify each version + sha256 release-asset pin against the digest GitHub publishes for the
-# asset (scripts/check_binary_dep_pins.py, verify mode). Today those are the jactionlint pin in
+# asset (scripts/check_binary_dep_pins.py, verify mode). Today those are the arbitre pin in
 # security.yml, the ruff, uv and duckdb pins of the `pack real tools` job in ci.yml, and the
 # usage pin of its `usage diff` job.
 # Renovate CE runs the same script with --fix as a postUpgradeTask, so this job also proves

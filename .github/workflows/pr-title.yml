@@ -6,7 +6,7 @@ name: PR Title
 # head-SHA, so a fixup push needs a fresh check run.
 
 # No `concurrency:` on purpose: see the note under `permissions:`.
-# jactionlint ignore=concurrency-limits
+# arbitre ignore=concurrency-limits
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]

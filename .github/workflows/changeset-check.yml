@@ -7,7 +7,7 @@ name: Changeset check
 # tests / non-user-facing docs). Gated on KNOPE_ENABLED with the release flow.
 
 # No `concurrency:` on purpose: see the note under `permissions:`.
-# jactionlint ignore=concurrency-limits
+# arbitre ignore=concurrency-limits
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
