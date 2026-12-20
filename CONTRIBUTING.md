@@ -128,8 +128,12 @@ A change that breaks one of these is wrong, even with every test green:
   keys, `--format json` fields, the `[hooks]` environment variables, and exit codes are
   SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
-  first goes through the deprecation cycle (keep it working, warn on stderr). See
-  **[COMPATIBILITY.md](COMPATIBILITY.md)**.
+  first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
+  exceptions need no deprecation cycle in a minor or patch. The security exception refuses input
+  that is the attack itself, or a flag combination whose gate passes what it never checked, that
+  no working image or gate depends on. The fix of a wrong exit `0` turns that exit `0` into exit
+  `1`. Neither allows a removal, a rename or a changed default. See
+  **[COMPATIBILITY.md](COMPATIBILITY.md)** for both.
 
 ## Making a change
 

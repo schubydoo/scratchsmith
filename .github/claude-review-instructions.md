@@ -43,11 +43,15 @@ if tests pass — flag it Important:
    A documented tolerance, or one announced by a warning (a best-effort default, a
    warn-and-continue, a fallback), is behavior. Do not flag it as a dropped error, and flag a change
    that makes it fail as a major change. Input that was accepted and is now refused is tightened
-   validation, never this rule. A change between two non-zero codes is never this rule either. A
-   crash is not an exit code, so making one exit `1` needs no exception and is not a use of this
-   rule.
-   Each use needs a fix changeset that names the old and the new code, and a History entry in
-   `COMPATIBILITY.md`, which has the full rule.
+   validation, never this rule, and a major change unless it is the security exception. A change
+   between two non-zero codes is never this rule either. A crash is not an exit code, so making
+   one exit `1` needs no exception and is not a use of this rule.
+   Each use of the wrong-exit-`0` rule needs a fix changeset that names the old and the new code,
+   and a History entry in `COMPATIBILITY.md`, which has the full rule. The security exception
+   lets a minor or patch refuse input that is the attack itself, or a flag combination whose gate
+   passes what it never checked, with no deprecation cycle. It covers only input that no working
+   image (for the flag combination, no working gate) depends on. Each such refusal needs a
+   **Security** changelog entry and a line in `docs/deprecations.md` (see `COMPATIBILITY.md`).
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /
    `LD_LIBRARY_PATH`. Same binary + sysroot ⇒ same result, independent of host env. Reading

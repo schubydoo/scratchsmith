@@ -28,7 +28,7 @@ struct Tool {
 // How `doctor` asks a tool for its version.
 #[derive(PartialEq, Eq)]
 enum Probe {
-    // `locate`: PATH, then the system sbins where ldconfig usually lives.
+    // Only `locate` (PATH, then the system sbins), which every probe but `Tini` runs.
     OnPath,
     // Where `--init` looks, not PATH: see `tini_status`.
     Tini,

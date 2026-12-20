@@ -220,7 +220,7 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
 }
 
 /// Fail (non-zero) if the report violates any `--fail-on` gate, naming the offending checks.
-/// Without a gate, lint only reports and always succeeds.
+/// Without a gate, this always succeeds: lint only reports.
 pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     if !report.violations.is_empty() {
         bail!("hardening gate failed: {}", report.violations.join(", "));
