@@ -2102,7 +2102,7 @@ fn linked_name_warning(
             format!("add `{flag}--entrypoint {word}`.")
         }
         // The entrypoint goes into an image config, not a shell, so the prose names the path
-        // as it is, and only the command holds the shell word.
+        // escaped, and only the command holds the shell word.
         (Some(word), false) => format!(
             "{}make {shown} the entrypoint of the image you build from this tree. \
              `--entrypoint {word}` stops this warning.",
@@ -2139,7 +2139,7 @@ fn linked_name_warning(
 }
 
 const NO_COMMAND: &str =
-    " The link's name holds characters that cannot be pasted safely, so no command is given.";
+    " The link's path holds characters that cannot be pasted safely, so no command is given.";
 
 fn keep_the_link(keeps_link: bool) -> &'static str {
     match keeps_link {
@@ -2154,20 +2154,19 @@ fn prose(path: &Path) -> String {
     display::printable(path).replace('`', r"\u{60}")
 }
 
-// `path` as one shell word, so the fix pastes as it is: as it is when every byte is plain,
-// else one `'...'` literal with no escape inside. `None` for a name that cannot be pasted
-// safely: one that is not UTF-8 (it prints as U+FFFD, which names another file), one with a
-// character that breaks or reorders a line (`display::breaks_a_line`, kept escaped so it
-// cannot forge a line), a backslash (fish reads `\'` inside single quotes as a quote), a
-// backtick (it pairs with the message's own), a single quote (PowerShell, nushell and elvish
-// do not read POSIX's `'\''`), or `!` (tcsh expands history inside single quotes).
+// `path` as one shell word, so the fix pastes as it is. An allowlist: a word only when every
+// character is ASCII and in `[A-Za-z0-9 /._+-]`, because the POSIX shells, fish, tcsh, elvish,
+// nushell and PowerShell all read `'...'` with these characters literally, and no quote can
+// occur to need an escape. Any other character gives `None`, so the fix comes in words: that
+// covers a name that is not UTF-8, controls, bidi, quotes of every kind, backslash, backtick,
+// `!`, `$`, `;`, globs and all non-ASCII. Bare only for `[A-Za-z0-9/_.-]` with no `...` (nushell expands it).
 fn shell_word(path: &Path) -> Option<String> {
     let raw = path.to_str()?;
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
-    if raw.contains(['\\', '`', '\'', '!']) || raw.chars().any(display::breaks_a_line) {
+    let bare = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
+    if !raw.bytes().all(|b| bare(b) || b" +".contains(&b)) {
         return None;
     }
-    if raw.bytes().all(plain) {
+    if raw.bytes().all(bare) && !raw.contains("...") {
         return Some(raw.to_string());
     }
     Some(format!("'{raw}'"))
@@ -3861,7 +3860,8 @@ mod tests {
         // `!!` inside single quotes.
         let quoted = Path::new("/srv/';touch /tmp/PWNED;'/id");
         let banged = Path::new("/srv/a!!b/id");
-        for named in [lossy, broken, fish, ticked, quoted, banged] {
+        let dquoted = Path::new("/srv/\"x\"/id");
+        for named in [lossy, broken, fish, ticked, quoted, banged, dquoted] {
             for (keeps_link, builds_image) in
                 [(false, true), (true, true), (false, false), (true, false)]
             {
@@ -3885,7 +3885,7 @@ mod tests {
              is /bin/busybox. A program that acts on the name it runs as, such as busybox, runs as \
              busybox when that is the entrypoint. To run it as id, keep the link with \
              `--symlinks copy-unsafe` and make the link the entrypoint of the image you build \
-             from this tree. An --entrypoint flag stops this warning. The link's name holds \
+             from this tree. An --entrypoint flag stops this warning. The link's path holds \
              characters that cannot be pasted safely, so no command is given."
         );
         // A backtick in the real path cannot forge a span either.
@@ -3898,48 +3898,54 @@ mod tests {
         .unwrap();
         let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
         assert_eq!(spans, ["--entrypoint /usr/bin/id"], "{w}");
-        // A name that pastes keeps its command, quoted so its `;` is part of the word.
-        let w = linked_name_warning(Path::new("/srv/x;y/id"), real, true, true).unwrap();
-        assert!(w.contains("add `--entrypoint '/srv/x;y/id'`."), "{w}");
-        let w = linked_name_warning(Path::new("/srv/x;y/id"), real, true, false).unwrap();
+        // A name that pastes keeps its command, quoted so its space is part of the word.
+        let w = linked_name_warning(Path::new("/my apps/id"), real, true, true).unwrap();
+        assert!(w.contains("add `--entrypoint '/my apps/id'`."), "{w}");
+        let w = linked_name_warning(Path::new("/my apps/id"), real, true, false).unwrap();
         // The entrypoint goes into an image config, not a shell, so the prose names the path
-        // as it is, and only the command span holds the shell word.
+        // escaped, and only the command span holds the shell word.
         assert!(
-            w.contains("make /srv/x;y/id the entrypoint of the image"),
+            w.contains("make /my apps/id the entrypoint of the image"),
             "{w}"
         );
         assert!(
-            w.contains("`--entrypoint '/srv/x;y/id'` stops this warning."),
+            w.contains("`--entrypoint '/my apps/id'` stops this warning."),
             "{w}"
         );
     }
 
     #[test]
-    fn shell_word_quotes_what_a_shell_would_expand_and_gives_none_for_a_lossy_path() {
-        assert_eq!(
-            shell_word(Path::new("/usr/bin/id")).as_deref(),
-            Some("/usr/bin/id")
-        );
-        // TASK-615: `$` would expand inside double quotes, so the word takes single ones.
-        assert_eq!(shell_word(Path::new("/a$b")).as_deref(), Some("'/a$b'"));
-        // A name that is not UTF-8 has no word: its bytes print as U+FFFD, so the word would
-        // name another file. Nor has a name with a character that breaks or reorders a line,
-        // a backslash (fish reads `\'` inside single quotes), a backtick, a single quote
-        // (several shells do not read `'\''` as POSIX does) or `!` (tcsh history).
+    fn shell_word_gives_a_word_only_for_an_allowlisted_path() {
+        // TASK-615: a word only for ASCII letters, digits, space and `/ . _ + -`. Every other
+        // character, of any shell's syntax or not ASCII, gives none, so the fix comes in words.
+        let refused = [
+            "'", "\"", "`", "\\", "!", "$", ";", "&", "|", "<", ">", "(", ")", "{", "}", "[", "]",
+            "*", "?", "~", "#", "%", "=", ",", "^", "@", ":", "\t", "\n", "\u{2018}", "\u{2019}",
+            "\u{201a}", "\u{201b}", "\u{201c}", "\u{201d}", "\u{201e}", "\u{fffd}", "é",
+            "\u{202e}",
+        ];
+        for c in refused {
+            let path = format!("/srv/a{c}b/id");
+            assert_eq!(shell_word(Path::new(&path)), None, "{path:?}");
+        }
         use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
         assert_eq!(shell_word(lossy), None);
-        assert_eq!(shell_word(Path::new("/a\nb")), None);
-        assert_eq!(shell_word(Path::new(r"/a\b")), None);
-        assert_eq!(shell_word(Path::new("/a`b")), None);
-        assert_eq!(shell_word(Path::new("/my apps/it's/id")), None);
-        assert_eq!(shell_word(Path::new("/a!b")), None);
-        // Spaces alone still paste, as one plain literal.
-        let spaced = shell_word(Path::new("/my apps/id"));
-        assert_eq!(spaced.as_deref(), Some("'/my apps/id'"));
-        // A real U+FFFD in a name is UTF-8, and pastes.
-        let real_fffd = shell_word(Path::new("/a b\u{fffd}c"));
-        assert_eq!(real_fffd.as_deref(), Some("'/a b\u{fffd}c'"));
+        let letters = ('a'..='z').chain('A'..='Z').chain('0'..='9');
+        for c in letters.chain([' ', '/', '.', '_', '+', '-']) {
+            let path = format!("/srv/a{c}b/id");
+            assert!(shell_word(Path::new(&path)).is_some(), "{path:?}");
+        }
+        // Plain stays bare; a space, a `+` or a `...` (nushell expands it) takes quotes.
+        let word = |p: &str| shell_word(Path::new(p));
+        assert_eq!(
+            word("/usr/local/bin/id").as_deref(),
+            Some("/usr/local/bin/id")
+        );
+        assert_eq!(word("/my apps/id").as_deref(), Some("'/my apps/id'"));
+        assert_eq!(word("/srv/.../id").as_deref(), Some("'/srv/.../id'"));
+        assert_eq!(word("/opt/g++/id").as_deref(), Some("'/opt/g++/id'"));
+        assert_eq!(word("/a/../b-c_d.e").as_deref(), Some("/a/../b-c_d.e"));
     }
 
     #[test]
