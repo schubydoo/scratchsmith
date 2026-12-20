@@ -513,7 +513,8 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
         .write(true)
         .open("/dev/full")
         .expect("open /dev/full");
-    // Under Actions, main routes stdout through a pipe whose pump drops the write error.
+    // Under Actions the write error is reported as exit 1 (see the next test), not as println!'s
+    // panic.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
         .env_remove("GITHUB_ACTIONS")
@@ -524,6 +525,48 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
     assert_eq!(out.status.code(), Some(101));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("failed printing to stdout"), "{stderr}");
+}
+
+#[test]
+fn doctor_exits_1_on_a_full_stdout_under_actions() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    // Under Actions, stdout goes through the filter's pipe, so the write error shows when the
+    // filter is done, not as println!'s panic. TASK-602: it exited 0 with the output lost.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(full)
+        .output()
+        .expect("failed to run scratchsmith binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error: writing stdout failed: No space left on device"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
+    let full = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full")
+    };
+    // The error line cannot be written either, and must not panic: the exit code still tells.
+    // Exit 1 here is told apart from the panic's 101. The previous test pins the stderr line.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(full())
+        .stderr(full())
+        .status()
+        .expect("failed to run scratchsmith binary");
+    assert_eq!(out.code(), Some(1));
 }
 
 #[test]

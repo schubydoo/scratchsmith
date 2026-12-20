@@ -19,7 +19,7 @@
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -276,16 +276,20 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let (tx, done) = mpsc::channel();
     // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
-        pump(reader, to, Neutraliser::for_hooks());
+        pump(reader, to, Neutraliser::for_hooks(), None);
         let _ = tx.send(());
     });
     Ok(Some(HookOutput { writer, done }))
 }
 
-/// Standard output and standard error, routed through [`Neutraliser`] until this drops.
+/// Standard output and standard error, routed through [`Neutraliser`] until
+/// [`Routed::finish`], or until this drops.
 pub struct Routed {
     originals: [OwnedFd; 2],
     done: mpsc::Receiver<()>,
+    // The first failed write to the real standard output, set when it happens.
+    stdout_failed: Arc<Mutex<Option<std::io::Error>>>,
+    restored: bool,
 }
 
 /// In GitHub Actions, route standard output and standard error through [`Neutraliser`], for
@@ -303,13 +307,16 @@ fn route() -> std::io::Result<Routed> {
         std::io::stderr().as_fd().try_clone_to_owned()?,
     ];
     let (tx, done) = mpsc::channel();
+    let stdout_failed: Arc<Mutex<Option<std::io::Error>>> = Arc::default();
     for (i, original) in originals.iter().enumerate() {
         let (reader, writer) = std::io::pipe()?;
         let to = std::fs::File::from(original.try_clone()?);
         let tx = tx.clone();
+        // Only a failed write to standard output fails the run.
+        let failed = (i == 0).then(|| Arc::clone(&stdout_failed));
         // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
-            pump(reader, to, Neutraliser::default());
+            pump(reader, to, Neutraliser::default(), failed.as_deref());
             let _ = tx.send(());
         });
         match i {
@@ -335,30 +342,96 @@ fn route() -> std::io::Result<Routed> {
         };
         let _ = write_locked(&mut &stderr, &neutralise(text.as_bytes()));
     }));
-    Ok(Routed { originals, done })
+    Ok(Routed {
+        originals,
+        done,
+        stdout_failed,
+        restored: false,
+    })
 }
 
-fn pump(mut from: std::io::PipeReader, to: std::fs::File, mut n: Neutraliser) {
+// Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
+// With it, the pump puts the first write error there when it happens, then reads on to the end
+// and drops what it reads, so a writer to the pipe never meets a closed pipe. Only standard
+// output's pump drains (decision-119).
+fn pump(
+    mut from: std::io::PipeReader,
+    to: std::fs::File,
+    mut n: Neutraliser,
+    failed: Option<&Mutex<Option<std::io::Error>>>,
+) {
     let mut to = Lines::new(to);
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
+    let mut ok = true;
     loop {
         match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
+            Ok(_) if !ok => continue,
             Ok(len) => n.feed(&buf[..len], &mut out),
         }
-        if to.write(&out, &mut n).is_err() {
-            return;
+        if let Err(err) = to.write(&out, &mut n) {
+            let Some(failed) = failed else {
+                return;
+            };
+            record(failed, err);
+            ok = false;
         }
         out.clear();
     }
-    n.finish(&mut out);
-    let _ = to.write(&out, &mut n);
-    let _ = to.finish();
+    if ok {
+        n.finish(&mut out);
+        match failed {
+            Some(failed) => {
+                if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
+                    record(failed, err);
+                }
+            }
+            None => {
+                let _ = to.write(&out, &mut n);
+                let _ = to.finish();
+            }
+        }
+    }
 }
 
-impl Drop for Routed {
-    fn drop(&mut self) {
+fn record(failed: &Mutex<Option<std::io::Error>>, err: std::io::Error) {
+    failed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(err);
+}
+
+// A failed write to standard output is a failure (1), but a usage error (2) stays.
+fn failed_code(code: u8) -> u8 {
+    code.max(1)
+}
+
+impl Routed {
+    /// Put the real streams back and wait for the filters to write the rest. After a failed
+    /// write to the real standard output, say so on standard error and return the exit code
+    /// for a failure: 1, unless `code` is already 2.
+    pub fn finish(mut self, code: u8) -> u8 {
+        self.restore();
+        // Read after the timed wait, which a child that outlived the pack can cut short.
+        let failed = self
+            .stdout_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(err) = failed else {
+            return code;
+        };
+        let line = format!("error: writing stdout failed: {err}\n");
+        // The real standard error can fail too, and the exit code still tells.
+        let _ = write_locked(&mut std::io::stderr(), &neutralise(line.as_bytes()));
+        failed_code(code)
+    }
+
+    fn restore(&mut self) {
+        if std::mem::replace(&mut self.restored, true) {
+            return;
+        }
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         // Putting the real streams back closes the pipes' last write ends, unless a child
@@ -373,9 +446,15 @@ impl Drop for Routed {
     }
 }
 
+impl Drop for Routed {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{neutralise, neutralise_hook, Lines, Neutraliser, LONGEST_LINE};
+    use super::{failed_code, neutralise, neutralise_hook, pump, Lines, Neutraliser, LONGEST_LINE};
 
     fn n(s: &str) -> String {
         String::from_utf8(neutralise(s.as_bytes())).unwrap()
@@ -521,5 +600,57 @@ mod tests {
                 assert_eq!(out, whole, "chunks of {size}");
             }
         }
+    }
+
+    #[test]
+    fn without_a_slot_the_pump_stops_at_a_write_error() {
+        use std::io::Write as _;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        writer.write_all(b"a line\n").unwrap();
+        // The writer stays open, so a pump that drained would never return.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            pump(reader, full, Neutraliser::default(), None);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            "the stderr and hook pumps stop at a write error, as before TASK-602"
+        );
+        drop(writer);
+    }
+
+    #[test]
+    fn the_pump_keeps_a_write_error_and_still_drains_its_pipe() {
+        use std::io::Write as _;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        // Many times a pipe's buffer: the write fails with a closed pipe unless the pump reads on.
+        let feeder =
+            std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
+        let failed = std::sync::Mutex::new(None);
+        pump(reader, full, Neutraliser::default(), Some(&failed));
+        assert_eq!(
+            failed.into_inner().unwrap().map(|e| e.kind()),
+            Some(std::io::ErrorKind::StorageFull)
+        );
+        feeder
+            .join()
+            .unwrap()
+            .expect("the pipe stayed open to its end");
+    }
+
+    #[test]
+    fn a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2() {
+        assert_eq!(failed_code(0), 1);
+        assert_eq!(failed_code(1), 1);
+        assert_eq!(failed_code(2), 2);
     }
 }
