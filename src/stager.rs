@@ -2425,9 +2425,10 @@ const SONAME_SHOWN_MAX: usize = 256;
 // lead to a file of any name, so every ELF in the tree is checked. The foreign-arch builder
 // (`ldcache`) makes no link for a name with `/`.
 // Each ELF is read in 4 KiB blocks, only the blocks that `raw_sonames`' model of ldconfig
-// touches (TASK-554), with at most a few blocks held at a time (TASK-584; the lists of entries
-// and name starts still grow with the file), and in time linear in the file size, however many
-// DT_SONAME entries share a string (TASK-579).
+// touches (TASK-554), with at most a few blocks and a fixed number of name starts held at a
+// time (TASK-584, TASK-605), and in time linear in the file size, however many DT_SONAME
+// entries share a string (TASK-579), up to 65536 entries: past that, each further batch of
+// starts can read the names again.
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
     use std::os::unix::fs::FileExt;
     for entry in crate::walk(root) {

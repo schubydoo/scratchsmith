@@ -228,9 +228,12 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
-/// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
-/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
-/// read a small, fixed number of times, and only the name it returns is copied (TASK-579).
+/// between its `/`s, or `None`. The DT_SONAME entries are read as they come, and their start
+/// offsets judged in sorted batches of up to `STARTS_HELD` (65536), so the memory it holds is
+/// fixed, besides the name it returns (TASK-605). Within a batch the cost is linear in the file
+/// size, besides the sort, however many of its entries point into one string: each byte is read
+/// a small, fixed number of times, and only the name it returns is copied (TASK-579). Each later
+/// batch can read the names' bytes again.
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     climbing_soname_in(bytes)
 }
@@ -238,9 +241,9 @@ pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
 /// [`climbing_soname`] over a file of `size` bytes, read in blocks of `block` bytes, and only the
 /// blocks that its model of ldconfig's read touches. `read` fills its buffer from the offset, as
 /// `FileExt::read_exact_at` does. The same function reads the bytes, so the answer is the one
-/// `climbing_soname` gives for the whole file. At most a few blocks are held at a time, so a
-/// block can be read again, a small, fixed number of times at most. A failed read fails the
-/// call: no name is judged with a block missing. A `block` of 0 counts as 1.
+/// `climbing_soname` gives for the whole file. At most `BLOCKS_HELD` (8) blocks are held at a
+/// time, so a block can be read again. A failed read fails the call: no name is judged with a
+/// block missing. A `block` of 0 counts as 1.
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
@@ -276,9 +279,12 @@ impl SonameBytes for [u8] {
 
 // The most blocks `BlockBytes` holds. Each pass reads forward through one region (the program
 // headers, the dynamic entries, a run of names), so a few recent blocks serve it, and the block
-// cache stays this size however long a run is (TASK-584). The lists of entries and name starts
-// still grow with the file.
+// cache stays this size however long a run is (TASK-584).
 const BLOCKS_HELD: usize = 8;
+
+// The most name starts `climbing_soname_in` holds. Past this many, they are judged in batches
+// (TASK-605). Only a crafted file has more than one DT_SONAME entry.
+const STARTS_HELD: usize = 1 << 16;
 
 // The blocks read last, by block number, so the cost follows the blocks touched. After a failed
 // read every byte reads as missing, and `climbing_soname_read` returns the error.
@@ -286,7 +292,9 @@ struct BlockBytes<F> {
     read: F,
     size: u64,
     block: u64,
-    // Most recent first, at most `BLOCKS_HELD`.
+    // Newest first, at most `BLOCKS_HELD`. A hit keeps the order: each pass reads forward, so
+    // the oldest block read is the one least needed. Moving a hit to the front changed no read
+    // count over the host's libraries and the fuzz corpus (TASK-605).
     blocks: std::cell::RefCell<std::collections::VecDeque<(u64, Vec<u8>)>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
 }
@@ -314,10 +322,7 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
         let (index, offset) = (at / self.block, at % self.block);
         let mut blocks = self.blocks.borrow_mut();
         if let Some(i) = blocks.iter().position(|(held, _)| *held == index) {
-            if i > 0 {
-                blocks.make_contiguous()[..=i].rotate_right(1);
-            }
-            return blocks[0].1.get(offset as usize).copied();
+            return blocks[i].1.get(offset as usize).copied();
         }
         let start = at - offset;
         // With every slot taken, the oldest block's buffer is reused: `read` fills all of it.
@@ -339,12 +344,11 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
     }
 }
 
-// Where each name that `raw_sonames` reads starts, in the order they are found. An offset that
-// two readings find is listed twice: both callers take a repeat.
-fn name_starts<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<u64> {
-    let mut starts = Vec::new();
+// Passes `found` where each name that `raw_sonames` reads starts, in the order they are found.
+// An offset that two readings find is passed twice: both callers take a repeat.
+fn name_starts<B: SonameBytes + ?Sized>(bytes: &B, found: &mut impl FnMut(u64)) {
     if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
-        return starts;
+        return;
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
     // read both ways.
@@ -362,10 +366,9 @@ fn name_starts<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<u64> {
     };
     for &wide in widths {
         for &le in orders {
-            starts.extend(soname_starts(bytes, wide, le));
+            soname_starts(bytes, wide, le, found);
         }
     }
-    starts
 }
 
 // The name at `start`: its bytes to the first NUL, or to the end of the file.
@@ -382,12 +385,12 @@ fn name_at<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> Vec<u8> {
 // `raw_sonames` over any `SonameBytes`.
 fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
-    for start in name_starts(bytes) {
+    name_starts(bytes, &mut |start| {
         let name = name_at(bytes, start);
         if !names.contains(&name) {
             names.push(name);
         }
-    }
+    });
     names
 }
 
@@ -395,13 +398,37 @@ fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
 // non-NUL bytes, so the names that start in one run share its tail. A `..` part that follows a
 // `/` belongs to every name that starts before that `/`, so each run is scanned once, from the
 // first start in it, for the last such part. A `..` part at the very start of a name is checked
-// on its own, in three bytes.
+// on its own, in three bytes. The starts are held in batches of `STARTS_HELD`, each judged on
+// its own; the first by offset of each batch's finds is the answer.
 fn climbing_soname_in<B: SonameBytes + ?Sized>(bytes: &B) -> Option<Vec<u8>> {
-    let mut starts = name_starts(bytes);
+    let mut first: Option<u64> = None;
+    let mut held = Vec::new();
+    name_starts(bytes, &mut |start| {
+        // A start at or past one found cannot come first.
+        if first.is_some_and(|first| start >= first) {
+            return;
+        }
+        held.push(start);
+        if held.len() == STARTS_HELD {
+            first = first_climbing(bytes, &mut held).or(first);
+        }
+    });
+    first = first_climbing(bytes, &mut held).or(first);
+    first.map(|start| name_at(bytes, start))
+}
+
+// The first of `starts` by offset whose name has a `..` part, which empties `starts`.
+fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &mut Vec<u64>) -> Option<u64> {
     starts.sort_unstable();
+    let found = climbing_in_sorted(bytes, starts);
+    starts.clear();
+    found
+}
+
+fn climbing_in_sorted<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<u64> {
     // The run scanned last: where it ends, and the `/` before its last `..` part.
     let mut run: Option<(u64, Option<u64>)> = None;
-    for start in starts {
+    for &start in starts {
         let (end, slash) = match run {
             Some((end, slash)) if start < end => (end, slash),
             _ => {
@@ -415,7 +442,7 @@ fn climbing_soname_in<B: SonameBytes + ?Sized>(bytes: &B) -> Option<Vec<u8>> {
             && byte(start + 1) == Some(b'.')
             && matches!(byte(start + 2), None | Some(b'/'));
         if leading || slash.is_some_and(|slash| slash >= start) {
-            return Some(name_at(bytes, start));
+            return Some(start);
         }
     }
     None
@@ -444,8 +471,14 @@ fn scan_run<B: SonameBytes + ?Sized>(bytes: &B, start: u64) -> (u64, Option<u64>
     (at, slash)
 }
 
-// Where the names start in one byte order. A field past the end of the file reads as zeros.
-fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Vec<u64> {
+// Passes `found` where the names start in one byte order. A field past the end of the file
+// reads as zeros.
+fn soname_starts<B: SonameBytes + ?Sized>(
+    bytes: &B,
+    wide: bool,
+    le: bool,
+    found: &mut impl FnMut(u64),
+) {
     let len = bytes.size();
     let field = |at: u64, size: u64| -> u64 {
         // Every byte of a field that starts past the end reads as zero.
@@ -494,37 +527,38 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
         loadaddr = 0;
     }
     let Some((dyn_at, dyn_size)) = dynamic else {
-        return Vec::new();
+        return;
     };
     if dyn_size == 0 {
-        return Vec::new();
+        return;
     }
     // The entries up to DT_NULL, each starting inside the file, as ldconfig's `check_ptr` asks.
-    let mut entries = Vec::new();
-    let mut at = dyn_at;
-    while at <= len {
-        let tag = field(at, addr);
-        if tag == DT_NULL {
-            break;
-        }
-        entries.push((tag, field(at + addr, addr)));
-        at += 2 * addr;
-    }
+    // They are read twice, for DT_STRTAB and then for each DT_SONAME, so none is held (TASK-605).
+    let entries = || {
+        let mut at = dyn_at;
+        std::iter::from_fn(move || {
+            let tag = (at <= len)
+                .then(|| field(at, addr))
+                .filter(|&t| t != DT_NULL)?;
+            let entry = (tag, field(at + addr, addr));
+            at += 2 * addr;
+            Some(entry)
+        })
+    };
     // `file_contents + d_val - loadaddr` is pointer arithmetic, which wraps on a 64-bit host. An
     // ELF32 value is 32 bits wide and cannot wrap the pointer, so there it goes below the file.
     // ldconfig's `check_ptr` refuses a table outside the file, but a name's offset can wrap back
     // in, so the table is not bounded here: only each name is, which errs wide.
-    let Some(strings) = entries.iter().find(|e| e.0 == DT_STRTAB).and_then(|e| {
+    let Some(strings) = entries().find(|e| e.0 == DT_STRTAB).and_then(|e| {
         if wide {
             Some(e.1.wrapping_sub(loadaddr))
         } else {
             e.1.checked_sub(loadaddr)
         }
     }) else {
-        return Vec::new();
+        return;
     };
-    let mut starts = Vec::new();
-    for &(tag, val) in &entries {
+    for (tag, val) in entries() {
         if tag != DT_SONAME {
             continue;
         }
@@ -535,9 +569,8 @@ fn soname_starts<B: SonameBytes + ?Sized>(bytes: &B, wide: bool, le: bool) -> Ve
         if start > len {
             continue;
         }
-        starts.push(start);
+        found(start);
     }
-    starts
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
@@ -1122,6 +1155,37 @@ pub(crate) mod tests {
         }
     }
 
+    // TASK-605: past `STARTS_HELD` DT_SONAME entries, the starts are judged in batches, and the
+    // name found is still the first by offset: here the second batch finds one before the
+    // first batch's, and a batch of names past the one found finds none.
+    #[test]
+    fn starts_judged_in_batches_find_the_first_name_by_offset() {
+        let strings = b"a/..\0b/..\0lib\0";
+        let batch = |start: u64| std::iter::repeat_n(start, STARTS_HELD - 1);
+        let cases: [(Vec<u64>, Option<&[u8]>); 3] = [
+            (
+                [5].into_iter().chain(batch(10)).chain([0]).collect(),
+                Some(b"a/.."),
+            ),
+            (
+                [0].into_iter().chain(batch(10)).chain([5]).collect(),
+                Some(b"a/.."),
+            ),
+            (batch(10).chain(batch(10)).chain([10]).collect(), None),
+        ];
+        for (starts, want) in cases {
+            assert!(starts.len() > STARTS_HELD);
+            let file = sonames_into(strings, starts);
+            let want = want.map(<[u8]>::to_vec);
+            assert_eq!(climbing_soname(&file), want);
+            let read = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
+                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+                Ok(())
+            });
+            assert_eq!(read.unwrap(), want);
+        }
+    }
+
     // TASK-423: one file that holds an ELF32 and an ELF64 reading side by side. The two read
     // their header fields at offsets that do not overlap (e_phoff 28 against 32, e_phnum 44
     // against 56), so each layout can point at its own program headers, dynamic entries and
@@ -1322,8 +1386,16 @@ pub(crate) mod tests {
         inputs.extend([0, 16, 64, 120].map(|cut| whole[..cut].to_vec()));
         for bytes in &inputs {
             let want = climbing_soname(bytes);
-            // The last size splits the file into eight blocks.
-            for block in [1, 3, 7, 64, 256, 4096, bytes.len().div_ceil(8).max(1)] {
+            // The last size splits the file into `BLOCKS_HELD` blocks.
+            for block in [
+                1,
+                3,
+                7,
+                64,
+                256,
+                4096,
+                bytes.len().div_ceil(BLOCKS_HELD).max(1),
+            ] {
                 let reads = std::cell::Cell::new(0);
                 let got = climbing_soname_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
@@ -1331,16 +1403,17 @@ pub(crate) mod tests {
                     Ok(())
                 });
                 assert_eq!(got.unwrap(), want, "block {block}");
-                // Each block is read twice at most, however often a field in it is.
+                // However often a field in it is read, the reads come to twice the blocks at
+                // most, besides `BLOCKS_HELD` more.
                 let blocks = bytes.len().div_ceil(block);
                 assert!(
-                    reads.get() <= 2 * blocks + 8,
+                    reads.get() <= 2 * blocks + BLOCKS_HELD,
                     "{} reads of {blocks} blocks",
                     reads.get()
                 );
-                // A file of up to eight blocks fits in those held: it is read once, however many
-                // passes read it.
-                if blocks <= 8 {
+                // A file of up to `BLOCKS_HELD` blocks fits in those held: it is read once,
+                // however many passes read it.
+                if blocks <= BLOCKS_HELD {
                     assert!(
                         reads.get() <= blocks,
                         "{} reads of {blocks} blocks, block {block}",
