@@ -527,6 +527,28 @@ fn doctor_panics_on_a_full_stdout_as_println_did() {
 }
 
 #[test]
+fn doctor_exits_1_on_a_full_stdout_under_actions() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    // Under Actions, stdout goes through the filter's pipe, so the write error shows when the
+    // filter is done, not as println!'s panic. TASK-602: it exited 0 with the output lost.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(full)
+        .output()
+        .expect("failed to run scratchsmith binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error: writing stdout failed: No space left on device"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn doctor_asks_each_tool_its_own_version_command() {
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
     // output shapes: syft opens with an `Application:` line, cosign with an ASCII banner.

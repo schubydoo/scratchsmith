@@ -285,7 +285,9 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
 /// Standard output and standard error, routed through [`Neutraliser`] until this drops.
 pub struct Routed {
     originals: [OwnedFd; 2],
-    done: mpsc::Receiver<()>,
+    // One message per filter: the standard output filter's write error, if any.
+    done: mpsc::Receiver<Option<std::io::Error>>,
+    restored: bool,
 }
 
 /// In GitHub Actions, route standard output and standard error through [`Neutraliser`], for
@@ -309,8 +311,8 @@ fn route() -> std::io::Result<Routed> {
         let tx = tx.clone();
         // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
-            pump(reader, to, Neutraliser::default());
-            let _ = tx.send(());
+            let failed = pump(reader, to, Neutraliser::default());
+            let _ = tx.send(failed.filter(|_| i == 0));
         });
         match i {
             0 => rustix::stdio::dup2_stdout(&writer)?,
@@ -335,47 +337,79 @@ fn route() -> std::io::Result<Routed> {
         };
         let _ = write_locked(&mut &stderr, &neutralise(text.as_bytes()));
     }));
-    Ok(Routed { originals, done })
+    Ok(Routed {
+        originals,
+        done,
+        restored: false,
+    })
 }
 
-fn pump(mut from: std::io::PipeReader, to: std::fs::File, mut n: Neutraliser) {
+// Returns the first write error. After it, the pump reads on to the end and drops what it
+// reads, so a writer to the pipe never meets a closed pipe.
+fn pump(
+    mut from: std::io::PipeReader,
+    to: std::fs::File,
+    mut n: Neutraliser,
+) -> Option<std::io::Error> {
     let mut to = Lines::new(to);
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
+    let mut failed = None;
     loop {
         match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
+            Ok(_) if failed.is_some() => continue,
             Ok(len) => n.feed(&buf[..len], &mut out),
         }
-        if to.write(&out, &mut n).is_err() {
-            return;
+        if let Err(err) = to.write(&out, &mut n) {
+            failed = Some(err);
         }
         out.clear();
     }
-    n.finish(&mut out);
-    let _ = to.write(&out, &mut n);
-    let _ = to.finish();
+    if failed.is_none() {
+        n.finish(&mut out);
+        failed = to.write(&out, &mut n).and_then(|()| to.finish()).err();
+    }
+    failed
 }
 
-impl Drop for Routed {
-    fn drop(&mut self) {
+impl Routed {
+    /// Put the real streams back, wait for the filters to write the rest, and return the
+    /// error of a failed write to the real standard output.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.restore().map_or(Ok(()), Err)
+    }
+
+    fn restore(&mut self) -> Option<std::io::Error> {
+        if std::mem::replace(&mut self.restored, true) {
+            return None;
+        }
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         // Putting the real streams back closes the pipes' last write ends, unless a child
         // that outlived the pack still holds one, so the wait for the rest has a limit.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
+        let mut failed = None;
         for _ in 0..2 {
-            if self.done.recv_timeout(Duration::from_secs(5)).is_err() {
-                break;
+            match self.done.recv_timeout(Duration::from_secs(5)) {
+                Ok(err) => failed = failed.or(err),
+                Err(_) => break,
             }
         }
+        failed
+    }
+}
+
+impl Drop for Routed {
+    fn drop(&mut self) {
+        let _ = self.restore();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{neutralise, neutralise_hook, Lines, Neutraliser, LONGEST_LINE};
+    use super::{neutralise, neutralise_hook, pump, Lines, Neutraliser, LONGEST_LINE};
 
     fn n(s: &str) -> String {
         String::from_utf8(neutralise(s.as_bytes())).unwrap()
@@ -521,5 +555,27 @@ mod tests {
                 assert_eq!(out, whole, "chunks of {size}");
             }
         }
+    }
+
+    #[test]
+    fn the_pump_keeps_a_write_error_and_still_drains_its_pipe() {
+        use std::io::Write as _;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        // Many times a pipe's buffer: the write fails with a closed pipe unless the pump reads on.
+        let feeder =
+            std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
+        let failed = pump(reader, full, Neutraliser::default());
+        assert_eq!(
+            failed.map(|e| e.kind()),
+            Some(std::io::ErrorKind::StorageFull)
+        );
+        feeder
+            .join()
+            .unwrap()
+            .expect("the pipe stayed open to its end");
     }
 }

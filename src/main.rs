@@ -13,18 +13,25 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }
     };
-    // In GitHub Actions, every line of output passes the workflow-command filter. It drops
+    // In GitHub Actions, every line of output passes the workflow-command filter. It finishes
     // after the error below is printed, so that message is filtered too.
-    let _routed = scratchsmith::actions::route_if_actions();
-    match scratchsmith::cli::run_parsed(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+    let routed = scratchsmith::actions::route_if_actions();
+    let code = match scratchsmith::cli::run_parsed(cli) {
+        Ok(()) => 0,
         Err(err) => {
             eprintln!("error: {err:#}");
             if scratchsmith::cli::is_usage(&err) {
-                ExitCode::from(2)
+                2
             } else {
-                ExitCode::FAILURE
+                1
             }
         }
+    };
+    // Through the filter, a failed write to stdout shows only once the filter is done. It is a
+    // failure (1), unless the command already chose 2.
+    if let Some(Err(err)) = routed.map(scratchsmith::actions::Routed::finish) {
+        eprintln!("error: writing stdout failed: {err}");
+        return ExitCode::from(code.max(1));
     }
+    ExitCode::from(code)
 }
