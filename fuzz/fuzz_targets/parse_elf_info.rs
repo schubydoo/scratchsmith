@@ -19,14 +19,35 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // TASK-554: the staged tree is read in blocks, and must find exactly the name a whole read
-    // finds, at any block size.
+    // finds, at any block size. TASK-605: it keeps the name's first NAME_KEPT_MAX bytes and its
+    // length. It alone refuses a file with more than 65536 name starts, and the read here never
+    // fails, so that is its only error.
+    use scratchsmith::ldcache::{TooManySonames, NAME_KEPT_MAX};
     for block in [3, 64, 4096] {
         let blocks =
             scratchsmith::ldcache::climbing_soname_read(data.len() as u64, block, |buf, at| {
                 buf.copy_from_slice(&data[at as usize..][..buf.len()]);
                 Ok(())
             });
-        assert_eq!(blocks.unwrap(), whole, "block {block}");
+        match blocks {
+            Ok(found) => {
+                let found = found.map(|n| (n.kept, n.len));
+                let want = whole
+                    .as_ref()
+                    .map(|n| (n[..n.len().min(NAME_KEPT_MAX)].to_vec(), n.len() as u64));
+                assert_eq!(found, want, "block {block}");
+            }
+            Err(err) => {
+                assert!(
+                    err.get_ref().is_some_and(|e| e.is::<TooManySonames>()),
+                    "{err}"
+                );
+                // The file is read four ways at most (two widths, two byte orders), which find
+                // at most six starts per 16 bytes of dynamic entries, so 65537 starts take over
+                // 170 KiB. A refusal of an input of 128 KiB or less is a bug.
+                assert!(data.len() > 1 << 17, "refused {} bytes", data.len());
+            }
+        }
     }
     // TASK-401: the Go build info search, which reads the same untrusted ELF.
     let _ = scratchsmith::resolver::has_go_build_info(data);

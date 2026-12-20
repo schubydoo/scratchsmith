@@ -102,7 +102,8 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
-      refuses any ELF in the tree whose soname has a `..` part.
+      refuses any ELF in the tree whose soname has a `..` part, and any ELF with
+      [more than 65536 `DT_SONAME` entries to check](deprecations.md#an-elf-with-more-than-65536-dt_soname-entries-to-check).
     - Other cache rules: for another architecture, packed from a
       [`--sysroot`](usage.md#pack-against-a-sysroot), Scratchsmith writes the cache in that
       format itself, since `ldconfig` skips libraries it cannot load. A musl binary gets no
