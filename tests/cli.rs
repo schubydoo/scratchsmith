@@ -570,32 +570,6 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
 }
 
 #[test]
-fn a_full_stderr_ends_a_run_under_actions_as_it_does_outside() {
-    // --verbose writes to stderr. Only stdout's filter reads on after a failed write
-    // (decision-119), so a full stderr ends the run as eprintln! does outside Actions: a panic,
-    // 101 in the dev profile, an abort in release. So the test compares the two runs.
-    let run = |actions: bool| {
-        let full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .expect("open /dev/full");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
-        cmd.args(["graph", "--verbose", "/usr/bin/id"])
-            .stdout(std::process::Stdio::null())
-            .stderr(full);
-        if actions {
-            cmd.env("GITHUB_ACTIONS", "true");
-        } else {
-            cmd.env_remove("GITHUB_ACTIONS");
-        }
-        cmd.status().expect("failed to run scratchsmith binary")
-    };
-    let outside = run(false);
-    assert!(!outside.success(), "{outside}");
-    assert_eq!(run(true), outside);
-}
-
-#[test]
 fn doctor_asks_each_tool_its_own_version_command() {
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
     // output shapes: syft opens with an `Application:` line, cosign with an ASCII banner.

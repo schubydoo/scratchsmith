@@ -1671,7 +1671,8 @@ File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_E
 `$GITHUB_STEP_SUMMARY`.
 
 Under GitHub Actions, a failed write to standard output, a closed pipe such as `| head` included,
-prints `error: writing stdout failed:` with the reason on standard error and exits 1.
+prints `error: writing stdout failed:` with the reason on standard error and exits 1. A usage error
+still exits 2.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

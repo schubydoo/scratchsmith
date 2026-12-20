@@ -381,9 +381,15 @@ fn pump(
     }
     if ok {
         n.finish(&mut out);
-        if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
-            if let Some(failed) = failed {
-                record(failed, err);
+        match failed {
+            Some(failed) => {
+                if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
+                    record(failed, err);
+                }
+            }
+            None => {
+                let _ = to.write(&out, &mut n);
+                let _ = to.finish();
             }
         }
     }
@@ -594,6 +600,28 @@ mod tests {
                 assert_eq!(out, whole, "chunks of {size}");
             }
         }
+    }
+
+    #[test]
+    fn without_a_slot_the_pump_stops_at_a_write_error() {
+        use std::io::Write as _;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        writer.write_all(b"a line\n").unwrap();
+        // The writer stays open, so a pump that drained would never return.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            pump(reader, full, Neutraliser::default(), None);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            "the stderr and hook pumps stop at a write error, as before TASK-602"
+        );
+        drop(writer);
     }
 
     #[test]
