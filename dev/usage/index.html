@@ -1957,7 +1957,13 @@ advisory.</p>
   <code>--sbom</code> or <code>--scan</code> is on, a <code>sbom</code> that you set fails too. The default <code>sbom</code> turns off
   quietly there. The report still names the packages, and the SBOM and the scan see none.</li>
 <li>If <code>rpmdb --exportdb</code> ends its output but has not exited 5 seconds later, scratchsmith stops
-  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail.</li>
+  it. Then the records are missing, as with rpm 4.11 above, and the same outputs fail. The
+  default <code>sbom</code> turns off with a warning (see below).</li>
+<li>Only when <code>rpmdb</code> prints no header, exits, and says that <code>--exportdb</code> is an unknown option,
+  as rpm 4.11 does, the default <code>sbom</code> turns off quietly. If the records fail for any other
+  reason, the default <code>sbom</code> turns off with a warning that names the cause. Such reasons are
+  that stop, a failed <code>rpmdb</code>, or a header list that rpm cannot read. The SBOM then has no
+  package records, and the scan does not see the packages. The pack does not fail.</li>
 <li>Some packs write no records: <code>--packages report</code>, or the default without <code>--sbom</code> or <code>--scan</code>.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.</li>
