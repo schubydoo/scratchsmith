@@ -420,7 +420,7 @@ jobs:
           use-cache: false
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-zigbuild@0.24.0
+          tool: cargo-zigbuild@0.25.0
       # Debug build: the point is the link, not optimization — reuse the warm cache
       # instead of the slow LTO release profile (this is on the required-checks path).
       - name: Build (static musl via zig)
