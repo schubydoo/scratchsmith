@@ -7,10 +7,14 @@
 #   docker run --rm -v "$PWD:/w" -w /w ghcr.io/schubydoo/scratchsmith:toolbox \
 #     pack --oci-archive out.oci.tar ./app          # daemonless — no socket needed
 #
-# The default `docker load` sink needs a host engine, so mount its socket — which is
-# root-equivalent on the host, so prefer the daemonless --push / --oci-archive sinks in CI:
+# The default sink, the container-engine load, runs `docker load` here (the image ships only the
+# docker CLI). It needs a host engine, so mount its socket — which is root-equivalent on the
+# host, so prefer the daemonless --push / --oci-archive sinks in CI:
 #
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock ...:toolbox pack ./app
+#
+# A dynamic program built on the host usually needs host libraries this image lacks: mount the
+# host root and pass `--sysroot /host` (docs/usage.md, the :toolbox section).
 #
 # Runs as root by design: it's an ephemeral build tool (`docker run --rm`) that needs the docker
 # socket for the default sink — not a long-running service. (Non-root-by-default is a property of

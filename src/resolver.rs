@@ -1147,8 +1147,9 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // the length it reported, because a procfs file reports 0 and still has content, but not past
 // `device_cap` too: a tracefs pipe is a regular file of length 0 that never ends. A FIFO ends
 // when its writer closes, so an operator can still pipe a real library into `graph`
-// (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one: `resolve_with` refuses a FIFO that
-// a name out of an ELF resolves to, and PT_INTERP must be a regular file.
+// (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one:
+// every walk (`resolve_with`'s and the musl library walk) refuses a FIFO that a name out of an
+// ELF resolves to, and PT_INTERP must be a regular file.
 // Returns the file too, still open, when it is a regular file, with the stamp of the read.
 // With `regular_only`, any other file reads as no bytes, and a FIFO is opened without waiting
 // for a writer.
@@ -1701,7 +1702,8 @@ struct WalkItem<I> {
     /// The object's real path.
     obj_path: PathBuf,
     /// Where the object was found, which is what `$ORIGIN` names. Both walks take it from the
-    /// name the loader opened, not the symlink target, and from the real path for the binary. A
+    /// name the loader opened, not the symlink target, and from the real path for the walk's
+    /// first object: the binary, or the library that a musl library walk starts at. A
     /// relative hit has only its real path as an absolute directory.
     found_at: PathBuf,
     /// The object's ELF info.
@@ -2432,7 +2434,7 @@ impl<'a> GlibcWalk<'a> {
     // it exited 0 and reported a tree with a whole branch absent. `pack` did fail, but
     // only later and for the wrong reason: the library is pushed to `resolution.libs`
     // first (`record_hit`), and the stager's copy of that same unreadable file failed, so the
-    // error named a copy. `check_lib_policy` runs after `stager::stage`, so the
+    // error named a copy. `check_lib_policy` runs after `stager::stage_with_includes`, so the
     // --require/--deny gate was never reached rather than blind.
     fn refuse_and_pin(
         &mut self,
@@ -2444,7 +2446,7 @@ impl<'a> GlibcWalk<'a> {
         // A name out of an ELF that reaches a file that is not a regular one is refused unread.
         refuse_unless_regular(&object.obj_path, soname, real, declared)?;
         // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
-        // A FIFO swapped in after that stat is not waited on (TASK-562).
+        // A FIFO swapped in after `refuse_unless_regular`'s stat is not waited on (TASK-562).
         let (read, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
         // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
@@ -4179,7 +4181,7 @@ fn dirs_for_display(dirs: &[PathBuf]) -> String {
     shown.join(", ")
 }
 
-// A readable name for an ELF `e_type`, for the refusal messages above and the stager's.
+// A readable name for an ELF `e_type`, for the resolver's refusal messages and the stager's.
 pub(crate) fn elf_type_name(e_type: u16) -> String {
     use goblin::elf::header::{ET_CORE, ET_EXEC, ET_REL};
     match e_type {

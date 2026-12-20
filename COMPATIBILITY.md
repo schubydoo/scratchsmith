@@ -36,7 +36,14 @@ A breaking change to any of these requires a new **major** version. This page is
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
       error from clap, or a refusal made after the parse. Examples are `--watch --format json`,
       `pack` with no binary, and a config value that conflicts with a flag.
-    - `1` on any other failure, such as a failed pack.
+    - `1` on any other failure, such as a failed pack. When a command runs, a failed write of
+      its output to standard output is a failure too. Under GitHub Actions
+      (`GITHUB_ACTIONS=true`), scratchsmith then prints `error: writing stdout failed: <reason>`
+      on standard error and exits `1`. A run that already exits `2` for a usage error still
+      exits `2`. A write to a closed pipe counts too: after `head` exits, the next write into
+      `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
+      covered and keeps its own exit code. Outside Actions, a failed write to standard output
+      can still end the run with a panic.
 
   The exceptions and history:
     - Signals: a run ended by a signal still ends by that signal. New: as PID 1 of a pid
@@ -49,6 +56,10 @@ A breaking change to any of these requires a new **major** version. This page is
     - History: before 2.0.0, a refusal made after the parse exited `1`. That change is a 2.0.0
       break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
       refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
+    - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
+      standard output could exit `0`, and the output was lost. From 2.6.4 it exits `1`. That
+      change shipped as a fix, not a break, because exit `0` means success, and such a run did
+      not succeed.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
@@ -117,8 +128,10 @@ change:
   (`BLESS=1 cargo test --test cli_surface`). The golden records clap defaults only. A default
   that the code sets, such as the `--packages` default, does not change the golden, so review
   such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
-  a flag's `global` setting. A new rule of that kind tightens validation without changing the
-  golden, so review it by hand too. The golden also lists the ecosystem words of `pack`, and
+  a flag's `global` setting. The usage spec in the next item records a conflict and
+  `global`, so its CI job catches a new conflict or a lost `global`. A new `requires` rule changes
+  neither file. It tightens validation, so review it by hand. The golden also lists the
+  ecosystem words of `pack`, and
   `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks
   that each word reads the same in all three places.
 - **CLI surface against the last release**: `tests/usage_spec.rs` keeps the

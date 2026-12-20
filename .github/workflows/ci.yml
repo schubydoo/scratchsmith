@@ -594,7 +594,9 @@ jobs:
           # Keep USAGE_VERSION equal to the usage-lib pin in Cargo.toml: both specs come from
           # that crate, and a spec from another version can read as a false break. Bump the two
           # in one PR. tests/usage_spec.rs (the_usage_cli_in_ci_is_the_usage_lib_version) fails
-          # when they differ. The shared Renovate preset does not group them yet.
+          # when they differ. The shared Renovate preset groups the two in one PR, with no
+          # automerge, and rewrites USAGE_SHA256. That PR still needs the by-hand re-baseline
+          # of the released spec in CONTRIBUTING.md.
           # renovate: datasource=github-releases depName=jdx/usage
           USAGE_VERSION: "7.6.1"
           USAGE_SHA256: "815761db2bfb98551f3ab9615d91524efa3f2d7b3404717a1f2d82e5f1c0c8f5"
