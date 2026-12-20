@@ -213,28 +213,24 @@ impl FakeRpm {
 
     /// Turn this host into one whose `rpmdb` has no `--exportdb` (rpm 4.11). Calls still log.
     pub fn without_exportdb(&self) {
-        let rpmdb = self.tools.join("rpmdb");
-        let body = format!("#!/bin/sh\n{LOG}\necho \"rpmdb: $1: unknown option\" >&2; exit 1\n");
-        std::fs::write(rpmdb, body).unwrap();
+        let body = format!("{LOG}\necho \"rpmdb: $1: unknown option\" >&2; exit 1");
+        self.rewrite("rpmdb", &body);
     }
 
     /// Run `export` (shell) for `rpmdb --exportdb`. `$FAKE_HEADERS` holds the one good header.
     pub fn exportdb(&self, export: &str) {
-        std::fs::write(
-            self.tools.join("rpmdb"),
-            format!("#!/bin/sh\n{}\n", rpmdb_script(export)),
-        )
-        .unwrap();
+        self.rewrite("rpmdb", &rpmdb_script(export));
     }
 
     /// Answer some rpm questions differently: `arms` are shell `case` arms on "$*", tried
     /// before the fake's own. `$5` is the path of an `rpm -qf --qf ROW -- <path>`.
     pub fn answer(&self, arms: &str) {
-        std::fs::write(
-            self.tools.join("rpm"),
-            format!("#!/bin/sh\n{}\n", rpm_script(arms)),
-        )
-        .unwrap();
+        self.rewrite("rpm", &rpm_script(arms));
+    }
+
+    // Through fake_tools_dir's writer, for the same ETXTBSY reason. `tools` is `<dir>/tools`.
+    fn rewrite(&self, name: &str, body: &str) {
+        fake_tools_dir(self.tools.parent().unwrap(), &[(name, body)]);
     }
 
     /// Every rpm and rpmdb call so far, each as `[LC_ALL value, program, args...]`.
