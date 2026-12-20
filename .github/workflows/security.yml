@@ -119,8 +119,8 @@ jobs:
           # renovate: datasource=github-releases depName=jdx/arbitre
           ARBITRE_VERSION: "3.1.0"
           ARBITRE_SHA256: "158fc62366da34cf3461e2b606ca64026c62bbc1c85b2e4b97d31a64ed9a13e9"
-          # The download and the attestation lookup read a public repository, so the
-          # job token is enough.
+          # The download, the tag-commit lookup and the attestation lookup read a public
+          # repository, so the job token is enough.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
