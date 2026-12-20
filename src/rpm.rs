@@ -946,7 +946,7 @@ mod tests {
             (None, "Its messages: rpmdb: gone"),
             (
                 Some(Unsent::Open),
-                "a process it left behind still held its stderr open",
+                "a process it left behind still held its stderr open: rpmdb: gone",
             ),
             (
                 Some(Unsent::Unchecked),
