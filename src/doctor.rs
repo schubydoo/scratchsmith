@@ -36,7 +36,7 @@ enum Probe {
     Rpm,
 }
 
-// ldconfig lives in a system sbin that may be off PATH, so it gets extra candidates.
+// Every tool but tini also gets the system sbins after PATH (see `locate`), for ldconfig.
 const TOOLS: &[Tool] = &[
     Tool {
         name: "ldconfig",
@@ -182,7 +182,7 @@ fn probe_with(run: Runner) -> Vec<ToolStatus> {
     TOOLS.iter().map(|tool| probe_tool(tool, run)).collect()
 }
 
-/// Print the report. `doctor` itself always exits 0; missing tools are informational.
+/// Print the report. `doctor` exits 0 whatever tools are missing; they are informational.
 pub fn run() -> Result<()> {
     // Panics like the old println! did, so a full or broken stdout keeps its old exit code.
     render(&probe(), &mut std::io::stdout().lock())

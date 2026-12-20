@@ -444,7 +444,7 @@ pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
 /// keeps its own test against `/` on purpose: it refuses to build a database there.
 ///
 /// There is no `Deref` to `Path`, so a test such as `as_os_str().is_empty()` needs an explicit
-/// [`Root::path`] call and cannot slip in through `Deref` in place of `is_host`.
+/// [`Root::path`] or `as_ref` call and cannot slip in through `Deref` in place of `is_host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root(PathBuf);
 

@@ -2236,7 +2236,7 @@ mod tests {
     const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
 
     #[test]
-    fn apply_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
+    fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
         let source = crate::fetch::PackedSource {
             image_path: "/usr/local/bin/hello".into(),
             report: crate::fetch::SourceReport {
