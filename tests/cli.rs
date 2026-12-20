@@ -558,6 +558,7 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
             .expect("open /dev/full")
     };
     // The error line cannot be written either, and must not panic: the exit code still tells.
+    // Exit 1 here is told apart from the panic's 101. The previous test pins the stderr line.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
         .env("GITHUB_ACTIONS", "true")
@@ -569,20 +570,29 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
 }
 
 #[test]
-fn graph_keeps_exit_0_under_actions_when_only_stderr_is_full() {
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .expect("open /dev/full");
-    // --verbose writes to stderr. Only a failed write to stdout fails the run.
-    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["graph", "--verbose", "/usr/bin/id"])
-        .env("GITHUB_ACTIONS", "true")
-        .stdout(std::process::Stdio::null())
-        .stderr(full)
-        .status()
-        .expect("failed to run scratchsmith binary");
-    assert_eq!(out.code(), Some(0));
+fn a_full_stderr_ends_a_run_under_actions_as_it_does_outside() {
+    // --verbose writes to stderr. Only stdout's filter reads on after a failed write
+    // (decision-119), so a full stderr ends the run as eprintln! does outside Actions: a panic,
+    // 101 in the dev profile, an abort in release. So the test compares the two runs.
+    let run = |actions: bool| {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        cmd.args(["graph", "--verbose", "/usr/bin/id"])
+            .stdout(std::process::Stdio::null())
+            .stderr(full);
+        if actions {
+            cmd.env("GITHUB_ACTIONS", "true");
+        } else {
+            cmd.env_remove("GITHUB_ACTIONS");
+        }
+        cmd.status().expect("failed to run scratchsmith binary")
+    };
+    let outside = run(false);
+    assert!(!outside.success(), "{outside}");
+    assert_eq!(run(true), outside);
 }
 
 #[test]

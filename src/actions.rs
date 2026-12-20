@@ -276,7 +276,7 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let (tx, done) = mpsc::channel();
     // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
-        pump(reader, to, Neutraliser::for_hooks(), &Mutex::new(None));
+        pump(reader, to, Neutraliser::for_hooks(), None);
         let _ = tx.send(());
     });
     Ok(Some(HookOutput { writer, done }))
@@ -307,20 +307,16 @@ fn route() -> std::io::Result<Routed> {
         std::io::stderr().as_fd().try_clone_to_owned()?,
     ];
     let (tx, done) = mpsc::channel();
-    let stdout_failed = Arc::new(Mutex::new(None));
+    let stdout_failed: Arc<Mutex<Option<std::io::Error>>> = Arc::default();
     for (i, original) in originals.iter().enumerate() {
         let (reader, writer) = std::io::pipe()?;
         let to = std::fs::File::from(original.try_clone()?);
         let tx = tx.clone();
         // Only a failed write to standard output fails the run.
-        let failed = if i == 0 {
-            Arc::clone(&stdout_failed)
-        } else {
-            Arc::default()
-        };
+        let failed = (i == 0).then(|| Arc::clone(&stdout_failed));
         // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
-            pump(reader, to, Neutraliser::default(), &failed);
+            pump(reader, to, Neutraliser::default(), failed.as_deref());
             let _ = tx.send(());
         });
         match i {
@@ -354,20 +350,16 @@ fn route() -> std::io::Result<Routed> {
     })
 }
 
-// Puts the first write error in `failed` when it happens. After it, the pump reads on to the
-// end and drops what it reads, so a writer to the pipe never meets a closed pipe.
+// Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
+// With it, the pump puts the first write error there when it happens, then reads on to the end
+// and drops what it reads, so a writer to the pipe never meets a closed pipe. Only standard
+// output's pump drains (decision-119).
 fn pump(
     mut from: std::io::PipeReader,
     to: std::fs::File,
     mut n: Neutraliser,
-    failed: &Mutex<Option<std::io::Error>>,
+    failed: Option<&Mutex<Option<std::io::Error>>>,
 ) {
-    let record = |err| {
-        failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert(err);
-    };
     let mut to = Lines::new(to);
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
@@ -379,7 +371,10 @@ fn pump(
             Ok(len) => n.feed(&buf[..len], &mut out),
         }
         if let Err(err) = to.write(&out, &mut n) {
-            record(err);
+            let Some(failed) = failed else {
+                return;
+            };
+            record(failed, err);
             ok = false;
         }
         out.clear();
@@ -387,9 +382,18 @@ fn pump(
     if ok {
         n.finish(&mut out);
         if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
-            record(err);
+            if let Some(failed) = failed {
+                record(failed, err);
+            }
         }
     }
+}
+
+fn record(failed: &Mutex<Option<std::io::Error>>, err: std::io::Error) {
+    failed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(err);
 }
 
 // A failed write to standard output is a failure (1), but a usage error (2) stays.
@@ -604,7 +608,7 @@ mod tests {
         let feeder =
             std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
         let failed = std::sync::Mutex::new(None);
-        pump(reader, full, Neutraliser::default(), &failed);
+        pump(reader, full, Neutraliser::default(), Some(&failed));
         assert_eq!(
             failed.into_inner().unwrap().map(|e| e.kind()),
             Some(std::io::ErrorKind::StorageFull)
