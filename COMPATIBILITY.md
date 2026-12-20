@@ -128,8 +128,8 @@ change:
   (`BLESS=1 cargo test --test cli_surface`). The golden records clap defaults only. A default
   that the code sets, such as the `--packages` default, does not change the golden, so review
   such a change by hand. It also does not record clap's `requires` and `conflicts_with` rules or
-  a flag's `global` setting. The usage spec in the next item records both. So its CI job
-  catches a new conflict or a lost `global`. A new `requires` rule changes
+  a flag's `global` setting. The usage spec in the next item records a conflict and
+  `global`, so its CI job catches a new conflict or a lost `global`. A new `requires` rule changes
   neither file. It tightens validation, so review it by hand. The golden also lists the
   ecosystem words of `pack`, and
   `each_ecosystem_word_is_the_same_on_the_command_line_in_the_config_and_in_the_report` checks

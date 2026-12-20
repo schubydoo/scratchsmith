@@ -1695,7 +1695,8 @@ Under GitHub Actions, when a command fails to write its output to standard outpu
 prints `error: writing stdout failed:` with the reason on standard error and exits 1. A write to a
 closed pipe fails too: when `head` exits before scratchsmith ends its output, scratchsmith exits 1.
 `head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. A step with
-no `shell:` key runs `bash -e {0}`, which has no `pipefail`. When the
+no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is
+no bash), which has no `pipefail`. When the
 pipe takes the whole output before `head` exits, no write fails, so scratchsmith exits 0. A usage
 error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
 code.
