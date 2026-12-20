@@ -253,12 +253,21 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 bail!("{cause:#}, and rpmdb --exportdb failed ({status}). Its messages:{quoted}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-            // every `rpm -qf`, then prints nothing here but an "unknown option" message.
-            Ok(_) if count == 0 => bail!(
-                "rpmdb --exportdb failed ({status}). The package records need an rpm that has \
-                 --exportdb, which rpm 4.11 does not; --packages report works without them. \
-                 Its messages:{quoted}"
-            ),
+            // every `rpm -qf`, then prints no header, exits 1, and popt says "rpmdb: --exportdb:
+            // unknown option" (LC_ALL=C). Any other failure with no header is no rpm 4.11.
+            Ok(_)
+                if count == 0
+                    && status.code().is_some()
+                    && String::from_utf8_lossy(&messages)
+                        .contains("--exportdb: unknown option") =>
+            {
+                return Err(NoExportdb(format!(
+                    "rpmdb --exportdb failed ({status}). The package records need an rpm that \
+                     has --exportdb, which rpm 4.11 does not; --packages report works without \
+                     them. Its messages:{quoted}"
+                ))
+                .into())
+            }
             _ => bail!("rpmdb --exportdb failed ({status}). Its messages:{quoted}"),
         }
     }
@@ -266,6 +275,20 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     no_header_lost(wanted, &matched)?;
     Ok(kept)
 }
+
+/// The records failed as an rpm with no `rpmdb --exportdb` (rpm 4.11) fails: rpmdb printed no
+/// header, exited with a code, and called `--exportdb` an unknown option. The default
+/// `--packages` goes without the records quietly for this cause alone; any other cause warns.
+#[derive(Debug)]
+pub(crate) struct NoExportdb(String);
+
+impl std::fmt::Display for NoExportdb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoExportdb {}
 
 // Whether `status` is an end by one of `signals`, or by the exit code 128 + signal that rpm
 // 4.14 and 4.16 give when they catch it (143 for SIGTERM).

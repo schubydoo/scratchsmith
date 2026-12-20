@@ -326,6 +326,13 @@ impl std::fmt::Display for RecordsFailed {
 
 impl std::error::Error for RecordsFailed {}
 
+impl RecordsFailed {
+    /// Why the records failed.
+    pub fn cause(&self) -> &anyhow::Error {
+        &self.cause
+    }
+}
+
 // Run `lookup` only once the rpm database under `root` has passed `database_in_root`. A
 // database path rpm did not give is an error, never a skipped check (TASK-358).
 fn rpm_checked<T>(
