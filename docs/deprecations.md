@@ -237,6 +237,16 @@ and no build tool writes `..` into one, so no working image depends on it. A son
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.
 
+### An ELF with more `DT_SONAME` entries than any linker writes
+
+The soname check above reads every `DT_SONAME` entry of an ELF. Through 2.6.3, it held a copy
+of every dynamic entry and every name in memory, so a crafted file with a long dynamic section
+made it hold more memory than the file's size.
+
+Now the check holds a fixed amount of memory. It counts the names to check, once for each way
+that `ldconfig` may read the file. Past 65536, `pack` refuses the file, names it, and exits
+`1`. A linker writes one `DT_SONAME` entry, so no working library is refused.
+
 ### An archive entry or a piped archive with no size limit
 
 Through 2.6.1, `unpack` held every blob of an image archive in memory. Through 1.7.2, a large

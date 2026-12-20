@@ -1,6 +1,9 @@
 //! The soname check that `pack` runs on every staged ELF reads the DT_SONAME entries as they
 //! come, so the memory it holds does not grow with the dynamic section (TASK-605). A counting
 //! allocator measures the peak of the bytes held during the check.
+//!
+//! The counters are global to this test binary, so this file must keep a single test: another
+//! one running beside it would add its own allocations to the peak.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -30,11 +33,11 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-// An ELF64 shared object whose dynamic section holds DT_STRTAB, then `sonames` DT_SONAME
-// entries that all name "libx.so", then DT_NULL.
-fn many_sonames(sonames: usize) -> Vec<u8> {
+// An ELF64 shared object whose dynamic section holds DT_STRTAB, `others` DT_DEBUG entries,
+// then `sonames` DT_SONAME entries that all name "libx.so", then DT_NULL.
+fn many_sonames(others: usize, sonames: usize) -> Vec<u8> {
     let dyn_off = 64 + 2 * 56;
-    let dyn_len = (sonames + 2) * 16;
+    let dyn_len = (others + sonames + 2) * 16;
     let str_off = dyn_off + dyn_len;
     let strtab = b"libx.so\0";
     let total = (str_off + strtab.len()) as u64;
@@ -62,6 +65,7 @@ fn many_sonames(sonames: usize) -> Vec<u8> {
         b.extend(word.to_le_bytes());
     }
     let entries = std::iter::once((5, str_off as u64)) // DT_STRTAB
+        .chain(std::iter::repeat_n((21, 0), others)) // DT_DEBUG
         .chain(std::iter::repeat_n((14, 0), sonames)) // DT_SONAME
         .chain([(0, 0)]); // DT_NULL
     for (tag, val) in entries {
@@ -72,8 +76,9 @@ fn many_sonames(sonames: usize) -> Vec<u8> {
     b
 }
 
-// The peak of the bytes held while `pack`'s check reads `file` in 4 KiB blocks.
-fn peak_of_check(file: &[u8]) -> usize {
+// The peak of the bytes held while `pack`'s check reads `file` in 4 KiB blocks, and whether it
+// refused the file.
+fn peak_of_check(file: &[u8]) -> (usize, bool) {
     let before = HELD.load(Relaxed);
     PEAK.store(before, Relaxed);
     let found = scratchsmith::ldcache::climbing_soname_read(file.len() as u64, 4096, |buf, at| {
@@ -81,21 +86,30 @@ fn peak_of_check(file: &[u8]) -> usize {
         Ok(())
     });
     let peak = PEAK.load(Relaxed) - before;
-    assert_eq!(found.unwrap(), None);
-    peak
+    match &found {
+        Ok(name) => assert_eq!(*name, None),
+        Err(err) => assert!(err.to_string().contains("DT_SONAME"), "{err}"),
+    }
+    (peak, found.is_err())
 }
 
-// Dynamic sections of 2 MiB and 16 MiB hold the same peak, under 1 MiB: 8 blocks of 4 KiB and
-// up to 65536 starts of 8 bytes. The check that listed every entry and start held 6 MiB and
-// 48 MiB.
+// Dynamic sections of 3 MiB and 17 MiB, each with the 65536 DT_SONAME entries the check holds,
+// and one with an entry more, which it refuses, hold the same peak, under 1 MiB. The bound: 8
+// blocks of 4 KiB (32 KiB), and the list of starts, 8 bytes each, which grows by doubling to
+// 512 KiB and so holds 256 KiB + 512 KiB at its last growth: 800 KiB in all. The check that
+// listed every entry and start held 16 bytes per entry more.
 #[test]
 fn the_soname_check_holds_a_fixed_amount_of_memory() {
-    let mut peaks = Vec::new();
-    for sonames in [1 << 17, 1 << 20] {
-        let file = many_sonames(sonames);
-        assert!(file.len() > sonames * 16);
-        peaks.push(peak_of_check(&file));
-    }
+    let held = 1 << 16;
+    let cases = [(1 << 17, held), (1 << 20, held), (1 << 20, held + 1)];
+    let (peaks, refused): (Vec<usize>, Vec<bool>) = cases
+        .iter()
+        .map(|&(others, sonames)| peak_of_check(&many_sonames(others, sonames)))
+        .unzip();
     assert!(peaks.iter().all(|&p| p < 1 << 20), "peaks {peaks:?}");
-    assert!(peaks[1] <= peaks[0] + (1 << 12), "peaks {peaks:?}");
+    assert!(
+        peaks.iter().all(|&p| p <= peaks[0] + (1 << 12)),
+        "peaks {peaks:?}"
+    );
+    assert_eq!(refused, [false, false, true]);
 }

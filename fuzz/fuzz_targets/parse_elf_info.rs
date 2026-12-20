@@ -19,14 +19,18 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // TASK-554: the staged tree is read in blocks, and must find exactly the name a whole read
-    // finds, at any block size.
+    // finds, at any block size. TASK-605: the block read alone refuses a file with more than
+    // 65536 name starts, and the read here never fails, so that is its only error.
     for block in [3, 64, 4096] {
         let blocks =
             scratchsmith::ldcache::climbing_soname_read(data.len() as u64, block, |buf, at| {
                 buf.copy_from_slice(&data[at as usize..][..buf.len()]);
                 Ok(())
             });
-        assert_eq!(blocks.unwrap(), whole, "block {block}");
+        match blocks {
+            Ok(name) => assert_eq!(name, whole, "block {block}"),
+            Err(err) => assert!(err.to_string().contains("DT_SONAME entries"), "{err}"),
+        }
     }
     // TASK-401: the Go build info search, which reads the same untrusted ELF.
     let _ = scratchsmith::resolver::has_go_build_info(data);

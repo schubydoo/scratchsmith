@@ -220,22 +220,23 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 ///
 /// Each name is copied, so the cost grows with the number of names times their length: many
 /// DT_SONAME entries into one long NUL-free tail cost the square of the file size. `pack` runs
-/// [`climbing_soname_read`], whose cost is linear in the file size. This list is for tests and
-/// fuzzing.
+/// [`climbing_soname_read`], whose cost is linear in the file size and whose memory is fixed.
+/// This list is for tests and fuzzing.
 #[doc(hidden)]
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
-/// between its `/`s, or `None`. The DT_SONAME entries are read as they come, and their start
-/// offsets judged in sorted batches of up to `STARTS_HELD` (65536), so the memory it holds is
-/// fixed, besides the name it returns (TASK-605). Within a batch the cost is linear in the file
-/// size, besides the sort, however many of its entries point into one string: each byte is read
-/// a small, fixed number of times, and only the name it returns is copied (TASK-579). Each later
-/// batch can read the names' bytes again.
+/// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
+/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
+/// read a small, fixed number of times, and only the name it returns is copied (TASK-579). It
+/// holds every start; [`climbing_soname_read`] holds at most 65536 and refuses a file with more.
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
-    climbing_soname_in(bytes)
+    match climbing_soname_in(bytes, usize::MAX) {
+        Ok(name) => name,
+        Err(TooManyStarts) => unreachable!("no more than usize::MAX starts fit in memory"),
+    }
 }
 
 /// [`climbing_soname`] over a file of `size` bytes, read in blocks of `block` bytes, and only the
@@ -244,16 +245,28 @@ pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
 /// `climbing_soname` gives for the whole file. At most `BLOCKS_HELD` (8) blocks are held at a
 /// time, so a block can be read again. A failed read fails the call: no name is judged with a
 /// block missing. A `block` of 0 counts as 1.
+///
+/// The DT_SONAME entries are read as they come, so none is held. Their name starts are held, at
+/// most `STARTS_HELD` (65536) of them, counted over every way the file is read: a file with more
+/// fails the call with an `InvalidData` error, which keeps the memory fixed, besides the name it
+/// returns, and the cost linear in the file size (TASK-605). A linker writes one DT_SONAME entry.
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
     read: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
 ) -> std::io::Result<Option<Vec<u8>>> {
     let bytes = BlockBytes::new(size, block, read);
-    let name = climbing_soname_in(&bytes);
-    match bytes.error.into_inner() {
-        Some(err) => Err(err),
-        None => Ok(name),
+    let name = climbing_soname_in(&bytes, STARTS_HELD);
+    match (bytes.error.into_inner(), name) {
+        (Some(err), _) => Err(err),
+        (None, Ok(name)) => Ok(name),
+        (None, Err(TooManyStarts)) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "it has more than {STARTS_HELD} DT_SONAME entries to check, where a linker \
+                 writes one; refusing it as a crafted file"
+            ),
+        )),
     }
 }
 
@@ -282,9 +295,13 @@ impl SonameBytes for [u8] {
 // cache stays this size however long a run is (TASK-584).
 const BLOCKS_HELD: usize = 8;
 
-// The most name starts `climbing_soname_in` holds. Past this many, they are judged in batches
-// (TASK-605). Only a crafted file has more than one DT_SONAME entry.
+// The most name starts `climbing_soname_read` holds, all readings together: a file with more is
+// refused (TASK-605). Only a crafted file has more than one DT_SONAME entry.
 const STARTS_HELD: usize = 1 << 16;
+
+// A file with more name starts than the check holds.
+#[derive(Debug)]
+struct TooManyStarts;
 
 // The blocks read last, by block number, so the cost follows the blocks touched. After a failed
 // read every byte reads as missing, and `climbing_soname_read` returns the error.
@@ -398,34 +415,30 @@ fn raw_sonames_in<B: SonameBytes + ?Sized>(bytes: &B) -> Vec<Vec<u8>> {
 // non-NUL bytes, so the names that start in one run share its tail. A `..` part that follows a
 // `/` belongs to every name that starts before that `/`, so each run is scanned once, from the
 // first start in it, for the last such part. A `..` part at the very start of a name is checked
-// on its own, in three bytes. The starts are held in batches of `STARTS_HELD`, each judged on
-// its own; the first by offset of each batch's finds is the answer.
-fn climbing_soname_in<B: SonameBytes + ?Sized>(bytes: &B) -> Option<Vec<u8>> {
-    let mut first: Option<u64> = None;
-    let mut held = Vec::new();
+// on its own, in three bytes. Past `held_max` starts, the file is refused before any name is
+// read.
+fn climbing_soname_in<B: SonameBytes + ?Sized>(
+    bytes: &B,
+    held_max: usize,
+) -> Result<Option<Vec<u8>>, TooManyStarts> {
+    let mut starts = Vec::new();
+    let mut over = false;
     name_starts(bytes, &mut |start| {
-        // A start at or past one found cannot come first.
-        if first.is_some_and(|first| start >= first) {
-            return;
-        }
-        held.push(start);
-        if held.len() == STARTS_HELD {
-            first = first_climbing(bytes, &mut held).or(first);
+        if starts.len() < held_max {
+            starts.push(start);
+        } else {
+            over = true;
         }
     });
-    first = first_climbing(bytes, &mut held).or(first);
-    first.map(|start| name_at(bytes, start))
-}
-
-// The first of `starts` by offset whose name has a `..` part, which empties `starts`.
-fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &mut Vec<u64>) -> Option<u64> {
+    if over {
+        return Err(TooManyStarts);
+    }
     starts.sort_unstable();
-    let found = climbing_in_sorted(bytes, starts);
-    starts.clear();
-    found
+    Ok(first_climbing(bytes, &starts).map(|start| name_at(bytes, start)))
 }
 
-fn climbing_in_sorted<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<u64> {
+// The first of the sorted `starts` whose name has a `..` part.
+fn first_climbing<B: SonameBytes + ?Sized>(bytes: &B, starts: &[u64]) -> Option<u64> {
     // The run scanned last: where it ends, and the `/` before its last `..` part.
     let mut run: Option<(u64, Option<u64>)> = None;
     for &start in starts {
@@ -1070,7 +1083,7 @@ pub(crate) mod tests {
                 bytes: &file,
                 reads: Default::default(),
             };
-            let found = climbing_soname_in(&counted);
+            let found = climbing_soname_in(&counted, STARTS_HELD).unwrap();
             assert_eq!(found.is_some(), strings.ends_with(b"/.."));
             let reads = counted.reads.get();
             assert!(
@@ -1097,7 +1110,7 @@ pub(crate) mod tests {
                     buf.copy_from_slice(&file[at as usize..][..buf.len()]);
                     Ok(())
                 });
-                let found = climbing_soname_in(&bytes);
+                let found = climbing_soname_in(&bytes, STARTS_HELD).unwrap();
                 assert_eq!(found.is_some(), strings.ends_with(b"/.."));
                 let blocks = file.len().div_ceil(block);
                 assert!(blocks > 4 * BLOCKS_HELD, "{blocks} blocks");
@@ -1155,35 +1168,41 @@ pub(crate) mod tests {
         }
     }
 
-    // TASK-605: past `STARTS_HELD` DT_SONAME entries, the starts are judged in batches, and the
-    // name found is still the first by offset: here the second batch finds one before the
-    // first batch's, and a batch of names past the one found finds none.
+    // TASK-605: past `STARTS_HELD` name starts, all readings together, the block read refuses
+    // the file before it reads a name, so its reads stay linear in the file size. Here
+    // `2 * STARTS_HELD + 1` starts point into one 8 MiB tail with no NUL. A check that judged
+    // the starts in batches of `STARTS_HELD` read the tail again for each batch.
     #[test]
-    fn starts_judged_in_batches_find_the_first_name_by_offset() {
-        let strings = b"a/..\0b/..\0lib\0";
-        let batch = |start: u64| std::iter::repeat_n(start, STARTS_HELD - 1);
-        let cases: [(Vec<u64>, Option<&[u8]>); 3] = [
-            (
-                [5].into_iter().chain(batch(10)).chain([0]).collect(),
-                Some(b"a/.."),
-            ),
-            (
-                [0].into_iter().chain(batch(10)).chain([5]).collect(),
-                Some(b"a/.."),
-            ),
-            (batch(10).chain(batch(10)).chain([10]).collect(), None),
-        ];
-        for (starts, want) in cases {
-            assert!(starts.len() > STARTS_HELD);
-            let file = sonames_into(strings, starts);
-            let want = want.map(<[u8]>::to_vec);
-            assert_eq!(climbing_soname(&file), want);
-            let read = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
+    fn past_starts_held_names_the_block_read_refuses_the_file_in_linear_time() {
+        let read_all = |file: &[u8]| {
+            let read = std::cell::Cell::new(0u64);
+            let got = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
+                read.set(read.get() + buf.len() as u64);
                 buf.copy_from_slice(&file[at as usize..][..buf.len()]);
                 Ok(())
             });
-            assert_eq!(read.unwrap(), want);
-        }
+            (got, read.get())
+        };
+        let file = sonames_into(
+            &vec![b'a'; 8 << 20],
+            std::iter::repeat_n(0, 2 * STARTS_HELD + 1),
+        );
+        let (got, read) = read_all(&file);
+        let err = got.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string()
+                .contains("more than 65536 DT_SONAME entries"),
+            "{err}"
+        );
+        assert!(
+            read <= 2 * file.len() as u64,
+            "{read} bytes read of {}",
+            file.len()
+        );
+        // At the limit, the name is judged.
+        let file = sonames_into(b"x/..", std::iter::repeat_n(0, STARTS_HELD));
+        assert_eq!(read_all(&file).0.unwrap(), Some(b"x/..".to_vec()));
     }
 
     // TASK-423: one file that holds an ELF32 and an ELF64 reading side by side. The two read
