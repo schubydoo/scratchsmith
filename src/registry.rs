@@ -124,7 +124,14 @@ fn blob_check_failure(err: oci_client::errors::OciDistributionError) -> BlobChec
         E::ServerError { code, message, .. } => (format!("{code}: {message}"), Some(code)),
         E::UnauthorizedError { .. } => ("not authorized".to_string(), Some(401)),
         E::RegistryError { .. } => ("a registry error".to_string(), None),
-        other => (other.to_string(), None),
+        // The rest of what blob_exists returns in oci-client 0.18.0: a fixed "could not clone
+        // request builder", and url::ParseError's fixed text about the registry address.
+        e @ (E::GenericError(_) | E::UrlParseError(_)) => (e.to_string(), None),
+        // A variant that reaches here after a bump may hold a URL or a token.
+        _ => (
+            "a registry client error that is not shown".to_string(),
+            None,
+        ),
     };
     BlobCheckFailure {
         shown: registry_error(anyhow::Error::msg(text)).to_string(),
@@ -1922,7 +1929,9 @@ mod tests {
     // scope. oci-client asks for that scope for the HEAD, drops the refusal and sends the HEAD
     // with no token; the 401 it gets uploads the blob. A login never reaches this: a login
     // (password or identity token) gets its own pull,push token, or Basic auth, and the HEAD
-    // reuses it, so a push-only login is the 401/403 row above. This pins the fallback across an oci-client bump.
+    // reuses it, so a push-only login is the 401/403 row of
+    // a_failed_blob_check_shows_no_url_and_hints_only_at_a_refusal. This pins the fallback
+    // across an oci-client bump.
     #[test]
     fn a_refused_pull_token_uploads_the_blob_with_the_push_token() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2104,6 +2113,7 @@ mod tests {
         );
         // oci-client's own errors that carry a URL lose it too.
         use oci_client::errors::{OciDistributionError as E, OciEnvelope};
+        const UNSHOWN: &str = "a registry client error that is not shown";
         let url = "http://reg/cdn?sig=SECRETSIG".to_string();
         for (err, want, denied) in [
             (
@@ -2128,9 +2138,28 @@ mod tests {
                 "a registry error",
                 false,
             ),
-            (E::PushNoDataError, "cannot push a blob without data", false),
+            // The two that blob_exists can return besides the arms above keep their text.
+            (
+                E::GenericError(Some("could not clone request builder".into())),
+                r#"Generic error: Some(\"could not clone request builder\")"#,
+                false,
+            ),
+            (
+                E::UrlParseError("invalid port number".into()),
+                "Error parsing Url invalid port number",
+                false,
+            ),
+            // Any other variant gets fixed text: these hold a URL or a token.
+            (E::ImageManifestNotFoundError(url.clone()), UNSHOWN, false),
+            (
+                E::AuthenticationFailure(format!("token server {url} said SECRETSIG")),
+                UNSHOWN,
+                false,
+            ),
+            (E::PushNoDataError, UNSHOWN, false),
         ] {
             let got = blob_check_failure(err);
+            assert!(!got.shown.contains("SECRETSIG"), "{got:?}");
             assert_eq!(got.shown, want);
             assert_eq!(got.denied, denied, "{want}");
         }
