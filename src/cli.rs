@@ -1168,7 +1168,7 @@ fn conflict_message(
             }
         }
         // As for --sign: a CLI sink beats a config `push`, so that advice is only
-        // for the Docker sink. The last part names where the flag is set.
+        // for the engine-load sink (`Sink::EngineLoad`). The last part names where the flag is set.
         Conflict::UntaggedWithoutPush => {
             let drop_it = match (flags.push_untagged, flags.file_push_untagged) {
                 (true, true) => "drop --push-untagged and remove `push-untagged = true`",

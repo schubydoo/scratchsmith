@@ -1277,8 +1277,8 @@ impl PackOptions {
 }
 
 /// Where a pack delivers its result. Every sink shares the resolve → stage pipeline and
-/// differs only in delivery, so adding one (the daemonless OCI archive / registry push
-/// are the next two) is a new variant + a `pack` arm, not a new top-level entry point.
+/// differs only in delivery, so adding one is a new variant + a `pack` arm, not a new
+/// top-level entry point.
 #[derive(Clone)]
 #[non_exhaustive] // new delivery sinks land in minors; not a stable exhaustive library API
 pub enum Sink {
