@@ -1701,7 +1701,7 @@ only where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key
 `pipefail`. When the pipe takes the whole output before `head` exits, no write fails, so
 scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5 seconds, for
 its filter to write the rest of the output. A reader too slow for that loses the rest, and no write
-failed, so scratchsmith exits 0. A usage error still exits 2. clap's own `--help`, `--version` and
+failed, so scratchsmith exits 0. This is a known bug. A usage error still exits 2. clap's own `--help`, `--version` and
 parse-error text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`

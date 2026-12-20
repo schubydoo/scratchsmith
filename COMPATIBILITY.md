@@ -44,11 +44,9 @@ A breaking change to any of these requires a new **major** version. This page is
       Ctrl-C ends by that signal (or, as PID 1, its `128`+n exit), so it never prints the line. A
       run that already exits `2` for a usage error still exits `2`. A write to a closed pipe counts
       too: after `head` exits, the next write into `| head` fails. clap's own text (`--help`,
-      `--version` and a parse error) is not covered and keeps its own exit code. At the end the
-      run waits only a limited time, at least 5 seconds, for its filter to write the rest of the
-      output. A reader too slow for that loses the rest, and no write failed, so the run exits `0`.
-      Outside Actions, a failed write to standard output can still end the run with a panic, which
-      in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
+      `--version` and a parse error) is not covered and keeps its own exit code. Outside Actions, a
+      failed write to standard output can still end the run with a panic, which in a release
+      binary aborts the process (SIGABRT, which a shell reports as `134`).
 
   The exceptions and history:
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
