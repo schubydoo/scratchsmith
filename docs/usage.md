@@ -1517,12 +1517,12 @@ Some programs act on the name they run as, such as busybox, toybox and a single-
 Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs
 `/bin/busybox` and prints its help. The path you name can be a link to a file of another name. Then,
 with no `--entrypoint`, `pack` warns and names the fix. If the path needs quotes in a shell, the fix
-quotes it. Some paths get the fix in words and no command, because a pasted command could run part
-of the name: a path that is not UTF-8, or that has a character that breaks or reorders a line, a
-backslash or a backtick. The warning shows such a path escaped, with U+FFFD in place of the bytes
-that are not UTF-8. A path that is not UTF-8 cannot be an entrypoint, so the warning says to rename
-the link first. A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`,
-gets no warning.
+puts it in single quotes. Some paths get the fix in words and no command, because a pasted command
+could run part of the name: a path that is not UTF-8, or that has a character that breaks or
+reorders a line, a backslash, a backtick, a single quote or a `!`. The warning shows every path
+escaped, with U+FFFD in place of the bytes that are not UTF-8 and `\u{60}` in place of a backtick.
+A path that is not UTF-8 cannot be an entrypoint, so the warning says to rename the link first. A
+versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning.
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
 program by that name. The warning also comes for a link to a program that ignores its name, such as

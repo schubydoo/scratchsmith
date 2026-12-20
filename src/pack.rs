@@ -2087,39 +2087,42 @@ fn linked_name_warning(
     if let Some(&[] | [b'0'..=b'9' | b'.' | b'-', ..]) = rest {
         return None;
     }
-    let shown = display::printable(named);
-    let real_name = display::printable(Path::new(real));
-    let name = display::printable(Path::new(name));
-    let real = display::printable(entrypoint);
-    let keep = match keeps_link {
-        true => "",
-        false => "keep the link with `--symlinks copy-unsafe` and ",
-    };
+    let shown = prose(named);
+    let real_name = prose(Path::new(real));
+    let name = prose(Path::new(name));
+    let real = prose(entrypoint);
     // A name that cannot be pasted gets the fix in words: in command form, its `;` or `$(`
-    // would run when pasted. A name that is not UTF-8 cannot be an entrypoint at all, which is
-    // text, so the link must take a UTF-8 name first.
-    let rename = match named.to_str() {
-        Some(_) => "",
-        None => "rename the link to a UTF-8 name, as an entrypoint is text, then ",
-    };
+    // would run when pasted.
     let fix = match (shell_word(named), builds_image) {
         (Some(word), true) => {
-            let flag = if keeps_link {
-                ""
-            } else {
-                "--symlinks copy-unsafe "
+            let flag = match keeps_link {
+                true => "",
+                false => "--symlinks copy-unsafe ",
             };
             format!("add `{flag}--entrypoint {word}`.")
         }
+        // The entrypoint goes into an image config, not a shell, so the prose names the path
+        // as it is, and only the command holds the shell word.
         (Some(word), false) => format!(
-            "{keep}make {word} the entrypoint of the image you build from this tree. \
-             `--entrypoint {word}` stops this warning."
+            "{}make {shown} the entrypoint of the image you build from this tree. \
+             `--entrypoint {word}` stops this warning.",
+            keep_the_link(keeps_link)
         ),
-        (None, true) => format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}"),
-        (None, false) => format!(
-            "{rename}{keep}make the link the entrypoint of the image you build from this tree. \
-             An --entrypoint flag stops this warning.{NO_COMMAND}"
-        ),
+        (None, _) => {
+            // An entrypoint is text, so a name that is not UTF-8 must be renamed first.
+            let rename = match named.to_str() {
+                Some(_) => "",
+                None => "rename the link to a UTF-8 name, as an entrypoint is text, then ",
+            };
+            let keep = keep_the_link(keeps_link);
+            match builds_image {
+                true => format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}"),
+                false => format!(
+                    "{rename}{keep}make the link the entrypoint of the image you build from \
+                     this tree. An --entrypoint flag stops this warning.{NO_COMMAND}"
+                ),
+            }
+        }
     };
     Some(match builds_image {
         true => format!(
@@ -2138,21 +2141,36 @@ fn linked_name_warning(
 const NO_COMMAND: &str =
     " The link's name holds characters that cannot be pasted safely, so no command is given.";
 
-// `path` as one shell word, so the fix pastes as it is. `None` for a name that cannot be
-// pasted safely: one that is not UTF-8 (it prints as U+FFFD, which names another file), one
-// with a character that breaks or reorders a line (`display::breaks_a_line`, kept escaped so
-// it cannot forge a line), a backslash (fish reads `\'` inside single quotes as a quote, so
-// the word would end early), or a backtick (it pairs with the message's own).
+fn keep_the_link(keeps_link: bool) -> &'static str {
+    match keeps_link {
+        true => "",
+        false => "keep the link with `--symlinks copy-unsafe` and ",
+    }
+}
+
+// A path in the warning's prose: escaped as every printed path is, and with a backtick as
+// `\u{60}`, so a name cannot pair with the message's own backticks and forge a command span.
+fn prose(path: &Path) -> String {
+    display::printable(path).replace('`', r"\u{60}")
+}
+
+// `path` as one shell word, so the fix pastes as it is: as it is when every byte is plain,
+// else one `'...'` literal with no escape inside. `None` for a name that cannot be pasted
+// safely: one that is not UTF-8 (it prints as U+FFFD, which names another file), one with a
+// character that breaks or reorders a line (`display::breaks_a_line`, kept escaped so it
+// cannot forge a line), a backslash (fish reads `\'` inside single quotes as a quote), a
+// backtick (it pairs with the message's own), a single quote (PowerShell, nushell and elvish
+// do not read POSIX's `'\''`), or `!` (tcsh expands history inside single quotes).
 fn shell_word(path: &Path) -> Option<String> {
     let raw = path.to_str()?;
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
-    if raw.contains(['\\', '`']) || raw.chars().any(display::breaks_a_line) {
+    if raw.contains(['\\', '`', '\'', '!']) || raw.chars().any(display::breaks_a_line) {
         return None;
     }
     if raw.bytes().all(plain) {
         return Some(raw.to_string());
     }
-    Some(format!("'{}'", raw.replace('\'', r"'\''")))
+    Some(format!("'{raw}'"))
 }
 
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
@@ -3818,10 +3836,10 @@ mod tests {
         // A name from the file system is escaped, as every printed path is.
         let odd = linked_name_warning(Path::new("/bin/\x1b[2Jx"), real, false, true).unwrap();
         assert!(!odd.contains('\x1b'), "{odd}");
-        // TASK-587: the fix is one shell word, so a path with a space or a quote pastes.
-        let spaced = linked_name_warning(Path::new("/my apps/it's/id"), real, true, true).unwrap();
+        // TASK-587: the fix is one shell word, so a path with a space pastes.
+        let spaced = linked_name_warning(Path::new("/my apps/id"), real, true, true).unwrap();
         assert!(
-            spaced.contains(r"add `--entrypoint '/my apps/it'\''s/id'`"),
+            spaced.contains("add `--entrypoint '/my apps/id'`"),
             "{spaced}"
         );
     }
@@ -3839,16 +3857,18 @@ mod tests {
         let fish = Path::new(r"/srv/a\';touch /tmp/PWNED;#/id");
         // The name's own backticks would pair with the message's and forge a span.
         let ticked = Path::new("/srv/a`;touch PWNED;`/id");
-        for named in [lossy, broken, fish, ticked] {
+        // PowerShell, nushell and elvish do not read `'\''` as POSIX does, and tcsh expands
+        // `!!` inside single quotes.
+        let quoted = Path::new("/srv/';touch /tmp/PWNED;'/id");
+        let banged = Path::new("/srv/a!!b/id");
+        for named in [lossy, broken, fish, ticked, quoted, banged] {
             for (keeps_link, builds_image) in
                 [(false, true), (true, true), (false, false), (true, false)]
             {
                 let w = linked_name_warning(named, real, keeps_link, builds_image).unwrap();
                 // Backticks only ever hold a flag, never a path.
-                if named != ticked {
-                    let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
-                    assert!(spans.iter().all(|s| *s == "--symlinks copy-unsafe"), "{w}");
-                }
+                let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
+                assert!(spans.iter().all(|s| *s == "--symlinks copy-unsafe"), "{w}");
                 assert!(!w.contains("--entrypoint /"), "{w}");
                 assert!(!w.contains("--entrypoint '"), "{w}");
                 let no_command = "characters that cannot be pasted safely, so no command is given";
@@ -3858,12 +3878,34 @@ mod tests {
                 assert_eq!(w.contains("rename the link"), named == lossy, "{w}");
             }
         }
+        // The whole message for one refused name, so no new span can slip in.
+        assert_eq!(
+            linked_name_warning(quoted, real, false, false).unwrap(),
+            "/srv/\\';touch /tmp/PWNED;\\'/id is a link to /bin/busybox, and the staged entrypoint \
+             is /bin/busybox. A program that acts on the name it runs as, such as busybox, runs as \
+             busybox when that is the entrypoint. To run it as id, keep the link with \
+             `--symlinks copy-unsafe` and make the link the entrypoint of the image you build \
+             from this tree. An --entrypoint flag stops this warning. The link's name holds \
+             characters that cannot be pasted safely, so no command is given."
+        );
+        // A backtick in the real path cannot forge a span either.
+        let w = linked_name_warning(
+            Path::new("/usr/bin/id"),
+            Path::new("/opt/`x`/busybox"),
+            true,
+            true,
+        )
+        .unwrap();
+        let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
+        assert_eq!(spans, ["--entrypoint /usr/bin/id"], "{w}");
         // A name that pastes keeps its command, quoted so its `;` is part of the word.
         let w = linked_name_warning(Path::new("/srv/x;y/id"), real, true, true).unwrap();
         assert!(w.contains("add `--entrypoint '/srv/x;y/id'`."), "{w}");
         let w = linked_name_warning(Path::new("/srv/x;y/id"), real, true, false).unwrap();
+        // The entrypoint goes into an image config, not a shell, so the prose names the path
+        // as it is, and only the command span holds the shell word.
         assert!(
-            w.contains("make '/srv/x;y/id' the entrypoint of the image"),
+            w.contains("make /srv/x;y/id the entrypoint of the image"),
             "{w}"
         );
         assert!(
@@ -3882,16 +3924,19 @@ mod tests {
         assert_eq!(shell_word(Path::new("/a$b")).as_deref(), Some("'/a$b'"));
         // A name that is not UTF-8 has no word: its bytes print as U+FFFD, so the word would
         // name another file. Nor has a name with a character that breaks or reorders a line,
-        // a backslash (fish reads `\'` inside single quotes) or a backtick.
+        // a backslash (fish reads `\'` inside single quotes), a backtick, a single quote
+        // (several shells do not read `'\''` as POSIX does) or `!` (tcsh history).
         use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
         assert_eq!(shell_word(lossy), None);
         assert_eq!(shell_word(Path::new("/a\nb")), None);
         assert_eq!(shell_word(Path::new(r"/a\b")), None);
         assert_eq!(shell_word(Path::new("/a`b")), None);
-        // A single quote alone still pastes.
-        let quoted = shell_word(Path::new("/my apps/it's/id"));
-        assert_eq!(quoted.as_deref(), Some(r"'/my apps/it'\''s/id'"));
+        assert_eq!(shell_word(Path::new("/my apps/it's/id")), None);
+        assert_eq!(shell_word(Path::new("/a!b")), None);
+        // Spaces alone still paste, as one plain literal.
+        let spaced = shell_word(Path::new("/my apps/id"));
+        assert_eq!(spaced.as_deref(), Some("'/my apps/id'"));
         // A real U+FFFD in a name is UTF-8, and pastes.
         let real_fffd = shell_word(Path::new("/a b\u{fffd}c"));
         assert_eq!(real_fffd.as_deref(), Some("'/a b\u{fffd}c'"));
