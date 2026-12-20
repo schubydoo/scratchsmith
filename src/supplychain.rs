@@ -57,9 +57,8 @@ pub fn generate_sbom(
     source: Option<(&str, &str)>,
 ) -> Result<()> {
     run_tool(
-        "syft",
+        Tool::Syft,
         &syft_args(rootfs, format, out, source),
-        "install syft: https://github.com/anchore/syft",
         Io::Captured,
     )
 }
@@ -81,8 +80,6 @@ fn syft_args(
     args
 }
 
-const COSIGN_HINT: &str = "install cosign: https://github.com/sigstore/cosign";
-
 /// Check that cosign runs. `--sign` calls it before the push, since a signing that fails
 /// after the push leaves a public image that is not signed.
 pub fn check_cosign() -> Result<()> {
@@ -95,7 +92,7 @@ pub fn check_cosign_to_verify() -> Result<()> {
 }
 
 fn cosign_runs() -> Result<()> {
-    run_tool("cosign", &["version".into()], COSIGN_HINT, Io::Captured)
+    run_tool(Tool::Cosign, &["version".into()], Io::Captured)
 }
 
 // `prefix` then `path`, byte for byte. A path's `display()` replaces a byte that is not UTF-8,
@@ -109,12 +106,7 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 /// Keyless-sign an image (by registry reference) with cosign. Signs a pushed image by
 /// digest, so `pack --push --sign` drives it.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
-    run_tool(
-        "cosign",
-        &cosign_sign_args(image_ref),
-        COSIGN_HINT,
-        Io::Terminal,
-    )
+    run_tool(Tool::Cosign, &cosign_sign_args(image_ref), Io::Terminal)
 }
 
 fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
@@ -124,9 +116,8 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
 /// Attach a signed SBOM attestation to an image (by registry reference) with cosign.
 pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
     run_tool(
-        "cosign",
+        Tool::Cosign,
         &cosign_attest_args(image_ref, sbom, predicate_type),
-        COSIGN_HINT,
         Io::Terminal,
     )
 }
@@ -172,9 +163,8 @@ impl CertificateIdentity {
 /// Check the keyless signature on an image, by digest reference, with cosign.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
     run_tool(
-        "cosign",
+        Tool::Cosign,
         &cosign_verify_args(image_ref, identity, issuer),
-        COSIGN_HINT,
         Io::Captured,
     )
 }
@@ -197,9 +187,8 @@ pub fn cosign_verify_attestation(
     issuer: &str,
 ) -> Result<()> {
     run_tool(
-        "cosign",
+        Tool::Cosign,
         &cosign_verify_attestation_args(image_ref, predicate_type, identity, issuer),
-        COSIGN_HINT,
         Io::Captured,
     )
 }
@@ -298,12 +287,7 @@ impl ScanSummary {
 /// there. CycloneDX and SPDX cannot carry those functions, so a scan of the SBOM counts every
 /// finding for the module, mostly in code the program never calls.
 pub fn run_grype(rootfs: &Path) -> Result<ScanSummary> {
-    let out = run_tool_capture(
-        "grype",
-        &grype_args(rootfs),
-        "install grype: https://github.com/anchore/grype",
-        Io::Captured,
-    )?;
+    let out = run_tool_capture(Tool::Grype, &grype_args(rootfs), Io::Captured)?;
     parse_grype(&out)
 }
 
@@ -354,25 +338,57 @@ enum Io {
 
 // Run an external tool, turning a not-found into a clear install hint and a non-zero
 // exit into a reported failure — never a silent skip.
-fn run_tool(tool: &str, args: &[OsString], hint: &str, io: Io) -> Result<()> {
-    run_tool_capture(tool, args, hint, io).map(|_| ())
+fn run_tool(tool: Tool, args: &[OsString], io: Io) -> Result<()> {
+    run_tool_capture(tool, args, io).map(|_| ())
+}
+
+// Where to get syft, grype and cosign; `doctor` names them too.
+pub(crate) const SYFT_URL: &str = "https://github.com/anchore/syft";
+pub(crate) const GRYPE_URL: &str = "https://github.com/anchore/grype";
+pub(crate) const COSIGN_URL: &str = "https://github.com/sigstore/cosign";
+
+// The tools this module runs.
+#[derive(Clone, Copy)]
+enum Tool {
+    Syft,
+    Grype,
+    Cosign,
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Syft => "syft",
+            Tool::Grype => "grype",
+            Tool::Cosign => "cosign",
+        }
+    }
+
+    fn install_hint(self) -> String {
+        let url = match self {
+            Tool::Syft => SYFT_URL,
+            Tool::Grype => GRYPE_URL,
+            Tool::Cosign => COSIGN_URL,
+        };
+        format!("install {}: {url}", self.name())
+    }
 }
 
 // The longest each tool may run. syft and grype read the whole rootfs, and grype's first run
 // downloads its vulnerability database (some hundreds of MB), so grype gets the most time.
 // cosign's keyless login waits for the user.
-fn limit_for(tool: &str) -> Duration {
+fn limit_for(tool: Tool) -> Duration {
     let minutes = match tool {
-        "syft" => 15,
-        "grype" => 30,
-        _ => 10, // cosign
+        Tool::Syft => 15,
+        Tool::Grype => 30,
+        Tool::Cosign => 10,
     };
     Duration::from_secs(minutes * 60)
 }
 
 // As `run_tool`, but returns captured stdout (for tools whose output we parse).
-fn run_tool_capture(tool: &str, args: &[OsString], hint: &str, io: Io) -> Result<Vec<u8>> {
-    run_tool_within(tool, args, hint, io, limit_for(tool))
+fn run_tool_capture(tool: Tool, args: &[OsString], io: Io) -> Result<Vec<u8>> {
+    run_tool_within(tool.name(), args, &tool.install_hint(), io, limit_for(tool))
 }
 
 // As `run_tool_capture`, but a run past `limit` is killed and reported, naming the tool and
@@ -585,15 +601,32 @@ mod tests {
 
     #[test]
     fn a_missing_tool_reports_a_clear_hint() {
-        let err = run_tool(
+        let err = run_tool_within(
             "scratchsmith-no-such-tool",
             &["x".into()],
             "install the thing",
             Io::Captured,
+            Duration::from_secs(60),
         )
         .unwrap_err();
         assert!(err.to_string().contains("not found"));
         assert!(err.to_string().contains("install the thing"));
+    }
+
+    #[test]
+    fn each_tool_names_where_to_get_it() {
+        assert_eq!(
+            Tool::Syft.install_hint(),
+            "install syft: https://github.com/anchore/syft"
+        );
+        assert_eq!(
+            Tool::Grype.install_hint(),
+            "install grype: https://github.com/anchore/grype"
+        );
+        assert_eq!(
+            Tool::Cosign.install_hint(),
+            "install cosign: https://github.com/sigstore/cosign"
+        );
     }
 
     #[test]
@@ -652,9 +685,14 @@ mod tests {
         assert!(parse_grype(b"not json").is_err());
     }
 
+    // `run_tool_capture` for any program, with a limit no test reaches.
+    fn run_program(program: &str, args: &[OsString], io: Io) -> Result<Vec<u8>> {
+        run_tool_within(program, args, "hint", io, Duration::from_secs(60))
+    }
+
     #[test]
     fn run_tool_capture_returns_stdout_on_success() {
-        let out = run_tool_capture("echo", &["scratchsmith".into()], "hint", Io::Captured).unwrap();
+        let out = run_program("echo", &["scratchsmith".into()], Io::Captured).unwrap();
         assert_eq!(String::from_utf8_lossy(&out).trim(), "scratchsmith");
     }
 
@@ -851,7 +889,7 @@ mod tests {
         // read of cosign's login code would stop it (SIGTTIN).
         let pgid = |io| {
             let script = "read -r _ _ _ _ g _ < /proc/$$/stat; echo $$ $g";
-            let out = run_tool_capture("sh", &["-c".into(), script.into()], "hint", io).unwrap();
+            let out = run_program("sh", &["-c".into(), script.into()], io).unwrap();
             let out = String::from_utf8(out).unwrap();
             let ids: Vec<i32> = out.split_whitespace().map(|n| n.parse().unwrap()).collect();
             (ids[0], ids[1])
@@ -960,9 +998,9 @@ mod tests {
     #[test]
     fn each_tool_has_its_own_limit() {
         use crate::proc::limit_text;
-        assert_eq!(limit_text(limit_for("syft")), "15 minutes");
-        assert_eq!(limit_text(limit_for("grype")), "30 minutes");
-        assert_eq!(limit_text(limit_for("cosign")), "10 minutes");
+        assert_eq!(limit_text(limit_for(Tool::Syft)), "15 minutes");
+        assert_eq!(limit_text(limit_for(Tool::Grype)), "30 minutes");
+        assert_eq!(limit_text(limit_for(Tool::Cosign)), "10 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
         assert_eq!(limit_text(Duration::from_secs(90)), "90 seconds");
     }
@@ -984,14 +1022,14 @@ mod tests {
 
     #[test]
     fn run_tool_capture_reports_a_nonzero_exit() {
-        let err = run_tool_capture("false", &[], "hint", Io::Captured).unwrap_err();
+        let err = run_program("false", &[], Io::Captured).unwrap_err();
         assert!(err.to_string().contains("false failed"));
     }
 
     // Where the child's fd `n` points, read by the child itself, as /proc shows it.
     fn child_fd(n: u8, io: Io) -> String {
         let script = format!("readlink /proc/self/fd/{n}");
-        let out = run_tool_capture("sh", &["-c".into(), script.into()], "hint", io).unwrap();
+        let out = run_program("sh", &["-c".into(), script.into()], io).unwrap();
         String::from_utf8(out).unwrap().trim().to_string()
     }
 
@@ -1015,7 +1053,7 @@ mod tests {
 
     #[test]
     fn a_terminal_tool_failure_points_to_its_own_messages() {
-        let err = run_tool_capture("sh", &["-c".into(), "exit 3".into()], "hint", Io::Terminal)
+        let err = run_program("sh", &["-c".into(), "exit 3".into()], Io::Terminal)
             .unwrap_err()
             .to_string();
         assert!(

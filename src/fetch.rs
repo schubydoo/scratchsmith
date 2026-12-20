@@ -15,7 +15,12 @@ const GO_INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// `GOFLAGS` for every build: no host paths in the binary, and no change to a `go.mod`.
 const GO_FLAGS: &str = "-trimpath -mod=readonly";
 
-const GO_HINT: &str = "pack go needs the Go toolchain on PATH: https://go.dev/dl/";
+/// Where to get Go; `doctor` names it too.
+pub(crate) const GO_URL: &str = "https://go.dev/dl/";
+
+fn go_hint() -> String {
+    format!("pack go needs the Go toolchain on PATH: {GO_URL}")
+}
 
 /// Where a fetched program sits in the image. Its host path is a temporary directory, so it
 /// cannot keep that path as a packed file does.
@@ -346,7 +351,7 @@ fn go_env() -> Result<GoEnv> {
         .output()
     {
         Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("go not found; {GO_HINT}"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("go not found; {}", go_hint()),
         Err(e) => return Err(e).context("running go env"),
     };
     if !out.status.success() {
@@ -398,7 +403,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let status = crate::proc::run_streaming(
         &mut command,
         "go install",
-        GO_HINT,
+        &go_hint(),
         GO_INSTALL_LIMIT,
         crate::proc::Output::Step,
     )?;
