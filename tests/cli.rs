@@ -74,9 +74,8 @@ fn exit_codes_follow_the_v1_contract() {
 
 #[test]
 fn post_parse_usage_refusals_exit_2() {
-    // Each refusal here needs the config or another flag, so clap cannot make it, and the CLI's
-    // request checks (`validate_pack_request`) or its sink choice (`select_sink`) make it before
-    // any pack work starts. The binary need not exist.
+    // Each refusal here needs the config or another flag, so clap cannot make it, and the CLI
+    // makes it after the parse, before any pack work starts. The binary need not exist.
     let tmp = tempfile::tempdir().unwrap();
     let cfg = |name: &str, body: &str| {
         let path = tmp.path().join(name);

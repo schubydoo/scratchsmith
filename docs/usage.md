@@ -1691,10 +1691,13 @@ longer than 64 KiB is ended there.
 File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
 `$GITHUB_STEP_SUMMARY`.
 
-Under GitHub Actions, a failed write to standard output prints `error: writing stdout failed:`
-with the reason on standard error and exits 1. A write to a closed pipe fails too: when `head`
-exits before scratchsmith ends its output, `| head` exits 1. When the pipe takes the whole output
-before `head` exits, no write fails, so the run exits 0. A usage error still exits 2.
+Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
+prints `error: writing stdout failed:` with the reason on standard error and exits 1. A write to a
+closed pipe fails too: when `head` exits before scratchsmith ends its output, scratchsmith exits 1.
+`head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. When the
+pipe takes the whole output before `head` exits, no write fails, so scratchsmith exits 0. A usage
+error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
+code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

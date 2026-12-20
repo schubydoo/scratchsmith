@@ -171,8 +171,8 @@ A change that breaks one of these is wrong, even with every test green:
    report (a new `emit` call) gets a line in `report_schema_goldens_match`.
    The `usage diff (CLI contract)` job compares the regenerated `tests/scratchsmith.usage.kdl`
    with the spec of the last release and fails on a breaking change. Such a change needs the
-   deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that cycle, in a major, and a
-   security-exception refusal land with a re-baseline in the same PR: copy
+   deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that
+   cycle, in a major, and a security-exception refusal land with a re-baseline in the same PR: copy
    `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
    prints a warning that the released spec changed, and the maintainer reviews it.
    After a usage version bump, regenerate the released spec from the last tag. Export the tag to a

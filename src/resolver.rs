@@ -1148,8 +1148,8 @@ const DEVICE_READ_CAP: u64 = 256 << 20;
 // `device_cap` too: a tracefs pipe is a regular file of length 0 that never ends. A FIFO ends
 // when its writer closes, so an operator can still pipe a real library into `graph`
 // (`--include <(cat lib.so)`); `pack`'s stager then refuses it. Only the operator names one:
-// both walks (`resolve_with` and the musl library walk) refuse a FIFO that a name out of an ELF
-// resolves to, and PT_INTERP must be a regular file.
+// every walk (`resolve_with`'s and the musl library walk) refuses a FIFO that a name out of an
+// ELF resolves to, and PT_INTERP must be a regular file.
 // Returns the file too, still open, when it is a regular file, with the stamp of the read.
 // With `regular_only`, any other file reads as no bytes, and a FIFO is opened without waiting
 // for a writer.
