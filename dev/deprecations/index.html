@@ -607,6 +607,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF with more than 65536 DT_SONAME entries to check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1244,6 +1255,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF with more than 65536 DT_SONAME entries to check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1829,6 +1851,15 @@ and no build tool writes <code>..</code> into one, so no working image depends o
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.</p>
+<h3 id="an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check<a class="headerlink" href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" title="Permanent link">&para;</a></h3>
+<p>The soname check above reads every <code>DT_SONAME</code> entry of an ELF. Through 2.6.3, it held every
+dynamic entry and the start of every name in memory, and a copy of the whole name it refused. A
+crafted file with a long dynamic section, or a refused name that runs to the end of the file,
+made it hold more memory than the file's size.</p>
+<p>Now the check holds a fixed amount of memory. It copies at most the first 256 bytes of the name
+it refuses. It counts the entries to check, once for each way that <code>ldconfig</code> reads the file.
+Past 65536, <code>pack</code> refuses the file, names its path in the image, and exits <code>1</code>. A library has
+one <code>DT_SONAME</code> entry, so no working library is refused.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
