@@ -1517,17 +1517,19 @@ Some programs act on the name they run as, such as busybox, toybox and a single-
 Alpine, `/usr/bin/id` is a link to `/bin/busybox`, so `pack /usr/bin/id` makes an image that runs
 `/bin/busybox` and prints its help. The path you name can be a link to a file of another name. Then,
 with no `--entrypoint`, `pack` warns and names the fix. If the path needs quotes in a shell, the fix
-quotes it. A path with a character that breaks or reorders a line, or with a byte that is not UTF-8,
-gets no quotes. The character stays escaped and the byte shows as U+FFFD, so such a fix does not
-paste as it is. A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`,
-gets no warning. With the default `--symlinks copy-all`, the fix is
+quotes it. A path can have a character that breaks or reorders a line, or a byte that is not UTF-8.
+Then the warning gives the fix in words and no command, because a pasted command could run part of
+the name. The warning shows such a path escaped, with U+FFFD for each byte that is not UTF-8. A
+versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning.
+With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
-program by that name. The warning also comes for a link to a program that ignores its name, such as `/bin/sh` to `dash`. To keep the real path and stop the warning, set
-`--entrypoint` to it. With `--no-build`, no image is built and `--entrypoint` sets nothing, so the
-warning names the entrypoint for the image you build from the tree. `--entrypoint` only stops the
-warning there. `--cmd` does not stop the warning. busybox, toybox and the uutils coreutils take the
-program name as the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one
-binary does not, and `pack` cannot tell which program it packed.
+program by that name. The warning also comes for a link to a program that ignores its name, such as
+`/bin/sh` to `dash`. To keep the real path and stop the warning, set `--entrypoint` to it. With
+`--no-build`, no image is built and `--entrypoint` sets nothing, so the warning names the entrypoint
+for the image you build from the tree. `--entrypoint` only stops the warning there. `--cmd` does not
+stop the warning. busybox, toybox and the uutils coreutils take the program name as the first
+argument, so `--cmd id` runs them as `id`. GNU coreutils built as one binary does not, and `pack`
+cannot tell which program it packed.
 
 `--healthcheck` (like `--cmd`) is repeatable, and each token is one argument of a single exec
 command. So `--healthcheck /opt/app/bin/app --healthcheck --health` is the one command

@@ -2087,47 +2087,66 @@ fn linked_name_warning(
     if let Some(&[] | [b'0'..=b'9' | b'.' | b'-', ..]) = rest {
         return None;
     }
-    let (shown, word) = (display::printable(named), shell_word(named));
+    let shown = display::printable(named);
     let real_name = display::printable(Path::new(real));
     let name = display::printable(Path::new(name));
     let real = display::printable(entrypoint);
-    if builds_image {
-        let keep = match keeps_link {
-            true => "",
-            false => "--symlinks copy-unsafe ",
-        };
-        return Some(format!(
-            "{shown} is a link to {real}, and the image runs {real}. A program that acts on \
-             the name it runs as, such as busybox, runs as {real_name} there. To run it as \
-             {name}, add `{keep}--entrypoint {word}`."
-        ));
-    }
     let keep = match keeps_link {
         true => "",
         false => "keep the link with `--symlinks copy-unsafe` and ",
     };
-    Some(format!(
-        "{shown} is a link to {real}, and the staged entrypoint is {real}. A program that acts \
-         on the name it runs as, such as busybox, runs as {real_name} from it. To run it as \
-         {name}, {keep}make {word} the entrypoint of the image you build from this tree. \
-         `--entrypoint {word}` stops this warning."
-    ))
+    // A name that cannot be pasted gets the fix in words: in command form, its `;` or `$(`
+    // would run when pasted.
+    let fix = match (shell_word(named), builds_image) {
+        (Some(word), true) => {
+            let flag = if keeps_link {
+                ""
+            } else {
+                "--symlinks copy-unsafe "
+            };
+            format!("add `{flag}--entrypoint {word}`.")
+        }
+        (Some(word), false) => format!(
+            "{keep}make {word} the entrypoint of the image you build from this tree. \
+             `--entrypoint {word}` stops this warning."
+        ),
+        (None, true) => format!("{keep}make the link the entrypoint.{NO_COMMAND}"),
+        (None, false) => format!(
+            "{keep}make the link the entrypoint of the image you build from this tree. An \
+             --entrypoint flag stops this warning.{NO_COMMAND}"
+        ),
+    };
+    Some(match builds_image {
+        true => format!(
+            "{shown} is a link to {real}, and the image runs {real}. A program that acts on \
+             the name it runs as, such as busybox, runs as {real_name} there. To run it as \
+             {name}, {fix}"
+        ),
+        false => format!(
+            "{shown} is a link to {real}, and the staged entrypoint is {real}. A program that \
+             acts on the name it runs as, such as busybox, runs as {real_name} when that is the \
+             entrypoint. To run it as {name}, {fix}"
+        ),
+    })
 }
 
-// `path` as one shell word, so the fix pastes as it is. A name with a control character cannot
-// be pasted anyway, and stays escaped so it cannot forge a line. Nor can a name that is not
-// UTF-8: its bytes print as U+FFFD (an owned lossy string), so quotes would suggest it pastes.
-fn shell_word(path: &Path) -> String {
+const NO_COMMAND: &str =
+    " The link's name holds bytes that a command line here cannot show, so no command is given.";
+
+// `path` as one shell word, so the fix pastes as it is. `None` for a name that cannot be
+// pasted: a control character, which stays escaped so it cannot forge a line, or a byte that is
+// not UTF-8, which prints as U+FFFD (an owned lossy string) and so names another file.
+fn shell_word(path: &Path) -> Option<String> {
     let raw = path.to_string_lossy();
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&b);
     let lossy = matches!(raw, std::borrow::Cow::Owned(_));
     if lossy || raw.chars().any(display::breaks_a_line) {
-        return display::printable(path);
+        return None;
     }
     if raw.bytes().all(plain) {
-        return raw.into_owned();
+        return Some(raw.into_owned());
     }
-    format!("'{}'", raw.replace('\'', r"'\''"))
+    Some(format!("'{}'", raw.replace('\'', r"'\''")))
 }
 
 // Wrap the entrypoint so tini is pid 1: [tini, --, <original entrypoint...>].
@@ -3802,17 +3821,48 @@ mod tests {
     }
 
     #[test]
-    fn shell_word_quotes_what_a_shell_would_expand_and_leaves_a_lossy_path_unquoted() {
-        assert_eq!(shell_word(Path::new("/usr/bin/id")), "/usr/bin/id");
+    fn a_name_that_cannot_be_pasted_gets_the_fix_in_words_and_no_command() {
+        // TASK-615 gate: `printable` leaves `;`, `$(` and spaces live, so a lossy or
+        // line-breaking name in command form would run a command when pasted.
+        use std::os::unix::ffi::OsStrExt;
+        let real = Path::new("/bin/busybox");
+        let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/srv/x;touch PWNED;\xff/id"));
+        let broken = Path::new("/srv/x;$(touch PWNED)\n/id");
+        for named in [lossy, broken] {
+            for (keeps_link, builds_image) in
+                [(false, true), (true, true), (false, false), (true, false)]
+            {
+                let w = linked_name_warning(named, real, keeps_link, builds_image).unwrap();
+                // Backticks only ever hold a flag, never a path.
+                let spans: Vec<&str> = w.split('`').skip(1).step_by(2).collect();
+                assert!(spans.iter().all(|s| *s == "--symlinks copy-unsafe"), "{w}");
+                assert!(!w.contains("--entrypoint /"), "{w}");
+                assert!(w.contains("so no command is given"), "{w}");
+                assert!(!w.contains('\n'), "{w}");
+            }
+        }
+        // A name that pastes keeps its command, quoted so its `;` is part of the word.
+        let w = linked_name_warning(Path::new("/srv/x;y/id"), real, true, true).unwrap();
+        assert!(w.contains("add `--entrypoint '/srv/x;y/id'`."), "{w}");
+    }
+
+    #[test]
+    fn shell_word_quotes_what_a_shell_would_expand_and_gives_none_for_a_lossy_path() {
+        assert_eq!(
+            shell_word(Path::new("/usr/bin/id")).as_deref(),
+            Some("/usr/bin/id")
+        );
         // TASK-615: `$` would expand inside double quotes, so the word takes single ones.
-        assert_eq!(shell_word(Path::new("/a$b")), "'/a$b'");
-        // A byte that is not UTF-8 prints as U+FFFD, which names another file, so the word
-        // is not quoted as if it pasted, the same as a control character.
+        assert_eq!(shell_word(Path::new("/a$b")).as_deref(), Some("'/a$b'"));
+        // A byte that is not UTF-8 prints as U+FFFD, which names another file, so there is
+        // no word to paste, the same as for a control character.
         use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
-        assert_eq!(shell_word(lossy), "/a b\u{fffd}c");
+        assert_eq!(shell_word(lossy), None);
+        assert_eq!(shell_word(Path::new("/a\nb")), None);
         // A real U+FFFD in a name is UTF-8, and pastes.
-        assert_eq!(shell_word(Path::new("/a b\u{fffd}c")), "'/a b\u{fffd}c'");
+        let real_fffd = shell_word(Path::new("/a b\u{fffd}c"));
+        assert_eq!(real_fffd.as_deref(), Some("'/a b\u{fffd}c'"));
     }
 
     #[test]
