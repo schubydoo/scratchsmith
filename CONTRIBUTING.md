@@ -128,8 +128,9 @@ A change that breaks one of these is wrong, even with every test green:
   keys, `--format json` fields, the `[hooks]` environment variables, and exit codes are
   SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
-  first goes through the deprecation cycle (keep it working, warn on stderr). See
-  **[COMPATIBILITY.md](COMPATIBILITY.md)**.
+  first goes through the deprecation cycle (keep it working, warn on stderr). Only two exceptions
+  let a minor or patch skip that: the security exception and the fix of a wrong exit `0`. See
+  **[COMPATIBILITY.md](COMPATIBILITY.md)** for both.
 
 ## Making a change
 

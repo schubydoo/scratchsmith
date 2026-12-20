@@ -1699,8 +1699,10 @@ exits before scratchsmith ends its output, scratchsmith exits 1. `head` exits 0,
 only where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
 `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
 `pipefail`. When the pipe takes the whole output before `head` exits, no write fails, so
-scratchsmith exits 0. A usage error still exits 2. clap's own `--help`, `--version` and parse-error
-text keeps its own exit code.
+scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5 seconds, for
+its filter to write the rest of the output. A reader too slow for that loses the rest, and no write
+failed, so scratchsmith exits 0. A usage error still exits 2. clap's own `--help`, `--version` and
+parse-error text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

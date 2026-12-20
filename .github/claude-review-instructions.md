@@ -43,9 +43,13 @@ if tests pass — flag it Important:
    A documented tolerance, or one announced by a warning (a best-effort default, a
    warn-and-continue, a fallback), is behavior. Do not flag it as a dropped error, and flag a change
    that makes it fail as a major change. Input that was accepted and is now refused is tightened
-   validation, never this rule. A change between two non-zero codes is never this rule either. A
-   crash is not an exit code, so making one exit `1` needs no exception and is not a use of this
-   rule.
+   validation, never this rule, and a major change unless it is the security exception. That
+   exception lets a minor or patch refuse input that is the attack itself, or a flag combination
+   whose gate passes what it never checked. No working image (for the flag combination, no working
+   gate) may depend on it, and each use needs a **Security** changelog entry and a line in
+   `docs/deprecations.md` (see `COMPATIBILITY.md`). A change between two non-zero codes is never
+   this rule either. A crash is not an exit code, so making one exit `1` needs no exception and
+   is not a use of this rule.
    Each use needs a fix changeset that names the old and the new code, and a History entry in
    `COMPATIBILITY.md`, which has the full rule.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader

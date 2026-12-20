@@ -14,7 +14,8 @@ This page has four lists, one for each kind of change:
 - Deprecated input shapes: these warn now, and the next major version refuses them.
 - Tolerances: these also change only in a major version.
 - Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
-  pair whose gate passes what it never checked.
+  pair whose gate passes what it never checked. No working image (for the flag pair, no working
+  gate) may depend on that input.
 - Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.
 

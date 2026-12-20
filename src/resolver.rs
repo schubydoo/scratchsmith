@@ -1714,7 +1714,8 @@ struct WalkItem<I> {
     /// more: its --include entries. A name below this count came out of an ELF, so the
     /// "not a regular file" and "not a library" refusals apply to it.
     declared: usize,
-    /// Whether the object loads at program start: false for an object reached only through an
+    /// Whether the object loads at the walk's start (program start, or for a musl library walk,
+    /// the program's dlopen of that library): false for an object reached only through an
     /// --include, which is dlopen'd later. It gates which names count as loaded.
     at_start: bool,
 }
@@ -2822,9 +2823,9 @@ struct MuslStart {
     loaded: MuslLoaded,
 }
 
-// Resolve a musl binary the way musl's loader does. `root_info.needed` already holds the
-// --include entries after its first `declared_needed` names. Returns the resolution and what
-// it loaded at start.
+// Resolve a musl program, or a library the program dlopen's (`start` says which), the way musl's
+// loader does. `root_info.needed` already holds the --include entries after its first
+// `declared_needed` names. Returns the resolution and what it loaded at start.
 fn resolve_musl(
     root_path: &Path,
     root_info: &ElfInfo,
@@ -4211,7 +4212,8 @@ fn refuse_unless_regular(obj: &Path, name: &str, real: &Path, declared: bool) ->
 }
 
 // Both walks refuse a name out of an ELF (`declared`) that reached a file the read found is not
-// a shared object: a host file the name happened to reach, a core dump or a credential for one.
+// a shared object: a host file the name happened to reach, for example a core dump or a
+// credential.
 // An --include stays the operator's.
 fn refuse_unless_library(
     obj: &Path,

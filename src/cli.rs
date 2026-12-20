@@ -660,7 +660,8 @@ struct PackRequest {
 
 // Merge, refuse, pick the sink, then build and deliver. Every flag and config refusal runs before
 // the build and the pre-pack hook, so such a refusal runs nothing. Refusals that read the binary
-// or the sysroot come later, in pack::pack.
+// or files under the sysroot come later, in pack::pack: here `sysroot_dir` only checks that the
+// root is a directory.
 fn run_pack(mut args: PackArgs) -> Result<()> {
     let (mut file, trace) = load_pack_config(&mut args)?;
     let (target, hooks) = resolve_target(&mut args, &mut file, &trace)?;
@@ -1199,7 +1200,7 @@ fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
         watch,
         format,
     } = request;
-    // The checks that read the binary or the --sysroot root come after the build.
+    // The checks that read the binary or files under the --sysroot root come after the build.
     let (binary, _fetched) = match target {
         Target::Path(path) => (path, None),
         Target::Fetch(spec, cgo) => {

@@ -174,13 +174,18 @@ stable contract. A breaking change to any of them requires a new major version:
   `[hooks]` command gets, and what they hold.
 - **Exit codes**: `0` on success. `2` on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as `--watch --format json` or `pack` with no
-  binary. `1` on any other failure, such as a failed pack. One exception exits `1`: `pack go` with no
-  source, when no file named `go` exists. See [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md). Before 2.0.0, a refusal made after the
+  binary. `1` on any other failure, such as a failed pack. From 2.6.4, under GitHub Actions, a
+  failed write of a command's output to standard output exits `1` too. One exception exits `1`:
+  `pack go` with no source, when no file named `go` exists. See [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md). Before 2.0.0, a refusal made after the
   parse exited `1`.
   For `scratchsmith.toml` the same rule holds. A value that parses and is then refused exits `2`,
   for example a `label` with no `=`. A file that cannot be read or parsed exits `1`, for example a
   value of the wrong type or an unknown key. A nested `[profile.a.profile.b]` table is refused
   when the file loads, so it exits `1` too.
+
+A minor or patch can change one of these surfaces only under the two exceptions that
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) names: the
+security exception and the fix of a wrong exit `0`.
 
 **Not** frozen (these can change in any release): human-readable text and warning wording, log
 output, the text reports (`--format text`) such as the `graph` tree, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced
