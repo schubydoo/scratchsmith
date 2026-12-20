@@ -952,14 +952,21 @@ stable contract. A breaking change to any of them requires a new major version:<
   <code>[hooks]</code> command gets, and what they hold.</li>
 <li><strong>Exit codes</strong>: <code>0</code> on success. <code>2</code> on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as <code>--watch --format json</code> or <code>pack</code> with no
-  binary. <code>1</code> on any other failure, such as a failed pack. One exception exits <code>1</code>: <code>pack go</code> with no
-  source, when no file named <code>go</code> exists. See <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Before 2.0.0, a refusal made after the
+  binary. <code>1</code> on any other failure, such as a failed pack. From 2.6.4, under GitHub Actions, a
+  failed write of a command's output to standard output exits <code>1</code> too. One command-line refusal
+  exits <code>1</code>: <code>pack go</code> with no source, when no file named <code>go</code> exists. See <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Before 2.0.0, a refusal made after the
   parse exited <code>1</code>.
   For <code>scratchsmith.toml</code> the same rule holds. A value that parses and is then refused exits <code>2</code>,
   for example a <code>label</code> with no <code>=</code>. A file that cannot be read or parsed exits <code>1</code>, for example a
   value of the wrong type or an unknown key. A nested <code>[profile.a.profile.b]</code> table is refused
   when the file loads, so it exits <code>1</code> too.</li>
 </ul>
+<p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
+exceptions in
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
+The security exception refuses input that is the attack itself, or a flag combination whose gate
+passes what it never checked, that no working image or gate depends on. The fix of a wrong exit
+<code>0</code> turns that exit <code>0</code> into exit <code>1</code>. Neither allows a removal, a rename or a changed default.</p>
 <p><strong>Not</strong> frozen (these can change in any release): human-readable text and warning wording, log
 output, the text reports (<code>--format text</code>) such as the <code>graph</code> tree, <code>doctor</code>'s exact phrasing, the Rust <strong>library API</strong>, and the exact bytes of the produced
 image. The crate's <code>pub</code> items exist for its own tests, not as a supported API. Layers stay
