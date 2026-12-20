@@ -968,7 +968,7 @@ fn lookup_owners(
         let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
             .is_some_and(|db| db.exists());
         let whose = database_owner(root);
-        let unread = (!apk).then(|| packages::unread_database_at(root)).flatten();
+        let unread = (!apk).then(|| packages::unread_database_in(root)).flatten();
         if let Some((db, tool)) = unread {
             let why =
                 format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
@@ -991,7 +991,7 @@ fn lookup_owners(
         }
         return Ok((selection, None));
     };
-    let owners = |records| packages::owners_at(manager, root, files, conventions, records);
+    let owners = |records| packages::owners_in(manager, root, files, conventions, records);
     let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the records failed
@@ -1500,7 +1500,7 @@ fn finish_staging(
         root: &db_root,
         machine,
     };
-    let mut extras = stager::stage_runtime_extras_from(dest, &opts.extras, from)?;
+    let mut extras = stager::stage_runtime_extras_in(dest, &opts.extras, from)?;
     warnings.append(&mut extras.warnings);
     let sysroot = opts.sysroot();
     let root = sysroot.root().path();
@@ -1524,7 +1524,7 @@ fn finish_staging(
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
-    warnings.extend(stager::stage_locales_from(dest, &opts.locales, &db_root)?);
+    warnings.extend(stager::stage_locales_in(dest, &opts.locales, &db_root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
@@ -1578,7 +1578,7 @@ fn finish_staging(
         &conventions,
         selection,
         &db_root,
-        || packages::manager_at(&db_root),
+        || packages::manager_in(&db_root),
         warnings,
     )?;
     // A record must never land on a file the user added in this pack.
@@ -1591,7 +1591,7 @@ fn finish_staging(
     // `--packages image`: the records are image content, so they land before the size gate.
     let owners = found.as_ref().filter(|o| !o.packages.is_empty());
     if let (true, Some(owners)) = (selection.image, owners) {
-        let records = packages::stage_records_at(dest, owners, &added, &db_root)
+        let records = packages::stage_records_in(dest, owners, &added, &db_root)
             .map_err(|err| records_refused(err, selection.records_label()))?;
         if records.berkeley_db() {
             warnings.push(
@@ -1611,7 +1611,7 @@ fn finish_staging(
     // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
     let _records = match owners {
         Some(owners) if selection.sbom && !selection.image => {
-            match packages::stage_records_at(dest, owners, &added, &db_root) {
+            match packages::stage_records_in(dest, owners, &added, &db_root) {
                 Ok(records) => Some(records),
                 // 1.9 never staged records for the default, so records it cannot make do not
                 // fail the pack. A file the user added wins over a record they did not ask

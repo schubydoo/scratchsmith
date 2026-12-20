@@ -176,14 +176,14 @@ pub enum Manager {
 /// The package manager this host has a database for. dpkg is asked first: a Debian host can
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
 pub fn manager() -> Option<Manager> {
-    manager_at(Path::new("/"))
+    manager_in(Path::new("/"))
 }
 
 /// [`manager`] for the database under `root` (`--sysroot`), read with this host's tools.
-pub fn manager_at(root: &Path) -> Option<Manager> {
-    if dpkg_available_at(root) {
+pub fn manager_in(root: &Path) -> Option<Manager> {
+    if dpkg_available_in(root) {
         Some(Manager::Dpkg)
-    } else if crate::rpm::available_at(root) {
+    } else if crate::rpm::available_in(root) {
         Some(Manager::Rpm)
     } else {
         None
@@ -191,9 +191,9 @@ pub fn manager_at(root: &Path) -> Option<Manager> {
 }
 
 /// The database under `root` that this host has no tool to read, as (the database, the tool
-/// to install). A `--sysroot` root brings its database but not its tools, so [`manager_at`]
+/// to install). A `--sysroot` root brings its database but not its tools, so [`manager_in`]
 /// finds none there, and saying which tool is missing beats saying the root has no database.
-pub fn unread_database_at(root: &Path) -> Option<(&'static str, &'static str)> {
+pub fn unread_database_in(root: &Path) -> Option<(&'static str, &'static str)> {
     unread_database(root, tool_runs)
 }
 
@@ -230,10 +230,10 @@ fn unread_database(
 
 /// True when this host has a dpkg database to ask.
 pub fn dpkg_available() -> bool {
-    dpkg_available_at(Path::new("/"))
+    dpkg_available_in(Path::new("/"))
 }
 
-fn dpkg_available_at(root: &Path) -> bool {
+fn dpkg_available_in(root: &Path) -> bool {
     // A status file that holds nothing is a database that knows no package: an rpm host can
     // carry the `dpkg` tool, and its files are rpm's.
     let admin = admin_dir(root);
@@ -263,13 +263,13 @@ pub fn owners(
     conventions: &[(&str, PathBuf)],
     want_records: bool,
 ) -> Result<Owners> {
-    owners_at(manager, Path::new("/"), files, conventions, want_records)
+    owners_in(manager, Path::new("/"), files, conventions, want_records)
 }
 
 /// [`owners`] from the database under `root` (`--sysroot`). That database knows a file by its
 /// path inside the root, so each host path is asked without the root prefix, and a file from
 /// outside the root (the user's binary, an `--add-file`) is not asked: it names no package.
-pub fn owners_at(
+pub fn owners_in(
     manager: Manager,
     root: &Path,
     files: &[(PathBuf, PathBuf)],
@@ -287,7 +287,7 @@ pub fn owners_at(
             dpkg_owners(root, files, conventions, want_records)
         }
         Manager::Rpm => {
-            let (packages, headers) = rpm_checked(root, crate::rpm::db_dir_under(root), || {
+            let (packages, headers) = rpm_checked(root, crate::rpm::db_dir_in(root), || {
                 // rpm takes a literal path, so no path is left unasked.
                 crate::rpm::owners(root, files, conventions, want_records)
             })?;
@@ -925,12 +925,12 @@ pub fn stage_records(
     owners: &Owners,
     protected: &[PathBuf],
 ) -> Result<StagedRecords> {
-    stage_records_at(rootfs, owners, protected, Path::new("/"))
+    stage_records_in(rootfs, owners, protected, Path::new("/"))
 }
 
 /// [`stage_records`] for owners read from the database under `root` (`--sysroot`): the
 /// os-release is that root's, which names the distribution the packages came from.
-pub fn stage_records_at(
+pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
     protected: &[PathBuf],
@@ -972,7 +972,7 @@ pub fn stage_records_at(
             // here. They are placed like any other record, at the host's database path, and
             // no write goes through a link or over a file already there.
             let files = crate::rpm::build_database(headers).map_err(skipped)?;
-            let db_dir = crate::rpm::db_dir_under(rootfs)
+            let db_dir = crate::rpm::db_dir_in(rootfs)
                 .context("asking rpm where its database lives")
                 .map_err(skipped)?;
             create_dirs(rootfs, &db_dir, &mut staged.dirs)?;
@@ -1123,7 +1123,7 @@ mod tests {
             std::fs::create_dir_all(&rootfs).unwrap();
             crate::resolver::FORCE_WALK.with(|force| force.set(walk));
             AFTER_OS_RELEASE_WALK.with(|hook| hook.set(Some(swap)));
-            let result = stage_records_at(&rootfs, &owners, &[], &root);
+            let result = stage_records_in(&rootfs, &owners, &[], &root);
             AFTER_OS_RELEASE_WALK.with(|hook| hook.set(None));
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             let shipped = std::fs::read_to_string(rootfs.join("etc/os-release")).ok();
@@ -1190,7 +1190,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         dpkg_root(&root);
-        assert_eq!(manager_at(&root), Some(Manager::Dpkg));
+        assert_eq!(manager_in(&root), Some(Manager::Dpkg));
         let image = PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1");
         let files = vec![
             (
@@ -1199,7 +1199,7 @@ mod tests {
             ),
             (PathBuf::from("/usr/bin/id"), PathBuf::from("/app")),
         ];
-        let owners = owners_at(Manager::Dpkg, &root, &files, &[], true).unwrap();
+        let owners = owners_in(Manager::Dpkg, &root, &files, &[], true).unwrap();
         assert_eq!(owners.packages.len(), 1, "{:?}", owners.packages);
         let p = &owners.packages[0];
         assert_eq!(
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(p.files, [image.display().to_string()]);
 
         let rootfs = tempfile::tempdir().unwrap();
-        let staged = stage_records_at(rootfs.path(), &owners, &[], &root).unwrap();
+        let staged = stage_records_in(rootfs.path(), &owners, &[], &root).unwrap();
         let os = std::fs::read_to_string(rootfs.path().join("etc/os-release")).unwrap();
         assert_eq!(os, "ID=fakeroot\n");
         assert!(rootfs
@@ -1237,10 +1237,10 @@ mod tests {
         let status = admin_dir(&root).join("status");
         std::fs::create_dir_all(status.parent().unwrap()).unwrap();
         std::fs::write(&status, "").unwrap();
-        assert!(!dpkg_available_at(&root), "an empty status file counts");
+        assert!(!dpkg_available_in(&root), "an empty status file counts");
         std::fs::write(&status, "\n").unwrap();
         assert!(
-            dpkg_available_at(&root),
+            dpkg_available_in(&root),
             "a status file of one byte does not count"
         );
     }
@@ -1406,7 +1406,7 @@ mod tests {
         let root = fresh("owners");
         std::fs::remove_file(root.join(admin).join("status")).unwrap();
         symlink(host.join("status"), root.join(admin).join("status")).unwrap();
-        let err = owners_at(Manager::Dpkg, &root, &[], &[], true).unwrap_err();
+        let err = owners_in(Manager::Dpkg, &root, &[], &[], true).unwrap_err();
         assert!(
             format!("{err:#}").contains("refusing the package database"),
             "{err:#}"
@@ -1451,7 +1451,7 @@ mod tests {
             root.join("usr/lib/aarch64-linux-gnu/libfake.so.1"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/libfake.so.1"),
         )];
-        let records = |want| match owners_at(Manager::Dpkg, &root, &files, &[], want)
+        let records = |want| match owners_in(Manager::Dpkg, &root, &files, &[], want)
             .unwrap()
             .records
         {
@@ -1465,13 +1465,13 @@ mod tests {
     #[test]
     fn a_root_without_a_database_has_no_manager_and_no_os_release() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(manager_at(tmp.path()), None);
+        assert_eq!(manager_in(tmp.path()), None);
         let owners = Owners {
             records: Records::Dpkg(vec![("libx".into(), "Package: libx\n".into())]),
             ..Owners::default()
         };
         let rootfs = tempfile::tempdir().unwrap();
-        let err = stage_records_at(rootfs.path(), &owners, &[], tmp.path()).unwrap_err();
+        let err = stage_records_in(rootfs.path(), &owners, &[], tmp.path()).unwrap_err();
         let root = crate::display::printable(tmp.path());
         assert!(
             format!("{err:#}").contains(&format!("reading {root}'s os-release")),
@@ -1802,7 +1802,7 @@ mod tests {
         // An empty root has no os-release, so the call fails after the record is written.
         let root = tempfile::tempdir().unwrap();
         let fails = |rootfs: &Path| {
-            let err = stage_records_at(rootfs, &owners, &[], root.path()).unwrap_err();
+            let err = stage_records_in(rootfs, &owners, &[], root.path()).unwrap_err();
             assert!(err.downcast_ref::<RecordsSkipped>().is_some(), "{err:#}");
             assert!(format!("{err:#}").contains("os-release"), "{err:#}");
         };
@@ -2080,7 +2080,7 @@ mod tests {
             root.join("usr/lib/libold.so.1"),
             PathBuf::from("/usr/lib/libold.so.1"),
         )];
-        let owners = owners_at(Manager::Dpkg, &root, &files, &[], false).unwrap();
+        let owners = owners_in(Manager::Dpkg, &root, &files, &[], false).unwrap();
         assert!(
             owners
                 .packages

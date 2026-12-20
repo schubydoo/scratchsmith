@@ -61,7 +61,7 @@ pub struct RuntimeResult {
     pub ca_source: Option<PathBuf>,
 }
 
-/// Where [`stage_runtime_extras_from`] reads: the host's `/` or a `--sysroot` root, and the
+/// Where [`stage_runtime_extras_in`] reads: the host's `/` or a `--sysroot` root, and the
 /// image's machine, which a host tini may not match.
 #[derive(Debug, Clone, Copy)]
 pub struct ExtrasFrom<'a> {
@@ -131,13 +131,13 @@ pub fn stage_runtime_extras(dest: &Path, extras: &RuntimeExtras) -> Result<Runti
         root: Path::new("/"),
         machine: None,
     };
-    stage_runtime_extras_from(dest, extras, host)
+    stage_runtime_extras_in(dest, extras, host)
 }
 
 /// [`stage_runtime_extras`], reading under a `--sysroot` root first. The CA bundle and the
 /// zone file are data any machine reads, so the host's serve when the root has none. tini is
 /// a program: a foreign-arch image takes the root's or none.
-pub fn stage_runtime_extras_from(
+pub fn stage_runtime_extras_in(
     dest: &Path,
     extras: &RuntimeExtras,
     from: ExtrasFrom,
@@ -187,7 +187,7 @@ fn stage_runtime_extras_with(
     }
 
     if extras.init {
-        let (tini, warning) = find_tini_from(from, after_walk)?;
+        let (tini, warning) = find_tini_in(from, after_walk)?;
         result.warnings.extend(warning);
         copy_into(&tini, from.root, dest, Path::new("/tini"))?;
         result.tini_image_path = Some("/tini".to_string());
@@ -253,7 +253,7 @@ pub(crate) fn find_tini() -> Result<(PathBuf, Option<String>)> {
 // The tini for an image read `from` a root. A `--sysroot` root's tini comes first. A
 // foreign-arch image cannot run this host's tini, so with `--sysroot` it takes the root's or
 // is refused; without one, the host's is staged as it always was, with a warning.
-fn find_tini_from(
+fn find_tini_in(
     from: ExtrasFrom,
     after_walk: &mut impl FnMut(&Path),
 ) -> Result<(PathBuf, Option<String>)> {
@@ -685,13 +685,13 @@ const LOCALE_ROOT: &str = "/usr/lib/locale";
 /// `localedef`, which compiles one locale out of `/usr/share/i18n`. When neither works the pack
 /// fails, because the user named this locale explicitly.
 pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
-    stage_locales_from(dest, locales, Path::new("/")).map(drop)
+    stage_locales_in(dest, locales, Path::new("/")).map(drop)
 }
 
 /// [`stage_locales`], taking a compiled locale from under a `--sysroot` root first. A locale
 /// the root lacks comes from this host, and a warning says so: the host's glibc compiled it,
 /// and the root's libc may read another format.
-pub fn stage_locales_from(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
+pub fn stage_locales_in(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
     stage_locales_with_host(dest, locales, root, Path::new("/"))
 }
 
@@ -3130,7 +3130,7 @@ mod tests {
             root: &root,
             machine: Some(crate::resolver::host_machine()),
         };
-        let result = stage_runtime_extras_from(&dest, &extras, from).unwrap();
+        let result = stage_runtime_extras_in(&dest, &extras, from).unwrap();
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         assert_eq!(result.ca_source, Some(bundle));
         assert_eq!(
@@ -3173,7 +3173,7 @@ mod tests {
             init: true,
             ..Default::default()
         };
-        let err = stage_runtime_extras_from(&tmp.path().join("a"), &init, from).unwrap_err();
+        let err = stage_runtime_extras_in(&tmp.path().join("a"), &init, from).unwrap_err();
         assert!(
             err.downcast_ref::<crate::error::UsageError>().is_some(),
             "{err}"
@@ -3196,7 +3196,7 @@ mod tests {
             init: true,
             ..Default::default()
         };
-        let result = stage_runtime_extras_from(&tmp.path().join("c"), &init, native).unwrap();
+        let result = stage_runtime_extras_in(&tmp.path().join("c"), &init, native).unwrap();
         assert!(
             result.warnings[0].starts_with("--init: --sysroot"),
             "{:?}",
@@ -3219,7 +3219,7 @@ mod tests {
             ca_certs: true,
             ..Default::default()
         };
-        let result = stage_runtime_extras_from(&tmp.path().join("b"), &ca, from).unwrap();
+        let result = stage_runtime_extras_in(&tmp.path().join("b"), &ca, from).unwrap();
         assert_eq!(result.ca_source, Some(PathBuf::from(CA_BUNDLE)));
         assert!(
             result.warnings[0].contains("so this host's is staged"),
@@ -3235,7 +3235,7 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap().join("root");
         make_file(&root.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE"), b"ctype");
         let dest = tmp.path().join("dest");
-        let warnings = stage_locales_from(&dest, &["xx_XX.UTF-8".to_string()], &root).unwrap();
+        let warnings = stage_locales_in(&dest, &["xx_XX.UTF-8".to_string()], &root).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
             fs::read(dest.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE")).unwrap(),
