@@ -964,6 +964,7 @@ fn lookup_owners(
     selection: PackagesSelection,
     root: &Path,
     manager: impl FnOnce() -> Option<packages::Manager>,
+    // (--sbom, --scan): whether each reader of the records is on.
     readers: (bool, bool),
     warnings: &mut Vec<String>,
 ) -> Result<(PackagesSelection, Option<Owners>)> {
