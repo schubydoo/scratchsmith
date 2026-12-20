@@ -403,9 +403,8 @@ mod tests {
             .iter()
             .position(|&t| t == program_header::PT_GNU_STACK);
         let note = types.iter().position(|&t| t == program_header::PT_NOTE);
-        let (Some(stack), Some(note), true) = (stack, note, elf.is_64 && elf.little_endian) else {
-            return crate::test_support::skip_optional("/usr/bin/id has no PT_NOTE to rewrite");
-        };
+        let pair = stack.zip(note).filter(|_| elf.is_64 && elf.little_endian);
+        let (stack, note) = required!(pair, "/usr/bin/id has no PT_NOTE to rewrite");
         // Turn the PT_NOTE into a second PT_GNU_STACK. Whichever of the two comes later
         // carries PF_X, and the earlier one does not.
         let rw = program_header::PF_R | program_header::PF_W;
