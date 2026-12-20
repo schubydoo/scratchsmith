@@ -27,11 +27,6 @@ fn main() -> ExitCode {
             }
         }
     };
-    // Through the filter, a failed write to stdout shows only once the filter is done. It is a
-    // failure (1), unless the command already chose 2.
-    if let Some(Err(err)) = routed.map(scratchsmith::actions::Routed::finish) {
-        eprintln!("error: writing stdout failed: {err}");
-        return ExitCode::from(code.max(1));
-    }
-    ExitCode::from(code)
+    // Through the filter, a failed write to stdout shows only once the filter is done.
+    ExitCode::from(routed.map_or(code, |routed| routed.finish(code)))
 }

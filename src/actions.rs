@@ -19,7 +19,7 @@
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -276,17 +276,19 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let (tx, done) = mpsc::channel();
     // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
-        pump(reader, to, Neutraliser::for_hooks());
+        pump(reader, to, Neutraliser::for_hooks(), &Mutex::new(None));
         let _ = tx.send(());
     });
     Ok(Some(HookOutput { writer, done }))
 }
 
-/// Standard output and standard error, routed through [`Neutraliser`] until this drops.
+/// Standard output and standard error, routed through [`Neutraliser`] until
+/// [`Routed::finish`], or until this drops.
 pub struct Routed {
     originals: [OwnedFd; 2],
-    // One message per filter: the standard output filter's write error, if any.
-    done: mpsc::Receiver<Option<std::io::Error>>,
+    done: mpsc::Receiver<()>,
+    // The first failed write to the real standard output, set when it happens.
+    stdout_failed: Arc<Mutex<Option<std::io::Error>>>,
     restored: bool,
 }
 
@@ -305,14 +307,21 @@ fn route() -> std::io::Result<Routed> {
         std::io::stderr().as_fd().try_clone_to_owned()?,
     ];
     let (tx, done) = mpsc::channel();
+    let stdout_failed = Arc::new(Mutex::new(None));
     for (i, original) in originals.iter().enumerate() {
         let (reader, writer) = std::io::pipe()?;
         let to = std::fs::File::from(original.try_clone()?);
         let tx = tx.clone();
+        // Only a failed write to standard output fails the run.
+        let failed = if i == 0 {
+            Arc::clone(&stdout_failed)
+        } else {
+            Arc::default()
+        };
         // Must not read the environment: see the thread rule on `registry::registry_clients`.
         std::thread::spawn(move || {
-            let failed = pump(reader, to, Neutraliser::default());
-            let _ = tx.send(failed.filter(|_| i == 0));
+            pump(reader, to, Neutraliser::default(), &failed);
+            let _ = tx.send(());
         });
         match i {
             0 => rustix::stdio::dup2_stdout(&writer)?,
@@ -340,49 +349,78 @@ fn route() -> std::io::Result<Routed> {
     Ok(Routed {
         originals,
         done,
+        stdout_failed,
         restored: false,
     })
 }
 
-// Returns the first write error. After it, the pump reads on to the end and drops what it
-// reads, so a writer to the pipe never meets a closed pipe.
+// Puts the first write error in `failed` when it happens. After it, the pump reads on to the
+// end and drops what it reads, so a writer to the pipe never meets a closed pipe.
 fn pump(
     mut from: std::io::PipeReader,
     to: std::fs::File,
     mut n: Neutraliser,
-) -> Option<std::io::Error> {
+    failed: &Mutex<Option<std::io::Error>>,
+) {
+    let record = |err| {
+        failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(err);
+    };
     let mut to = Lines::new(to);
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
-    let mut failed = None;
+    let mut ok = true;
     loop {
         match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(_) if failed.is_some() => continue,
+            Ok(_) if !ok => continue,
             Ok(len) => n.feed(&buf[..len], &mut out),
         }
         if let Err(err) = to.write(&out, &mut n) {
-            failed = Some(err);
+            record(err);
+            ok = false;
         }
         out.clear();
     }
-    if failed.is_none() {
+    if ok {
         n.finish(&mut out);
-        failed = to.write(&out, &mut n).and_then(|()| to.finish()).err();
+        if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
+            record(err);
+        }
     }
-    failed
+}
+
+// A failed write to standard output is a failure (1), but a usage error (2) stays.
+fn failed_code(code: u8) -> u8 {
+    code.max(1)
 }
 
 impl Routed {
-    /// Put the real streams back, wait for the filters to write the rest, and return the
-    /// error of a failed write to the real standard output.
-    pub fn finish(mut self) -> std::io::Result<()> {
-        self.restore().map_or(Ok(()), Err)
+    /// Put the real streams back and wait for the filters to write the rest. After a failed
+    /// write to the real standard output, say so on standard error and return the exit code
+    /// for a failure: 1, unless `code` is already 2.
+    pub fn finish(mut self, code: u8) -> u8 {
+        self.restore();
+        // Read after the timed wait, which a child that outlived the pack can cut short.
+        let failed = self
+            .stdout_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(err) = failed else {
+            return code;
+        };
+        let line = format!("error: writing stdout failed: {err}\n");
+        // The real standard error can fail too, and the exit code still tells.
+        let _ = write_locked(&mut std::io::stderr(), &neutralise(line.as_bytes()));
+        failed_code(code)
     }
 
-    fn restore(&mut self) -> Option<std::io::Error> {
+    fn restore(&mut self) {
         if std::mem::replace(&mut self.restored, true) {
-            return None;
+            return;
         }
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
@@ -390,26 +428,23 @@ impl Routed {
         // that outlived the pack still holds one, so the wait for the rest has a limit.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
-        let mut failed = None;
         for _ in 0..2 {
-            match self.done.recv_timeout(Duration::from_secs(5)) {
-                Ok(err) => failed = failed.or(err),
-                Err(_) => break,
+            if self.done.recv_timeout(Duration::from_secs(5)).is_err() {
+                break;
             }
         }
-        failed
     }
 }
 
 impl Drop for Routed {
     fn drop(&mut self) {
-        let _ = self.restore();
+        self.restore();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{neutralise, neutralise_hook, pump, Lines, Neutraliser, LONGEST_LINE};
+    use super::{failed_code, neutralise, neutralise_hook, pump, Lines, Neutraliser, LONGEST_LINE};
 
     fn n(s: &str) -> String {
         String::from_utf8(neutralise(s.as_bytes())).unwrap()
@@ -568,14 +603,22 @@ mod tests {
         // Many times a pipe's buffer: the write fails with a closed pipe unless the pump reads on.
         let feeder =
             std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
-        let failed = pump(reader, full, Neutraliser::default());
+        let failed = std::sync::Mutex::new(None);
+        pump(reader, full, Neutraliser::default(), &failed);
         assert_eq!(
-            failed.map(|e| e.kind()),
+            failed.into_inner().unwrap().map(|e| e.kind()),
             Some(std::io::ErrorKind::StorageFull)
         );
         feeder
             .join()
             .unwrap()
             .expect("the pipe stayed open to its end");
+    }
+
+    #[test]
+    fn a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2() {
+        assert_eq!(failed_code(0), 1);
+        assert_eq!(failed_code(1), 1);
+        assert_eq!(failed_code(2), 2);
     }
 }
