@@ -1462,11 +1462,11 @@ credential helper fails, the command stops and names the registry.</p>
 <p>A registry at <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code> is reached over plain HTTP, as Docker does. Every
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.</p>
 <p>A blob that the registry already has is not uploaded again, such as an unchanged layer on a re-run
-or a new tag. Scratchsmith asks the registry about each blob before it uploads it, and that check is
-a pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a
-login that can push but not pull, with an anonymous push to a registry whose token server gives no
-pull token without a login, and with a registry that does not answer the check (405). Add
-<code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
+or a new tag. Scratchsmith asks the registry about each blob before it uploads it. That check is a
+pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a login
+that can push but not pull. It also fails with an anonymous push to a registry whose token server
+gives no pull token without a login. It also fails with a registry that does not answer the check
+(405). Add <code>--verbose</code> to see the answer for each blob, or why its check failed.</p>
 <p>Add <code>--sign</code> to cosign-sign the pushed image by digest (keyless), and <code>--sbom --sign</code> to attach
 the SBOM as a signed attestation:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--push<span class="w"> </span>ghcr.io/you/app:latest<span class="w"> </span>--sbom<span class="w"> </span>--sign<span class="w"> </span>./app
