@@ -243,24 +243,24 @@ grype's limit leaves room for its first run, which downloads its vulnerability d
 
 If scratchsmith ends early, the running tool ends too. syft, grype, the cosign checks of
 `verify` and `rpmdb --exportdb` (for the rpm package records) run in a process group of their
-own, so a terminal's Ctrl-C does not reach them directly. scratchsmith passes four signals on: SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed
-terminal or a dropped ssh session) and SIGQUIT. It sends the same signal to the tool and to
-every process in its process group. They get 2 seconds to clean up and end. Then scratchsmith
-kills what is left with SIGKILL and ends by the signal it got. A second Ctrl-C or SIGTERM in
-those 2 seconds does nothing more: scratchsmith still waits up to 2 seconds, then sends SIGKILL.
-`cosign sign` and `cosign attest` share the process group of scratchsmith, so a terminal's
-Ctrl-C or Ctrl-\ reaches them and the processes they started directly. scratchsmith passes only a SIGTERM or a
-SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
-that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the 2
-seconds. A signal that
+own. So a terminal's Ctrl-C does not reach them directly. scratchsmith passes four signals on:
+SIGINT (Ctrl-C), SIGTERM, SIGHUP (a closed terminal or a dropped ssh session) and SIGQUIT. It
+sends the same signal to the tool and to every process in its process group. They get 2 seconds
+to clean up and end. Then scratchsmith kills what is left with SIGKILL and ends by the signal
+it got. A second Ctrl-C or SIGTERM in those 2 seconds does nothing more: scratchsmith still
+waits up to 2 seconds, then sends SIGKILL. `cosign sign` and `cosign attest` share the process
+group of scratchsmith, so a terminal's Ctrl-C or Ctrl-\ reaches them and the processes they
+started directly. scratchsmith passes only a SIGTERM or a SIGHUP on to them, and only to cosign
+itself. They get the same 2 seconds. A SIGINT or SIGQUIT that `kill` sends to scratchsmith
+alone does not reach them, so cosign gets SIGKILL after the 2 seconds. A signal that
 scratchsmith starts with as ignored, as a background job of a shell does with SIGINT, stays
 ignored. If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but
 a process that the tool started runs on until it finishes. The kernel does not kill
 `rpmdb --exportdb`, by design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB
-locks. It ends on its next write to the closed pipe, or runs on until it finishes. scratchsmith can be PID 1 in a
-container, as in the toolbox image started by `docker run` without `--init`. There the kernel
-does not let it end by its own signal. Once a tool or hook has started, it exits with 128 plus
-the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
+locks. It ends on its next write to the closed pipe, or runs on until it finishes. scratchsmith
+can be PID 1 in a container, as in the toolbox image started by `docker run` without `--init`.
+There the kernel does not let it end by its own signal. Once a tool or hook has started, it
+exits with 128 plus the signal number instead, so 130 for SIGINT and 143 for SIGTERM.
 
 These tools quote their messages in the error when they fail:
 
@@ -560,11 +560,11 @@ The records depend on the package manager of the build host, or of the root with
   open, scratchsmith waits 2 seconds. Then it kills rpmdb's process group, and that process
   with it, and goes on with what rpmdb printed. A process that left the group gets 2 seconds
   more for each pipe it holds. If it still holds the output, the records fail as above.
-- Only when `rpmdb` prints no header, exits, and says that `--exportdb` is an unknown option,
-  as rpm 4.11 does, the default `sbom` turns off quietly. If the records fail for any other
-  reason, the default `sbom` turns off with a warning that names the cause. Such reasons are
-  that stop, a failed `rpmdb`, or a header list that rpm cannot read. The SBOM then has no
-  package records, and the scan does not see the packages. The pack does not fail.
+- Only when `rpmdb` prints no header, exits with code 1, and says that `--exportdb` is an
+  unknown option, as rpm 4.11 does, the default `sbom` turns off quietly. If the records fail
+  for any other reason, the default `sbom` turns off with a warning that names the cause. Such
+  reasons are that stop, a failed `rpmdb`, or a header list that rpm cannot read. The SBOM
+  then has no package records, and the scan does not see the packages. The pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.

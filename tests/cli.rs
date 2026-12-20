@@ -2805,6 +2805,15 @@ echo '{"matches":[]}'"#;
             r#"echo "rpmdb: --exportdb: unknown option" >&2; kill -9 $$"#,
             "rpmdb --exportdb failed (signal: 9",
         ),
+        // rpm 4.11's words with another exit code, or inside a longer line: no rpm 4.11.
+        (
+            r#"echo "rpmdb: --exportdb: unknown option" >&2; exit 2"#,
+            "rpmdb --exportdb failed (exit status: 2)",
+        ),
+        (
+            r#"echo "rpmdb: --exportdb: unknown option, it says" >&2; exit 1"#,
+            "unknown option, it says",
+        ),
         // "unknown option" about something else is no rpm 4.11 either.
         (
             r#"echo "error: cannot open Packages index using db5 - unknown option (22)" >&2; exit 1"#,
@@ -4874,6 +4883,43 @@ fn an_rpmdb_that_fails_on_the_stop_after_its_output_is_stopped() {
         assert!(!stderr.contains("rpm 4.11"), "{export}: {stderr}");
         assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
     }
+}
+
+#[test]
+fn an_rpmdb_that_exits_with_its_own_code_on_the_stop_names_the_bad_export() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-618. rpmdb prints bytes that are no header list and runs on, so scratchsmith sends
+    // it SIGTERM. It catches the signal and exits 1, a code of its own, not 143. The bad export
+    // stays the cause, the error says that the SIGTERM came first, and it is no rpm 4.11.
+    let (out, took) = pack_image_with_export(
+        r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 1' TERM; echo "not a header list at all"; while :; do /bin/sleep 0.1; done"#,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("did not print a header list"), "{stderr}");
+    assert!(
+        stderr.contains("failed (exit status: 1) after scratchsmith sent it SIGTERM"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("rpm 4.11"), "{stderr}");
+    assert!(took.as_secs() < 30, "the pack waited {took:?} for rpmdb");
+}
+
+#[test]
+fn an_rpmdb_without_exportdb_gets_the_rpm_4_11_hint() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // TASK-618. What rpm 4.11.3 (centos:7) prints and returns for `rpmdb --exportdb`: no
+    // output, this one line, exit 1. scratchsmith sent no signal, so the hint names the old rpm.
+    let (out, _) =
+        pack_image_with_export(r#"echo "rpmdb: --exportdb: unknown option" >&2; exit 1"#);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("which rpm 4.11 does not"), "{stderr}");
+    assert!(!stderr.contains("SIGTERM"), "{stderr}");
 }
 
 #[test]

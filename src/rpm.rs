@@ -195,10 +195,12 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     // Ctrl-C, which no longer reaches a group of its own, is passed on to the group.
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")?;
-    let stderr = child
-        .stderr
-        .take()
-        .context("rpmdb --exportdb has no stderr")?;
+    // Both are piped above. Still, no return leaves rpmdb running, or its pid watched.
+    let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
+        stop(&child);
+        crate::proc::reap(&mut child);
+        bail!("rpmdb --exportdb has no stderr or stdout");
+    };
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (messages_ended, messages) = std::sync::mpsc::channel();
     let tail = std::sync::Arc::clone(&said);
@@ -206,10 +208,6 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         crate::proc::read_tail_into(stderr, crate::proc::STDERR_KEPT, &tail);
         let _ = messages_ended.send(());
     });
-    let stdout = child
-        .stdout
-        .take()
-        .context("rpmdb --exportdb has no stdout")?;
     let owned: Vec<Nevra> = wanted.iter().map(|&n| n.clone()).collect();
     let (export_ended, export) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -233,6 +231,16 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
                 "rpmdb --exportdb exited, but a process it left behind still held its output open"
             )),
             true,
+            0,
+            false,
+        ),
+        // Not known to be read to its end. A check that fails stops nothing (`life`).
+        Err(Unsent::Unchecked) => (
+            Err(anyhow!(
+                "rpmdb --exportdb's output did not end, and scratchsmith could not check whether \
+                 rpmdb still runs"
+            )),
+            false,
             0,
             false,
         ),
@@ -288,20 +296,30 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
         bail!("{cause:#}, so scratchsmith stopped rpmdb --exportdb ({status}). {said}");
     }
     if !status.success() {
+        // Not stopped, yet signalled: only after an early error, so `kept` holds the cause. An
+        // rpmdb that exits with a code of its own (`trap 'exit 1' TERM`) may have failed by
+        // itself or on the signal, so the error keeps the cause and says the signal came first.
+        let after = if signalled {
+            " after scratchsmith sent it SIGTERM"
+        } else {
+            ""
+        };
         match kept {
             // Output cut short inside a header is what the failure explains, so the failure
             // wins. Bytes that are no header list are a cause of their own: both are named.
-            Err(cause) if !cut_short => {
-                bail!("{cause:#}, and rpmdb --exportdb failed ({status}). {said}")
+            Err(cause) if !cut_short || signalled => {
+                bail!("{cause:#}, and rpmdb --exportdb failed ({status}){after}. {said}")
             }
             // An old rpm (4.11 on CentOS 7 and Amazon Linux 2) has no `--exportdb`. It answers
-            // every `rpm -qf`, then prints no header, exits 1, and popt says "rpmdb: --exportdb:
-            // unknown option" (LC_ALL=C). Any other failure with no header is no rpm 4.11.
+            // every `rpm -qf`, then prints no header, exits 1, and popt's one line is "rpmdb:
+            // --exportdb: unknown option" (LC_ALL=C, rpm 4.11.3 on centos:7). Any other failure
+            // with no header is no rpm 4.11.
             Ok(_)
                 if count == 0
-                    && status.code().is_some()
+                    && status.code() == Some(1)
                     && String::from_utf8_lossy(&messages)
-                        .contains("--exportdb: unknown option") =>
+                        .lines()
+                        .any(|l| l == "rpmdb: --exportdb: unknown option") =>
             {
                 return Err(NoExportdb(format!(
                     "rpmdb --exportdb failed ({status}). The package records need an rpm that \
@@ -319,8 +337,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
 }
 
 /// The records failed as an rpm with no `rpmdb --exportdb` (rpm 4.11) fails: rpmdb printed no
-/// header, exited with a code, and called `--exportdb` an unknown option. The default
-/// `--packages` goes without the records quietly for this cause alone; any other cause warns.
+/// header, exited 1, and called `--exportdb` an unknown option in a line of its own. The
+/// default `--packages` goes without the records quietly for this cause alone; any other cause
+/// warns.
 #[derive(Debug)]
 pub(crate) struct NoExportdb(String);
 
@@ -353,8 +372,11 @@ const PIPES_AFTER_EXIT: Duration = crate::proc::GRACE;
 // Why a pipe's reader thread sent nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unsent {
-    // The pipe is still open, held by a process outside rpmdb's group.
+    // rpmdb has exited, and the pipe is still open past the grace: a process it left behind
+    // holds it, one outside its group once the group has been killed.
     Open,
+    // The check whether rpmdb runs failed (`Life::Unknown`), and the pipe is still open.
+    Unchecked,
     // The thread ended without sending: it panicked.
     ReaderFailed,
 }
@@ -392,6 +414,7 @@ fn until_sent<T>(
     match sent.recv_timeout(PIPES_AFTER_EXIT) {
         Ok(value) => Ok(value),
         Err(RecvTimeoutError::Disconnected) => Err(Unsent::ReaderFailed),
+        Err(RecvTimeoutError::Timeout) if gone == Life::Unknown => Err(Unsent::Unchecked),
         Err(RecvTimeoutError::Timeout) => Err(Unsent::Open),
     }
 }
@@ -404,6 +427,10 @@ fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
         Some(Unsent::Open) => format!(
             "Its messages, cut short because a process it left behind still held its stderr \
              open:{quoted}"
+        ),
+        Some(Unsent::Unchecked) => format!(
+            "Its messages, cut short because scratchsmith could not check whether rpmdb still \
+             runs:{quoted}"
         ),
         Some(Unsent::ReaderFailed) => {
             format!("Its messages, cut short because their reader failed:{quoted}")
