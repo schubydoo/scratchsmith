@@ -124,12 +124,18 @@ fn blob_check_failure(err: oci_client::errors::OciDistributionError) -> BlobChec
         E::ServerError { code, message, .. } => (format!("{code}: {message}"), Some(code)),
         E::UnauthorizedError { .. } => ("not authorized".to_string(), Some(401)),
         E::RegistryError { .. } => ("a registry error".to_string(), None),
-        // The rest of what blob_exists returns in oci-client 0.18.0: a fixed "could not clone
-        // request builder", and url::ParseError's fixed text about the registry address.
-        e @ (E::GenericError(_) | E::UrlParseError(_)) => (e.to_string(), None),
+        // The rest of what blob_exists returns in oci-client 0.18.0: the clone failure's fixed
+        // text, and url::ParseError's fixed text per variant about the registry address. Other
+        // GenericError sites carry dynamic text. Re-read both arms on an oci-client bump.
+        E::GenericError(Some(s)) if s == "could not clone request builder" => {
+            (E::GenericError(Some(s)).to_string(), None)
+        }
+        e @ E::UrlParseError(_) => (e.to_string(), None),
         // A variant that reaches here after a bump may hold a URL or a token.
         _ => (
-            "a registry client error that is not shown".to_string(),
+            "a registry client error that scratchsmith does not show; report it with the \
+             scratchsmith version"
+                .to_string(),
             None,
         ),
     };
@@ -2113,7 +2119,8 @@ mod tests {
         );
         // oci-client's own errors that carry a URL lose it too.
         use oci_client::errors::{OciDistributionError as E, OciEnvelope};
-        const UNSHOWN: &str = "a registry client error that is not shown";
+        const UNSHOWN: &str = "a registry client error that scratchsmith does not show; report \
+                               it with the scratchsmith version";
         let url = "http://reg/cdn?sig=SECRETSIG".to_string();
         for (err, want, denied) in [
             (
@@ -2149,7 +2156,8 @@ mod tests {
                 "Error parsing Url invalid port number",
                 false,
             ),
-            // Any other variant gets fixed text: these hold a URL or a token.
+            // Any other variant gets fixed text, since a later one may hold a URL or a token.
+            (E::GenericError(Some(url.clone())), UNSHOWN, false),
             (E::ImageManifestNotFoundError(url.clone()), UNSHOWN, false),
             (
                 E::AuthenticationFailure(format!("token server {url} said SECRETSIG")),
