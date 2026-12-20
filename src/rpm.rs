@@ -195,12 +195,7 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     // Ctrl-C, which no longer reaches a group of its own, is passed on to the group.
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = crate::proc::spawn_watched(&mut command).context("running rpmdb --exportdb")?;
-    // Both are piped above. Still, no return leaves rpmdb running, or its pid watched.
-    let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
-        stop(&child);
-        crate::proc::reap(&mut child);
-        bail!("rpmdb --exportdb has no stderr or stdout");
-    };
+    let (stderr, stdout) = take_pipes(&mut child)?;
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (messages_ended, messages) = std::sync::mpsc::channel();
     let tail = std::sync::Arc::clone(&said);
@@ -225,32 +220,10 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let mut grace_spent = false;
     let (kept, ended, count, cut_short) = match until_sent(&export, &child, &mut grace_spent) {
         Ok(read) => read,
-        // rpmdb is gone, so its own output is whole, but the pipe stays open.
-        Err(Unsent::Open) => (
-            Err(anyhow!(
-                "rpmdb --exportdb exited, but a process it left behind still held its output open"
-            )),
-            true,
-            0,
-            false,
-        ),
-        // Not known to be read to its end. A check that fails stops nothing (`life`).
-        Err(Unsent::Unchecked) => (
-            Err(anyhow!(
-                "rpmdb --exportdb's output did not end, and scratchsmith could not check whether \
-                 rpmdb still runs"
-            )),
-            false,
-            0,
-            false,
-        ),
-        // Not read to its end: an early error, so a running rpmdb is stopped.
-        Err(Unsent::ReaderFailed) => (
-            Err(anyhow!("the reader of rpmdb's output failed")),
-            false,
-            0,
-            false,
-        ),
+        Err(why) => {
+            let (error, ended) = unread_export(why);
+            (Err(error), ended, 0, false)
+        }
     };
     // On an early error the rest of the export is not read, so rpmdb is stopped. At the end of
     // the stream it is ending by itself, but it gets only `EXIT_AFTER_EXPORT` for that.
@@ -334,6 +307,42 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     let (kept, matched) = kept?;
     no_header_lost(wanted, &matched)?;
     Ok(kept)
+}
+
+// The pipes of a spawned rpmdb. Both are piped, so neither is missing. If one were, rpmdb is
+// stopped and reaped, so no return leaves it running, or its pid watched.
+fn take_pipes(
+    child: &mut std::process::Child,
+) -> Result<(std::process::ChildStderr, std::process::ChildStdout)> {
+    let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
+        stop(child);
+        crate::proc::reap(child);
+        bail!("rpmdb --exportdb has no stderr or stdout");
+    };
+    Ok((stderr, stdout))
+}
+
+// Why rpmdb's output was not read whole, and whether its end was reached.
+fn unread_export(why: Unsent) -> (anyhow::Error, bool) {
+    match why {
+        // rpmdb is gone, so its own output is whole, but the pipe stays open.
+        Unsent::Open => (
+            anyhow!(
+                "rpmdb --exportdb exited, but a process it left behind still held its output open"
+            ),
+            true,
+        ),
+        // Not known to be read to its end. A check that fails stops nothing (`life`).
+        Unsent::Unchecked => (
+            anyhow!(
+                "rpmdb --exportdb's output did not end, and scratchsmith could not check whether \
+                 rpmdb still runs"
+            ),
+            false,
+        ),
+        // Not read to its end: an early error, so a running rpmdb is stopped.
+        Unsent::ReaderFailed => (anyhow!("the reader of rpmdb's output failed"), false),
+    }
 }
 
 /// The records failed as an rpm with no `rpmdb --exportdb` (rpm 4.11) fails: rpmdb printed no
@@ -938,6 +947,64 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each reason the export was not read whole has its own words. Only an open pipe after
+    // rpmdb's exit means its own output reached its end.
+    #[test]
+    fn unread_export_names_each_reason() {
+        for (why, words, ended) in [
+            (
+                Unsent::Open,
+                "a process it left behind still held its output open",
+                true,
+            ),
+            (
+                Unsent::Unchecked,
+                "could not check whether rpmdb still runs",
+                false,
+            ),
+            (
+                Unsent::ReaderFailed,
+                "the reader of rpmdb's output failed",
+                false,
+            ),
+        ] {
+            let (error, reached) = unread_export(why);
+            assert!(error.to_string().contains(words), "{why:?}: {error}");
+            assert_eq!(reached, ended, "{why:?}");
+        }
+        let (unchecked, _) = unread_export(Unsent::Unchecked);
+        assert!(
+            !unchecked.to_string().contains("left behind"),
+            "{unchecked}"
+        );
+    }
+
+    // A child without both pipes is refused, and stopped and reaped first: nothing runs on.
+    #[test]
+    fn take_pipes_stops_and_reaps_a_child_without_its_pipes() {
+        let mut command = std::process::Command::new("/bin/sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = crate::proc::spawn_watched(&mut command).unwrap();
+        let started = Instant::now();
+        let error = take_pipes(&mut child).unwrap_err();
+        assert!(
+            error.to_string().contains("has no stderr or stdout"),
+            "{error}"
+        );
+        let status = child
+            .try_wait()
+            .unwrap()
+            .expect("take_pipes reaped the child");
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     // Each reason a reader stopped short has its own words, and rpmdb's words follow.
     #[test]
