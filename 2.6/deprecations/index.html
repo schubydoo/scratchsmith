@@ -607,6 +607,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF with more than 65536 DT_SONAME entries to check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1244,6 +1255,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An ELF with more than 65536 DT_SONAME entries to check
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1597,15 +1619,18 @@
 <p>Scratchsmith keeps its contract in
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
 Only a major version can change it, except for the security refusals that
-<a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> lists. Nothing else on
-it disappears without notice. This page lists everything on the way out, and what you write
-instead.</p>
+<a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a> lists, and the fix of
+a wrong exit <code>0</code> that COMPATIBILITY.md's
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#classifying-a-change">rule</a>
+allows. Nothing else on it disappears without notice. This page lists everything on the way out,
+and what you write instead.</p>
 <p>This page has four lists, one for each kind of change:</p>
 <ul>
 <li>Deprecated input shapes: these warn now, and the next major version refuses them.</li>
 <li>Tolerances: these also change only in a major version.</li>
 <li>Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
-  pair whose gate passes what it never checked.</li>
+  pair whose gate passes what it never checked. It covers only input that no working image (for
+  the flag pair, no working gate) depends on.</li>
 <li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.</li>
 </ul>
@@ -1829,6 +1854,15 @@ and no build tool writes <code>..</code> into one, so no working image depends o
 <code>/</code> with no <code>..</code> part, such as <code>/opt/lib/libx.so.1</code>, still packs. The error names the file and its
 soname. It shows at most the first 256 bytes of a long soname. Rebuild the library with a plain
 soname, or leave the file out of the image.</p>
+<h3 id="an-elf-with-more-than-65536-dt_soname-entries-to-check">An ELF with more than 65536 <code>DT_SONAME</code> entries to check<a class="headerlink" href="#an-elf-with-more-than-65536-dt_soname-entries-to-check" title="Permanent link">&para;</a></h3>
+<p>The soname check above reads every <code>DT_SONAME</code> entry of an ELF. Through 2.6.3, it held every
+dynamic entry and the start of every name in memory, and a copy of the whole name it refused. A
+crafted file with a long dynamic section, or a refused name that runs to the end of the file,
+made it hold more memory than the file's size.</p>
+<p>Now the check holds a fixed amount of memory. It copies at most the first 256 bytes of the name
+it refuses. It counts the entries to check, once for each way that <code>ldconfig</code> reads the file.
+Past 65536, <code>pack</code> refuses the file, names its path in the image, and exits <code>1</code>. A library has
+one <code>DT_SONAME</code> entry, so no working library is refused.</p>
 <h3 id="an-archive-entry-or-a-piped-archive-with-no-size-limit">An archive entry or a piped archive with no size limit<a class="headerlink" href="#an-archive-entry-or-a-piped-archive-with-no-size-limit" title="Permanent link">&para;</a></h3>
 <p>Through 2.6.1, <code>unpack</code> held every blob of an image archive in memory. Through 1.7.2, a large
 or sparse archive file let one entry fill memory, and an archive read from a pipe had no total
