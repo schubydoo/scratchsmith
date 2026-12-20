@@ -105,11 +105,11 @@ A registry at `localhost`, `127.0.0.1` or `::1` is reached over plain HTTP, as D
 other registry needs HTTPS. Scratchsmith has no option for an insecure remote registry.
 
 A blob that the registry already has is not uploaded again, such as an unchanged layer on a re-run
-or a new tag. Scratchsmith asks the registry about each blob before it uploads it, and that check is
-a pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a
-login that can push but not pull, with an anonymous push to a registry whose token server gives no
-pull token without a login, and with a registry that does not answer the check (405). Add
-`--verbose` to see the answer for each blob, or why its check failed.
+or a new tag. Scratchsmith asks the registry about each blob before it uploads it. That check is a
+pull. When the check for a blob fails, scratchsmith uploads that blob. The check fails with a login
+that can push but not pull. It also fails with an anonymous push to a registry whose token server
+gives no pull token without a login. It also fails with a registry that does not answer the check
+(405). Add `--verbose` to see the answer for each blob, or why its check failed.
 
 Add `--sign` to cosign-sign the pushed image by digest (keyless), and `--sbom --sign` to attach
 the SBOM as a signed attestation:
