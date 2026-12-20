@@ -25,21 +25,21 @@ use std::time::{Duration, Instant};
 /// The name of that package varies (`rpm-ndb` on openSUSE Leap), so the question is by
 /// capability and not by name.
 pub fn available() -> bool {
-    available_at(Path::new("/"))
+    available_in(Path::new("/"))
 }
 
 /// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
-pub fn available_at(root: &Path) -> bool {
+pub fn available_in(root: &Path) -> bool {
     // The database is found as the root sees it. One that rpm would read elsewhere still counts,
     // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
-    let Some(db) = db_dir_under(root) else {
+    let Some(db) = db_dir_in(root) else {
         return false;
     };
     if !crate::resolver::canonical_in(root, &db).is_some_and(|d| d.is_dir()) {
         return false;
     }
     crate::packages::database_in_root(root, &db, "rpm").is_err()
-        || rpm_at(root, "rpm")
+        || rpm_in(root, "rpm")
             .args(["-q", "--qf", "%{NAME}\\n", "--whatprovides", "rpm"])
             .output()
             .is_ok_and(|out| out.status.success())
@@ -48,7 +48,7 @@ pub fn available_at(root: &Path) -> bool {
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
 /// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
 /// is no working rpm, or when rpm answers a path that is not absolute.
-pub fn db_dir_under(root: &Path) -> Option<PathBuf> {
+pub fn db_dir_in(root: &Path) -> Option<PathBuf> {
     let db = db_path()?;
     Some(root.join(db.strip_prefix("/").unwrap_or(&db)))
 }
@@ -85,7 +85,7 @@ fn rpm_command(program: &str) -> Command {
 
 // `program` (rpm or rpmdb), reading the database under `root`. The host's `/` adds no
 // argument, so a pack without `--sysroot` runs exactly the command it always did.
-fn rpm_at(root: &Path, program: &str) -> Command {
+fn rpm_in(root: &Path, program: &str) -> Command {
     let mut cmd = rpm_command(program);
     if !crate::resolver::is_host(root) {
         cmd.arg("--root").arg(root);
@@ -183,7 +183,7 @@ pub fn owners(
 // (TASK-453): the export holds every package on the host, and only a few are kept. stderr is
 // drained on a thread meanwhile, so a chatty rpmdb cannot fill its pipe and stall.
 fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
-    let mut child = rpm_at(root, "rpmdb")
+    let mut child = rpm_in(root, "rpmdb")
         .arg("--exportdb")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -387,7 +387,7 @@ fn rpm_query(
     subject: &std::ffi::OsStr,
     no_answer: &str,
 ) -> Result<Option<String>> {
-    let out = rpm_at(root, "rpm")
+    let out = rpm_in(root, "rpm")
         .args(args)
         .arg(subject)
         .output()
@@ -693,8 +693,8 @@ pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>
             crate::display::printable(&root)
         );
     }
-    let db_dir = db_dir_under(&root).context("asking rpm where its database lives")?;
-    // Not `rpm_at`: that drops `--root` for `/`, and this one must always name the private root.
+    let db_dir = db_dir_in(&root).context("asking rpm where its database lives")?;
+    // Not `rpm_in`: that drops `--root` for `/`, and this one must always name the private root.
     let mut child = rpm_command("rpmdb")
         .arg("--importdb")
         .arg("--root")
@@ -758,7 +758,7 @@ mod tests {
     fn rpm_names_a_root_only_under_a_sysroot() {
         for program in ["rpm", "rpmdb"] {
             let args = |root: &str| {
-                rpm_at(Path::new(root), program)
+                rpm_in(Path::new(root), program)
                     .get_args()
                     .map(|a| a.to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
