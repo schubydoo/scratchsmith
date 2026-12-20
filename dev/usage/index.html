@@ -3063,6 +3063,9 @@ printed <code>::add-mask::sha256:</code> blanks every job output that holds a di
 longer than 64 KiB is ended there.</p>
 <p>File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
 <code>$GITHUB_STEP_SUMMARY</code>.</p>
+<p>Under GitHub Actions, a failed write to standard output, a closed pipe such as <code>| head</code> included,
+prints <code>error: writing stdout failed:</code> with the reason on standard error and exits 1. A usage error
+still exits 2.</p>
 <p>A container that a <code>run:</code> step starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
 image</a>, does not see the runner's variables, so pass
 <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
