@@ -42,9 +42,9 @@ if tests pass — flag it Important:
    the user. A documented tolerance, or one announced by a warning (a best-effort default, a
    warn-and-continue, a fallback), is behavior. Do not flag it as a dropped error, and flag a change
    that makes it fail as a major change. Input that was accepted and is now refused is tightened
-   validation, never this rule, and so is a change between two non-zero codes. Each use needs a
-   fix changeset that names the old and the new code, and a History entry in `COMPATIBILITY.md`,
-   which has the full rule.
+   validation, never this rule. A change between two non-zero codes is never this rule either.
+   Each use needs a fix changeset that names the old and the new code, and a History entry in
+   `COMPATIBILITY.md`, which has the full rule.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /
    `LD_LIBRARY_PATH`. Same binary + sysroot ⇒ same result, independent of host env. Reading
