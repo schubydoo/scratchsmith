@@ -100,7 +100,7 @@ is always a major change.** We do not try to warn our way around it.
 secret as a library to copy into the image. A minor/patch can refuse that input without a
 deprecation cycle. The changelog lists each one under **Security**, and
 [Deprecations](docs/deprecations.md) names what changed. We use this only for input that no
-working image depends on. An example is an ELF with more than 65536 `DT_SONAME` names to
+working image depends on. An example is an ELF with more than 65536 `DT_SONAME` entries to
 check. Such a file is refused, so the soname check keeps a fixed amount of memory. The same
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
 `--scan-fail-on` on a Go program: no working gate depends on it.

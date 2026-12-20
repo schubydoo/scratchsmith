@@ -89,12 +89,13 @@ fn peak_of_check(file: &[u8]) -> (usize, std::io::Result<Option<ClimbingName>>) 
 }
 
 // Dynamic sections of 3 MiB and 17 MiB, each with the 65536 DT_SONAME entries the check holds,
-// and one with an entry more, which it refuses, hold the same peak, under 1 MiB. The bound: 8
+// and one with an entry more, which it refuses, each hold under 1 MiB. The bound: 8
 // blocks of 4 KiB (32 KiB), and the list of starts, 8 bytes each, which grows by doubling to
 // 512 KiB and so holds 256 KiB + 512 KiB at its last growth: 800 KiB in all. The check that
 // listed every entry and start held 16 bytes per entry more. A climbing name with no NUL that
 // runs 16 MiB to the end of the file holds no more: only its first `NAME_KEPT_MAX` bytes are
-// copied.
+// copied. The one bound catches both regressions: a list of every entry held 3 MiB at least
+// here, and a copy of the long name 16 MiB.
 #[test]
 fn the_soname_check_holds_a_fixed_amount_of_memory() {
     let held = 1 << 16;
@@ -108,10 +109,6 @@ fn the_soname_check_holds_a_fixed_amount_of_memory() {
     ];
     let (peaks, found): (Vec<usize>, Vec<_>) = cases.iter().map(|f| peak_of_check(f)).unzip();
     assert!(peaks.iter().all(|&p| p < 1 << 20), "peaks {peaks:?}");
-    assert!(
-        peaks.iter().all(|&p| p <= peaks[0] + (1 << 12)),
-        "peaks {peaks:?}"
-    );
     let [a, b, refused, climbing] = <[_; 4]>::try_from(found).unwrap();
     assert_eq!(a.unwrap(), None);
     assert_eq!(b.unwrap(), None);

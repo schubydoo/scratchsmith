@@ -245,7 +245,7 @@ crafted file with a long dynamic section, or a refused name that runs to the end
 made it hold more memory than the file's size.
 
 Now the check holds a fixed amount of memory. It copies at most the first 256 bytes of the name
-it refuses. It counts the names to check, once for each way that `ldconfig` may read the file.
+it refuses. It counts the entries to check, once for each way that `ldconfig` reads the file.
 Past 65536, `pack` refuses the file, names its path in the image, and exits `1`. A library has
 one `DT_SONAME` entry, so no working library is refused.
 

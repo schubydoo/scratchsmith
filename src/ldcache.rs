@@ -334,8 +334,8 @@ struct BlockBytes<F> {
     size: u64,
     block: u64,
     // Newest first, at most `BLOCKS_HELD`. A hit keeps the order: each pass reads forward, so
-    // the oldest block read is the one least needed. Moving a hit to the front changed no read
-    // count over the host's libraries and the fuzz corpus (TASK-605).
+    // the oldest block read is the one least needed, and FIFO eviction is enough.
+    // `block_reads_find_the_name_a_whole_read_finds` asserts reads <= 2 * blocks + BLOCKS_HELD.
     blocks: std::cell::RefCell<std::collections::VecDeque<(u64, Vec<u8>)>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
 }
@@ -1525,6 +1525,38 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(climbing_soname(&whole), Some(b"../x.so".to_vec()));
+    }
+
+    // An unknown class in the byte order other than the host's is read four ways: each reading
+    // makes two passes over the dynamic entries, and the names it reads are read once, so a few
+    // MiB are read at most 4 x 2 times over.
+    #[test]
+    fn a_file_read_four_ways_is_read_eight_times_over_at_most() {
+        let name = vec![b'a'; 3 << 20];
+        let file = elf(
+            3,
+            if cfg!(target_endian = "little") { 2 } else { 1 },
+            &[plain(false, 0x100, &name), plain(true, 4 << 20, &name)],
+        );
+        assert!(file.len() > 7 << 20);
+        let read = std::cell::Cell::new(0u64);
+        let got = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
+            read.set(read.get() + buf.len() as u64);
+            buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+            Ok(())
+        });
+        assert_eq!(got.unwrap(), None);
+        // Both names were read, and no more than the bound.
+        assert!(
+            read.get() >= 2 * name.len() as u64,
+            "{} bytes read",
+            read.get()
+        );
+        assert!(
+            read.get() <= 4 * 2 * file.len() as u64,
+            "{} bytes read",
+            read.get()
+        );
     }
 
     #[test]
