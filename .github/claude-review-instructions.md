@@ -36,11 +36,13 @@ if tests pass — flag it Important:
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —
    never a silent skip that ships a broken image. A silently-skipped step is the worst
    outcome. No swallowed errors. Per `COMPATIBILITY.md`, a patch can turn a wrong exit `0` into exit
-   `1`, and that is not a contract break. A wrong exit `0` is a run that did not deliver what the
-   command line asked for (its output, image, push or signature), with nothing to tell the user. A
-   documented or deliberate tolerance (a best-effort default, a warn-and-continue, a fallback) is
-   behavior: do not flag it as a dropped error, and flag a change that makes it fail as a major
-   change.
+   `1`, and that is not a contract break. A wrong exit `0` is a run in which an operation
+   scratchsmith attempted failed, and the run dropped the error and exited `0`. It also did not
+   deliver what the command line asked for (its output, image, push or signature), and nothing told
+   the user. A documented tolerance, or one announced by a warning (a best-effort default, a
+   warn-and-continue, a fallback), is behavior. Do not flag it as a dropped error, and flag a change
+   that makes it fail as a major change. Input that was accepted and is now refused is tightened
+   validation, never this rule. `COMPATIBILITY.md` has the full rule.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /
    `LD_LIBRARY_PATH`. Same binary + sysroot ⇒ same result, independent of host env. Reading
