@@ -84,6 +84,7 @@ impl std::fmt::Display for Libc {
 impl ElfInfo {
     /// A binary is static when it has neither an interpreter nor any `DT_NEEDED`
     /// entries — nothing to resolve, so it packs as a single file.
+    #[must_use]
     pub fn linking(&self) -> Linking {
         if self.interpreter.is_none() && self.needed.is_empty() {
             Linking::Static
@@ -94,6 +95,7 @@ impl ElfInfo {
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
     /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk.
+    #[must_use]
     pub fn is_musl(&self) -> bool {
         self.interpreter
             .as_deref()
@@ -102,6 +104,7 @@ impl ElfInfo {
 
     /// The libc a program loads through: musl for a musl loader, glibc for any other, and
     /// `None` for a file with no `PT_INTERP` (a static program or a library).
+    #[must_use]
     pub fn uses_libc(&self) -> Option<Libc> {
         self.interpreter.as_ref().map(|_| match self.is_musl() {
             true => Libc::Musl,
@@ -350,6 +353,7 @@ fn references_dlopen(elf: &goblin::elf::Elf) -> bool {
 /// `.go.buildinfo` section when there is one, else the first writable, non-executable
 /// `PT_LOAD`, so a stripped program, or one without section headers, is still found. The
 /// bytes are untrusted: a malformed ELF is `false`, never a panic.
+#[must_use]
 pub fn has_go_build_info(bytes: &[u8]) -> bool {
     use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
     use goblin::elf::section_header::SHT_NOBITS;
@@ -448,6 +452,7 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
 
 /// A `GLIBC_x.y` or `GLIBC_x.y.z` version as numbers, so two can be ordered. Any other name,
 /// such as `GLIBC_PRIVATE` or `GLIBC_ABI_DT_RELR`, is `None`.
+#[must_use]
 pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
     let parts: Vec<u32> = version
         .strip_prefix("GLIBC_")?
@@ -479,6 +484,7 @@ pub struct Root(PathBuf);
 
 impl Root {
     /// The host's `/`.
+    #[must_use]
     pub fn host() -> Self {
         Root(PathBuf::from("/"))
     }
@@ -499,11 +505,13 @@ impl Root {
     }
 
     /// Whether this is the host's `/`.
+    #[must_use]
     pub fn is_host(&self) -> bool {
         is_host(&self.0)
     }
 
     /// The root as a path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -537,6 +545,7 @@ pub struct Sysroot {
 
 impl Sysroot {
     /// The root every absolute path is read under.
+    #[must_use]
     pub fn root(&self) -> &Root {
         &self.root
     }
@@ -729,6 +738,7 @@ pub struct ReadStamp {
 
 impl ReadStamp {
     /// `len` bytes read, and the mtime in `meta`.
+    #[must_use]
     pub fn new(len: u64, meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -776,11 +786,13 @@ impl PinnedFile {
     }
 
     /// The open file.
+    #[must_use]
     pub fn file(&self) -> &std::fs::File {
         &self.file
     }
 
     /// The file as the resolver read it.
+    #[must_use]
     pub fn read(&self) -> ReadStamp {
         self.read
     }
@@ -809,6 +821,7 @@ pub struct Pins(std::collections::BTreeMap<PathBuf, Pin>);
 
 impl Pins {
     /// The open file read at `path`, if one is held.
+    #[must_use]
     pub fn get(&self, path: &Path) -> Option<&PinnedFile> {
         match self.0.get(path)? {
             Pin::Open(pin) => Some(pin),
@@ -817,6 +830,7 @@ impl Pins {
     }
 
     /// The SHA-256 of the bytes read at `path`, for a file past [`MAX_PINS`].
+    #[must_use]
     pub fn digest(&self, path: &Path) -> Option<&[u8; 32]> {
         match self.0.get(path)? {
             Pin::Digest(digest) => Some(digest),
@@ -832,6 +846,7 @@ impl Pins {
     }
 
     /// Whether a file read at `path` is kept, held open or fingerprinted.
+    #[must_use]
     pub fn holds(&self, path: &Path) -> bool {
         self.0.contains_key(path)
     }
@@ -844,11 +859,13 @@ impl Pins {
     }
 
     /// How many files are kept, held open or fingerprinted.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
     /// Whether no file is kept.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -864,6 +881,7 @@ impl Eq for Pins {}
 
 impl Resolution {
     /// The root its files are read under: the `--sysroot` root, or `/`.
+    #[must_use]
     pub fn root(&self) -> &Path {
         self.sysroot.path()
     }
@@ -871,6 +889,7 @@ impl Resolution {
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
     /// `host` itself when there is no sysroot or the file is outside it (a binary or an
     /// `--include` the user named on the host).
+    #[must_use]
     pub fn image_path(&self, host: &Path) -> PathBuf {
         if self.sysroot.is_host() {
             return host.to_path_buf();
@@ -941,6 +960,7 @@ impl Resolution {
     /// `PT_INTERP`. Both the `pack` and `graph` reports publish this under the same
     /// `interpreter` JSON key, and a consumer can compare the two, so they render it once
     /// here rather than each spelling it out.
+    #[must_use]
     pub fn interpreter_path(&self) -> Option<String> {
         self.interpreter
             .as_ref()
@@ -949,6 +969,7 @@ impl Resolution {
 
     /// The C library the root loads through, for the `libc` field of the `pack` and `graph`
     /// reports. `None` exactly when `interpreter_path` is.
+    #[must_use]
     pub fn libc(&self) -> Option<Libc> {
         self.interpreter.as_ref()?;
         Some(if self.musl.is_some() {
@@ -1267,6 +1288,7 @@ fn pin_cap() -> usize {
 }
 
 /// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
+#[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).into()
@@ -2741,6 +2763,7 @@ pub struct MuslSearch {
 /// reads the file as one C string, so it ends at the first NUL, and splits it on `:` and on
 /// newlines, skipping empty entries (`path_open`). The bytes come from the host and are not
 /// trusted: any input gives a list, never a panic.
+#[must_use]
 pub fn parse_musl_path_file(bytes: &[u8]) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
@@ -2943,6 +2966,7 @@ pub(crate) fn resolve_musl_library(
 }
 
 /// The ELF machine (`e_machine`) this build of scratchsmith runs on.
+#[must_use]
 pub fn host_machine() -> u16 {
     use goblin::elf::header::{EM_AARCH64, EM_NONE, EM_X86_64};
     if cfg!(target_arch = "x86_64") {
@@ -4532,6 +4556,7 @@ fn canonical(path: &Path) -> PathBuf {
 /// walk. Under another root it is `None` for a relative `path`, and when a part is missing or
 /// the links loop (40 links, the kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
 /// host file through a link, so it is never a fallback.
+#[must_use]
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     const MAX_LINKS: usize = 40;
@@ -4589,6 +4614,7 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
 /// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
 /// link in the root cannot lead to a host file. Any other path, and every path with `root` at
 /// `/` (the host), is the host's walk. `None` when it is missing.
+#[must_use]
 pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs),
@@ -4619,6 +4645,7 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
 /// The path the user named for a file under the `--sysroot` root, with its directory walked in
 /// the root and its own name kept, for the link back to the binary at the name the user typed.
 /// `None` when the path is not under the root, or its directory is not in it.
+#[must_use]
 pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
     let abs = under_root(root, path)?;
     let name = abs.file_name()?;
