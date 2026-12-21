@@ -450,13 +450,11 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
 /// The argument bytes one exec may carry: half of what ARG_MAX leaves after this process's
 /// environment, which the child inherits. The kernel refuses an exec past ARG_MAX (E2BIG).
 pub(crate) fn exec_args_budget() -> usize {
-    // SAFETY: sysconf takes no pointer and touches no memory of ours.
-    let arg_max = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
-    // The kernel's limit is never under 128 KiB or over 6 MiB, while glibc reports -1 when
-    // it cannot tell and about 2^62 under `ulimit -s unlimited`.
-    let arg_max = usize::try_from(arg_max)
-        .unwrap_or(0)
-        .clamp(128 << 10, 6 << 20);
+    // The kernel's limit is a quarter of the stack limit, never under 128 KiB or over 6 MiB.
+    // Not `sysconf(_SC_ARG_MAX)`: musl's is always 128 KiB, so in the release binary a larger
+    // environment left a budget of 0 and one exec per argument.
+    let stack = rustix::process::getrlimit(rustix::process::Resource::Stack).current;
+    let arg_max = (stack.unwrap_or(u64::MAX) / 4).clamp(128 << 10, 6 << 20) as usize;
     arg_max.saturating_sub(env_bytes()) / 2
 }
 
@@ -524,11 +522,19 @@ pub(crate) mod tests {
         assert_eq!(exec_runs(&args, size(&args)), [&args[..]]);
     }
 
+    /// The kernel's exec limit, from the stack limit that /proc shows. Not from sysconf: musl's
+    /// says 128 KiB whatever the limit is.
+    pub(crate) fn exec_limit() -> usize {
+        let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
+        let line = limits.lines().find(|l| l.starts_with("Max stack size"));
+        let soft = line.unwrap().split_whitespace().nth(3).unwrap();
+        let stack = soft.parse().unwrap_or(u64::MAX); // "unlimited"
+        (stack / 4).clamp(128 << 10, 6 << 20) as usize
+    }
+
     #[test]
     fn the_exec_budget_leaves_room_for_the_environment_and_more() {
-        // SAFETY: sysconf takes no pointer and touches no memory of ours.
-        let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
-        let arg_max = arg_max.clamp(128 << 10, 6 << 20);
+        let arg_max = exec_limit();
         let (budget, env) = (exec_args_budget(), env_bytes());
         assert!(env > 0);
         assert!(2 * budget + env <= arg_max, "{budget} + {env} of {arg_max}");
@@ -772,13 +778,14 @@ pub(crate) mod tests {
 
     /// The arguments for `sh` as a stand-in's tool, given `STAND_IN`'s directory. The tool
     /// starts a grandchild and writes both pids. On SIGTERM or SIGINT it records that it ran
-    /// its handler, and the grandchild records a SIGINT.
+    /// its handler, and the grandchild records a SIGINT. The grandchild writes `ready` once its
+    /// handler is set: before that, a SIGINT is lost or ends it unrecorded (TASK-630).
     pub(crate) fn tool_args(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
         // A shell starts a background job with SIGINT ignored, and a shell cannot trap a signal
         // ignored at its start, so `env` gives the grandchild back the default action.
         let script = r#"trap 'echo > "$3"; exit 0' TERM; trap 'echo > "$4"; exit 0' INT
             env --default-signal=INT sh -c 'trap "echo > \"$0\"; exit 0" INT
-                while :; do sleep 1; done' "$5" &
+                echo $$ > "$1"; while :; do sleep 1; done' "$5" "$6" &
             echo $! > "$1"; echo $$ > "$2"; wait"#;
         vec![
             "-c".into(),
@@ -789,6 +796,7 @@ pub(crate) mod tests {
             dir.join("trapped").into(),
             dir.join("interrupted").into(),
             dir.join("grandchild-interrupted").into(),
+            dir.join("ready").into(),
         ]
     }
 
@@ -851,7 +859,7 @@ pub(crate) mod tests {
     }
 
     /// Run the test `test` of this binary as a stand-in for scratchsmith, with `STAND_IN` and
-    /// `env` set, wait until its tool runs, and end it with `signal`.
+    /// `env` set, wait until its tool and grandchild are ready, and end it with `signal`.
     pub(crate) fn stand_in_ends_by(
         test: &str,
         env: &[(&str, &str)],
@@ -860,8 +868,8 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // Start the stand-in and wait until its tool runs. With `ignore_int` it starts with SIGINT
-    // ignored, as a shell's background job does.
+    // Start the stand-in and wait until its tool and grandchild are ready. With `ignore_int` it
+    // starts with SIGINT ignored, as a shell's background job does.
     fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
@@ -882,7 +890,7 @@ pub(crate) mod tests {
             .stderr(Stdio::null());
         let reap = Reap(command.spawn().unwrap(), dir);
         let until = Instant::now() + Duration::from_secs(20);
-        for name in ["tool", "grandchild"] {
+        for name in ["tool", "grandchild", "ready"] {
             while read_pid(reap.1.path(), name).is_none() {
                 assert!(Instant::now() < until, "the stand-in never started {name}");
                 std::thread::sleep(Duration::from_millis(50));
