@@ -344,20 +344,20 @@ pub fn start_time(stat: &str) -> Option<String> {
 /// Is the process that started at `start` gone, given the stat line of its pid (`None` when
 /// the pid is free)? A zombie or a dead task (state X, which the reaper shows between Z and
 /// freeing the pid) counts as gone, and so does a later process on the same pid.
-pub fn gone_since(stat: Option<&str>, start: &str) -> bool {
-    let Some(f) = stat.map(stat_fields) else {
+pub fn gone_since(line: Option<&str>, start: &str) -> bool {
+    let Some(f) = line.map(stat_fields) else {
         return true;
     };
     f.first().is_some_and(|s| s.starts_with(['Z', 'X', 'x'])) || f.get(19) != Some(&start)
 }
 
-/// Read `stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
+/// Call `read_stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
 /// answer, taken from the same read the loop judged, so no later read can contradict it.
 /// Either cause of the old flake, a reused pid or a task in the dead state (X), counts as gone.
-pub fn waits_gone(stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
+pub fn waits_gone(read_stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     loop {
-        let gone = gone_since(stat().as_deref(), start);
+        let gone = gone_since(read_stat().as_deref(), start);
         if gone || Instant::now() >= until {
             return gone;
         }
@@ -378,9 +378,9 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         .trim()
         .parse()
         .unwrap();
-    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+    let read_stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
     // Read before the kill, while the pid is surely still the `label` process's own.
-    let start = stat()
+    let start = read_stat()
         .as_deref()
         .and_then(start_time)
         .unwrap_or_else(|| panic!("the {label} {pid} ended before the kill"));
@@ -395,7 +395,7 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        waits_gone(stat, &start, Duration::from_secs(10)),
+        waits_gone(read_stat, &start, Duration::from_secs(10)),
         "the {label} {pid} still runs after scratchsmith was killed"
     );
 }
