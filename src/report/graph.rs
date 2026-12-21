@@ -40,6 +40,9 @@ pub struct DepGraphReport {
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
+    /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
+    #[serde(skip)]
+    pub(crate) missing_shown: String,
 }
 
 impl TextReport for DepGraphReport {
