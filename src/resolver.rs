@@ -861,17 +861,17 @@ impl Resolution {
     /// report (`COMPATIBILITY.md`).
     pub fn print_hints(&self) {
         for h in &self.hints {
-            eprintln!("note: {h}");
+            crate::stderr::line(format_args!("note: {h}"));
         }
     }
 
     /// Print each note as one stderr line, the way `print_hints` does.
     pub fn print_notes(&self) {
         for n in &self.notes {
-            eprintln!("note: {n}");
+            crate::stderr::line(format_args!("note: {n}"));
         }
         for w in &self.arch_warnings {
-            eprintln!("warning: {w}");
+            crate::stderr::line(format_args!("warning: {w}"));
         }
     }
 

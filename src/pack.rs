@@ -19,6 +19,7 @@ use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, Sysroot};
+use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
@@ -214,17 +215,7 @@ fn build_rootfs(
         started: Instant::now(),
         timings: Timings::default(),
     };
-    // A binary under `--sysroot` is found as the root sees it: a link in the root must not
-    // lead to a host file (TASK-339). Every read below takes this real path.
-    let real = match opts.sysroot.is_host() {
-        true => binary.to_path_buf(),
-        false => resolver::locate(opts.sysroot.path(), binary)?,
-    };
-    // The name the user typed, spelled in the root when it lies there, for the stager's
-    // link back to the binary.
-    let named = (!opts.sysroot.is_host()).then(|| {
-        resolver::named_in(opts.sysroot.path(), binary).unwrap_or_else(|| binary.to_path_buf())
-    });
+    let (real, named) = locate_binary(binary, opts)?;
     let binary = real.as_path();
     let root = opts.sysroot.path();
     #[cfg(test)]
@@ -238,30 +229,11 @@ fn build_rootfs(
     refuse_upx_scan_gate_on_go(binary, opts)?;
 
     let mut warnings = opts.notes.clone();
-    // dlopen'd plugins are invisible to the static graph; warn and point at the fix.
-    if info.uses_dlopen {
-        warnings.push(
-            "binary references dlopen; runtime-loaded plugins are not in the dependency \
-             graph — add them with --include <lib> if the image is missing libraries"
-                .to_string(),
-        );
-    }
-    // UPX self-decompresses at runtime, but it can break a binary that dlopen's by path or
-    // self-modifies — surface the caveat whenever compression is on, and point at --smoke
-    // unless the caller already asked for it.
-    if opts.upx {
-        let mut msg = "--upx compresses the binary; it self-decompresses at runtime but can \
-                       break a binary that dlopen's by path or self-modifies"
-            .to_string();
-        if !opts.smoke {
-            msg.push_str(" — verify the packed image with --smoke");
-        }
-        warnings.push(msg);
-    }
+    warnings.extend(binary_caveats(&info, opts));
     // TASK-387 (F301, decision-079): the SBOM and the scan read the compressed program, and
     // syft and grype may not see a Go program's modules in it. Deprecated; 3.0 refuses it.
     if let Some(line) = upx_supplychain_deprecation(opts) {
-        eprintln!("warning: {line}");
+        crate::stderr::line(format_args!("warning: {line}"));
     }
 
     if !opts.sysroot.is_host() {
@@ -276,17 +248,7 @@ fn build_rootfs(
         )?),
         false => None,
     };
-    let sysroot = opts.sysroot();
-    let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
-    let added_libs = add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
-    resolution.print_notes();
-    if !resolution.missing.is_empty() {
-        resolution.print_hints();
-        bail!(
-            "cannot pack: unresolved dependencies: {}",
-            resolver::missing_for_display(&resolution.missing)
-        );
-    }
+    let (resolution, added_libs) = resolve_libraries(binary, &info, opts)?;
     // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
     let will_not_start = match resolution.musl {
         None => glibc_version_warnings(binary, &opts.add_binaries, &resolution),
@@ -389,6 +351,69 @@ fn workdir_warnings<'a>(
             display::printable(from.parent().unwrap_or(Path::new("/"))),
         ))
     })
+}
+
+// The path to read the binary from and, under `--sysroot`, the name the user typed.
+fn locate_binary(binary: &Path, opts: &PackOptions) -> Result<(PathBuf, Option<PathBuf>)> {
+    // A binary under `--sysroot` is found as the root sees it: a link in the root must not
+    // lead to a host file (TASK-339). Every later read takes this real path.
+    let real = match opts.sysroot.is_host() {
+        true => binary.to_path_buf(),
+        false => resolver::locate(opts.sysroot.path(), binary)?,
+    };
+    // The name the user typed, spelled in the root when it lies there, for the stager's
+    // link back to the binary.
+    let named = (!opts.sysroot.is_host()).then(|| {
+        resolver::named_in(opts.sysroot.path(), binary).unwrap_or_else(|| binary.to_path_buf())
+    });
+    Ok((real, named))
+}
+
+// What a pack of this binary cannot promise, whatever its libraries are.
+fn binary_caveats(info: &resolver::ElfInfo, opts: &PackOptions) -> Vec<String> {
+    let mut warnings = Vec::new();
+    // dlopen'd plugins are invisible to the static graph; warn and point at the fix.
+    if info.uses_dlopen {
+        warnings.push(
+            "binary references dlopen; runtime-loaded plugins are not in the dependency \
+             graph — add them with --include <lib> if the image is missing libraries"
+                .to_string(),
+        );
+    }
+    // UPX self-decompresses at runtime, but it can break a binary that dlopen's by path or
+    // self-modifies — surface the caveat whenever compression is on, and point at --smoke
+    // unless the caller already asked for it.
+    if opts.upx {
+        let mut msg = "--upx compresses the binary; it self-decompresses at runtime but can \
+                       break a binary that dlopen's by path or self-modifies"
+            .to_string();
+        if !opts.smoke {
+            msg.push_str(" — verify the packed image with --smoke");
+        }
+        warnings.push(msg);
+    }
+    warnings
+}
+
+// The resolved libraries, `--add-binary`'s included, and the names of each added file that is
+// itself a shared library, for `--deny`/`--require`. A library that was not found fails the pack.
+fn resolve_libraries(
+    binary: &Path,
+    info: &resolver::ElfInfo,
+    opts: &PackOptions,
+) -> Result<(resolver::Resolution, Vec<String>)> {
+    let sysroot = opts.sysroot();
+    let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
+    let added_libs = add_binary_libs(binary, info, &mut resolution, &opts.add_binaries, &sysroot)?;
+    resolution.print_notes();
+    if !resolution.missing.is_empty() {
+        resolution.print_hints();
+        bail!(
+            "cannot pack: unresolved dependencies: {}",
+            resolver::missing_for_display(&resolution.missing)
+        );
+    }
+    Ok((resolution, added_libs))
 }
 
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
@@ -797,7 +822,7 @@ fn finish_staging(
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
-    mut bundled: Vec<(PathBuf, PathBuf)>,
+    bundled: Vec<(PathBuf, PathBuf)>,
     machine: Option<u16>,
 ) -> Result<Finished> {
     let staging = Instant::now();
@@ -806,8 +831,73 @@ fn finish_staging(
         root: &db_root,
         machine,
     };
+    let (extras, said) = stage_requested_files(dest, opts, from)?;
+    warnings.extend(said);
+    // Everything a package can own is in the tree now, so this is where the owners are
+    // asked for: the files the flags above copied in, on top of the binary and its libraries.
+    let bundled = owned_files(dest, opts, &extras, bundled);
+    let conventions = ca_convention(dest, opts, &extras, &db_root);
+    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
+    let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    let (selection, found) = lookup_owners(
+        &bundled,
+        &conventions,
+        selection,
+        &db_root,
+        || packages::manager_in(&db_root),
+        (opts.sbom.is_some(), opts.scan.is_some()),
+        warnings,
+    )?;
+    // A record must never land on a file the user added in this pack.
+    let added: Vec<PathBuf> = opts
+        .add_files
+        .iter()
+        .chain(&opts.add_binaries)
+        .map(|f| f.dst.clone())
+        .collect();
+    let stage_records =
+        |owners: &Owners| packages::stage_records_in(dest, owners, &added, &db_root);
+    // `--packages image`: the records are image content, so they land before the size gate.
+    let owners = found.as_ref().filter(|o| !o.packages.is_empty());
+    if let (true, Some(owners)) = (selection.image, owners) {
+        warnings.extend(keep_image_records(stage_records(owners), selection)?);
+    }
+    enforce_max_size(dest, opts.max_size)?;
+    timings.stage_ms += millis(staging);
+    // `--packages sbom` without `image`: syft and grype must see the records and the image
+    // must not carry them, so they are in the tree only while those two run. The guard
+    // removes them on every path out of this function, a failed SBOM included.
+    // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
+    let _records = match owners {
+        Some(owners) if selection.sbom && !selection.image => {
+            let (records, warning) = sbom_records(stage_records(owners), selection)?;
+            warnings.extend(warning);
+            records
+        }
+        _ => None,
+    };
+    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
+    timings.sbom_ms = opts.sbom.is_some().then_some(ms);
+    let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    timings.scan_ms = opts.scan.is_some().then_some(ms);
+    Ok(Finished {
+        extras,
+        owners: found,
+        // The report's field is text, so only it is lossy. The tools got the path itself.
+        sbom: sbom.map(|p| p.display().to_string()),
+        scan,
+    })
+}
+
+// Stage what the flags ask for beyond the binary: the runtime extras, the added files and the
+// locales, in that order. Returns the extras and the warnings of all of them.
+fn stage_requested_files(
+    dest: &Path,
+    opts: &PackOptions,
+    from: stager::ExtrasFrom,
+) -> Result<(stager::RuntimeResult, Vec<String>)> {
     let mut extras = stager::stage_runtime_extras_in(dest, &opts.extras, from)?;
-    warnings.append(&mut extras.warnings);
+    let mut warnings = std::mem::take(&mut extras.warnings);
     let sysroot = opts.sysroot();
     let root = sysroot.root().path();
     warnings.extend(stager::stage_added_files_in(
@@ -830,17 +920,25 @@ fn finish_staging(
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
-    warnings.extend(stager::stage_locales_in(dest, &opts.locales, &db_root)?);
+    warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
-    // Everything a package can own is in the tree now, so this is where the owners are
-    // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    // Read inside the image: a link this pack staged (an `--add-file` link) must not answer
-    // from the host.
-    let staged_meta = |image: &Path| {
-        stager::staged_path(dest, image, false)
-            .ok()
-            .and_then(|p| p.symlink_metadata().ok())
-    };
+    Ok((extras, warnings))
+}
+
+// What the tree holds at an image path. Read inside the image: a link this pack staged (an
+// `--add-file` link) must not answer from the host.
+fn staged_meta(dest: &Path, image: &Path) -> Option<std::fs::Metadata> {
+    let path = stager::staged_path(dest, image, false).ok()?;
+    path.symlink_metadata().ok()
+}
+
+// The files to ask the package owners of: `bundled`, the runtime extras and the added files.
+fn owned_files(
+    dest: &Path,
+    opts: &PackOptions,
+    extras: &stager::RuntimeResult,
+    mut bundled: Vec<(PathBuf, PathBuf)>,
+) -> Vec<(PathBuf, PathBuf)> {
     bundled.extend(extras.copied.iter().cloned());
     // An `--add-file` entry is credited only when its BYTES are in the image: a regular file
     // at the destination. A symlink mode can skip the entry, or stage a link in its place,
@@ -850,7 +948,7 @@ fn finish_staging(
         opts.add_files
             .iter()
             .chain(&opts.add_binaries)
-            .filter(|f| staged_meta(&f.dst).is_some_and(|m| m.is_file()))
+            .filter(|f| staged_meta(dest, &f.dst).is_some_and(|m| m.is_file()))
             .map(|f| {
                 let host = resolver::locate_in(opts.sysroot().root().path(), &f.src)
                     .unwrap_or_else(|| f.src.clone());
@@ -858,99 +956,77 @@ fn finish_staging(
             }),
     );
     // Nothing is named that is not in the tree.
-    bundled.retain(|(_, image)| staged_meta(image).is_some());
-    // The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
-    // its path. It is built from the `ca-certificates` package, and that is the name a
-    // reader of the SBOM needs, so it is credited by convention and the docs say so.
-    // Under --sysroot the convention holds only for a bundle read from the root: the host's
-    // was built from the host's package.
+    bundled.retain(|(_, image)| staged_meta(dest, image).is_some());
+    bundled
+}
+
+// The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
+// its path. It is built from the `ca-certificates` package, and that is the name a
+// reader of the SBOM needs, so it is credited by convention and the docs say so.
+// Under --sysroot the convention holds only for a bundle read from the root: the host's
+// was built from the host's package.
+fn ca_convention(
+    dest: &Path,
+    opts: &PackOptions,
+    extras: &stager::RuntimeResult,
+    db_root: &Path,
+) -> Vec<(&'static str, PathBuf)> {
     let ca_bundle = PathBuf::from(stager::CA_BUNDLE);
     let ca_from_db = extras
         .ca_source
         .as_ref()
-        .is_some_and(|src| src.starts_with(&db_root));
-    let conventions: Vec<(&str, PathBuf)> = if opts.extras.ca_certs
+        .is_some_and(|src| src.starts_with(db_root));
+    if opts.extras.ca_certs
         && ca_from_db
-        && staged_meta(&ca_bundle).is_some_and(|m| m.is_file())
+        && staged_meta(dest, &ca_bundle).is_some_and(|m| m.is_file())
     {
         vec![("ca-certificates", ca_bundle)]
     } else {
         Vec::new()
-    };
-    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
-    let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
-    let (selection, found) = lookup_owners(
-        &bundled,
-        &conventions,
-        selection,
-        &db_root,
-        || packages::manager_in(&db_root),
-        (opts.sbom.is_some(), opts.scan.is_some()),
-        warnings,
-    )?;
-    // A record must never land on a file the user added in this pack.
-    let added: Vec<PathBuf> = opts
-        .add_files
-        .iter()
-        .chain(&opts.add_binaries)
-        .map(|f| f.dst.clone())
-        .collect();
-    // `--packages image`: the records are image content, so they land before the size gate.
-    let owners = found.as_ref().filter(|o| !o.packages.is_empty());
-    if let (true, Some(owners)) = (selection.image, owners) {
-        let records = packages::stage_records_in(dest, owners, &added, &db_root)
-            .map_err(|err| records_refused(err, selection.records_label()))?;
-        if records.berkeley_db() {
-            warnings.push(
-                "--packages image: this host's rpm database is a Berkeley DB, and rpm writes \
-                 different bytes each time it builds one, so this image is not reproducible. \
-                 Remove image from --packages to keep a stable digest"
-                    .to_string(),
-            );
-        }
-        records.keep();
     }
-    enforce_max_size(dest, opts.max_size)?;
-    timings.stage_ms += millis(staging);
-    // `--packages sbom` without `image`: syft and grype must see the records and the image
-    // must not carry them, so they are in the tree only while those two run. The guard
-    // removes them on every path out of this function, a failed SBOM included.
-    // `drop_unread_sbom` turned `sbom` off already when neither of the two runs.
-    let _records = match owners {
-        Some(owners) if selection.sbom && !selection.image => {
-            match packages::stage_records_in(dest, owners, &added, &db_root) {
-                Ok(records) => Some(records),
-                // 1.9 never staged records for the default, so records it cannot make do not
-                // fail the pack. A file the user added wins over a record they did not ask
-                // for. A write error in the tree still fails: the rest of the pack writes there.
-                Err(err)
-                    if !selection.explicit
-                        && err.downcast_ref::<packages::RecordsSkipped>().is_some() =>
-                {
-                    let cause = format!("{err:#}");
-                    warnings.push(format!(
-                        "--packages: the SBOM and the scan see no package records. {}. Set \
-                         --packages report to pack without them and without this warning",
-                        display::escape_for_display(&cause)
-                    ));
-                    None
-                }
-                Err(err) => return Err(records_refused(err, selection.records_label())),
-            }
+}
+
+// Leave the `--packages image` records in the tree. Returns the warning that they are a
+// Berkeley DB.
+fn keep_image_records(
+    staged: Result<packages::StagedRecords>,
+    selection: PackagesSelection,
+) -> Result<Option<String>> {
+    let records = staged.map_err(|err| records_refused(err, selection.records_label()))?;
+    let warning = records.berkeley_db().then(|| {
+        "--packages image: this host's rpm database is a Berkeley DB, and rpm writes \
+         different bytes each time it builds one, so this image is not reproducible. \
+         Remove image from --packages to keep a stable digest"
+            .to_string()
+    });
+    records.keep();
+    Ok(warning)
+}
+
+// The guard on the `--packages sbom` records, which the caller holds while they are read, or
+// `None` and the warning when the default selection goes on without them.
+fn sbom_records(
+    staged: Result<packages::StagedRecords>,
+    selection: PackagesSelection,
+) -> Result<(Option<packages::StagedRecords>, Option<String>)> {
+    match staged {
+        Ok(records) => Ok((Some(records), None)),
+        // 1.9 never staged records for the default, so records it cannot make do not
+        // fail the pack. A file the user added wins over a record they did not ask
+        // for. A write error in the tree still fails: the rest of the pack writes there.
+        Err(err)
+            if !selection.explicit && err.downcast_ref::<packages::RecordsSkipped>().is_some() =>
+        {
+            let cause = format!("{err:#}");
+            let warning = format!(
+                "--packages: the SBOM and the scan see no package records. {}. Set \
+                 --packages report to pack without them and without this warning",
+                display::escape_for_display(&cause)
+            );
+            Ok((None, Some(warning)))
         }
-        _ => None,
-    };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
-    timings.sbom_ms = opts.sbom.is_some().then_some(ms);
-    let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
-    timings.scan_ms = opts.scan.is_some().then_some(ms);
-    Ok(Finished {
-        extras,
-        owners: found,
-        // The report's field is text, so only it is lossy. The tools got the path itself.
-        sbom: sbom.map(|p| p.display().to_string()),
-        scan,
-    })
+        Err(err) => Err(records_refused(err, selection.records_label())),
+    }
 }
 
 // An explicit `sbom` or `image` whose records cannot be made fails the pack. Name the way
@@ -1148,8 +1224,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
 
     if let Some(user) = &cfg.user {
         match user.split(':').next() {
-            Some("") => eprintln!("warning: {EMPTY_UID_DEPRECATION}"),
-            Some(uid) if uid.trim().is_empty() => eprintln!("warning: {BLANK_UID_DEPRECATION}"),
+            Some("") => crate::stderr::line(format_args!("warning: {EMPTY_UID_DEPRECATION}")),
+            Some(uid) if uid.trim().is_empty() => {
+                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"))
+            }
             _ => {}
         }
         if image::is_root_user(user) {
@@ -1196,9 +1274,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
     let mut smoked = false;
     if opts.smoke {
-        let platform = image::smoke_platform(s.tree.machine);
+        let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
-            image::smoke_run(
+            smoke::smoke_run(
                 opts.runtime,
                 &s.tag,
                 platform.as_deref(),
@@ -1214,7 +1292,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             opts.runtime,
         )?;
         for line in deprecated {
-            eprintln!("warning: {line}");
+            crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
     }
@@ -1229,7 +1307,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 // --add-binary file the program never runs leaves a working image, so failing either in a
 // minor would break a pack that works.
 fn smoke_verdict(
-    outcome: &image::SmokeOutcome,
+    outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
     will_not_start: &[String],
     runtime: image::Runtime,
@@ -1610,7 +1688,7 @@ mod tests {
     #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
-        let ran = |code, stderr: &str| image::SmokeOutcome {
+        let ran = |code, stderr: &str| smoke::SmokeOutcome {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
