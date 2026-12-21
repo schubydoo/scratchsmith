@@ -220,7 +220,7 @@ pub struct PackArgs {
     #[arg(long = "cmd", value_name = "ARG", allow_hyphen_values = true)]
     pub cmd: Vec<String>,
     /// Environment entry `KEY=VALUE`; repeatable.
-    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::image::env_pair)]
+    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::smoke::env_pair)]
     pub env: Vec<String>,
     /// Working directory inside the image.
     #[arg(long, value_name = "DIR")]
@@ -234,7 +234,7 @@ pub struct PackArgs {
     #[arg(long, value_enum, value_name = "RUNTIME")]
     pub runtime: Option<crate::image::Runtime>,
     /// OCI image label `KEY=VALUE`; repeatable.
-    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::image::label_pair)]
+    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::smoke::label_pair)]
     pub label: Vec<String>,
     /// HEALTHCHECK command; repeatable, exec form (must be runnable in the scratch
     /// image, e.g. the packed binary). Flag-like values pass through.

@@ -5,9 +5,10 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use scratchsmith::image::{smoke_run, ImageConfig, Runtime};
+use scratchsmith::image::{ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Root, Sysroot};
+use scratchsmith::smoke::smoke_run;
 use scratchsmith::stager::{AddFile, RuntimeExtras};
 use std::path::Path;
 use std::process::Command;
