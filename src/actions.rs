@@ -259,6 +259,8 @@ struct Progress {
     // Set once it found its pipe empty after that, with the reads by then.
     emptied: AtomicBool,
     emptied_reads: AtomicU64,
+    // Set while it holds the start of a line whose end has not come.
+    held: AtomicBool,
 }
 
 // After the swap, scratchsmith's own text left in the pipe fits in the largest pipe (1 MiB by
@@ -285,6 +287,12 @@ impl Progress {
                 .saturating_sub(self.swapped_bytes.load(Ordering::SeqCst))
                 > OWN_TEXT_MAX;
         after_empty || too_much
+    }
+
+    // Text it read and never wrote, for a pump whose wait ended: the start of a line whose end
+    // never came. After holder text, that start may be the holder's, so it does not count.
+    fn unsent(&self) -> bool {
+        self.held.load(Ordering::SeqCst) && !self.holder_text()
     }
 }
 
@@ -336,6 +344,11 @@ impl<W: Write> Lines<W> {
             )?;
             self.pending.clear();
             n.break_line();
+        }
+        if let Some(progress) = &self.progress {
+            progress
+                .held
+                .store(!self.pending.is_empty(), Ordering::SeqCst);
         }
         Ok(())
     }
@@ -547,7 +560,8 @@ enum Raw {
     Checked(Checked<std::fs::File>),
 }
 
-// How long [`raw_output`] waits for a filter that gets no text and writes none.
+// How long [`raw_output`] and the end of the run wait for a filter that gets no text and writes
+// none.
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 const UNDRAINED: &[u8] = b"warning: before the archive, the output filter got text from a process \
@@ -998,48 +1012,89 @@ fn failed_code(code: u8) -> u8 {
 
 impl Routed {
     /// Put the real streams back and wait for the filters to write the rest. After a failed
-    /// write to the real standard output, say so on standard error and return the exit code
-    /// for a failure: 1, unless `code` is already 2.
+    /// write to the real standard output, or when its filter could not write the end of it,
+    /// say so on standard error and return the exit code for a failure: 1, unless `code` is
+    /// already 2. A lost end of standard error only gets a warning and keeps `code`.
     pub fn finish(mut self, code: u8) -> u8 {
-        self.restore();
-        // Read after the timed wait, which a child that outlived the pack can cut short.
+        let lost = self.restore();
+        // Read after the wait, which a child that outlived the pack can cut short.
         let failed = self
             .stdout_failed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        let Some(err) = failed else {
+        let Some((line, code)) = verdict(failed, lost, code) else {
             return code;
         };
-        let line = format!("error: writing stdout failed: {err}\n");
         // The real standard error can fail too, and the exit code still tells.
         let stream = stream_key(std::io::stderr().as_fd());
         let _ = write_locked(&mut std::io::stderr(), stream, &neutralise(line.as_bytes()));
-        failed_code(code)
+        code
     }
 
-    fn restore(&mut self) {
+    // Whether each stream's filter was left holding text it never wrote.
+    fn restore(&mut self) -> [bool; 2] {
         if std::mem::replace(&mut self.restored, true) {
-            return;
+            return [false; 2];
         }
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         // Putting the real streams back closes the pipes' last write ends, unless a child
-        // that outlived the pack still holds one, so the wait for the rest has a limit.
+        // that outlived the pack still holds one.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
         let streams = std::mem::take(&mut *STREAMS.lock().unwrap_or_else(|e| e.into_inner()));
-        for route in streams.into_iter().flatten() {
-            if route
-                .pump
-                .done
-                .recv_timeout(Duration::from_secs(5))
-                .is_err()
-            {
-                break;
-            }
+        let mut pumps = Vec::new();
+        for (i, route) in streams.into_iter().enumerate() {
+            let Some(route) = route else { continue };
+            route.pump.progress.mark_swap();
+            pumps.extend(route.undrained.into_iter().map(|p| (i, p)));
+            pumps.push((i, route.pump));
+        }
+        end_pumps(pumps, DRAIN_WAIT)
+    }
+}
+
+// The line to print at the end, if any, and the exit code. Only standard output's loss fails
+// the run, as only its failed write does.
+fn verdict(failed: Option<std::io::Error>, lost: [bool; 2], code: u8) -> Option<(String, u8)> {
+    Some(match failed {
+        Some(err) => (
+            format!("error: writing stdout failed: {err}\n"),
+            failed_code(code),
+        ),
+        None if lost[0] => (
+            format!("error: {}\n", lost_end("stdout")),
+            failed_code(code),
+        ),
+        None if lost[1] => (format!("warning: {}\n", lost_end("stderr")), code),
+        None => return None,
+    })
+}
+
+fn lost_end(stream: &str) -> String {
+    format!(
+        "the output filter could not write the end of {stream}: a process that scratchsmith \
+         started still holds the stream open, and the last line has no line break"
+    )
+}
+
+// Wait for the filters to write the rest, by the drain's rule (TASK-655): as long as one writes
+// to a slow reader, and up to `wait` with no progress for a process that holds a pipe. Each
+// stream's flag says whether a filter it was left with holds text it never wrote.
+fn end_pumps(pumps: Vec<(usize, Pump)>, wait: Duration) -> [bool; 2] {
+    let shown: Vec<(usize, Arc<Progress>)> = pumps
+        .iter()
+        .map(|(i, p)| (*i, Arc::clone(&p.progress)))
+        .collect();
+    let left = undrained(pumps.into_iter().map(|(_, p)| p).collect(), wait);
+    let mut lost = [false; 2];
+    for (i, progress) in shown {
+        if left.iter().any(|p| Arc::ptr_eq(&p.progress, &progress)) && progress.unsent() {
+            lost[i] = true;
         }
     }
+    lost
 }
 
 impl Drop for Routed {
@@ -1678,5 +1733,121 @@ mod tests {
         assert_eq!(failed_code(0), 1);
         assert_eq!(failed_code(1), 1);
         assert_eq!(failed_code(2), 2);
+    }
+
+    #[test]
+    fn a_lost_end_of_stdout_exits_1_and_of_stderr_only_warns() {
+        use super::verdict;
+        assert!(verdict(None, [false; 2], 0).is_none());
+        let (line, code) = verdict(None, [true, false], 0).unwrap();
+        assert!(
+            line.starts_with("error: ") && line.contains("of stdout"),
+            "{line}"
+        );
+        assert_eq!(code, 1);
+        assert_eq!(verdict(None, [true, true], 2).unwrap().1, 2);
+        let (line, code) = verdict(None, [false, true], 0).unwrap();
+        assert!(
+            line.starts_with("warning: ") && line.contains("of stderr"),
+            "{line}"
+        );
+        assert_eq!(code, 0);
+        let failed = Some(std::io::Error::other("full"));
+        let (line, code) = verdict(failed, [true, true], 0).unwrap();
+        assert!(
+            line.starts_with("error: writing stdout failed: full"),
+            "{line}"
+        );
+        assert_eq!(code, 1);
+    }
+
+    #[test]
+    fn the_end_waits_for_a_filter_held_by_a_slow_reader() {
+        // TASK-655: the reader starts well after the wait's limit, and still gets every byte.
+        let _serial = serial();
+        let (mut real_reader, real_writer) = std::io::pipe().unwrap();
+        // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
+        unsafe {
+            libc::fcntl(
+                std::os::fd::AsRawFd::as_raw_fd(&real_writer),
+                libc::F_SETPIPE_SZ,
+                4096,
+            )
+        };
+        let (mut writer, pump) =
+            start_pump(&std::os::fd::OwnedFd::from(real_writer), None).unwrap();
+        let text = "a line of text\n".repeat(2000);
+        writer.write_all(text.as_bytes()).unwrap();
+        drop(writer);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            let mut got = Vec::new();
+            real_reader.read_to_end(&mut got).unwrap();
+            got
+        });
+        let start = std::time::Instant::now();
+        assert_eq!(
+            super::end_pumps(vec![(0, pump)], Duration::from_millis(200)),
+            [false; 2]
+        );
+        // The process would exit here, so the end must come only once the reader took all.
+        assert!(
+            start.elapsed() >= Duration::from_millis(900),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(reader.join().unwrap() == text.as_bytes());
+    }
+
+    #[test]
+    fn the_end_tells_which_stream_lost_a_line_that_a_holder_kept_from_ending() {
+        let _serial = serial();
+        for (before, lost) in [(&b"no end"[..], true), (b"an end\n", false)] {
+            let sink = tempfile::tempfile().unwrap();
+            let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
+            writer.write_all(before).unwrap();
+            // The pump reads the text before the end looks.
+            while pump.progress.reads.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            pump.progress.mark_swap();
+            let start = std::time::Instant::now();
+            let got = super::end_pumps(vec![(1, pump)], Duration::from_millis(200));
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                start.elapsed()
+            );
+            assert_eq!(got, [false, lost], "{before:?}");
+            drop(writer);
+        }
+    }
+
+    #[test]
+    fn a_holder_that_writes_after_the_end_neither_holds_it_nor_counts_as_lost() {
+        // Its text has no line break, so the filter always holds some, but that is the
+        // holder's, not scratchsmith's.
+        let _serial = serial();
+        let sink = tempfile::tempfile().unwrap();
+        let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
+        pump.progress.mark_swap();
+        let beating = Duration::from_millis(3000);
+        let beat = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < beating {
+                writer.write_all(b"beat").unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            writer
+        });
+        let start = std::time::Instant::now();
+        let got = super::end_pumps(vec![(0, pump)], Duration::from_millis(1000));
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(got, [false; 2]);
+        drop(beat.join().unwrap());
     }
 }
