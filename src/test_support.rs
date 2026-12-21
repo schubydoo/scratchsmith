@@ -4,8 +4,9 @@
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
-//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder, and
-//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract.
+//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder,
+//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract, and
+//! `blessing`, which every golden check asks before it rewrites its golden.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -244,17 +245,31 @@ pub fn dead(stat: &str) -> bool {
         .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
 }
 
+/// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite
+/// skips the compare, so a CI job that exported `BLESS` would pass any contract break.
+#[track_caller]
+pub fn blessing() -> bool {
+    let bless = std::env::var_os("BLESS").is_some();
+    assert!(
+        !(bless && in_ci()),
+        "BLESS and CI are both set. BLESS rewrites a golden and skips the compare, so the check \
+         would pass any break. Unset BLESS in the CI job."
+    );
+    bless
+}
+
 /// Compare the JSON Schema of each contract surface (a `--format json` report or
 /// `scratchsmith.toml`) with its golden `tests/<golden>`, and fail once with every change.
 /// `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
 /// (doc comments, field order, the Rust type names in `title`), so such an edit needs no
 /// regen. A renamed type still changes its `$defs` key and needs one.
 pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
+    let bless = blessing();
     let mut changes = Vec::new();
     for (golden, mut schema) in schemas {
         normalize(&mut schema);
         let path = format!("{}/tests/{golden}", env!("CARGO_MANIFEST_DIR"));
-        if std::env::var_os("BLESS").is_some() {
+        if bless {
             let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
             std::fs::write(&path, text).expect("writing the schema golden");
             continue;

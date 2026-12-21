@@ -75,7 +75,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 # plus rustls-pki-types: no TLS code, no second stack.
 webpki-root-certs = "1"
 base64 = "0.23"
-# `process`: kill the process group of a step that ran past its limit (`src/proc.rs`).
+# `process`: kill the process group of a step that ran past its limit, and read the stack limit
+# (`src/proc.rs`).
 # `stdio`: route standard output and error through the workflow-command filter
 # (`src/actions.rs`). `event`: see whether a process still holds that filter's pipe.
 rustix = { version = "1", features = ["event", "fs", "process", "stdio"] }
