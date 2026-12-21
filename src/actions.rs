@@ -612,9 +612,8 @@ impl Exact {
         if self.failed {
             return Err(stopped());
         }
-        self.file.flush()?;
-        let _all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        self.late.check()
+        // Late text from here on comes after the last byte, so it breaks nothing (decision-128).
+        self.file.flush()
     }
 }
 
@@ -656,8 +655,8 @@ const LATE_TEXT: &str = "a process that scratchsmith started wrote to the stream
      --oci-archive";
 
 // The pumps that did not drain, and their count of writes to the real stream at the first
-// byte. A write of theirs after it lands inside the bytes. Checked under `WRITE`, which their
-// writes take too.
+// byte. A write of theirs between it and the last byte lands inside the bytes, so each send of
+// bytes checks for one first. Checked under `WRITE`, which their writes take too.
 #[derive(Default)]
 struct Late {
     pumps: Vec<Arc<Progress>>,
@@ -958,6 +957,10 @@ impl Check {
     // Each send holds `WRITE`, as the filters' writes do, so no line of theirs lands inside a
     // send. Nothing that runs under it takes `WRITE` again, or waits on a pump.
     fn send(&mut self, buf: Option<&[u8]>, to: &mut dyn Write) -> std::io::Result<()> {
+        if buf.is_none() && self.unsent.is_empty() {
+            // The last byte is out, so late text breaks nothing (decision-128).
+            return Ok(());
+        }
         let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         self.late.check()?;
         let mut state = self.stream.map(|stream| written(&mut all, stream));
@@ -1666,6 +1669,7 @@ mod tests {
         exact.write_all(b"ab").unwrap();
         writer.write_all(b"late\n").unwrap();
         wait_for_writes(&left[0], 1);
+        // Between two writes, so inside the bytes.
         let err = out.write_all(b"cd").unwrap_err();
         assert_eq!(err.to_string(), super::LATE_TEXT);
         assert!(out.finish().is_err());
@@ -1684,7 +1688,27 @@ mod tests {
         out.write_all(b"ab").unwrap();
         drop(writer);
         assert!(drain(left.remove(0), Duration::from_secs(5)).is_ok());
-        assert!(out.finish().is_err());
+        assert!(out.write_all(b"cd").is_err());
+    }
+
+    #[test]
+    fn late_text_after_the_last_byte_fails_nothing() {
+        // TASK-666 (decision-128): the bytes are whole by then. A `#` at their end is held back
+        // until the end, so text before that lands inside them.
+        let _serial = serial();
+        for (bytes, held) in [(&b"ab"[..], false), (b"ab#", true)] {
+            let (mut writer, left) = held_pump(b"");
+            let mut out = Checked::new(Vec::new());
+            out.check.late = watch(&left);
+            let mut exact = exact(watch(&left));
+            out.write_all(bytes).unwrap();
+            exact.write_all(bytes).unwrap();
+            writer.write_all(b"late\n").unwrap();
+            wait_for_writes(&left[0], 1);
+            assert_eq!(out.finish().is_err(), held, "{bytes:?}");
+            assert_eq!(out.sink(), b"ab");
+            exact.finish().unwrap();
+        }
     }
 
     // Set to a case, this makes `writes_past_a_holder` the stand-in of the test below it.
