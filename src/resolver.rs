@@ -557,7 +557,9 @@ pub struct ResolvedInterp {
 /// One resolved dependency edge: a parent object needed `soname`, which resolved to `to`
 /// (or `None` when it could not be located). Recorded for every DT_NEEDED entry, including
 /// repeats and already-visited targets, so the full graph can be reconstructed without the
-/// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand.
+/// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand, by the stager
+/// (`Resolution::opened_paths`), and in `pack` by the working-directory warning and the
+/// `--deny`/`--require` check.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
