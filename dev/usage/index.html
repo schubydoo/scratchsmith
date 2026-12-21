@@ -3122,11 +3122,17 @@ pipe fails too: when <code>head</code> (or <code>grep -q</code>) exits before sc
 exits 1. <code>head</code> exits 0, so the step fails only where <code>pipefail</code> is set, as with <code>shell: bash</code>. A
 step with no <code>shell:</code> key and no <code>defaults.run.shell</code> runs <code>bash -e {0}</code> (or <code>sh -e {0}</code> where there
 is no bash), which has no <code>pipefail</code>. When the pipe takes the whole output before <code>head</code> exits, no
-write fails, so scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5
-seconds, for its workflow-command filter to write the rest of the output. A reader too slow for that
-loses the rest, and no write failed, so scratchsmith keeps its exit code, usually 0. That loss is a
-known bug. A usage error still exits 2. clap's own <code>--help</code>, <code>--version</code> and parse-error text keeps
-its own exit code.</p>
+write fails, so scratchsmith exits 0. At the end, scratchsmith waits for its workflow-command filter
+to write the rest of the output, for as long as a slow reader takes. So once the output no longer
+fits in the pipe, a reader that never reads holds the run until the step's timeout. A process that
+scratchsmith started can outlive the run and keep the stream open. Then the wait ends after 5
+seconds with no progress, or at once when the filter can tell that it gets text from that process.
+If the filter then holds the start of a last line with no line break, that text is lost. When the
+wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
+and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
+the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
+the held line is. A usage error still exits 2. clap's own <code>--help</code>, <code>--version</code> and parse-error text
+keeps its own exit code.</p>
 <p>A container that a <code>run:</code> step starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
 image</a>, does not see the runner's variables, so pass
 <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
