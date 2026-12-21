@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Debug;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
@@ -326,11 +326,6 @@ fn oci_json(blobs: &HashMap<String, Vec<u8>>, name: &str) -> serde_json::Value {
     serde_json::from_slice(blobs.get(name).unwrap_or_else(|| panic!("no {name}"))).unwrap()
 }
 
-/// Is process `pid` gone, or dead and not yet reaped (`test_support::stat_gone`)?
-pub fn gone(pid: impl std::fmt::Display) -> bool {
-    test_support::stat_gone(std::fs::read(format!("/proc/{pid}/stat")))
-}
-
 // The fields after `(comm)` of a /proc/<pid>/stat line: the state (field 3) at index 0, the
 // start time (field 22) at index 19. comm may hold ") ", so split at the last one.
 fn stat_fields(stat: &str) -> Vec<&str> {
@@ -415,6 +410,20 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     (rt, server)
 }
 
+/// A link to `bin` with this process's pid in its name, and the directory that holds the link.
+///
+/// The image tag comes from the name of the packed file. A Docker test that packs `/usr/bin/id`
+/// by its own name shares its tag with every checkout that runs on the same daemon, and the
+/// cleanup of one run removes the image that another run is about to start. By default a pack
+/// stages the target of a link at its real path, so the image is the same with the link.
+pub fn own_name(bin: &Path) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let name = bin.file_name().unwrap().to_str().unwrap();
+    let link = dir.path().join(format!("{name}-{}", std::process::id()));
+    std::os::unix::fs::symlink(bin, &link).unwrap();
+    (dir, link)
+}
+
 /// Runs `docker <args>` for each entry on drop, so a failed assertion (a panic) still removes
 /// the images and containers a test made. In a test that holds its file's Docker lock, declare
 /// it after the lock guard, so it runs before the lock is released.
@@ -467,4 +476,4 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
 mod test_support;
 // Not every crate calls both, and `dead_code` does not cover an unused re-export.
 #[allow(unused_imports)]
-pub use test_support::{ended, skip_optional, skip_required};
+pub use test_support::{ended, one_page_pipe, skip_optional, skip_required};

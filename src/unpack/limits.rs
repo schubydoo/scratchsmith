@@ -1,5 +1,5 @@
-//! The limits `unpack` holds a hostile archive to, and the bounded, escaped form in which an
-//! error shows archive text.
+//! The limits `unpack` holds a hostile archive to, the budget for what the archive may still
+//! hold, and the bounded, escaped form in which an error shows archive text.
 
 use crate::display::escape_for_display;
 use std::fmt::Write as _;
@@ -55,6 +55,21 @@ pub(super) const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 // ever cut. tar's own error chain can quote three paths (entry, `--output`, link target).
 pub(super) const SHOWN_MAX: usize = 8 * 1024;
 const TAR_ERR_MAX: usize = 64 * 1024;
+
+// Where the OCI archive's bytes come from. A regular file is read again in place. Anything else is
+// read once, as a pipe is, so its blobs go to a spool file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    File,
+    Pipe,
+}
+
+// What the archive can still hold, and the source that set it, so an error names the limit that
+// was hit.
+pub(super) struct Budget {
+    pub(super) left: u64,
+    pub(super) source: Source,
+}
 
 // The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
 // header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
