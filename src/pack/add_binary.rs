@@ -1,0 +1,465 @@
+//! The `--add-binary` policy: what may join the packed binary in one image (libc, machine,
+//! loader, `$ORIGIN`), and how its libraries join the resolution.
+
+use super::object_of;
+use crate::display;
+use crate::resolver::{self, Sysroot};
+use crate::stager::{self, AddFile};
+use anyhow::{bail, Context, Result};
+use std::path::Path;
+
+// `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
+// a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
+// naming the added file's own directory. Its libraries join the resolution. So a library both
+// need stages once, and everything that reads the resolution
+// covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
+// records. One image has one loader, so an ELF for another loader or machine is refused.
+// Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
+// the added file itself out of `libs`, so the policy would not see it (TASK-385).
+pub(super) fn add_binary_libs(
+    binary: &Path,
+    main: &resolver::ElfInfo,
+    resolution: &mut resolver::Resolution,
+    added: &[AddFile],
+    sysroot: &Sysroot,
+) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for add in added {
+        let shown = display::printable(&add.src);
+        // Found as the root sees it, like the packed binary (TASK-331).
+        let src = match sysroot.root().is_host() {
+            true => add.src.clone(),
+            false => resolver::locate(sysroot.root().path(), &add.src)
+                .with_context(|| format!("--add-binary {shown}"))?,
+        };
+        #[cfg(test)]
+        if let Some(swap) = super::tests::AFTER_LOCATE.with(std::cell::Cell::get) {
+            swap(&src);
+        }
+        let info = resolver::read_elf_info_in(sysroot.root().path(), &src).map_err(|e| {
+            // The hint only fits a file that was read and is not an ELF at all: a missing
+            // path or a damaged ELF has its own fix.
+            if is_readable_non_elf(sysroot.root().path(), &src) {
+                e.context(format!(
+                    "--add-binary {shown} is not an ELF file: add it with --add-file"
+                ))
+            } else {
+                e.context(format!("--add-binary {shown}"))
+            }
+        })?;
+        added_binary_fits(binary, main, &info, &shown)?;
+        // Its real path, for `$ORIGIN`: `src` already is one under `--sysroot`.
+        let real = match sysroot.root().is_host() {
+            true => std::fs::canonicalize(&add.src)
+                .with_context(|| format!("--add-binary {shown}: resolving its real path"))?,
+            false => src.clone(),
+        };
+        origin_fits(&info, add, &real, &shown)?;
+        // A library names no loader, so it loads through the packed binary's: in a musl image
+        // its dependencies follow musl's rules, as the program that dlopen's it sees them
+        // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
+        let theirs = if main.is_musl() && info.interpreter.is_none() {
+            resolver::resolve_musl_library(&src, binary, sysroot)
+        } else {
+            resolver::resolve(&src, sysroot)
+        }
+        .with_context(|| format!("--add-binary {shown}"))?;
+        added_libs_fit(binary, main, &src, &theirs, &shown)?;
+        resolution.merge(theirs);
+        // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
+        let files = [add.dst.file_name(), real.file_name()];
+        let files: Vec<String> = files
+            .into_iter()
+            .flatten()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        if info.soname.is_some()
+            || files
+                .iter()
+                .any(|f| stager::is_shared_object_name(Path::new(f)))
+        {
+            names.extend(files);
+            names.extend(info.soname.clone());
+        }
+    }
+    Ok(names)
+}
+
+// A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
+// shows in what the added file loads: a glibc `libc.so.6` beside a musl loader, or musl's libc
+// in a glibc image, sits in the image and never loads (D9).
+// musl's walk takes `libc.so.6` for its own libc, so a glibc build shows only in the
+// `GLIBC_*` symbol versions that the added file or a library it loads needs.
+fn added_libs_fit(
+    binary: &Path,
+    main: &resolver::ElfInfo,
+    added: &Path,
+    theirs: &resolver::Resolution,
+    shown: &str,
+) -> Result<()> {
+    let Some(ours) = main.uses_libc() else {
+        return Ok(());
+    };
+    if ours == resolver::Libc::Musl {
+        // The added file itself is no library the resolver kept, so it is read here.
+        let own = resolver::read_in_root(theirs.root(), added)
+            .ok()
+            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
+            .unwrap_or_default();
+        let none = resolver::SymbolVersions::default();
+        let libs = theirs.libs.iter().map(|lib| {
+            let versions = object_of(theirs, &lib.path).map_or(&none, |o| &o.versions);
+            (lib.path.as_path(), versions)
+        });
+        for (object, versions) in std::iter::once((added, &own)).chain(libs) {
+            let Some((file, version)) = versions
+                .needed
+                .iter()
+                .find(|(_, v)| v.starts_with("GLIBC_"))
+            else {
+                continue;
+            };
+            let through = if object == added {
+                String::new()
+            } else {
+                format!(" through {}", display::printable(object))
+            };
+            bail!(
+                "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
+                 uses musl. Pack programs and libraries of one libc in one image.",
+                display::escape_for_display(version),
+                display::escape_for_display(file),
+                display::printable(binary)
+            );
+        }
+    }
+    for lib in &theirs.libs {
+        let Some(object) = object_of(theirs, &lib.path) else {
+            continue;
+        };
+        if let Some(theirs) = object.info.libc.filter(|libc| *libc != ours) {
+            bail!(
+                "--add-binary {shown} loads {theirs} through {}, and {} uses {ours}. Pack \
+                 programs and libraries of one libc in one image.",
+                display::printable(&lib.path),
+                display::printable(binary)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn added_binary_fits(
+    binary: &Path,
+    main: &resolver::ElfInfo,
+    added: &resolver::ElfInfo,
+    shown: &str,
+) -> Result<()> {
+    // One libc for every program in one image (D9). A static ELF or a library has none.
+    if let (Some(ours), Some(theirs)) = (main.uses_libc(), added.uses_libc()) {
+        if ours != theirs {
+            bail!(
+                "--add-binary {shown} uses {theirs}, and {} uses {ours}. Pack programs of one \
+                 libc in one image.",
+                display::printable(binary)
+            );
+        }
+    }
+    if (added.machine, added.is_64) != (main.machine, main.is_64) {
+        let arch = |i: &resolver::ElfInfo| {
+            format!(
+                "{} {}-bit",
+                goblin::elf::header::machine_to_str(i.machine),
+                if i.is_64 { 64 } else { 32 }
+            )
+        };
+        bail!(
+            "--add-binary {shown} is built for {}, and the packed binary for {}. One image \
+             runs one architecture, so add a build of {shown} for {}",
+            arch(added),
+            arch(main),
+            arch(main)
+        );
+    }
+    // A static ELF, or a shared library, has no PT_INTERP and runs under any loader.
+    if let Some(theirs) = &added.interpreter {
+        if added.interpreter != main.interpreter {
+            let ours = main.interpreter.as_deref().map_or_else(
+                || "no interpreter (it is static)".to_string(),
+                |i| format!("`{}`", display::escape_for_display(i)),
+            );
+            bail!(
+                "--add-binary {shown} loads through `{}`, and the packed binary through {ours}. \
+                 The image stages one loader, so add a build of {shown} that uses the packed \
+                 binary's loader",
+                display::escape_for_display(theirs)
+            );
+        }
+    }
+    Ok(())
+}
+
+// `path` opens inside `root`, without waiting on a FIFO.
+fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    let Ok(mut file) = resolver::open_in(root, path, true) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let read = file.read(&mut magic).unwrap_or(0);
+    magic[..read] != *b"\x7fELF"
+}
+
+// The resolver expands `$ORIGIN` against the added file's real host directory, and its
+// libraries stage at their host paths. ld.so expands it against the directory the program
+// sits in inside the image. So an ELF that searches through `$ORIGIN` must land in its real
+// directory, or the libraries found at pack time are not the ones ld.so looks for at run time.
+fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str) -> Result<()> {
+    let uses_origin = info
+        .rpaths
+        .iter()
+        .chain(&info.runpaths)
+        .chain(&info.needed)
+        .any(|p| p.contains("$ORIGIN") || p.contains("${ORIGIN}"));
+    if !uses_origin {
+        return Ok(());
+    }
+    if add.dst.parent() != real.parent() {
+        bail!(
+            "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
+             the program's own directory in the image. Stage it in its real directory, as \
+             `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
+            display::printable(real)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use crate::pack::tests::{
+        glibc_id, glibc_program, program, read_object, swapped_after_locate, with_read_libs,
+        NO_GLIBC_ID,
+    };
+    use crate::resolver::tests::assert_not_found;
+    use crate::resolver::Root;
+    use crate::test_support::required;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_added_binary_must_match_the_packed_binarys_loader_and_machine() {
+        let main = glibc_program();
+        let fits =
+            |added: &resolver::ElfInfo| added_binary_fits(Path::new("/app"), &main, added, "/x");
+        assert!(fits(&main).is_ok());
+        // A static ELF, or a shared library, names no loader and fits any image.
+        let static_elf = resolver::ElfInfo {
+            interpreter: None,
+            ..main.clone()
+        };
+        assert!(fits(&static_elf).is_ok());
+        let other_loader = resolver::ElfInfo {
+            interpreter: Some("/opt/glibc/ld.so".to_string()),
+            ..main.clone()
+        };
+        let err = fits(&other_loader).unwrap_err().to_string();
+        assert!(
+            err.contains("loads through `/opt/glibc/ld.so`, and the packed binary through `"),
+            "{err}"
+        );
+        let other_machine = resolver::ElfInfo {
+            machine: if main.machine == goblin::elf::header::EM_AARCH64 {
+                goblin::elf::header::EM_X86_64
+            } else {
+                goblin::elf::header::EM_AARCH64
+            },
+            ..main.clone()
+        };
+        let err = fits(&other_machine).unwrap_err().to_string();
+        assert!(err.contains("One image runs one architecture"), "{err}");
+        let other_class = resolver::ElfInfo {
+            is_64: !main.is_64,
+            ..main.clone()
+        };
+        assert!(fits(&other_class).is_err());
+        // One libc for every program in one image (D9), in both directions.
+        let musl = resolver::ElfInfo {
+            interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),
+            ..main.clone()
+        };
+        assert_eq!(
+            format!("{:#}", fits(&musl).unwrap_err()),
+            "--add-binary /x uses musl, and /app uses glibc. Pack programs of one libc in one \
+             image."
+        );
+        let err = added_binary_fits(Path::new("/app"), &musl, &main, "/x").unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "--add-binary /x uses glibc, and /app uses musl. Pack programs of one libc in one \
+             image."
+        );
+        assert!(added_binary_fits(Path::new("/app"), &musl, &musl, "/x").is_ok());
+    }
+
+    #[test]
+    fn an_added_binary_that_uses_origin_must_stay_in_its_real_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path())
+            .unwrap()
+            .join("opt/tool/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("tool");
+        std::fs::write(&src, b"elf").unwrap();
+        let add = |dst: &Path| AddFile {
+            src: src.clone(),
+            dst: dst.to_path_buf(),
+        };
+        let plain = glibc_program();
+        let moved = add(Path::new("/usr/local/bin/tool"));
+        // No `$ORIGIN`: any destination works.
+        assert!(origin_fits(&plain, &moved, &src, "t").is_ok());
+        for origin in ["$ORIGIN/../lib", "${ORIGIN}/../lib"] {
+            let info = resolver::ElfInfo {
+                runpaths: vec![origin.to_string()],
+                ..plain.clone()
+            };
+            let err = origin_fits(&info, &moved, &src, "t")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("`--add-binary t:{}`", src.display())),
+                "{err}"
+            );
+            // Its real directory, under another name, is fine.
+            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, "t").is_ok());
+        }
+        let rpath = resolver::ElfInfo {
+            rpaths: vec!["$ORIGIN".to_string()],
+            ..plain.clone()
+        };
+        assert!(origin_fits(&rpath, &moved, &src, "t").is_err());
+    }
+
+    #[test]
+    fn the_add_file_hint_is_only_for_a_file_that_is_not_an_elf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("run.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        assert!(is_readable_non_elf(Path::new("/"), &script));
+        let empty = tmp.path().join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(is_readable_non_elf(Path::new("/"), &empty));
+        let elf = tmp.path().join("elf");
+        let bytes = crate::test_support::dso_bytes(resolver::host_machine(), [], vec![0]);
+        std::fs::write(&elf, bytes).unwrap();
+        assert!(!is_readable_non_elf(Path::new("/"), &elf));
+        assert!(!is_readable_non_elf(
+            Path::new("/"),
+            &tmp.path().join("missing")
+        ));
+        assert!(!is_readable_non_elf(Path::new("/"), tmp.path()));
+    }
+
+    #[test]
+    fn an_added_programs_glibc_library_in_a_musl_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib/ld-musl-x86_64.so.1");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read needs glibc");
+        assert!(
+            format!("{err:#}").contains("loads glibc through"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn an_added_programs_musl_library_in_a_glibc_image_is_judged_by_what_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = read_object(Some(resolver::Libc::Musl), &[], &[]);
+        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
+        let main = program("/lib64/ld-linux-x86-64.so.2");
+        let added = dir.path().join("added");
+        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
+            .expect_err("the library read is musl's");
+        assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
+    }
+
+    // TASK-563. `--add-binary`'s data-file check opens the file inside the root.
+    #[test]
+    fn a_readable_non_elf_check_reads_no_host_file() {
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        std::fs::write(host.join("data"), b"HOST SECRET").unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/data"), b"root").unwrap();
+        assert!(is_readable_non_elf(&root, &root.join("in/data")));
+        assert!(!is_readable_non_elf(&root, &root.join("d/data")));
+    }
+
+    // TASK-563. The musl check of an --add-binary file reads it inside the root.
+    #[test]
+    fn the_added_file_libc_check_reads_it_in_the_root() {
+        let bin = required!(glibc_id(), NO_GLIBC_ID);
+        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
+        let id = std::fs::read(bin).unwrap();
+        std::fs::write(host.join("lib.so"), &id).unwrap();
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("in/lib.so"), &id).unwrap();
+        let mut main = resolver::read_elf_info(bin).unwrap();
+        main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
+        let theirs = resolver::Resolution {
+            sysroot: Root::new(root.clone()),
+            ..Default::default()
+        };
+        let bin = Path::new("/app");
+        let fits = |added: &Path| added_libs_fit(bin, &main, added, &theirs, "x");
+        let err = fits(&root.join("in/lib.so")).unwrap_err();
+        assert!(err.to_string().contains("loads glibc"), "{err:#}");
+        fits(&root.join("d/lib.so")).unwrap();
+    }
+
+    // TASK-563. An `--add-binary` file is read inside the root, also when its directory is
+    // swapped for a host link after `locate` found it. The hint for a non-ELF file reads it
+    // there too.
+    #[test]
+    fn an_add_binary_dir_swapped_after_locate_reads_no_host_byte() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::copy(id, root.join("app/tool")).unwrap();
+        std::fs::create_dir_all(base.join("host")).unwrap();
+        std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
+        let main = resolver::read_elf_info(id).unwrap();
+        let added = [AddFile {
+            src: root.join("app/tool"),
+            dst: PathBuf::from("/tool"),
+        }];
+        let mut resolution = resolver::Resolution::default();
+        let result = swapped_after_locate(root.join("app"), base.join("host"), || {
+            add_binary_libs(
+                Path::new("/app"),
+                &main,
+                &mut resolution,
+                &added,
+                &Sysroot::new(&root),
+            )
+        });
+        let err = result.unwrap_err();
+        assert_not_found(&err);
+        assert!(
+            !format!("{err:#}").contains("add it with --add-file"),
+            "{err:#}"
+        );
+    }
+}
