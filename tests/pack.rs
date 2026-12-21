@@ -946,6 +946,26 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
 const FEDORA: &str =
     "docker.io/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80";
 
+// Under `cargo llvm-cov` every process that runs the test binary writes a profile to the
+// path in LLVM_PROFILE_FILE. A container inherits neither the variable nor the
+// directory, so the rpm code would run here and count as never run. Hand both over, and
+// run as the current user so the profiles are not left root-owned in the target dir.
+fn hand_over_the_coverage_profile(docker: &mut Command) {
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        let profile = std::path::PathBuf::from(profile);
+        if let Some(dir) = profile.parent().filter(|d| d.is_absolute() && d.is_dir()) {
+            let id = |flag: &str| {
+                let out = Command::new("id").arg(flag).output().expect("run id");
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            docker
+                .args(["--user", &format!("{}:{}", id("-u"), id("-g"))])
+                .args(["-v", &format!("{0}:{0}", dir.display())])
+                .args(["-e", &format!("LLVM_PROFILE_FILE={}", profile.display())]);
+        }
+    }
+}
+
 #[test]
 fn packages_on_an_rpm_host_fill_the_report_the_sbom_and_the_image() {
     // The build host of this suite is Debian-based, so the rpm path runs where rpm is real:
@@ -995,23 +1015,7 @@ if scratchsmith pack -n -o clash --packages image --add-file /tmp/mine/db:/usr/l
         .args(["run", "--rm"])
         .args(["-v", &format!("{bin}:/usr/local/bin/scratchsmith:ro")])
         .args(["-v", &format!("{syft}:/usr/local/bin/syft:ro")]);
-    // Under `cargo llvm-cov` every process that runs the test binary writes a profile to the
-    // path in LLVM_PROFILE_FILE. A container inherits neither the variable nor the
-    // directory, so the rpm code would run here and count as never run. Hand both over, and
-    // run as the current user so the profiles are not left root-owned in the target dir.
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        let profile = std::path::PathBuf::from(profile);
-        if let Some(dir) = profile.parent().filter(|d| d.is_absolute() && d.is_dir()) {
-            let id = |flag: &str| {
-                let out = Command::new("id").arg(flag).output().expect("run id");
-                String::from_utf8_lossy(&out.stdout).trim().to_string()
-            };
-            docker
-                .args(["--user", &format!("{}:{}", id("-u"), id("-g"))])
-                .args(["-v", &format!("{0}:{0}", dir.display())])
-                .args(["-e", &format!("LLVM_PROFILE_FILE={}", profile.display())]);
-        }
-    }
+    hand_over_the_coverage_profile(&mut docker);
     let out = docker
         .args([FEDORA, "bash", "-c", script])
         .output()
@@ -2076,11 +2080,28 @@ fn index_assembles_a_pushed_image_into_an_index() {
     // Only an unsigned run can carry a digest mismatch as a warning; registry:2 returns none.
     assert_eq!(report["warnings"], serde_json::json!([]), "{report}");
 
-    // `--sign` signs the index by digest; the JSON report names what it signed.
+    index_signs_by_digest_and_reports_it(port, cli_target, child);
+
+    // Passing an index as a source is rejected — the pushed `:multi` is an index, so feeding
+    // it back in must fail with a clear message (covers the media-type guard).
+    let err = scratchsmith::registry::push_index(
+        &format!("localhost:{port}/scratchsmith/idx:nested"),
+        &[target.to_string()],
+    )
+    .expect_err("an index passed as a source must be rejected");
+    assert!(
+        format!("{err:#}").contains("multi-arch index"),
+        "got: {err}"
+    );
+}
+
+// `--sign` signs the index by digest; the JSON report names what it signed. `target` is the tag
+// `cli` in the repository `scratchsmith/idx` of the registry on `port`.
+fn index_signs_by_digest_and_reports_it(port: u16, target: &str, child: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("asked");
     let signed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["index", "--sign", "--format", "json", cli_target, child])
+        .args(["index", "--sign", "--format", "json", target, child])
         .env("PATH", signing_path(tmp.path()))
         .env("ASKED", &log)
         .output()
@@ -2102,7 +2123,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
         ["manifests", "pushed", "signed", "warnings"],
         "{report}"
     );
-    assert_eq!(report["pushed"], cli_target, "{report}");
+    assert_eq!(report["pushed"], target, "{report}");
     let manifest = &report["manifests"][0];
     assert_eq!(keys(manifest), ["digest", "platform", "source"], "{report}");
     assert_eq!(manifest["source"], child, "{report}");
@@ -2122,18 +2143,6 @@ fn index_assembles_a_pushed_image_into_an_index() {
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         format!("version\nsign --yes {by_digest}\n")
-    );
-
-    // Passing an index as a source is rejected — the pushed `:multi` is an index, so feeding
-    // it back in must fail with a clear message (covers the media-type guard).
-    let err = scratchsmith::registry::push_index(
-        &format!("localhost:{port}/scratchsmith/idx:nested"),
-        &[target.to_string()],
-    )
-    .expect_err("an index passed as a source must be rejected");
-    assert!(
-        format!("{err:#}").contains("multi-arch index"),
-        "got: {err}"
     );
 }
 

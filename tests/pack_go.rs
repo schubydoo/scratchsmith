@@ -679,6 +679,34 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
     }
 }
 
+// Run `cmd` to its end, or kill it after a minute. The output holds its stderr if that is piped.
+fn output_within_a_minute(cmd: &mut Command) -> Output {
+    let mut child = cmd.spawn().unwrap();
+    let reader = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut got = Vec::new();
+            std::io::Read::read_to_end(&mut err, &mut got).unwrap();
+            got
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    Output {
+        status,
+        stdout: Vec::new(),
+        stderr: reader.map(|r| r.join().unwrap()).unwrap_or_default(),
+    }
+}
+
 // TASK-654: a process that `go install` leaves behind still holds the stderr filter's pipe, so
 // before an archive on that stream the filter never ends. A silent holder gets one warning and
 // the archive. A holder that writes while the archive goes out fails the pack.
@@ -711,47 +739,24 @@ fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
             Some(file) => std::process::Stdio::from(std::fs::File::create(file).unwrap()),
             None => std::process::Stdio::piped(),
         };
-        let mut child = scratchsmith()
-            .args([
-                "pack",
-                "go",
-                "example.com/hello@v1.0.0",
-                "--oci-archive",
-                archive,
-            ])
-            .current_dir(tmp.path())
-            .env("PATH", &path)
-            .env("GOPROXY", &proxy)
-            .env("GOSUMDB", "off")
-            .env("GOMODCACHE", &modcache)
-            .env("GITHUB_ACTIONS", "true")
-            .stdout(std::process::Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
-        let reader = child.stderr.take().map(|mut err| {
-            std::thread::spawn(move || {
-                let mut got = Vec::new();
-                std::io::Read::read_to_end(&mut err, &mut got).unwrap();
-                got
-            })
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                break child.wait().unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        let out = Output {
-            status,
-            stdout: Vec::new(),
-            stderr: reader.map(|r| r.join().unwrap()).unwrap_or_default(),
-        };
+        let out = output_within_a_minute(
+            scratchsmith()
+                .args([
+                    "pack",
+                    "go",
+                    "example.com/hello@v1.0.0",
+                    "--oci-archive",
+                    archive,
+                ])
+                .current_dir(tmp.path())
+                .env("PATH", &path)
+                .env("GOPROXY", &proxy)
+                .env("GOSUMDB", "off")
+                .env("GOMODCACHE", &modcache)
+                .env("GITHUB_ACTIONS", "true")
+                .stdout(std::process::Stdio::null())
+                .stderr(stderr),
+        );
         if let Ok(pid) = std::fs::read_to_string(&pidfile) {
             let _ = Command::new("kill").arg(pid.trim()).status();
             let _ = std::fs::remove_file(&pidfile);

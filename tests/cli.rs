@@ -72,6 +72,8 @@ fn exit_codes_follow_the_v1_contract() {
     assert_eq!(missing, Some(1), "1 on a runtime failure");
 }
 
+// One table: each refusal is a row, and a split would cut the table.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn post_parse_usage_refusals_exit_2() {
     // Each refusal here needs the config or another flag, so clap cannot make it, and the CLI
@@ -1831,7 +1833,17 @@ fn every_other_cli_list_replaces_the_config_files() {
         has(&paths, "usr/local/bin/from-cli") && !has(&paths, "usr/local/bin/from-file"),
         "{paths:?}"
     );
-    // `locale` and `include` show in their refusals, which name the merged list's entry.
+}
+
+// `locale` and `include` show in their refusals, which name the merged list's entry.
+#[test]
+fn the_cli_locale_and_include_lists_replace_the_config_files() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     for (key, file_value, flag, cli_value) in [
         ("locale", "file/bad", "--locale", "cli/bad"),
         (
@@ -2887,6 +2899,8 @@ fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
     );
 }
 
+// Most of it is the table of causes, and every part needs the same fake host and closures.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn the_default_sbom_warns_when_the_records_fail_for_another_cause() {
     // TASK-608. Only rpm 4.11 (no `--exportdb`) drops the records quietly. Any other cause
