@@ -87,8 +87,8 @@ pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
-    let flags = elf.dynamic.as_ref().map(|d| d.info.flags).unwrap_or(0);
-    let flags_1 = elf.dynamic.as_ref().map(|d| d.info.flags_1).unwrap_or(0);
+    let flags = elf.dynamic.as_ref().map_or(0, |d| d.info.flags);
+    let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
 
     // PIE: an ET_DYN executable that declares DF_1_PIE. ET_DYN alone is ambiguous
     // (a shared library is also ET_DYN), so the flag is what distinguishes a PIE.
@@ -143,7 +143,7 @@ impl Hardening {
             .collect()
     }
 
-    fn violates(&self, gate: Gate) -> bool {
+    fn violates(self, gate: Gate) -> bool {
         match gate {
             Gate::NoPie => !self.pie,
             Gate::NoRelro => self.relro == Relro::None,
@@ -175,14 +175,14 @@ fn has_dynsym(elf: &Elf, pred: impl Fn(&str) -> bool) -> bool {
 
 impl std::fmt::Display for Hardening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_rows(self, true, f)
+        write_rows(*self, true, f)
     }
 }
 
 // The text report. musl's fortify-headers check in inline code and leave no `*_chk` symbol,
 // so for a musl binary the fortify row says it cannot tell, not "no".
 fn write_rows(
-    h: &Hardening,
+    h: Hardening,
     fortify_detectable: bool,
     f: &mut impl std::fmt::Write,
 ) -> std::fmt::Result {
@@ -244,7 +244,7 @@ pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn text(hardening: &Hardening, fortify_detectable: bool) -> String {
+pub(crate) fn text(hardening: Hardening, fortify_detectable: bool) -> String {
     let mut out = String::new();
     write_rows(hardening, fortify_detectable, &mut out).expect("writing to a String cannot fail");
     out
@@ -387,7 +387,7 @@ mod tests {
             fortify: true,
         };
         assert_eq!(
-            text(&glibc, true),
+            text(glibc, true),
             "  PIE:     no\n  RELRO:   partial\n  NX:      yes\n  Canary:  no\n  Fortify: yes"
         );
         let musl = Hardening {
@@ -396,7 +396,7 @@ mod tests {
             ..strong()
         };
         assert_eq!(
-            text(&musl, false),
+            text(musl, false),
             "  PIE:     yes\n  RELRO:   none\n  NX:      yes\n  Canary:  yes\n  \
              Fortify: unknown (musl's fortify-headers leave no symbol)"
         );
@@ -513,7 +513,7 @@ mod tests {
             serde_json::to_value(&st).unwrap()["libc"],
             serde_json::Value::Null
         );
-        assert_eq!(text(&st.hardening, true), st.hardening.to_string());
+        assert_eq!(text(st.hardening, true), st.hardening.to_string());
     }
 
     #[test]

@@ -5,8 +5,8 @@ fn node(id: &str, name: &str, needs: &[&str], missing: &[&str]) -> DepNode {
     DepNode {
         id: id.into(),
         name: name.into(),
-        needs: needs.iter().map(|s| s.to_string()).collect(),
-        missing: missing.iter().map(|s| s.to_string()).collect(),
+        needs: needs.iter().map(ToString::to_string).collect(),
+        missing: missing.iter().map(ToString::to_string).collect(),
     }
 }
 

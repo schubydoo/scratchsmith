@@ -131,7 +131,7 @@ fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec
         return Ok(Vec::new());
     };
     let mut names: Vec<_> = listing
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .map(|e| e.file_name())
         .collect();
     names.sort();
@@ -147,23 +147,23 @@ fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec
             continue;
         };
         let mut is_link = lmeta.file_type().is_symlink();
-        let real = match is_link {
-            true => match canonical_in(root, &file) {
-                Some(real) => real,
-                None => continue,
-            },
-            false => file.clone(),
+        let real = if is_link {
+            let Some(real) = canonical_in(root, &file) else {
+                continue;
+            };
+            real
+        } else {
+            file.clone()
         };
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some(elf_soname) = std::fs::read(&real)
+        let Some(mut soname) = std::fs::read(&real)
             .ok()
-            .and_then(|b| dso_soname(&b, machine))
+            .and_then(|b| dso_soname(&b, machine, n))
         else {
             continue;
         };
-        let mut soname = elf_soname.unwrap_or_else(|| n.to_vec());
         // DT_SONAME is read out of the file and names the link made next to it, so a name
         // that is not one plain file name would place that link outside the directory.
         if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
@@ -212,7 +212,7 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
         Ok(m) if !m.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(&at).is_ok_and(|t| t == name) => return Ok(()),
         Ok(_) => {
-            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?
+            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?;
         }
         Err(_) => {}
     }
@@ -578,7 +578,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         };
         match u32::try_from(field(ph, 4)) {
             Ok(PT_LOAD) if loadaddr == mask => {
-                loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask
+                loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask;
             }
             // glibc keeps this offset in an `unsigned int`, so a 64-bit one loses its high half.
             Ok(PT_DYNAMIC) => {
@@ -640,8 +640,8 @@ fn soname_starts<B: SonameBytes + ?Sized>(
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
-// table. Its soname, which may be absent; `None` when ldconfig would skip the file.
-fn dso_soname(bytes: &[u8], machine: u16) -> Option<Option<Vec<u8>>> {
+// table. Its soname, or `file_name` when it has none; `None` when ldconfig would skip the file.
+fn dso_soname(bytes: &[u8], machine: u16, file_name: &[u8]) -> Option<Vec<u8>> {
     let elf = goblin::elf::Elf::parse(bytes).ok()?;
     if !elf.is_64 || elf.header.e_machine != machine || elf.header.e_type != ET_DYN {
         return None;
@@ -649,7 +649,7 @@ fn dso_soname(bytes: &[u8], machine: u16) -> Option<Option<Vec<u8>>> {
     if elf.dynamic.as_ref()?.info.strtab == 0 {
         return None;
     }
-    Some(elf.soname.map(|s| s.as_bytes().to_vec()))
+    Some(elf.soname.map_or(file_name, str::as_bytes).to_vec())
 }
 
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
@@ -1214,7 +1214,7 @@ pub(crate) mod tests {
         }
         assert_eq!(strings.len(), 1 + 4 + 16 + 64 + 256 + 1024 + 4096);
         for s in &strings {
-            let file = sonames_into(s, 0..s.len() as u64 + 1);
+            let file = sonames_into(s, 0..=s.len() as u64);
             let expected = raw_sonames(&file).into_iter().find(|n| climbs(n));
             assert_eq!(climbing_soname(&file), expected, "{s:?}");
         }
@@ -1274,7 +1274,7 @@ pub(crate) mod tests {
         let file = sonames_into(b"x/..", std::iter::repeat_n(0, STARTS_HELD));
         assert_eq!(read_all(&file).0.unwrap(), kept(Some(b"x/..".to_vec())));
         // A name that runs to the end of the file keeps only its first bytes, and its length.
-        let file = sonames_into(&[&b"../"[..], &[b'a'; 1 << 16]].concat(), [0]);
+        let file = sonames_into(&[b"../".to_vec(), vec![b'a'; 1 << 16]].concat(), [0]);
         let found = read_all(&file).0.unwrap().unwrap();
         assert_eq!(
             found.kept,
@@ -1401,7 +1401,7 @@ pub(crate) mod tests {
         b
     }
 
-    fn plain<'a>(wide: bool, at: usize, name: &'a [u8]) -> Layout<'a> {
+    fn plain(wide: bool, at: usize, name: &[u8]) -> Layout<'_> {
         Layout {
             wide,
             at,

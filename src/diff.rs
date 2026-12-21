@@ -662,7 +662,7 @@ mod tests {
         let link = open(&tmp.path().join("link")).expect_err("a link is refused");
         let cause = link
             .downcast_ref::<std::io::Error>()
-            .and_then(|e| e.raw_os_error());
+            .and_then(std::io::Error::raw_os_error);
         assert_eq!(cause, Some(libc::ELOOP), "{link:#}");
         open(&tmp.path().join("file")).expect("a regular file opens");
     }

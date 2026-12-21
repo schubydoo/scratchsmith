@@ -20,9 +20,10 @@ use std::path::Path;
 pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraphReport> {
     // A binary under the root is found as the root sees it, as the resolver finds it, so the
     // graph's root node is the file the resolver read (TASK-339).
-    let real = match root.is_host() {
-        true => binary.to_path_buf(),
-        false => resolver::locate(root.path(), binary)?,
+    let real = if root.is_host() {
+        binary.to_path_buf()
+    } else {
+        resolver::locate(root.path(), binary)?
     };
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_hints();
@@ -114,9 +115,10 @@ pub fn check_complete(report: &DepGraphReport) -> Result<()> {
 
 // The final path component as a String; the whole path when it has none.
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]
