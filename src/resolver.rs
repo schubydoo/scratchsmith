@@ -1278,9 +1278,9 @@ thread_local!(static DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::
 
 fn pin_cap() -> usize {
     // Each --add-binary file takes a slot, so a low `ulimit -n` must leave descriptors free for
-    // the rest of the pack: a walk of the image tree holds up to 32, and the output filters
-    // under GitHub Actions hold some too.
-    const REST: u64 = 48;
+    // the rest of the pack. That holds up to 49: stdio, 12 in the output filters under GitHub
+    // Actions, the `--sysroot` root, and a walk of the image tree (32) with the file it reads.
+    const REST: u64 = 64;
     #[cfg(test)]
     if let Some(cap) = PIN_CAP.with(std::cell::Cell::get) {
         return cap;
