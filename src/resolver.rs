@@ -2685,15 +2685,15 @@ impl<'a> GlibcWalk<'a> {
         refuse_unless_regular(&object.obj_path, soname, real, declared)?;
         // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
         // A FIFO swapped in after `refuse_unless_regular`'s stat is not waited on (TASK-562).
-        let (read, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
+        let (info, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
         // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
         // fails any other type with "cannot dynamically load executable". The name came out
         // of an ELF: a path, or a bare name found through a search path the ELF set, can
         // point at any host file, which would then ship in the image. Only the operator's
         // --include may stage a file that is not an ELF, or an ELF of another type.
-        refuse_unless_library(&object.obj_path, soname, real, read.as_ref(), declared)?;
-        Ok(read)
+        refuse_unless_library(&object.obj_path, soname, real, info.as_ref(), declared)?;
+        Ok(info)
     }
 
     // Queue a library the walk took, to walk its own names in turn.
@@ -4509,13 +4509,13 @@ fn refuse_unless_library(
     obj: &Path,
     name: &str,
     real: &Path,
-    read: Option<&ElfInfo>,
+    elf: Option<&ElfInfo>,
     declared: bool,
 ) -> Result<()> {
     if !declared {
         return Ok(());
     }
-    match read {
+    match elf {
         Some(info) if info.e_type != goblin::elf::header::ET_DYN => bail!(
             "{} needs `{}`, which resolved to {}, and that file is {}, not a shared object. \
              Refusing it, because that name can point at any host file. Rebuild the binary so \
