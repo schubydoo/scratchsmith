@@ -9659,22 +9659,14 @@ pub(crate) mod tests {
         const ROOT: &str = "SCRATCHSMITH_LD_LIBRARY_PATH_ROOT";
         let Some(root) = std::env::var_os(ROOT) else {
             let tmp = tempfile::tempdir().unwrap();
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "resolver::tests::ld_library_path_is_ignored",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env(ROOT, tmp.path())
-                .env("LD_LIBRARY_PATH", tmp.path().join("elsewhere"))
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{text}");
-            assert!(
-                text.contains("1 passed"),
-                "the child must run the test: {text}"
-            );
+            crate::test_support::rerun(
+                "resolver::tests::ld_library_path_is_ignored",
+                [
+                    (ROOT, tmp.path().to_path_buf()),
+                    ("LD_LIBRARY_PATH", tmp.path().join("elsewhere")),
+                ],
+            )
+            .unwrap();
             return;
         };
         let root = std::path::Path::new(&root);
