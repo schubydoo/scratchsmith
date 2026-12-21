@@ -3533,6 +3533,21 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
         let report = std::str::from_utf8(report).unwrap();
         assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
     }
+
+    // Standard error usually carries text before the archive, here the `--verbose` lines. A path
+    // to it is still opened again and truncated, as in 2.6.4, so the file holds only the archive.
+    let stderr = std::fs::File::create(&redirected).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .arg(fixture)
+        .env_remove("GITHUB_ACTIONS")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let got = std::fs::read(&redirected).unwrap();
+    assert!(got == archive, "the archive on stderr is not exact");
 }
 
 #[test]
