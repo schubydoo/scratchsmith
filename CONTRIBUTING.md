@@ -164,6 +164,12 @@ A change that breaks one of these is wrong, even with every test green:
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
    `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (arbitre) and
    CodeQL gates run too.
+   Each job that sets up Rust uses the version that builds the release, pinned in
+   `.github/actions/release-build/action.yml`. The exceptions are the MSRV build, the weekly
+   `rust-stable-canary.yml` on the newest stable Rust, and the fuzzing builds on nightly. A new
+   workflow needs a `setup-rust-toolchain` step with the same value.
+   `scripts/check_rust_toolchains.py` fails on another value, but it cannot see a job that runs
+   cargo with no such step, on the Rust of the runner.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.
