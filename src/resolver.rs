@@ -4594,7 +4594,9 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     let mut read = match in_root(&at).filter(|_| !is_host(root)) {
         Some(mut shown) => {
             // `include_in_root` looks for an absolute --include at a second path.
-            let second = under_root(root, name).filter(|_| !edge.declared && name.is_absolute());
+            let second = (!edge.declared && name.is_absolute())
+                .then(|| under_root(root, name))
+                .flatten();
             if let Some(second) = second.filter(|second| *second != at) {
                 shown.extend(in_root(&second).map(|second| format!(" and {second}")));
             }
