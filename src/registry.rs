@@ -23,8 +23,9 @@ use std::time::Duration;
 ///
 /// # Errors
 ///
-/// Fails on a bad reference, a login or a rootfs that cannot be read, and an upload that the
-/// registry refuses. A digest mismatch is not an error here: [`Pushed::digest`] holds it.
+/// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, and
+/// an upload that does not succeed. A digest mismatch is not an error here: [`Pushed::digest`]
+/// holds it.
 pub fn push_to_registry(
     staged: &StagedTree,
     reference: &str,
@@ -342,8 +343,8 @@ pub fn parse_image_reference(image: &str) -> Result<Reference> {
 ///
 /// # Errors
 ///
-/// Fails when the login cannot be read, or the registry serves no readable manifest for
-/// `reference`.
+/// Fails when the login cannot be read or is refused, and when the registry serves no readable
+/// manifest for `reference`.
 pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let image = reference.whole();
     let Session { client, rt, auth } = open_session(reference, Access::Pull)?;
@@ -420,7 +421,7 @@ const CHILD_MANIFEST_TYPES: &[&str] = &[
 ///
 /// A bad reference, or a source outside the target's repository, is a usage error. Also fails with
 /// no sources, when a source is itself an index, when two sources have one platform, and when the
-/// registry refuses a pull or the push.
+/// login, a pull or the push does not succeed.
 pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
     if sources.is_empty() {
         bail!("no source images given to assemble into an index");

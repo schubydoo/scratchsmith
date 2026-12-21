@@ -961,8 +961,9 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
 ///
 /// # Errors
 ///
-/// The error is a [`RecordsSkipped`] when the records cannot be built or placed. Any other error is
-/// a failed write to `rootfs`.
+/// The error is a [`RecordsSkipped`] when the records cannot be built, or a file is already at a
+/// record's path. Any other error is a failed write to `rootfs`, or a symlink there on the way to
+/// a record.
 pub fn stage_records(
     rootfs: &Path,
     owners: &Owners,
