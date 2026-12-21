@@ -7,6 +7,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _;
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
 // any warnings.
@@ -392,7 +393,7 @@ fn first_few(items: impl Iterator<Item = String>) -> String {
     }
     let mut text = shown.join(", ");
     if more > 0 {
-        text.push_str(&format!(" and {more} more"));
+        let _ = write!(text, " and {more} more");
     }
     text
 }
