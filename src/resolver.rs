@@ -557,7 +557,9 @@ pub struct ResolvedInterp {
 /// One resolved dependency edge: a parent object needed `soname`, which resolved to `to`
 /// (or `None` when it could not be located). Recorded for every DT_NEEDED entry, including
 /// repeats and already-visited targets, so the full graph can be reconstructed without the
-/// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand.
+/// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand, by the stager
+/// (`Resolution::opened_paths`), and in `pack` by the working-directory warning and the
+/// `--deny`/`--require` check.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
@@ -1850,7 +1852,9 @@ fn walk(
     // their own transitive deps are resolved and staged like anything else. They go after
     // the binary's own DT_NEEDED, so the count of those tells the two apart below.
     let declared_needed = root_info.needed.len();
-    root_info.needed.extend(includes.iter().cloned());
+    let root = sysroot.root.path();
+    let includes = includes.iter().map(|name| include_in_root(root, name));
+    root_info.needed.extend(includes);
     // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
     // musl walk and none of what follows.
     if root_info.is_musl() {
@@ -4123,6 +4127,20 @@ fn named_path(soname: &str, origin_dir: &Path, root: &Path) -> PathBuf {
     }
 }
 
+// An --include name for the walk. An absolute path that names no file in the root as it is typed
+// can spell the root another way (`--sysroot link --include link/lib/x.so`), so it is spelled
+// from `root` when that names one. `exists_in` walks it in the root, so no host file is taken.
+fn include_in_root(root: &Path, name: &str) -> String {
+    let path = Path::new(name);
+    if !path.is_absolute() || exists_in(root, &reroot(root, path)) {
+        return name.to_owned();
+    }
+    under_root(root, path)
+        .filter(|inside| exists_in(root, inside))
+        .and_then(|inside| Some(inside.to_str()?.to_owned()))
+        .unwrap_or_else(|| name.to_owned())
+}
+
 /// Whether ld.so looks `name` up on the search path. A name with a `/` is a path, which it
 /// opens as named and never searches (glibc's `_dl_map_object`, musl's `load_library`).
 pub(crate) fn is_bare(name: &str) -> bool {
@@ -5416,6 +5434,47 @@ pub(crate) mod tests {
             locate_in(Path::new(""), &root.join("bin/abs")),
             Some(base.join("host/app"))
         );
+    }
+
+    // TASK-674: an --include path that spells the root by a host link, as `--sysroot` can, is
+    // read in the root. A link in the root still leads to no host file.
+    #[test]
+    fn an_include_under_a_linked_sysroot_is_read_in_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (root, alias) = (base.join("sr"), base.join("alias"));
+        let exe = root.join("exe");
+        let host = base.join("host/libx.so");
+        for f in [&exe, &root.join("lib/libx.so"), &host] {
+            touch(f);
+        }
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        std::os::unix::fs::symlink(&host, root.join("lib/abs.so")).unwrap();
+        std::os::unix::fs::symlink("../../host/libx.so", root.join("lib/up.so")).unwrap();
+        // A path that names a file in the root as it is typed keeps that meaning.
+        let twice = root.join(alias.strip_prefix("/").unwrap()).join("both.so");
+        touch(&twice);
+        touch(&root.join("both.so"));
+        let resolve = |include: PathBuf| {
+            let infos = HashMap::from([(exe.clone(), elf(&[], &[], &[], None))]);
+            let include = [include.to_str().unwrap().to_owned()];
+            resolve_with(&exe, &Sysroot::new(&root), &include, &MapSource { infos }).unwrap()
+        };
+
+        let res = resolve(alias.join("lib/libx.so"));
+        assert!(res.missing.is_empty(), "{:?}", res.missing);
+        assert_eq!(res.libs[0].path, root.join("lib/libx.so"));
+        assert_eq!(resolve(alias.join("both.so")).libs[0].path, twice);
+        // Missing, and named as the user typed it.
+        for outside in [
+            "alias/lib/abs.so",
+            "alias/lib/up.so",
+            "alias/../host/libx.so",
+        ] {
+            let res = resolve(base.join(outside));
+            assert_eq!(res.missing, [base.join(outside).to_str().unwrap()]);
+            assert!(res.libs.is_empty(), "{outside}");
+        }
     }
 
     #[test]
