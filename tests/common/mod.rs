@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Debug;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
@@ -413,6 +413,20 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
         .unwrap();
     let server = rt.block_on(wiremock::MockServer::start());
     (rt, server)
+}
+
+/// A link to `bin` with this process's pid in its name, and the directory that holds the link.
+///
+/// The image tag comes from the name of the packed file. A Docker test that packs `/usr/bin/id`
+/// by its own name shares its tag with every checkout that runs on the same daemon, and the
+/// cleanup of one run removes the image that another run is about to start. By default a pack
+/// stages the target of a link at its real path, so the image is the same with the link.
+pub fn own_name(bin: &Path) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let name = bin.file_name().unwrap().to_str().unwrap();
+    let link = dir.path().join(format!("{name}-{}", std::process::id()));
+    std::os::unix::fs::symlink(bin, &link).unwrap();
+    (dir, link)
 }
 
 /// Runs `docker <args>` for each entry on drop, so a failed assertion (a panic) still removes

@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::optional;
 use crate::unpack::archive::{read_archive, Layout};
 use crate::unpack::fixtures::{
-    archive_of_layers, digest_of, gzip_of, oci_archive, one_layer_archive, padded, piped,
+    archive_of_layers, digest_of, gzip_of, hex_of, oci_archive, one_layer_archive, padded, piped,
     rewrite_in_place, tar_of, test_image, GZIP_LAYER, TAR,
 };
 use crate::unpack::run;
@@ -13,7 +13,7 @@ fn a_short_spool_region_is_an_unexpected_eof() {
     let file = tempfile::tempfile().unwrap();
     file.write_all_at(b"abc", 0).unwrap();
     let mut bytes = Vec::new();
-    let err = Region::new(&file, SPOOL, "ab12", 1, 8)
+    let err = Region::new(&file, SPOOL, "ab12", (1, 8))
         .read_to_end(&mut bytes)
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
@@ -30,7 +30,7 @@ fn a_short_spool_region_is_an_unexpected_eof() {
 fn a_json_blob_rewritten_after_the_check_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let body = br#"{"layers":[]}"#;
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
     let path = tmp.path().join("img.tar");
     std::fs::write(
         &path,
@@ -291,4 +291,29 @@ fn a_manifest_over_the_json_limit_is_refused_before_it_is_read() {
         );
         assert!(!dest.exists(), "{err}");
     }
+}
+
+// TASK-489: a read of a layer that a signal interrupts is tried again.
+#[test]
+fn copy_layer_reads_again_after_an_interrupted_read() {
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, false) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+    let file = tempfile::tempfile().unwrap();
+    copy_layer(
+        (&b"ab"[..]).chain(Interrupted(true)).chain(&b"cd"[..]),
+        &file,
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    Region::new(&file, SPOOL, "ab12", (0, 4))
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"abcd");
 }
