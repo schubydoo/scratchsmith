@@ -29,7 +29,7 @@ The exact versions are part of the recipe. Read them from
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
 git checkout v<ver>
-grep -A2 -E 'renovate: .*depName=(rust-lang/rust|ziglang/zig)' .github/actions/release-build/action.yml
+grep -E '^ +(toolchain|version): ' .github/actions/release-build/action.yml
 grep 'cargo-zigbuild@' .github/actions/release-build/action.yml
 ```
 
