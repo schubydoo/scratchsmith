@@ -45,6 +45,9 @@
 /// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
 ///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
 ///   and the resolver tests that compare `walk_in_root` with it).
+/// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
+///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
+///   and a skip there takes 2 s.
 /// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
 ///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
 ///   `src/lint.rs` and `src/resolver.rs` rely on.
@@ -81,6 +84,18 @@ pub fn skip_required(reason: &str) {
 #[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {
     eprintln!("skipping: {reason}");
+}
+
+/// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
+/// x86_64, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
+/// in a pipe of the default size, 16 pages.
+pub fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&writer);
+    // SAFETY: fcntl on a pipe made here, with integer arguments only.
+    let size = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 1) };
+    assert!(size > 0, "{}", std::io::Error::last_os_error());
+    (reader, writer, usize::try_from(size).unwrap())
 }
 
 /// The value inside a probe's `Option`, or a [`skip_required`] report and a `return` from the

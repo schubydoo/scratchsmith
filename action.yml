@@ -112,7 +112,9 @@ inputs:
     required: false
     default: ""
   include:
-    description: Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line.
+    description: >-
+      Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line. A
+      relative path starts at the binary's directory.
     required: false
     default: ""
   sysroot:

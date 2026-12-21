@@ -56,6 +56,21 @@ pub(super) const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub(super) const SHOWN_MAX: usize = 8 * 1024;
 const TAR_ERR_MAX: usize = 64 * 1024;
 
+// Where the OCI archive's bytes come from. A regular file is read again in place. Anything else is
+// read once, as a pipe is, so its blobs go to a spool file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    File,
+    Pipe,
+}
+
+// What the archive can still hold, and the source that set it, so an error names the limit that
+// was hit.
+pub(super) struct Budget {
+    pub(super) left: u64,
+    pub(super) source: Source,
+}
+
 // The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
 // header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
 // `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI

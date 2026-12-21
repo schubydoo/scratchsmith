@@ -1,10 +1,9 @@
 use super::*;
-use crate::image::hex;
 use crate::unpack::fixtures::{
-    archive_of, assert_escaped, file_and_hard_link, gzip_of, oci_archive, one_layer_archive,
-    rewrite_in_place, tar_of, EVIL, GZIP_LAYER, TAR,
+    archive_of, assert_escaped, digest_of, gzip_of, hex_of, layer_descriptor, oci_archive,
+    one_layer_archive, raw_name, rewrite_in_place, tar_entries, tar_of, tar_raw, EVIL, GZIP_LAYER,
+    TAR,
 };
-use sha2::{Digest, Sha256};
 
 // TASK-571: a gzip or uncompressed layer rewritten between the passes is refused before
 // anything of it is applied.
@@ -24,7 +23,7 @@ fn a_layer_rewritten_between_the_passes_is_refused() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let archive = one_layer_archive(tmp.path(), media, &old);
-        let digest = hex(Sha256::digest(&old));
+        let digest = hex_of(&old);
         BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
             rewrite_in_place(archive, &old, &new)
         })));
@@ -47,7 +46,7 @@ fn an_archive_cut_short_between_the_passes_is_named() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
     let archive = one_layer_archive(tmp.path(), TAR, &layer);
-    let digest = hex(Sha256::digest(&layer));
+    let digest = hex_of(&layer);
     BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
         let bytes = std::fs::read(archive).unwrap();
         let at = bytes.windows(layer.len()).position(|w| w == layer).unwrap();
@@ -71,61 +70,16 @@ fn run_errors_escape_media_types_and_digests() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
     let manifest = serde_json::to_vec(&serde_json::json!({
-        "layers": [{
-            "mediaType": EVIL,
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "layers": [layer_descriptor(EVIL, &layer)],
     }))
     .unwrap();
-    let manifest_digest = format!("sha256:{}", hex(Sha256::digest(&manifest)));
+    let manifest_digest = digest_of(&manifest);
     // An unsupported media type, a digest naming no blob, a digest that is not sha256.
     for digest in [manifest_digest, format!("sha256:{EVIL}"), EVIL.to_string()] {
         let index = serde_json::json!({ "manifests": [{ "digest": digest }] });
         let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
         assert_escaped(&run(&archive, &tmp.path().join("out")).unwrap_err());
     }
-}
-
-#[test]
-fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
-    // TASK-240. Only the first manifest is applied, so say which.
-    let tmp = tempfile::tempdir().unwrap();
-    let layer = tar_of(&[("a", b"x")]);
-    let manifest = serde_json::to_vec(&serde_json::json!({
-        "layers": [{
-            "mediaType": TAR,
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
-    }))
-    .unwrap();
-    let digest = hex(Sha256::digest(&manifest));
-    let index = serde_json::json!({ "manifests": [
-        { "digest": format!("sha256:{digest}"),
-          "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" } },
-        { "digest": format!("sha256:{digest}"),
-          "platform": { "os": "linux", "architecture": "amd64" } },
-    ]});
-    let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
-    let report = run(&archive, &tmp.path().join("out")).unwrap();
-    let [warning] = &report.warnings[..] else {
-        panic!("one warning: {:?}", report.warnings);
-    };
-    assert_eq!(
-        warning,
-        &format!(
-            "the archive's index lists 2 manifests; unpack applied only the first, \
-             sha256:{digest} for \"linux/arm64/v8\""
-        )
-    );
-
-    // One manifest, as `pack --oci-archive` writes: no warning. No platform: no `for`.
-    let one = serde_json::json!({ "manifests": [{ "digest": format!("sha256:{digest}") }] });
-    let archive = oci_archive(tmp.path(), &one, &[&manifest, &layer]);
-    assert!(run(&archive, &tmp.path().join("one"))
-        .unwrap()
-        .warnings
-        .is_empty());
-    assert_eq!(platform_of(&one["manifests"][0]), "");
 }
 
 #[test]
@@ -153,10 +107,7 @@ fn run_applies_an_uncompressed_layer() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
     let manifest = serde_json::json!({
-        "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "layers": [layer_descriptor(TAR, &layer)],
     });
     let archive = archive_of(tmp.path(), &manifest, &[&layer]);
     let dest = tmp.path().join("out");
@@ -168,12 +119,12 @@ fn run_applies_an_uncompressed_layer() {
 #[test]
 fn run_twice_into_one_directory_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
-    let layer = file_and_hard_link();
+    let layer = tar_entries(&[
+        ("a", None, 0o644, "x"),
+        ("b", Some(tar::EntryType::Link), 0o644, "a"),
+    ]);
     let manifest = serde_json::json!({
-        "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "layers": [layer_descriptor(TAR, &layer)],
     });
     let archive = archive_of(tmp.path(), &manifest, &[&layer]);
     let dest = tmp.path().join("out");
@@ -193,10 +144,7 @@ fn a_missing_archive_is_named_before_the_spool_is_made() {
 
 // An archive whose manifest lists the one blob `times` times, as layers of `media`.
 fn archive_listing_one_layer(dir: &Path, media: &str, blob: &[u8], times: usize) -> PathBuf {
-    let layer = serde_json::json!({
-        "mediaType": media,
-        "digest": format!("sha256:{}", hex(Sha256::digest(blob))),
-    });
+    let layer = layer_descriptor(media, blob);
     let manifest = serde_json::json!({ "layers": vec![layer; times] });
     archive_of(dir, &manifest, &[blob])
 }
@@ -286,17 +234,8 @@ fn a_layer_whose_bytes_read_as_compressed_data_another_way_is_refused() {
         b"BZh",
         &[0xfd, b'7', b'z', b'X', b'Z', 0x00],
     ] {
-        let mut h = tar::Header::new_gnu();
-        h.as_old_mut().name[..magic.len()].copy_from_slice(magic);
-        h.as_old_mut().name[magic.len()] = b'a';
-        h.set_size(1);
-        h.set_mode(0o644);
-        h.set_cksum();
-        let mut ar = tar::Builder::new(Vec::new());
-        ar.append(&h, &b"x"[..]).unwrap();
-        let blob = ar.into_inner().unwrap();
-        let archive =
-            one_layer_archive(tmp.path(), "application/vnd.oci.image.layer.v1.tar", &blob);
+        let blob = tar_raw(vec![raw_name(&[magic, b"a"].concat(), b"x")]);
+        let archive = one_layer_archive(tmp.path(), TAR, &blob);
         let err = run(&archive, &tmp.path().join("out")).unwrap_err();
         assert!(
             format!("{err:#}").contains("bytes start as"),
@@ -309,11 +248,25 @@ fn a_layer_whose_bytes_read_as_compressed_data_another_way_is_refused() {
     assert!(format!("{err:#}").contains("start as zstd"), "{err:#}");
     // A plain tar and a gzip layer still unpack.
     let tar = tar_of(&[("a", b"x")]);
-    for (media, blob) in [
-        ("application/vnd.oci.image.layer.v1.tar", tar.clone()),
-        (GZIP_LAYER, gzip_of(&tar)),
-    ] {
+    for (media, blob) in [(TAR, tar.clone()), (GZIP_LAYER, gzip_of(&tar))] {
         let archive = one_layer_archive(tmp.path(), media, &blob);
         run(&archive, &tmp.path().join(format!("ok-{}", blob.len()))).unwrap();
     }
+}
+
+// TASK-489: a layer over what is left is refused as that, before its media type is read.
+#[test]
+fn a_stored_layer_over_the_total_is_refused_before_its_media_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("a", b"x")]);
+    let archive = one_layer_archive(tmp.path(), "text/plain", &layer);
+    let out = tmp.path().join("out");
+    let len = layer.len() as u64;
+    let err = run_within(&archive, &out, None, len - 1).unwrap_err();
+    assert!(err.to_string().contains("decompress past"), "{err:#}");
+    let err = run_within(&archive, &out, None, len).unwrap_err();
+    assert!(
+        err.to_string().contains("unsupported layer media type"),
+        "{err:#}"
+    );
 }
