@@ -275,10 +275,10 @@ const FORWARDED: [i32; 4] = [
 // Without the handler, a signal ends scratchsmith as it did with none, and the parent-death
 // signal ends the child alone.
 fn no_handler(e: &std::io::Error) {
-    eprintln!(
+    crate::stderr::line(format_args!(
         "warning: scratchsmith cannot pass SIGINT, SIGTERM, SIGHUP or SIGQUIT on to its tools \
          and hooks: {e}"
-    );
+    ));
 }
 
 fn ignored(signal: i32) -> bool {

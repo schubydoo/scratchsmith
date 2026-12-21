@@ -2,7 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::printable;
-use crate::report::TextReport;
+use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
@@ -220,7 +220,7 @@ pub struct PackArgs {
     #[arg(long = "cmd", value_name = "ARG", allow_hyphen_values = true)]
     pub cmd: Vec<String>,
     /// Environment entry `KEY=VALUE`; repeatable.
-    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::image::env_pair)]
+    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = crate::smoke::env_pair)]
     pub env: Vec<String>,
     /// Working directory inside the image.
     #[arg(long, value_name = "DIR")]
@@ -234,7 +234,7 @@ pub struct PackArgs {
     #[arg(long, value_enum, value_name = "RUNTIME")]
     pub runtime: Option<crate::image::Runtime>,
     /// OCI image label `KEY=VALUE`; repeatable.
-    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::image::label_pair)]
+    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = crate::smoke::label_pair)]
     pub label: Vec<String>,
     /// HEALTHCHECK command; repeatable, exec form (must be runnable in the scratch
     /// image, e.g. the packed binary). Flag-like values pass through.
@@ -586,7 +586,7 @@ fn run_command(command: Command) -> Result<()> {
             format,
         } => {
             for warning in crate::diff::warnings(&before, &after) {
-                eprintln!("warning: {warning}");
+                crate::stderr::line(format_args!("warning: {warning}"));
             }
             let report = crate::diff::build(&before, &after)?;
             emit(&report, format)?;
@@ -604,14 +604,14 @@ fn run_command(command: Command) -> Result<()> {
         } => {
             let report = crate::unpack::run_for(&archive, &output, platform.as_ref())?;
             for warning in &report.warnings {
-                eprintln!("warning: {warning}");
+                crate::stderr::line(format_args!("warning: {warning}"));
             }
             // stderr, so the JSON on stdout stays parseable. The path is archive text.
             for path in &report.stripped_setid {
-                eprintln!(
+                crate::stderr::line(format_args!(
                     "warning: cleared the setuid/setgid bit on {}",
                     crate::unpack::shown_archive_text(path)
-                );
+                ));
             }
             emit(&report, format)?;
             Ok(())
@@ -1113,7 +1113,12 @@ fn select_sink(flags: SinkFlags, request: &PackRequest) -> Result<crate::pack::S
     if let crate::pack::Sink::Push(reference) = &sink {
         reference
             .parse::<oci_client::Reference>()
-            .with_context(|| format!("invalid image reference {reference:?}"))
+            .with_context(|| {
+                format!(
+                    "invalid image reference {}",
+                    crate::display::quoted(reference)
+                )
+            })
             .map_err(usage)?;
         if request.opts.push_untagged {
             crate::registry::untagged_reference(reference).map_err(usage)?;
@@ -1237,7 +1242,7 @@ fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
 
 // The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
 // newline.
-fn emit(report: &(impl TextReport + serde::Serialize), format: Format) -> Result<()> {
+fn emit(report: &impl JsonReport, format: Format) -> Result<()> {
     use std::io::Write as _;
     // A failed write is kept for main, which reports it.
     match format {
@@ -1334,7 +1339,7 @@ fn index_report(
         // cosign signs a registry image by digest; the push must have returned one.
         let dref = outcome.digest_ref.for_signing()?;
         for line in tag_source_deprecations(&outcome.entries) {
-            eprintln!("warning: {line}");
+            crate::stderr::line(format_args!("warning: {line}"));
         }
         crate::supplychain::cosign_sign(&dref)?;
         Some(dref)
@@ -1400,6 +1405,7 @@ fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<Strin
 mod tests {
     use super::*;
     use crate::registry::{IndexEntry, IndexOutcome, PushedDigest};
+    use crate::report::TextReport;
     use clap::error::ErrorKind;
     use clap::CommandFactory;
 

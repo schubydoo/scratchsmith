@@ -209,12 +209,12 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     if !report.fortify_detectable && gates.contains(&Gate::NoFortify) {
         // The gate fails every musl binary, fortified or not. It kept 2.2.0's report and exit
         // `1` rather than become a usage error, which would change an exit code in a minor.
-        eprintln!(
+        crate::stderr::line(format_args!(
             "warning: --fail-on no-fortify cannot be checked for {}: it uses musl, and musl's \
              fortify-headers leave no symbol to find, so the gate always fails. Drop no-fortify \
              for musl binaries.",
             crate::display::printable(binary)
-        );
+        ));
     }
     Ok(report)
 }

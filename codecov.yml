@@ -69,6 +69,10 @@ component_management:
       name: image (OCI assembly, docker)
       paths:
         - src/image.rs
+    - component_id: smoke
+      name: smoke (smoke run, label and env parsers)
+      paths:
+        - src/smoke.rs
     - component_id: pack
       name: pack (orchestration)
       paths:
@@ -170,6 +174,10 @@ component_management:
       name: test_support (test skips, CI strict-skip gate)
       paths:
         - src/test_support.rs
+    - component_id: stderr
+      name: stderr (own lines on standard error)
+      paths:
+        - src/stderr.rs
     # Crate root: `pub mod` re-exports only, so this renders near-empty (no coverable
     # lines) — listed for a complete module map, not for a coverage signal.
     - component_id: lib

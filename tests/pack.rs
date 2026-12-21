@@ -5,9 +5,10 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use scratchsmith::image::{smoke_run, ImageConfig, Runtime};
+use scratchsmith::image::{ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Root, Sysroot};
+use scratchsmith::smoke::smoke_run;
 use scratchsmith::stager::{AddFile, RuntimeExtras};
 use std::path::Path;
 use std::process::Command;
@@ -15,8 +16,9 @@ use std::sync::Mutex;
 
 mod common;
 use common::{
-    docker_args, docker_available, fake_tools, grype_available, skip_optional, skip_required,
-    small_fixture, strip_available, syft_available, upx_available, DockerCleanup, FAKE_SYFT,
+    cc, cc_available, docker_args, docker_available, fake_tools, glibc_fixture, grype_available,
+    skip_optional, skip_required, small_fixture, strip_available, syft_available, upx_available,
+    DockerCleanup, FAKE_SYFT,
 };
 
 // Docker tests pack the same binary into the same derived tag, so they must not run
@@ -2701,6 +2703,111 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
         std::fs::canonicalize(&root).unwrap().display().to_string()
     );
     assert_eq!(tree(&under), tree(&host));
+}
+
+// TASK-486: the order of the report's `warnings`, with one each from the CLI, the binary, its
+// libraries, the staged tree, the files the flags add, the package lookup and the image config.
+// tests/cli.rs has the order of the package-record warnings.
+#[test]
+fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
+    if !cc_available() || glibc_fixture().is_none() {
+        return skip_required("no C compiler, or no glibc host");
+    }
+    if !Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        return skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let source = tmp.path().join("prog.c");
+    std::fs::write(
+        &source,
+        "#include <dlfcn.h>\nint main(void){return dlopen(\"x\",2)?0:0;}",
+    )
+    .unwrap();
+    let prog = app.join("prog");
+    cc(&[
+        source.as_os_str(),
+        "-o".as_ref(),
+        prog.as_ref(),
+        "-ldl".as_ref(),
+    ]);
+    let resolution = mirror_libraries(&prog, &root);
+    let _ = std::fs::remove_file(
+        root.join(libc_dir(&resolution).strip_prefix("/").unwrap())
+            .join("libnss_dns.so.2"),
+    );
+    // One needed version becomes GLIBC_2.99, at the same length.
+    let mut bytes = std::fs::read(&prog).unwrap();
+    let at = bytes
+        .windows(11)
+        .position(|w| {
+            w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
+        })
+        .expect("a two-digit GLIBC_2.x version");
+    bytes[at + 8..at + 10].copy_from_slice(b"99");
+    std::fs::write(&prog, bytes).unwrap();
+    let link = app.join("link");
+    std::os::unix::fs::symlink("prog", &link).unwrap();
+    let gone = app.join("gone");
+    std::os::unix::fs::symlink("nowhere", &gone).unwrap();
+    std::fs::create_dir_all(root.join("var/lib/dpkg")).unwrap();
+    std::fs::write(root.join("var/lib/dpkg/status"), "Package: a\n").unwrap();
+    let tools = fake_tools(
+        tmp.path(),
+        &[
+            ("upx", "exit 0"),
+            // The target directory is the last argument.
+            ("localedef", r#"for a; do :; done; mkdir -p "$a""#),
+            // It answers the probe and fails every lookup.
+            ("dpkg-query", r#"[ "$1" = --version ] || exit 2"#),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--format", "json", "--upx", "--ca-certs"])
+        .args(["--user", "0", "--locale", "en_US.UTF-8"])
+        // `sbom` has no reader here, and `report` asks for the lookup.
+        .args(["--packages", "report,sbom", "--sbom-file", "unused.json"])
+        .args(["--symlinks", "skip-unsafe", "--add-file"])
+        .arg(format!("{}:/etc/gone", gone.display()))
+        .arg("--sysroot")
+        .arg(&root)
+        .arg("--oci-archive")
+        .arg(tmp.path().join("image.tar"))
+        .arg(&link)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings: Vec<&str> = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    let expected = [
+        "--sbom-file is set, but --sbom is not on",
+        "binary references dlopen",
+        "--upx compresses the binary",
+        "needs GLIBC_2.99 from ",
+        "NSS module not found: libnss_dns.so.2",
+        "is a link to ",
+        "--ca-certs: --sysroot ",
+        "--add-file: skipped /etc/gone",
+        "--locale en_US.UTF-8: --sysroot ",
+        "staged 1 locale(s), but the image sets no LANG",
+        "--packages sbom: neither --sbom nor --scan is on",
+        "package lookup failed: ",
+        "--user 0 runs the image as root",
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:#?}");
+    for (warning, part) in warnings.iter().zip(expected) {
+        assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
+    }
 }
 
 // TASK-286: the recipe in docs/usage.md ("A root from a distro image") without the network.
