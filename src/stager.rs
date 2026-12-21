@@ -755,7 +755,7 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
     if name.contains('/') || name == "." || name == ".." {
         // The file holds a list, so name the key and quote only the entry.
         let what = match config {
-            Some(at) => format!("`locale` in {at}: {name:?}"),
+            Some(at) => format!("`locale` in {at}: {}", crate::display::quoted(name)),
             None => format!("--locale '{name}'"),
         };
         bail!(crate::error::UsageError(format!(
@@ -1389,7 +1389,7 @@ pub fn strip_and_measure_with(
         }
     }
     if let Some(program) = strip {
-        strip_all(program, &elves, STRIP_ARG_BYTES)?;
+        strip_all(program, &elves, crate::proc::exec_args_budget())?;
     }
     // Strip first (a smaller input compresses better), then UPX the executable.
     if upx {
@@ -1456,11 +1456,6 @@ fn size_targets(
     }
     Ok(targets)
 }
-
-// The argument bytes one strip call may carry: half of Linux's smallest ARG_MAX (128 KiB),
-// so a long target list is split instead of failing with E2BIG. The environment counts
-// against the same limit, so this leaves it the other 64 KiB.
-const STRIP_ARG_BYTES: usize = 64 * 1024;
 
 /// `strip --strip-unneeded` every path, in as few calls as `budget` argument bytes allow.
 ///
@@ -4975,7 +4970,7 @@ mod tests {
         let (program, log) = fake_strip(tmp.path(), "");
         let gone = tmp.path().join("gone");
 
-        let err = strip_all(&program, &[&gone.join("app")], STRIP_ARG_BYTES).unwrap_err();
+        let err = strip_all(&program, &[&gone.join("app")], 1).unwrap_err();
 
         assert_eq!(err.to_string(), format!("listing {}", gone.display()));
         assert!(calls(&log).is_empty());

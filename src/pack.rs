@@ -357,8 +357,8 @@ fn binary_caveats(info: &resolver::ElfInfo, opts: &PackOptions) -> Vec<String> {
     warnings
 }
 
-// Every library the image needs, and the names of those that `--add-binary` brought. One that
-// was not found fails the pack.
+// The resolved libraries, `--add-binary`'s included, and the names of each added file that is
+// itself a shared library, for `--deny`/`--require`. A library that was not found fails the pack.
 fn resolve_libraries(
     binary: &Path,
     info: &resolver::ElfInfo,
