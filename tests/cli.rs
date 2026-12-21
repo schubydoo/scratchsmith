@@ -3548,6 +3548,20 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
     assert!(out.status.success(), "{out:?}");
     let got = std::fs::read(&redirected).unwrap();
     assert!(got == archive, "the archive on stderr is not exact");
+
+    // Standard output open only for reading (`1< file`) cannot carry the archive, so the path is
+    // opened again for writing, as in 2.6.4. The report to it is lost, but the archive is exact.
+    std::fs::write(&redirected, b"").unwrap();
+    let out = pack(
+        std::path::Path::new("/dev/stdout"),
+        std::fs::File::open(&redirected).unwrap(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let got = std::fs::read(&redirected).unwrap();
+    assert!(
+        got == archive,
+        "the archive on a read-only stdout is not exact"
+    );
 }
 
 #[test]

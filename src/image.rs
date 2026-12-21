@@ -76,14 +76,16 @@ pub fn load_into_engine(
 // outside GitHub Actions) opened again is a new open file description: at offset 0 and truncated,
 // where the stream may append. The report that follows on standard output then overwrote the
 // archive's start (TASK-659). So write through standard output itself, which keeps its offset.
-// Only there: a pipe's copy would keep a parent's O_NONBLOCK, and standard error usually holds a
-// warning before the archive, which the truncation drops.
+// Only there, and only when standard output is open for writing (not `1< file`): a pipe's copy
+// would keep a parent's O_NONBLOCK, and standard error usually holds a warning before the
+// archive, which the truncation drops.
 fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
-    use rustix::fs::FileType;
+    use rustix::fs::{FileType, OFlags};
     use std::os::fd::AsFd;
     let stdout = std::io::stdout();
     let fd = stdout.as_fd();
-    if let (Ok(target), Ok(s)) = (rustix::fs::stat(out), rustix::fs::fstat(fd)) {
+    let writable = rustix::fs::fcntl_getfl(fd).is_ok_and(|f| f & OFlags::ACCMODE != OFlags::RDONLY);
+    if let (true, Ok(target), Ok(s)) = (writable, rustix::fs::stat(out), rustix::fs::fstat(fd)) {
         if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile
             && (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino)
         {
