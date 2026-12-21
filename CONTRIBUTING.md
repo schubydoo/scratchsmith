@@ -152,6 +152,9 @@ A change that breaks one of these is wrong, even with every test green:
    # when you change a workflow or a composite action (CI adds --online=strict):
    uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck
    ```
+   `Cargo.toml` turns on the `clippy::pedantic` lints for the main crate, so clippy fails on a new
+   hit. Fix the hit if you can. If the code is better as it is, put
+   `#[allow(clippy::<lint>)] // <reason>` on that one item.
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
    also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
    release with it through curl and through wget, checks that the fuzz

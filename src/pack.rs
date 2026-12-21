@@ -554,7 +554,8 @@ fn enforce_max_size(dir: &Path, max_size: Option<u64>) -> Result<()> {
 /// argument list) so new options — sbom, runtime extras, later push/upx — don't keep
 /// widening every call site.
 #[derive(Debug, Default, Clone)]
-#[allow(clippy::struct_excessive_bools)] // each is one named CLI flag
+// Each bool is one named CLI flag. `Sink::conflict` refuses those that a sink cannot honour.
+#[allow(clippy::struct_excessive_bools)]
 pub struct PackOptions {
     pub smoke: bool,
     pub strip: bool,
@@ -718,8 +719,8 @@ impl Sink {
 /// # Errors
 ///
 /// Fails with a usage error when `sink` cannot honour an option in `opts`. Also fails when the
-/// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, and
-/// when the delivery does not succeed.
+/// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, when
+/// the SBOM or the scan that `opts` asks for cannot be made, and when the delivery does not succeed.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.

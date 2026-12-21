@@ -9,7 +9,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 ## Critical commands
 
 - **Test**: `cargo nextest run` (or `cargo test`). Docker integration tests pack `/usr/bin/id`.
-- **Lint gates (all required in CI)**: `cargo fmt --all --check` · `cargo clippy --all-targets --all-features -- -D warnings` · `cargo deny check` · `typos`.
+- **Lint gates (all required in CI)**: `cargo fmt --all --check` · `cargo clippy --all-targets --all-features -- -D warnings` (with `clippy::pedantic`, from `Cargo.toml`) · `cargo deny check` · `typos`.
 - **Workflow lint** (after a change to a workflow or a composite action, including the root `action.yml`): `uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck`. CI runs it in `security.yml` and adds `--online=strict`.
 - **Coverage**: `cargo llvm-cov --fail-under-lines 90`. Patch target 80%. Run **`/patch-coverage`** before every PR push. NOTE: `cargo llvm-cov --lib` understates `pack.rs`, because it skips the integration tests. Trust the codecov patch number.
 - **musl-static build**: `cargo zigbuild --target x86_64-unknown-linux-musl` checks the link (what CI's `build (static musl)` job runs; needs `cargo-zigbuild` and zig). The byte-reproducible shipped artifact comes from `scripts/build-release-binary.sh x86_64-unknown-linux-musl` (see `REPRODUCE.md`).

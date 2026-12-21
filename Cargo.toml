@@ -101,6 +101,11 @@ usage-lib = { version = "=7.6.1", default-features = false, features = ["clap"] 
 # goldens. Unit tests only: every derive is `cfg_attr(test)`, so the shipped build has none.
 schemars = "=1.2.3"
 
+# CI runs clippy with `-D warnings`, so each pedantic hit fails it. The priority lets a single lint
+# be set on its own. fuzz/ does not inherit this, and CI runs no clippy on it.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
 # fuzz/ is a member so that it shares Cargo.lock. default-members keeps a bare cargo command
 # at the root on the scratchsmith crate alone.
 [workspace]
