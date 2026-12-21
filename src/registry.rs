@@ -37,7 +37,7 @@ pub fn push_to_registry(
             .with_context(|| format!("invalid image reference {reference:?}"))?
     };
     if let Some(digest) = reference.digest() {
-        eprintln!("warning: {}", digest_push_deprecation(digest));
+        crate::stderr::line(format_args!("warning: {}", digest_push_deprecation(digest)));
     }
 
     let Session { client, rt, auth } = open_session(&reference, Access::Push)?;
@@ -1390,10 +1390,10 @@ fn registry_clients(endpoint: &str) -> Result<Clients> {
         )
     })?;
     // A supply-chain tool must not change whom it trusts in silence.
-    eprintln!(
+    crate::stderr::line(format_args!(
         "warning: the system CA trust store could not be used ({system:#}), so TLS uses the \
          Mozilla root certificates bundled with scratchsmith. Set SSL_CERT_FILE to use your own."
-    );
+    ));
     Ok(clients)
 }
 

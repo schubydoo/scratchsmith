@@ -38,15 +38,15 @@ fn watch(
     first?;
     while again() {
         // stderr, like every other status line: stdout is the report.
-        eprintln!(
+        crate::stderr::line(format_args!(
             "watching {} for changes; press Ctrl-C to stop",
             crate::display::printable(binary)
-        );
+        ));
         wait_for_change(binary, packed, sleep);
         let (stamped, result) = pack_current(binary, &mut pack);
         packed = stamped;
         if let Err(err) = result {
-            eprintln!("error: {err:#}");
+            crate::stderr::line(format_args!("error: {err:#}"));
         }
     }
     Ok(())
@@ -78,10 +78,10 @@ fn wait_for_change(path: &Path, packed: Stamp, sleep: &mut dyn FnMut()) -> Stamp
         }
         absent_polls = if now.is_none() { absent_polls + 1 } else { 0 };
         if absent_polls == ABSENT_NOTICE_POLLS {
-            eprintln!(
+            crate::stderr::line(format_args!(
                 "{} is gone; still watching for it to come back",
                 crate::display::printable(path)
-            );
+            ));
         }
         last = now;
     }

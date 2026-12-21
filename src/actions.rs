@@ -932,10 +932,10 @@ impl Check {
     }
 }
 
-// Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
-// With it, the pump puts the first write error there when it happens, then reads on to the end
-// and drops what it reads, so a writer to the pipe never meets a closed pipe. Only standard
-// output's pump drains (decision-119).
+// After a write error, the pump reads on to the end and drops what it reads, so a writer to the
+// pipe never meets a closed pipe, and a child gets no SIGPIPE. It puts the first error in
+// `failed` when it happens. Only standard output's pump has one: a failed write to standard
+// error does not fail the run (decision-128).
 fn pump(
     mut from: std::io::PipeReader,
     to: std::fs::File,
@@ -973,10 +973,9 @@ fn pump(
         let wrote = to.write(&out, &mut n);
         progress.busy.store(false, Ordering::SeqCst);
         if let Err(err) = wrote {
-            let Some(failed) = failed else {
-                return;
-            };
-            record(failed, err);
+            if let Some(failed) = failed {
+                record(failed, err);
+            }
             ok = false;
         }
         out.clear();
@@ -1670,7 +1669,8 @@ mod tests {
     }
 
     #[test]
-    fn without_a_slot_the_pump_stops_at_a_write_error() {
+    fn without_a_slot_the_pump_still_drains_its_pipe_after_a_write_error() {
+        // The stderr and hook pumps. One that stopped closed the pipe, and SIGPIPE ended a child.
         let _serial = serial();
         use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
@@ -1678,24 +1678,19 @@ mod tests {
             .write(true)
             .open("/dev/full")
             .expect("open /dev/full");
-        writer.write_all(b"a line\n").unwrap();
-        // The writer stays open, so a pump that drained would never return.
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            pump(
-                reader,
-                full,
-                Neutraliser::default(),
-                None,
-                &std::sync::Arc::default(),
-            );
-            let _ = tx.send(());
-        });
-        assert!(
-            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
-            "the stderr and hook pumps stop at a write error, as before TASK-602"
+        let feeder =
+            std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
+        pump(
+            reader,
+            full,
+            Neutraliser::default(),
+            None,
+            &std::sync::Arc::default(),
         );
-        drop(writer);
+        feeder
+            .join()
+            .unwrap()
+            .expect("the pipe stayed open to its end");
     }
 
     #[test]

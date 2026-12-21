@@ -639,6 +639,50 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
     assert_eq!(out.code(), Some(1));
 }
 
+// TASK-667: eprintln! panicked on a failed write (101 in dev, 134 in release). A line that cannot
+// be written to standard error is lost, and the exit code is the one the run earned (decision-128).
+#[test]
+fn a_failed_write_to_stderr_keeps_the_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    // `diff` of two files warns twice and succeeds, `lint` fails, and `pack` with no binary is a
+    // usage error.
+    for (args, code) in [
+        (&["diff", file, file][..], 0),
+        (&["lint", "/nonexistent"], 1),
+        (&["pack"], 2),
+    ] {
+        for actions in [false, true] {
+            let full = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("open /dev/full");
+            let (reader, closed) = std::io::pipe().expect("pipe");
+            drop(reader);
+            for stderr in [std::process::Stdio::from(full), closed.into()] {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+                cmd.args(args).env_remove("GITHUB_ACTIONS").stderr(stderr);
+                if actions {
+                    cmd.env("GITHUB_ACTIONS", "true");
+                }
+                let out = cmd.output().expect("failed to run scratchsmith binary");
+                assert_eq!(
+                    out.status.code(),
+                    Some(code),
+                    "{args:?}, Actions: {actions}"
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).contains("no changes"),
+                    code == 0,
+                    "{args:?}, Actions: {actions}: {out:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn doctor_asks_each_tool_its_own_version_command() {
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real

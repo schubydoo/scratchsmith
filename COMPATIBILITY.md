@@ -48,7 +48,8 @@ A breaking change to any of these requires a new **major** version. This page is
       write into `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
       covered and keeps its own exit code. Up to 2.6.4, outside Actions, such a write ended the run
       with a panic, which in a release binary aborts the process (SIGABRT, which a shell reports as
-      `134`). That abort was a crash, not an exit code the contract promises.
+      `134`). That abort was a crash, not an exit code the contract promises. A failed write of a
+      message to standard error does not change the exit code, under GitHub Actions or not.
 
   The exceptions and history:
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
