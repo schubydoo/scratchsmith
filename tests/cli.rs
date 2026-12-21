@@ -639,6 +639,34 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
     assert_eq!(out.code(), Some(1));
 }
 
+// TASK-668: std takes EBADF from standard output as a success, so a report to `1< file` was lost
+// and the run exited 0. A closed standard output (`>&-`) still exits 0: the Rust runtime opens
+// /dev/null there before main.
+#[test]
+fn a_report_to_a_read_only_stdout_exits_1_and_to_a_closed_one_exits_0() {
+    for actions in [false, true] {
+        for (redirect, code, stderr) in [
+            (
+                "1</dev/null",
+                1,
+                "error: writing stdout failed: Bad file descriptor (os error 9)\n",
+            ),
+            (">&-", 0, ""),
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("exec \"$0\" lint \"$0\" {redirect}")])
+                .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+                .env_remove("GITHUB_ACTIONS");
+            if actions {
+                cmd.env("GITHUB_ACTIONS", "true");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(code), "{redirect}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stderr), stderr, "{redirect}");
+        }
+    }
+}
+
 // TASK-667: eprintln! panicked on a failed write (101 in dev, 134 in release). A line that cannot
 // be written to standard error is lost, and the exit code is the one the run earned (decision-128).
 #[test]
@@ -3454,6 +3482,60 @@ fn watch_packs_again_when_the_binary_changes() {
 }
 
 #[test]
+fn watch_reports_each_failed_write_of_its_report() {
+    // TASK-668: one failed write muted every later report, and nothing said so while the watch
+    // ran. Each round now tries again, and prints one line when its report is lost.
+    let Some(fixture) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let read_only = std::fs::File::open("/dev/null").unwrap();
+    for (stdout, reason) in [
+        (full, "No space left on device (os error 28)"),
+        (read_only, "Bad file descriptor (os error 9)"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::copy(fixture, &app).unwrap();
+        let stderr_path = tmp.path().join("stderr");
+        let _child = KillOnDrop(
+            Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--watch", "--oci-archive"])
+                .args([&tmp.path().join("img.tar"), &app])
+                .env_remove("GITHUB_ACTIONS")
+                .stdout(stdout)
+                .stderr(std::fs::File::create(&stderr_path).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let line = format!("error: writing stdout failed: {reason}\n");
+        // The "watching" line follows the round's error line.
+        for round in 1..=2 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let stderr = loop {
+                let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+                if stderr.matches("press Ctrl-C to stop\n").count() >= round {
+                    break stderr;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for round {round}; stderr so far: {stderr}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            };
+            assert_eq!(stderr.matches(&line).count(), round, "{stderr}");
+            let rebuilt = tmp.path().join("app.new");
+            std::fs::copy(fixture, &rebuilt).unwrap();
+            std::fs::rename(&rebuilt, &app).unwrap();
+        }
+    }
+}
+
+#[test]
 fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdout() {
     // TASK-654: in GitHub Actions an archive on stdout redirected to a file goes past the filter
     // unchanged, `##[` from the label included, and each round's report follows its archive.
@@ -3594,13 +3676,18 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
     assert!(got == archive, "the archive on stderr is not exact");
 
     // Standard output open only for reading (`1< file`) cannot carry the archive, so the path is
-    // opened again for writing, as in 2.6.4. The report to it is lost, but the archive is exact.
+    // opened again for writing, as in 2.6.4. The report to it is lost, which fails the run
+    // (TASK-668), but the archive is exact.
     std::fs::write(&redirected, b"").unwrap();
     let out = pack(
         std::path::Path::new("/dev/stdout"),
         std::fs::File::open(&redirected).unwrap(),
     );
-    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "error: writing stdout failed: Bad file descriptor (os error 9)\n"
+    );
     let got = std::fs::read(&redirected).unwrap();
     assert!(
         got == archive,

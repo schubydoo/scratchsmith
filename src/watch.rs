@@ -37,6 +37,9 @@ fn watch(
     let (mut packed, first) = pack_current(binary, &mut pack);
     first?;
     while again() {
+        // A watch usually ends by a signal, so the end of the run would never tell of a lost
+        // report. The next round's report is tried again.
+        crate::stdout::report_failed();
         // stderr, like every other status line: stdout is the report.
         crate::stderr::line(format_args!(
             "watching {} for changes; press Ctrl-C to stop",

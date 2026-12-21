@@ -1617,6 +1617,11 @@ If the first pack fails, the command exits with an error, the same as a pack wit
 If a later pack fails, scratchsmith prints the error and continues to watch. A build that fails
 halfway does not end the watch.
 
+If standard output does not take a report, as with a full disk, scratchsmith prints `error: writing
+stdout failed:` with the reason on standard error and continues to watch. The next pack tries to
+print its report again. Under GitHub Actions, scratchsmith does not print that line while it watches,
+and it drops the reports after the first failed write.
+
 `--watch` works with the default load and with `--oci-archive`. It refuses five things:
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
@@ -1696,6 +1701,25 @@ post-pack = [["./scripts/notify.sh"]]
 A config file with hooks makes this host run its commands. Pass `--config` only for a file you
 trust. In CI, do not pass it a file from a pull request you have not read.
 
+## When output cannot be written
+
+If a command cannot write its output to standard output, scratchsmith prints `error: writing stdout
+failed:` with the reason on standard error and exits 1. A full disk is one cause. A standard output
+that is open only for reading, as with `1< file`, is another. The line and the exit code come at the
+end of the command, so a `--push` still completes.
+
+A write to a closed pipe fails too. When `head` (or `grep -q`) exits before scratchsmith ends its
+output, scratchsmith exits 1. When the pipe takes the whole output before `head` exits, no write
+fails, so scratchsmith exits 0. With standard output closed (`>&-`), scratchsmith drops the output
+and exits 0.
+
+An archive on standard output (`pack --oci-archive /dev/stdout`) is different. A failed write of the
+archive fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason.
+
+A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its own exit
+code. A message that scratchsmith cannot write to standard error is lost, and the exit code does not
+change.
+
 ## In CI
 
 To pack in a GitHub Actions workflow with the composite action instead of shelling out to the CLI,
@@ -1731,18 +1755,13 @@ longer than 64 KiB is ended there.
 File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
 `$GITHUB_STEP_SUMMARY`.
 
-Under GitHub Actions, as elsewhere, when a command fails to write its output to standard output,
-scratchsmith prints `error: writing stdout failed:` with the reason on standard error and exits 1.
-The line and the exit code come at the end of the command. So a `--push` still completes, and `pack --watch` does
-not print the line while it watches. An archive on standard output (`pack --oci-archive
-/dev/stdout`) is different. It does not go through the filter, so a failed write of the archive
-fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason. Under
-`pack --watch`, that error also shows at once, as for any other failed round. A write to a closed
-pipe fails too: when `head` (or `grep -q`) exits before scratchsmith ends its output, scratchsmith
-exits 1. `head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. A
-step with no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there
-is no bash), which has no `pipefail`. When the pipe takes the whole output before `head` exits, no
-write fails, so scratchsmith exits 0. At the end, scratchsmith waits for its workflow-command filter
+A failed write to standard output fails the step, as [When output cannot be
+written](#when-output-cannot-be-written) explains. With `| head` or `| grep -q`, the step fails only
+where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
+`defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
+`pipefail`.
+
+At the end, scratchsmith waits for its workflow-command filter
 to write the rest of the output, for as long as a slow reader takes. So once the output no longer
 fits in the pipe, a reader that never reads holds the run until the step's timeout. A process that
 scratchsmith started can outlive the run and keep the stream open. Then the wait ends after 5
@@ -1751,8 +1770,7 @@ If the filter then holds the start of a last line with no line break, that text 
 wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
 and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
 the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
-the held line is. A usage error still exits 2. clap's own `--help`, `--version` and parse-error text
-keeps its own exit code.
+the held line is.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

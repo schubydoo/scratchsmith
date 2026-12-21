@@ -174,8 +174,8 @@ stable contract. A breaking change to any of them requires a new major version:
   `[hooks]` command gets, and what they hold.
 - **Exit codes**: `0` on success. `2` on a usage error: an argument-parse error, or a command line
   that scratchsmith refuses after the parse, such as `--watch --format json` or `pack` with no
-  binary. `1` on any other failure, such as a failed pack. From 2.6.4, under GitHub Actions, a
-  failed write of a command's output to standard output exits `1` too. One command-line refusal
+  binary. `1` on any other failure, such as a failed pack. A failed write of a
+  command's output to standard output exits `1` too. One command-line refusal
   exits `1`: `pack go` with no source, when no file named `go` exists. See [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md). Before 2.0.0, a refusal made after the
   parse exited `1`.
   For `scratchsmith.toml` the same rule holds. A value that parses and is then refused exits `2`,
