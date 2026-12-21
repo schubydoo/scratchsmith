@@ -5360,7 +5360,10 @@ pub(crate) mod tests {
         let file = word(&bytes, first + 4);
         let version = word(&bytes, first + word(&bytes, first + 8) as usize + 8);
         drop(elf);
-        assert!(!symbol_versions(&bytes).unwrap().needed.is_empty());
+        assert_ne!(
+            symbol_versions(&bytes).unwrap().needed,
+            [] as [(String, String); 0]
+        );
 
         // Append 300 needs that each walk one chain of 300 aux entries: 90000 pairs.
         let (needs, auxes) = (300usize, 300usize);
@@ -6254,7 +6257,7 @@ pub(crate) mod tests {
         assert_eq!(resolved.image_path, PathBuf::from(interp));
         assert_eq!(resolved.source, canonical(&loader));
         assert!(has(&res, "../lib/libfoo.so"), "{:?}", res.libs);
-        assert!(res.missing.is_empty());
+        assert_eq!(res.missing, [] as [String; 0]);
     }
 
     // TASK-503: the loader is read, and returned, at the path the in-root walk found. Here the
@@ -8827,7 +8830,7 @@ pub(crate) mod tests {
             assert_eq!(res.missing, ["libfoo.so.1"], "{copy}: {res:?}");
             res.hints
         };
-        assert!(hints_for("lib64/haswell").is_empty());
+        assert_eq!(hints_for("lib64/haswell"), [] as [String; 0]);
         // The glibc value still gets its hint.
         let hints = hints_for("lib/x86_64-linux-gnu/haswell");
         assert_eq!(hints.len(), 1, "{hints:?}");
@@ -11256,8 +11259,8 @@ pub(crate) mod tests {
                 parse_musl_path_file(b"/lib/a:/usr/lib/b\n\n/opt/c::\nrel\0/after-nul"),
                 ["/lib/a", "/usr/lib/b", "/opt/c", "rel"].map(PathBuf::from)
             );
-            assert!(parse_musl_path_file(b"").is_empty());
-            assert!(parse_musl_path_file(b":\n:").is_empty());
+            assert_eq!(parse_musl_path_file(b""), [] as [PathBuf; 0]);
+            assert_eq!(parse_musl_path_file(b":\n:"), [] as [PathBuf; 0]);
             // A file name may hold any byte but NUL and `/`.
             use std::os::unix::ffi::OsStrExt;
             let odd = parse_musl_path_file(b"/x\xff");
@@ -11301,14 +11304,14 @@ pub(crate) mod tests {
             );
             fs::create_dir_all(root.join("etc")).unwrap();
             fs::write(root.join("etc/ld-musl-x86_64.path"), b"").unwrap();
-            assert!(musl_system_dirs(root, file).is_empty());
+            assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
             // Relative entries are under the working directory, which a pack cannot know.
             fs::write(root.join("etc/ld-musl-x86_64.path"), b"lib\n/usr/lib/x\n").unwrap();
             assert_eq!(musl_system_dirs(root, file), [PathBuf::from("/usr/lib/x")]);
             // A path file that is not a regular file cannot be read, and musl searches nothing.
             fs::remove_file(root.join("etc/ld-musl-x86_64.path")).unwrap();
             fs::create_dir(root.join("etc/ld-musl-x86_64.path")).unwrap();
-            assert!(musl_system_dirs(root, file).is_empty());
+            assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
         }
 
         #[test]
@@ -11400,7 +11403,7 @@ pub(crate) mod tests {
             );
             assert!(res.missing.is_empty(), "{:?}", res.missing);
             // Nothing came from the system dirs, so the image needs no path file entry.
-            assert!(res.musl.unwrap().system_dirs.is_empty());
+            assert_eq!(res.musl.unwrap().system_dirs, [] as [PathBuf; 0]);
         }
 
         #[test]
