@@ -1,6 +1,6 @@
 #!/bin/sh
-# The Alpine CI job's in-container half (plan 025, slice 4). Run it inside alpine:3.21 with the
-# static musl scratchsmith:
+# The Alpine CI job's in-container half (plan 025, slice 4). Run it inside the job's ALPINE image
+# (ci.yml) with the static musl scratchsmith:
 #
 #   scripts/alpine-musl-check.sh <scratchsmith> <out-dir>
 #
