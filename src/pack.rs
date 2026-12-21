@@ -193,7 +193,7 @@ impl Clock {
 }
 
 fn millis(since: Instant) -> u64 {
-    since.elapsed().as_millis() as u64
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 // Run one phase and return its result with how long it took. A failure returns early, so
