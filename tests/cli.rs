@@ -4856,10 +4856,15 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid.left")) {
         let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
     }
-    // The pid file is in `tmp`, which this function drops: read it now.
+    // The pid file is in `tmp`, which this function drops: read it now. The pack kills rpmdb's
+    // group but does not wait for a child it did not start, so the kernel may still be ending
+    // that process when the pack returns: wait for it within a bound, not one look (TASK-656).
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
         let pid = pid.trim();
-        assert!(gone(pid), "rpmdb {pid} still runs after the pack ended");
+        assert!(
+            common::ended(pid.parse().unwrap()),
+            "rpmdb {pid} still runs after the pack ended"
+        );
     }
     (out, took)
 }
