@@ -11,7 +11,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - **Test**: `cargo nextest run` (or `cargo test`). Docker integration tests pack `/usr/bin/id`.
 - **Lint gates (all required in CI)**: `cargo fmt --all --check` · `cargo clippy --all-targets --all-features -- -D warnings` · `cargo deny check` · `typos`.
 - **Workflow lint** (after a change to a workflow or a composite action, including the root `action.yml`): `uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck`. CI runs it in `security.yml` and adds `--online=strict`.
-- **Coverage**: `cargo llvm-cov --fail-under-lines 90`. Patch target 80%. Run **`/patch-coverage`** before every PR push. NOTE: `cargo llvm-cov --lib` badly understates `pack.rs` (~13% vs ~92%) because it skips the integration tests. Trust the codecov patch number.
+- **Coverage**: `cargo llvm-cov --fail-under-lines 90`. Patch target 80%. Run **`/patch-coverage`** before every PR push. NOTE: `cargo llvm-cov --lib` understates `pack.rs`, because it skips the integration tests. Trust the codecov patch number.
 - **musl-static build**: `cargo zigbuild --target x86_64-unknown-linux-musl` checks the link (what CI's `build (static musl)` job runs; needs `cargo-zigbuild` and zig). The byte-reproducible shipped artifact comes from `scripts/build-release-binary.sh x86_64-unknown-linux-musl` (see `REPRODUCE.md`).
 - **MSRV**: 1.96. The `msrv` CI job builds with `toolchain: 1.96.0`. Release binaries use the toolchain pinned in `.github/actions/release-build/action.yml`.
 
@@ -40,7 +40,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 
 ## Hard rules
 
-- **IMPORTANT: Every change is a PR.** Never commit to `main`. Squash-merge, use a **conventional PR title**, and **resolve every review thread** (the ruleset blocks merge otherwise). An internal-only PR (CI, **refactor**, tests, non-user-facing docs) needs no `.changeset/*.md` fragment, and gets the `no-changelog` label instead. The list matches `CONTRIBUTING.md`, which leads. A refactor that touches `src/` still counts as internal-only, which is exactly what that label is for.
+- **IMPORTANT: Every change is a PR.** Never commit to `main`. Squash-merge, use a **conventional PR title**, and **resolve every review thread** (the ruleset blocks merge otherwise). An internal-only PR (CI, **refactor**, tests, docs with no behavior change) needs no `.changeset/*.md` fragment, and gets the `no-changelog` label instead. The list matches `CONTRIBUTING.md`, which leads. A refactor that touches `src/` still counts as internal-only, which is exactly what that label is for.
 - **YOU MUST keep the musl-static build working**: TLS is **rustls + aws-lc-rs only, never OpenSSL or native-tls**. Add a networking dep only with oci-client's exact TLS feature. Then check the build with `cargo zigbuild` (musl).
 - **IMPORTANT: never Renovate-bump the MSRV.** To raise it, change these together: `Cargo.toml` `rust-version`, the `msrv` CI job (its `toolchain:`, `name:` and comments), and the README badge and its release-notes link, plus the MSRV named in `CONTRIBUTING.md`, `docs/installation.md`, `.github/claude-review-instructions.md` and this file, and the comments in `.clusterfuzzlite/build.sh`, whose `coverage_nightly` pin must stay at or above the MSRV. Never raise it through a CI dep bump.
 - **Never hand-edit `CHANGELOG.md`**. knope generates it from `.changeset/*.md` fragments, one per user-facing change. A `.changeset/README.md` aborts `prepare-release`.
