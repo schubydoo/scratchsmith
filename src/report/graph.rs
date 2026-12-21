@@ -28,9 +28,9 @@ pub struct DepNode {
 pub struct DepGraphReport {
     /// The root object's id (the binary's real path).
     pub root: String,
-    /// The PT_INTERP loader's image path, if the binary is dynamic.
+    /// The `PT_INTERP` loader's image path, if the binary is dynamic.
     pub interpreter: Option<String>,
-    /// The C library the root loads through: `glibc` or `musl`. `None` with no PT_INTERP.
+    /// The C library the root loads through: `glibc` or `musl`. `None` with no `PT_INTERP`.
     pub libc: Option<crate::resolver::Libc>,
     /// The root the libraries were read under (`--sysroot`), `/` when unset. Node ids are
     /// paths read under it.

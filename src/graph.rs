@@ -12,6 +12,11 @@ use std::path::Path;
 /// `pack`), and build its dependency graph: one node per resolved object, keyed by real path,
 /// with edges pointing at real paths. Keying by path (not soname) means every edge resolves to
 /// a node and two objects never collide on one key.
+///
+/// # Errors
+///
+/// Fails if `binary` is missing or is not a readable ELF, or if the resolver refuses it or one
+/// of its libraries. A library that is not found is no error: the report lists it as missing.
 pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraphReport> {
     // A binary under the root is found as the root sees it, as the resolver finds it, so the
     // graph's root node is the file the resolver read (TASK-339).
@@ -92,6 +97,10 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
 /// Fail loudly when the graph has unresolved dependencies, so a text-mode CI gate
 /// (`scratchsmith graph app`) does not pass on an image that could not be built. Callers
 /// print the report first, then call this for the exit code.
+///
+/// # Errors
+///
+/// Fails if the report lists a missing dependency.
 pub fn check_complete(report: &DepGraphReport) -> Result<()> {
     if report.missing.is_empty() {
         Ok(())

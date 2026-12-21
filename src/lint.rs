@@ -21,7 +21,7 @@ pub enum Gate {
 }
 
 /// RELRO protects the GOT: `Partial` marks the relocations read-only after load,
-/// `Full` also resolves them eagerly (BIND_NOW) so the GOT itself is read-only.
+/// `Full` also resolves them eagerly (`BIND_NOW`) so the GOT itself is read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")] // as the text report and the `--fail-on` values spell it
@@ -58,6 +58,10 @@ pub struct Hardening {
 }
 
 /// Analyze the hardening posture of the ELF at `path`.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read or is not an ELF.
 pub fn analyze(path: &Path) -> Result<Hardening> {
     analyze_read(path, &read(path)?)
 }
@@ -195,6 +199,10 @@ fn write_rows(
 /// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
 /// `no-fortify` cannot be checked on a musl binary, so the report counts it as a violation
 /// there, as in 2.2.0, and `check_gates` fails on it. This prints a warning that says why.
+///
+/// # Errors
+///
+/// Fails if the binary cannot be read or is not an ELF. A failing gate is not an error here.
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
@@ -221,6 +229,10 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
 
 /// Fail (non-zero) if the report violates any `--fail-on` gate, naming the offending checks.
 /// Without a gate, this always succeeds: lint only reports.
+///
+/// # Errors
+///
+/// Fails if the report lists a violation.
 pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     if !report.violations.is_empty() {
         bail!("hardening gate failed: {}", report.violations.join(", "));

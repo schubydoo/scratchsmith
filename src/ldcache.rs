@@ -51,6 +51,10 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format. Like `ldconfig`, it creates a missing soname
 /// link, or replaces a wrong one, next to a library whose file name is not its soname.
+///
+/// # Errors
+///
+/// Fails if `machine` is not `x86_64` or `aarch64`, or if a soname link cannot be made.
 pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>> {
     Ok(encode(&scan(root, conf_dirs, machine)?))
 }
@@ -230,7 +234,7 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
 /// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
-/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
+/// names' start offsets, however many `DT_SONAME` entries point into one string: each byte is
 /// read a small, fixed number of times, and only the name it returns is copied (TASK-579). It
 /// holds every start and copies the whole name; [`climbing_soname_read`] holds at most 65536
 /// starts, refuses a file with more, and copies the name's first `NAME_KEPT_MAX` bytes.
@@ -272,11 +276,16 @@ impl std::error::Error for TooManySonames {}
 /// time, so a block can be read again. A failed read fails the call: no name is judged with a
 /// block missing. A `block` of 0 counts as 1.
 ///
-/// The DT_SONAME entries are read as they come, so none is held. Their name starts are held, at
+/// The `DT_SONAME` entries are read as they come, so none is held. Their name starts are held, at
 /// most `STARTS_HELD` (65536) of them, counted over every way the file is read. A file with more
 /// fails the call with an `InvalidData` error that holds [`TooManySonames`]. Only the first
 /// `NAME_KEPT_MAX` bytes of the name found are copied. So the memory it holds is fixed, and the
-/// cost is linear in the file size (TASK-605). A library has one DT_SONAME entry.
+/// cost is linear in the file size (TASK-605). A library has one `DT_SONAME` entry.
+///
+/// # Errors
+///
+/// Returns the error of a `read` that fails, or an `InvalidData` error that holds
+/// [`TooManySonames`].
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
@@ -723,6 +732,10 @@ pub(crate) fn encode(entries: &[Entry]) -> Vec<u8> {
 
 /// Read back a new-format cache's entries. The tests compare a cache the host's `ldconfig`
 /// wrote with ours, and the fuzz target reads back what `build` wrote.
+///
+/// # Errors
+///
+/// Fails if `bytes` is not a new-format cache, or if an entry or its strings run past the end.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
     use anyhow::bail;
     let u32_at = |o: usize| -> Result<u32> {

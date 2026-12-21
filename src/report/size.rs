@@ -5,6 +5,10 @@ use anyhow::{bail, Context, Result};
 /// Parse a human size like `10MB`, `512KiB`, `2.5G`, or a bare byte count into bytes.
 /// Decimal units (K/M/G) are powers of 1000; binary units (Ki/Mi/Gi) are powers of 1024.
 /// Used for `--max-size` and the `max-size` config key.
+///
+/// # Errors
+///
+/// Fails if `s` does not start with a number, or if its unit is unknown.
 pub fn parse_size(s: &str) -> Result<u64> {
     let s = s.trim();
     let split = s

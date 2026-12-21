@@ -226,6 +226,10 @@ fn report_path(path: &OsStr) -> String {
 /// Compare two staged rootfs directories, reporting the files added in `b`, removed from
 /// `a`, and changed between them, the files and directories whose mode changed, the empty
 /// directories in only one tree, plus each side's total file size.
+///
+/// # Errors
+///
+/// Fails if a tree cannot be walked, or a file or symlink in it cannot be read.
 pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     let old_tree = scan(a)?;
     let new_tree = scan(b)?;
