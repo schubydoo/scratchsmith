@@ -14,3 +14,7 @@ disallowed-methods = [
     { path = "str::escape_debug", reason = "escape untrusted text through crate::display (escape_for_display, printable, escape_if_line_breaking), so a fix there reaches every call of this method ({:?} formatting is not one)" },
     { path = "char::escape_debug", reason = "escape untrusted text through crate::display (escape_for_display, printable, escape_if_line_breaking), so a fix there reaches every call of this method ({:?} formatting is not one)" },
 ]
+disallowed-macros = [
+    { path = "std::println", reason = "println! panics on a failed write to stdout, and the release build aborts on a panic (exit 134): write through crate::stdout::Stdout (src/stdout.rs), which keeps the error for main to report as exit 1" },
+    { path = "std::print", reason = "print! panics on a failed write to stdout, and the release build aborts on a panic (exit 134): write through crate::stdout::Stdout (src/stdout.rs), which keeps the error for main to report as exit 1" },
+]
