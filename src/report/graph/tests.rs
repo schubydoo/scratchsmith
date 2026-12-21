@@ -25,6 +25,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
             node("/libC", "libC.so", &[], &[]),
         ],
         missing: vec!["libghost.so".into()],
+        missing_shown: String::new(),
     };
     let text = report.to_text();
     assert!(text.starts_with("binary: app (/app)\n"), "{text}");
@@ -57,6 +58,7 @@ fn dep_graph_text_renders_diamond_and_missing() {
         libc: None,
         nodes: vec![node("/app", "app", &[], &["libx.so\nerror: forged\x1b[2J"])],
         missing: vec!["libx.so\nerror: forged\x1b[2J".into()],
+        missing_shown: String::new(),
     };
     let forged_text = forged.to_text();
     assert_eq!(
@@ -91,6 +93,7 @@ fn dep_graph_text_escapes_resolved_names_ids_and_the_interpreter() {
             node(&format!("/lib{EVIL}"), &format!("libx.so{EVIL}"), &[], &[]),
         ],
         missing: vec![],
+        missing_shown: String::new(),
     };
     let text = report.to_text();
     assert_eq!(text.lines().count(), 3, "root, child, interpreter: {text}");
@@ -116,6 +119,7 @@ fn dep_graph_text_terminates_on_cycle() {
             node("/libB", "libB.so", &["/libA"], &[]),
         ],
         missing: vec![],
+        missing_shown: String::new(),
     };
     let text = report.to_text();
     assert!(
@@ -137,6 +141,7 @@ fn dep_graph_json_schema_is_stable() {
             node("/lib/libc.so.6", "libc.so.6", &[], &[]),
         ],
         missing: vec!["libx.so".into()],
+        missing_shown: String::new(),
     };
     let v: serde_json::Value =
         serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
@@ -173,6 +178,7 @@ fn dep_graph_json_schema_is_stable() {
         libc: None,
         nodes: vec![node("/app", "app", &[], &[])],
         missing: vec![],
+        missing_shown: String::new(),
     };
     let v = serde_json::to_value(&static_binary).unwrap();
     assert_eq!(

@@ -11,7 +11,7 @@
 //! finds a library there only through the image's ld.so.cache, so a DT_NEEDED file counts only
 //! when ldconfig caches it under the NEEDED name. An `--include` file there counts as in 1.x.
 
-use crate::display::{escape_for_display, printable};
+use crate::display::{escape_for_display, printable, quoted};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -836,6 +836,46 @@ impl Resolution {
             };
             Some((e, at, to))
         })
+    }
+
+    /// `missing`, joined for an error line.
+    ///
+    /// A soname is a raw `DT_NEEDED` string out of the packed binary, and it can hold any byte
+    /// but NUL. Printed as it is, a newline or a terminal escape in one would let the binary
+    /// forge a line of scratchsmith's own output, so each is escaped. `missing` itself stays
+    /// raw: `--require` and `--deny` match on it.
+    ///
+    /// Each one is also quoted. The list is joined with a comma, and a soname can hold a comma
+    /// and a space, so without the quotes one crafted name would read as two libraries.
+    ///
+    /// A name with a slash that some object needs is followed by each path it was read as,
+    /// unless it is an absolute path on the host.
+    pub(crate) fn missing_for_display(&self) -> String {
+        // musl takes a name equal to its PT_INTERP as the loader and reads no file for it. The
+        // walk lists a missing loader first.
+        let no_loader = self.musl.is_some() && self.interpreter.is_none();
+        let loader = self.missing.first().filter(|_| no_loader);
+        let mut needs: HashMap<&str, Vec<&DepEdge>> = HashMap::new();
+        for e in self.edges.iter().filter(|e| e.to.is_none()) {
+            if Some(&e.soname) != loader {
+                needs.entry(&e.soname).or_default().push(e);
+            }
+        }
+        let shown = self.missing.iter().map(|soname| {
+            let mut reads = Vec::new();
+            for edge in needs.get(soname.as_str()).into_iter().flatten() {
+                if let Some(read) = read_for_display(edge, self.root()) {
+                    push_unique(&mut reads, read);
+                }
+            }
+            let name = format!("\"{}\"", escape_for_display(soname));
+            if reads.is_empty() {
+                name
+            } else {
+                format!("{name} ({})", reads.join("; "))
+            }
+        });
+        shown.collect::<Vec<_>>().join(", ")
     }
 
     /// The loader's image path, rendered for a report. `None` when the ELF carries no
@@ -4451,21 +4491,33 @@ pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The unresolved sonames, joined for an error line.
-///
-/// A soname is a raw `DT_NEEDED` string out of the packed binary, and it can hold any byte
-/// but NUL. Printed as it is, a newline or a terminal escape in one would let the binary
-/// forge a line of scratchsmith's own output, so each is escaped. `missing` itself stays
-/// raw: `--require` and `--deny` match on it.
-///
-/// Each one is also quoted. The list is joined with a comma, and a soname can hold a comma
-/// and a space, so without the quotes one crafted name would read as two libraries.
-pub fn missing_for_display(missing: &[String]) -> String {
-    missing
-        .iter()
-        .map(|soname| format!("\"{}\"", escape_for_display(soname)))
-        .collect::<Vec<_>>()
-        .join(", ")
+// The path that the unresolved name of `edge` was read as. `None` when the name says it all: a bare
+// name, or an absolute path on the host.
+fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
+    let name = Path::new(&edge.soname);
+    if is_bare(&edge.soname) || (is_host(root) && name.is_absolute()) {
+        return None;
+    }
+    let show = |path: &Path| quoted(&path.to_string_lossy());
+    let dir = edge.from.parent().unwrap_or(Path::new("/"));
+    let at = named_path(&edge.soname, dir, root);
+    // Shown as a chroot of the root names it: a link or a `..` in it leads the host elsewhere.
+    let in_root = |path: &Path| Some(show(&Path::new("/").join(path.strip_prefix(root).ok()?)));
+    let mut read = match in_root(&at).filter(|_| !is_host(root)) {
+        Some(mut shown) => {
+            // `include_in_root` looks for an absolute --include at a second path.
+            let second = under_root(root, name).filter(|_| !edge.declared && name.is_absolute());
+            if let Some(second) = second.filter(|second| *second != at) {
+                shown.extend(in_root(&second).map(|second| format!(" and {second}")));
+            }
+            format!("read as {shown} in the --sysroot root {}", show(root))
+        }
+        None => format!("read as {}", show(&at)),
+    };
+    if name.is_relative() {
+        read.push_str(&format!(", from the directory of {}", show(&edge.from)));
+    }
+    Some(read)
 }
 
 /// Append `item` to `v` unless already present. A parent can list a soname twice.
@@ -5475,6 +5527,21 @@ pub(crate) mod tests {
             assert_eq!(res.missing, [base.join(outside).to_str().unwrap()]);
             assert!(res.libs.is_empty(), "{outside}");
         }
+
+        // The error names both reads of a missing one. A DT_NEEDED path is read only as typed.
+        let gone = alias.join("lib/gone.so");
+        let (gone, sr) = (gone.to_str().unwrap(), root.to_str().unwrap());
+        let mut res = resolve(gone.into());
+        let end = format!("in the --sysroot root \"{sr}\")");
+        assert_eq!(
+            res.missing_for_display(),
+            format!("\"{gone}\" (read as \"{gone}\" and \"/lib/gone.so\" {end}")
+        );
+        res.edges[0].declared = true;
+        assert_eq!(
+            res.missing_for_display(),
+            format!("\"{gone}\" (read as \"{gone}\" {end}")
+        );
     }
 
     #[test]
@@ -10192,15 +10259,92 @@ pub(crate) mod tests {
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         // The list keeps the real soname: `--require` and `--deny` match on it.
         assert_eq!(res.missing, [evil, "libok.so"]);
-        let shown = missing_for_display(&res.missing);
+        let shown = res.missing_for_display();
         assert!(
             !shown.contains('\n') && !shown.contains('\x1b'),
             "{shown:?}"
         );
         assert_eq!(shown, r#""libx.so\nerror: forged\u{1b}[2J", "libok.so""#);
         // A comma inside one name stays inside its quotes: one library, not two.
-        let two = missing_for_display(&["liba.so, libb.so".to_string()]);
-        assert_eq!(two, r#""liba.so, libb.so""#);
+        let two = Resolution {
+            missing: vec!["liba.so, libb.so".to_string()],
+            ..Resolution::default()
+        };
+        assert_eq!(two.missing_for_display(), r#""liba.so, libb.so""#);
+    }
+
+    #[test]
+    fn a_missing_path_shows_where_it_was_read() {
+        let app = Path::new("/srv/root/app/exe");
+        let lib = Path::new("/srv/root/lib/liba.so");
+        let outside = Path::new("/work/exe");
+        let shown = |needs: &[(&Path, &str)], root: &str| {
+            let mut res = Resolution {
+                sysroot: Root::new(root),
+                ..Resolution::default()
+            };
+            for (from, name) in needs {
+                push_unique(&mut res.missing, name.to_string());
+                res.edges.push(DepEdge {
+                    from: from.to_path_buf(),
+                    soname: name.to_string(),
+                    ..DepEdge::default()
+                });
+            }
+            res.missing_for_display()
+        };
+        // On the host, mixed with names that say it all. An object that lists a name twice shows
+        // once.
+        assert_eq!(
+            shown(
+                &[
+                    (app, "libbare.so"),
+                    (app, "../x.so"),
+                    (lib, "../x.so"),
+                    (lib, "../x.so"),
+                    (app, "/opt/y.so"),
+                ],
+                "/"
+            ),
+            r#""libbare.so", "../x.so" (read as "/srv/root/app/../x.so", from the directory of "/srv/root/app/exe"; read as "/srv/root/lib/../x.so", from the directory of "/srv/root/lib/liba.so"), "/opt/y.so""#
+        );
+        // Under a sysroot, `..` stops at the root, so the host's spelling would name another file.
+        let in_root = r#"in the --sysroot root "/srv/root""#;
+        for (from, name, want) in [
+            (app, "libbare.so", String::new()),
+            (
+                app,
+                "../../x.so",
+                format!(
+                    r#" (read as "/app/../../x.so" {in_root}, from the directory of "/srv/root/app/exe")"#
+                ),
+            ),
+            (
+                app,
+                "/opt/y.so",
+                format!(r#" (read as "/opt/y.so" {in_root})"#),
+            ),
+            (
+                app,
+                "/srv/root/opt/y.so",
+                format!(r#" (read as "/opt/y.so" {in_root})"#),
+            ),
+            (
+                outside,
+                "sub/x.so",
+                r#" (read as "/work/sub/x.so", from the directory of "/work/exe")"#.to_string(),
+            ),
+        ] {
+            assert_eq!(
+                shown(&[(from, name)], "/srv/root"),
+                format!("\"{name}\"{want}")
+            );
+        }
+        // A crafted path forges no line and no second library.
+        assert_eq!(
+            shown(&[(outside, "d/a\n\"), \"b.so")], "/"),
+            r#""d/a\n\"), \"b.so" (read as "/work/d/a\n\"), \"b.so", from the directory of "/work/exe")"#
+        );
     }
 
     #[test]
@@ -11371,6 +11515,27 @@ pub(crate) mod tests {
             assert_eq!(res.missing, [LOADER]);
             assert_eq!(res.edges[0].to, None);
             assert!(res.interpreter.is_none());
+        }
+
+        // A DT_NEEDED equal to a relative PT_INTERP is the loader, so no file was read for it.
+        #[test]
+        fn a_name_answered_by_a_missing_loader_shows_no_path() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = root.join("app/exe");
+            touch(&exe);
+            let loader = "lib2/ld-musl-x86_64.so.1";
+            let needed = [loader, "lib2/libx.so"];
+            let infos = HashMap::from([(exe.clone(), elf(&needed, &[], &[], Some(loader)))]);
+            let res = resolve(&exe, root, infos);
+            assert_eq!(res.missing, needed);
+            let want = format!(
+                "\"{loader}\", \"lib2/libx.so\" (read as \"/app/lib2/libx.so\" in the --sysroot \
+                 root \"{}\", from the directory of \"{}\")",
+                root.display(),
+                exe.display()
+            );
+            assert_eq!(res.missing_for_display(), want);
         }
 
         #[test]
