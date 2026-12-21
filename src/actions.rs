@@ -1596,12 +1596,11 @@ mod tests {
         let _serial = serial();
         let (tx, done) = std::sync::mpsc::channel();
         let pump = hand_made(done);
+        // Still busy when it sends its end message, as a real pump is after its last write.
         pump.progress.busy.store(true, Ordering::SeqCst);
-        let progress = std::sync::Arc::clone(&pump.progress);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let _ = tx.send(());
-            progress.busy.store(false, Ordering::SeqCst);
         });
         assert!(drain(pump, Duration::from_millis(50)).is_ok());
     }
