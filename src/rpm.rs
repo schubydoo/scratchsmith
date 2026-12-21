@@ -1102,7 +1102,10 @@ mod tests {
         // refuses every helper thread fails here with "1 at once".
         let peak = peak.load(SeqCst);
         assert!(peak > 1 && peak <= QUERIES_AT_ONCE, "{peak} at once");
-        assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());
+        assert_eq!(
+            in_parallel(&[] as &[usize], |_| Ok(())).unwrap(),
+            [] as [(); 0]
+        );
 
         // Job 30 fails early and job 7 fails late: the error is job 7's, the first in order,
         // and every job before it ran, as in a loop. After a failure workers stop taking
@@ -1322,7 +1325,7 @@ mod tests {
         );
         assert!(filter_headers(&[], &[&want_glibc]).is_err());
         // Nothing wanted is nothing kept, from any list.
-        assert!(filter_headers(&list, &[]).unwrap().is_empty());
+        assert_eq!(filter_headers(&list, &[]).unwrap(), [] as [u8; 0]);
     }
 
     // TASK-453: a header past rpm's own limits is refused from its 16-byte lead, before its

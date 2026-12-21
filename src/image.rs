@@ -757,7 +757,7 @@ mod tests {
         assert_eq!(layer.digest.len(), 64);
         // diff_id is the uncompressed hash, digest the gzip hash — never equal.
         assert_ne!(layer.diff_id, layer.digest);
-        assert!(!layer.gzip.is_empty());
+        assert_ne!(layer.gzip, [] as [u8; 0]);
     }
 
     #[test]

@@ -2050,7 +2050,7 @@ mod tests {
         );
         // An answer for a path that was neither asked nor mapped is dropped.
         let found = [pair("stray", "/etc/other")];
-        assert!(credit(&found, &asked, &shorts).is_empty());
+        assert_eq!(credit(&found, &asked, &shorts), [] as [(String, String); 0]);
     }
 
     #[test]
@@ -2080,11 +2080,11 @@ mod tests {
         std::fs::write(root.join("usr/lib/x"), b"x").unwrap();
         let asked = vec!["/usr/lib/x".to_string(), "/usrlocal/x".to_string()];
         // Not merged: /lib/x is missing, so it is not the same file.
-        assert!(short_spellings(&root, &asked).is_empty());
+        assert_eq!(short_spellings(&root, &asked), [] as [(String, String); 0]);
         std::fs::create_dir_all(root.join("lib")).unwrap();
         std::fs::write(root.join("lib/x"), b"x").unwrap();
         // Same bytes in a separate file is still not merged.
-        assert!(short_spellings(&root, &asked).is_empty());
+        assert_eq!(short_spellings(&root, &asked), [] as [(String, String); 0]);
         std::fs::remove_dir_all(root.join("lib")).unwrap();
         std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
         // Merged: /usr/lib/x gains /lib/x, and /usrlocal/x is not under /usr.

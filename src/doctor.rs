@@ -703,7 +703,7 @@ mod tests {
     fn read_head_keeps_the_first_bytes_and_reads_to_the_end() {
         let mut pipe: &[u8] = b"abcdef";
         assert_eq!(read_head(&mut pipe, 3), b"abc");
-        assert!(pipe.is_empty());
+        assert_eq!(pipe, b"");
     }
 
     #[test]

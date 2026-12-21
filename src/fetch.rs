@@ -986,14 +986,14 @@ mod tests {
             "GOTOOLCHAIN" => Some("local".to_string()),
             _ => None,
         };
-        assert!(ignored_settings(&quiet, var, false).is_empty());
+        assert_eq!(ignored_settings(&quiet, var, false), [] as [String; 0]);
         // With --cgo the two CGO_ENABLED values swap roles.
         assert_eq!(
             ignored_settings(&quiet, var, true),
             ["CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"]
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
-        assert!(ignored_settings(&quiet, on, true).is_empty());
+        assert_eq!(ignored_settings(&quiet, on, true), [] as [String; 0]);
     }
 
     #[test]
