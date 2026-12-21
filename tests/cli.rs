@@ -3743,6 +3743,9 @@ fn an_oci_archive_on_a_stream_that_is_a_socket_is_whole() {
 
     for name in ["/dev/stdout", "/dev/stderr"] {
         let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        // A pack that hangs fails the read, not the whole test run.
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
         let theirs = Stdio::from(OwnedFd::from(theirs));
         let (stdout, stderr) = match name {
             "/dev/stdout" => (theirs, Stdio::null()),

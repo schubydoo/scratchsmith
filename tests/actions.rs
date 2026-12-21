@@ -607,3 +607,29 @@ fn a_process_left_holding_the_stream_cannot_hang_the_end() {
         assert!((at_least..30).contains(&took.as_secs()), "{name}: {took:?}");
     }
 }
+
+#[test]
+fn a_mask_from_go_install_does_not_reach_the_runner() {
+    // TASK-629: `go install` runs a fetched module's build, so its output passes scratchsmith's
+    // own filter, not the hook's, which keeps a line-start `::add-mask::`.
+    let tmp = tempfile::tempdir().unwrap();
+    let go = "case \"$1\" in\n\
+              env) echo '{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}' ;;\n\
+              install) echo '::add-mask::out'; echo '::add-mask::err' >&2; exit 3 ;;\n\
+              esac";
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "go", "example.com/hello@v1.0.0"])
+        .env("PATH", fake_tools(tmp.path(), &[("go", go)]))
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
+    assert_eq!(
+        masks,
+        [":\\u003aadd-mask::out", ":\\u003aadd-mask::err"],
+        "{stderr}"
+    );
+}

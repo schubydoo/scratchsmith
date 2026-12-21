@@ -1539,6 +1539,31 @@ mod tests {
         assert_eq!(n("###["), "##\\u0023[");
     }
 
+    // TASK-660: the runner tests for `::` after TrimStart, which removes what .NET 8's
+    // Char.IsWhiteSpace calls whitespace. These are the code points a .NET 8 run listed (the
+    // runner targets net8.0). A Rust Unicode update that moves is_whitespace fails this test.
+    #[test]
+    fn the_leading_space_is_dotnet_whitespace() {
+        const DOTNET: [u32; 25] = [
+            0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
+            0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F,
+            0x3000,
+        ];
+        // A line end starts a new line, and `:` makes the `::` itself.
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if matches!(c, '\r' | '\n' | ':') {
+                continue;
+            }
+            let rewritten = n(&format!("{c}::x")).contains(":\\u003ax");
+            assert_eq!(
+                rewritten,
+                DOTNET.contains(&u32::from(c)),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+    }
+
     #[test]
     fn a_hook_add_mask_line_passes_through_whole() {
         // TASK-432 (F1): a hook's mask keeps its secret out of the job log.

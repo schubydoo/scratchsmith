@@ -1,6 +1,19 @@
 //! Orchestrate a pack: resolve → stage → default-includes → assemble → load.
-//! This is the glue behind `scratchsmith pack`.
+//! This is the glue behind `scratchsmith pack`. The larger policy groups are submodules.
 
+mod add_binary;
+mod glibc;
+mod locales;
+mod package_lookup;
+mod tag;
+mod target;
+
+use self::add_binary::add_binary_libs;
+use self::glibc::glibc_version_warnings;
+use self::locales::locale_env_warning;
+use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
+use self::tag::image_tag;
+use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
 use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
@@ -9,7 +22,6 @@ use crate::resolver::{self, Libc, Root, Sysroot};
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -342,236 +354,6 @@ fn build_rootfs(
     })
 }
 
-// `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
-// a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
-// naming the added file's own directory. Its libraries join the resolution. So a library both
-// need stages once, and everything that reads the resolution
-// covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
-// records. One image has one loader, so an ELF for another loader or machine is refused.
-// Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
-// the added file itself out of `libs`, so the policy would not see it (TASK-385).
-fn add_binary_libs(
-    binary: &Path,
-    main: &resolver::ElfInfo,
-    resolution: &mut resolver::Resolution,
-    added: &[AddFile],
-    sysroot: &Sysroot,
-) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for add in added {
-        let shown = display::printable(&add.src);
-        // Found as the root sees it, like the packed binary (TASK-331).
-        let src = match sysroot.root().is_host() {
-            true => add.src.clone(),
-            false => resolver::locate(sysroot.root().path(), &add.src)
-                .with_context(|| format!("--add-binary {shown}"))?,
-        };
-        #[cfg(test)]
-        if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
-            swap(&src);
-        }
-        let info = resolver::read_elf_info_in(sysroot.root().path(), &src).map_err(|e| {
-            // The hint only fits a file that was read and is not an ELF at all: a missing
-            // path or a damaged ELF has its own fix.
-            if is_readable_non_elf(sysroot.root().path(), &src) {
-                e.context(format!(
-                    "--add-binary {shown} is not an ELF file: add it with --add-file"
-                ))
-            } else {
-                e.context(format!("--add-binary {shown}"))
-            }
-        })?;
-        added_binary_fits(binary, main, &info, &shown)?;
-        // Its real path, for `$ORIGIN`: `src` already is one under `--sysroot`.
-        let real = match sysroot.root().is_host() {
-            true => std::fs::canonicalize(&add.src)
-                .with_context(|| format!("--add-binary {shown}: resolving its real path"))?,
-            false => src.clone(),
-        };
-        origin_fits(&info, add, &real, &shown)?;
-        // A library names no loader, so it loads through the packed binary's: in a musl image
-        // its dependencies follow musl's rules, as the program that dlopen's it sees them
-        // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
-        let theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&src, binary, sysroot)
-        } else {
-            resolver::resolve(&src, sysroot)
-        }
-        .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &src, &theirs, &shown)?;
-        resolution.merge(theirs);
-        // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
-        let files = [add.dst.file_name(), real.file_name()];
-        let files: Vec<String> = files
-            .into_iter()
-            .flatten()
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect();
-        if info.soname.is_some()
-            || files
-                .iter()
-                .any(|f| stager::is_shared_object_name(Path::new(f)))
-        {
-            names.extend(files);
-            names.extend(info.soname.clone());
-        }
-    }
-    Ok(names)
-}
-
-// A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
-// shows in what the added file loads: a glibc `libc.so.6` beside a musl loader, or musl's libc
-// in a glibc image, sits in the image and never loads (D9).
-// musl's walk takes `libc.so.6` for its own libc, so a glibc build shows only in the
-// `GLIBC_*` symbol versions that the added file or a library it loads needs.
-fn added_libs_fit(
-    binary: &Path,
-    main: &resolver::ElfInfo,
-    added: &Path,
-    theirs: &resolver::Resolution,
-    shown: &str,
-) -> Result<()> {
-    let Some(ours) = main.uses_libc() else {
-        return Ok(());
-    };
-    if ours == resolver::Libc::Musl {
-        // The added file itself is no library the resolver kept, so it is read here.
-        let own = resolver::read_in_root(theirs.root(), added)
-            .ok()
-            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
-            .unwrap_or_default();
-        let none = resolver::SymbolVersions::default();
-        let libs = theirs.libs.iter().map(|lib| {
-            let versions = object_of(theirs, &lib.path).map_or(&none, |o| &o.versions);
-            (lib.path.as_path(), versions)
-        });
-        for (object, versions) in std::iter::once((added, &own)).chain(libs) {
-            let Some((file, version)) = versions
-                .needed
-                .iter()
-                .find(|(_, v)| v.starts_with("GLIBC_"))
-            else {
-                continue;
-            };
-            let through = if object == added {
-                String::new()
-            } else {
-                format!(" through {}", display::printable(object))
-            };
-            bail!(
-                "--add-binary {shown} loads glibc{through}: it needs `{}` from `{}`, and {} \
-                 uses musl. Pack programs and libraries of one libc in one image.",
-                display::escape_for_display(version),
-                display::escape_for_display(file),
-                display::printable(binary)
-            );
-        }
-    }
-    for lib in &theirs.libs {
-        let Some(object) = object_of(theirs, &lib.path) else {
-            continue;
-        };
-        if let Some(theirs) = object.info.libc.filter(|libc| *libc != ours) {
-            bail!(
-                "--add-binary {shown} loads {theirs} through {}, and {} uses {ours}. Pack \
-                 programs and libraries of one libc in one image.",
-                display::printable(&lib.path),
-                display::printable(binary)
-            );
-        }
-    }
-    Ok(())
-}
-
-fn added_binary_fits(
-    binary: &Path,
-    main: &resolver::ElfInfo,
-    added: &resolver::ElfInfo,
-    shown: &str,
-) -> Result<()> {
-    // One libc for every program in one image (D9). A static ELF or a library has none.
-    if let (Some(ours), Some(theirs)) = (main.uses_libc(), added.uses_libc()) {
-        if ours != theirs {
-            bail!(
-                "--add-binary {shown} uses {theirs}, and {} uses {ours}. Pack programs of one \
-                 libc in one image.",
-                display::printable(binary)
-            );
-        }
-    }
-    if (added.machine, added.is_64) != (main.machine, main.is_64) {
-        let arch = |i: &resolver::ElfInfo| {
-            format!(
-                "{} {}-bit",
-                goblin::elf::header::machine_to_str(i.machine),
-                if i.is_64 { 64 } else { 32 }
-            )
-        };
-        bail!(
-            "--add-binary {shown} is built for {}, and the packed binary for {}. One image \
-             runs one architecture, so add a build of {shown} for {}",
-            arch(added),
-            arch(main),
-            arch(main)
-        );
-    }
-    // A static ELF, or a shared library, has no PT_INTERP and runs under any loader.
-    if let Some(theirs) = &added.interpreter {
-        if added.interpreter != main.interpreter {
-            let ours = main.interpreter.as_deref().map_or_else(
-                || "no interpreter (it is static)".to_string(),
-                |i| format!("`{}`", display::escape_for_display(i)),
-            );
-            bail!(
-                "--add-binary {shown} loads through `{}`, and the packed binary through {ours}. \
-                 The image stages one loader, so add a build of {shown} that uses the packed \
-                 binary's loader",
-                display::escape_for_display(theirs)
-            );
-        }
-    }
-    Ok(())
-}
-
-// `path` opens inside `root`, without waiting on a FIFO.
-fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
-    use std::io::Read;
-    let mut magic = [0u8; 4];
-    let Ok(mut file) = resolver::open_in(root, path, true) else {
-        return false;
-    };
-    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
-    }
-    let read = file.read(&mut magic).unwrap_or(0);
-    magic[..read] != *b"\x7fELF"
-}
-
-// The resolver expands `$ORIGIN` against the added file's real host directory, and its
-// libraries stage at their host paths. ld.so expands it against the directory the program
-// sits in inside the image. So an ELF that searches through `$ORIGIN` must land in its real
-// directory, or the libraries found at pack time are not the ones ld.so looks for at run time.
-fn origin_fits(info: &resolver::ElfInfo, add: &AddFile, real: &Path, shown: &str) -> Result<()> {
-    let uses_origin = info
-        .rpaths
-        .iter()
-        .chain(&info.runpaths)
-        .chain(&info.needed)
-        .any(|p| p.contains("$ORIGIN") || p.contains("${ORIGIN}"));
-    if !uses_origin {
-        return Ok(());
-    }
-    if add.dst.parent() != real.parent() {
-        bail!(
-            "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. Stage it in its real directory, as \
-             `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
-            display::printable(real)
-        );
-    }
-    Ok(())
-}
-
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
 // a vulnerability gate on it can pass code it never counted. Only a program with Go build info
 // is refused: a C or Rust gate still counts the uncompressed libraries, so it warns (below)
@@ -602,114 +384,6 @@ fn upx_supplychain_deprecation(opts: &PackOptions) -> Option<&'static str> {
     )
 }
 
-// What `--sysroot` does not cover yet, refused before anything is read under the root. Its
-// cause is named, so each refusal goes away with the step that lifts it.
-fn refuse_for_sysroot(binary: &Path, info: &resolver::ElfInfo, root: &Path) -> Result<()> {
-    let bin = display::printable(binary);
-    let root = display::printable(root);
-    if info.is_musl() {
-        bail!(crate::error::UsageError(format!(
-            "--sysroot {root} reads glibc libraries, and {bin} uses musl. Pack a musl binary \
-             without --sysroot"
-        )));
-    }
-    // A foreign-arch image needs a loader cache in that machine's format, written here for
-    // the two machines an image can be stamped with.
-    let supported = [
-        goblin::elf::header::EM_X86_64,
-        goblin::elf::header::EM_AARCH64,
-    ];
-    if info.interpreter.is_some()
-        && info.machine != resolver::host_machine()
-        && !supported.contains(&info.machine)
-    {
-        bail!(crate::error::UsageError(format!(
-            "{bin} is built for {}, and --sysroot packs another architecture only for x86_64 \
-             and aarch64. Pack it on a host of its own architecture",
-            goblin::elf::header::machine_to_str(info.machine),
-        )));
-    }
-    Ok(())
-}
-
-// The strip that reads the binary's machine. This host's `strip` reads only its own, so a
-// foreign-arch ELF takes the target's binutils strip, then `llvm-strip`, which reads every
-// machine. Asked before anything is staged. The refusal is a usage error (exit 2) only with
-// `--sysroot`, which is new: without it, a static foreign-arch `--strip` already failed with
-// exit 1, and still does.
-fn strip_program(
-    binary: &Path,
-    info: &resolver::ElfInfo,
-    sysroot: bool,
-    runs: impl Fn(&str) -> bool,
-) -> Result<String> {
-    use goblin::elf::header::{machine_to_str, EM_AARCH64, EM_X86_64};
-    if info.machine == resolver::host_machine() {
-        return Ok("strip".to_string());
-    }
-    let triplet = match info.machine {
-        EM_X86_64 => Some("x86_64-linux-gnu"),
-        EM_AARCH64 => Some("aarch64-linux-gnu"),
-        _ => None,
-    };
-    let candidates: Vec<String> = triplet
-        .map(|t| format!("{t}-strip"))
-        .into_iter()
-        .chain(["llvm-strip".to_string()])
-        .collect();
-    if let Some(found) = candidates.iter().find(|c| runs(c)) {
-        return Ok(found.clone());
-    }
-    let msg = format!(
-        "--strip: {} is built for {}, and this host's strip reads only {}. Install {}, or drop \
-         --strip",
-        display::printable(binary),
-        machine_to_str(info.machine),
-        machine_to_str(resolver::host_machine()),
-        candidates.join(" or "),
-    );
-    if sysroot {
-        bail!(crate::error::UsageError(msg));
-    }
-    bail!(msg)
-}
-
-// The program starts and answers `--version`.
-fn tool_runs(program: &str) -> bool {
-    std::process::Command::new(program)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-// musl has no NSS and reads no compiled glibc locale, so `--nss` and `--locale` would do
-// nothing for a musl binary. Refuse an explicit value rather than drop it without a word. The
-// set-in places come from the raw values, before `--nss` falls back to `files,dns`.
-fn refuse_glibc_only_options(binary: &Path, opts: &PackOptions) -> Result<()> {
-    let bin = display::printable(binary);
-    let drop = |flag: &str, key: &str, set_in: &str| {
-        if set_in == "the command line" {
-            format!("Drop {flag}.")
-        } else {
-            format!("The `{key}` key is set in {set_in}: remove it there.")
-        }
-    };
-    if let Some(set_in) = &opts.nss_set_in {
-        bail!(crate::error::UsageError(format!(
-            "--nss selects glibc NSS modules, and {bin} uses musl, which has no NSS. {}",
-            drop("--nss", "nss", set_in)
-        )));
-    }
-    if let Some(set_in) = &opts.locale_set_in {
-        bail!(crate::error::UsageError(format!(
-            "--locale compiles glibc locales, and {bin} uses musl, which does not read them. \
-             musl has a built-in C.UTF-8. {}",
-            drop("--locale", "locale", set_in)
-        )));
-    }
-    Ok(())
-}
-
 // What the resolver read of a library or the loader. It keeps a record of every ELF it typed
 // in `elf_types`, so an ELF there with no record is a resolver bug, which a debug build stops
 // on. A file that is no ELF has neither.
@@ -724,118 +398,6 @@ fn object_of<'a>(
         path.display()
     );
     object
-}
-
-// Resolution matches sonames, not symbol versions, so a binary built against a newer glibc
-// than this host's resolves, stages and packs, and then ld.so refuses to start it ("version
-// `GLIBC_2.38' not found"). Read the `GLIBC_` versions that the binary and each staged library
-// need, and warn for each one the staged object it names does not define. A warning, not a
-// failure: failing would change the exit code, which the v2 line keeps.
-fn glibc_version_warnings(
-    binary: &Path,
-    added: &[AddFile],
-    resolution: &resolver::Resolution,
-) -> Vec<String> {
-    // The binary and an added file are read here. An object that cannot be read here was read
-    // by the resolver a moment ago, so this is rare, and the pack does not depend on it: say
-    // nothing rather than fail. A library and the loader are not read again: their versions
-    // are the ones the resolver read (TASK-455).
-    let root = resolution.root();
-    let none = resolver::SymbolVersions::default();
-    let kept = |path: &Path| object_of(resolution, path).map_or(&none, |o| &o.versions);
-    let read = |path: &Path| {
-        resolver::read_in_root(root, path)
-            .ok()
-            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
-            .unwrap_or_default()
-    };
-    let own = read(binary);
-    // An added file is read where `--add-binary` found it, in the root under `--sysroot`.
-    let added_own: Vec<_> = added
-        .iter()
-        .map(|a| {
-            let versions = resolver::locate_in(root, &a.src).map(|src| read(&src));
-            versions.unwrap_or_default()
-        })
-        .collect();
-    let mut objects = vec![(binary, &own)];
-    objects.extend(added.iter().map(|a| a.src.as_path()).zip(&added_own));
-    let mut provided = HashMap::new();
-    for lib in &resolution.libs {
-        let versions = kept(&lib.path);
-        provided.insert(lib.soname.clone(), versions.defined.as_slice());
-        objects.push((&lib.path, versions));
-    }
-    // The loader is a DT_NEEDED entry too (`__tls_get_addr` is in GLIBC_2.3 of
-    // ld-linux-x86-64.so.2), named by the file name that PT_INTERP gives it.
-    if let Some(interp) = &resolution.interpreter {
-        if let Some(name) = interp.image_path.file_name() {
-            let name = name.to_string_lossy().into_owned();
-            provided.insert(name, kept(&interp.source).defined.as_slice());
-        }
-    }
-    glibc_gaps(&objects, &provided)
-}
-
-// One warning for each object that needs a `GLIBC_` version its named object does not
-// define, naming the highest such version. An object it names that is not staged is skipped:
-// the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
-// is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
-// accepts any version from it.
-fn glibc_gaps(
-    objects: &[(&Path, &resolver::SymbolVersions)],
-    provided: &HashMap<String, &[String]>,
-) -> Vec<String> {
-    let staged = provided.get("libc.so.6").and_then(|defined| {
-        defined
-            .iter()
-            .filter_map(|v| resolver::glibc_release(v))
-            .max()
-    });
-    let dotted = |release: &[u32]| {
-        release
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(".")
-    };
-    let mut warnings = Vec::new();
-    for (path, versions) in objects {
-        let missing = versions.needed.iter().filter(|(file, version)| {
-            version.starts_with("GLIBC_")
-                && provided
-                    .get(file)
-                    .is_some_and(|defined| !defined.is_empty() && !defined.contains(version))
-        });
-        // The highest numbered version names the glibc to pack on. A name with no number
-        // (`GLIBC_ABI_DT_RELR`) is reported only when it is the only one missing.
-        let Some((file, version)) =
-            missing.max_by_key(|(_, version)| resolver::glibc_release(version))
-        else {
-            continue;
-        };
-        let staged_note = staged
-            .as_ref()
-            .map(|r| {
-                format!(
-                    " (the newest version the staged libc.so.6 defines is GLIBC_{})",
-                    dotted(r)
-                )
-            })
-            .unwrap_or_default();
-        let fix = match resolver::glibc_release(version) {
-            Some(r) => format!("Pack on a host whose glibc is {} or newer", dotted(&r)),
-            None => "Pack on a host with a newer glibc".to_string(),
-        };
-        warnings.push(format!(
-            "{} needs {version} from {file}, which the staged {file} does not define{staged_note}, \
-             so it will not start. {fix}",
-            display::printable(path),
-            version = display::escape_for_display(version),
-            file = display::escape_for_display(file),
-        ));
-    }
-    warnings
 }
 
 // The files whose owner is worth asking for, as `(host path, image path)`: the binary, the
@@ -872,262 +434,6 @@ fn bundled_files(
     files
 }
 
-// On an Alpine host the database is apk's, which `--packages` cannot read yet. Saying so
-// beats "this host has neither", which reads as a host with no package manager.
-fn no_records_error(asked: &str, apk: bool, whose: &str) -> String {
-    let needs = needs_database(asked);
-    if apk {
-        format!(
-            "{needs} {whose} uses apk, which `--packages` does not read yet. Remove {asked} from \
-             --packages to pack without it"
-        )
-    } else {
-        format!("{needs} {whose} has neither. Remove {asked} from --packages to pack without it")
-    }
-}
-
-// The opening clause of every error for a selection that needs records it cannot get.
-fn needs_database(asked: &str) -> String {
-    format!("--packages {asked} needs a dpkg or rpm database to name the packages, and")
-}
-
-// The database is there, but the tool that reads it is not.
-fn missing_tool_error(asked: &str, why: &str, tool: &str) -> String {
-    format!(
-        "{} {why}. Install {tool} on this host, or remove {asked} from --packages to pack \
-         without it",
-        needs_database(asked)
-    )
-}
-
-// The root whose package database names the owners: `--sysroot` in the canonical form the
-// resolver's host paths start with, or the host's `/`.
-fn database_root(opts: &PackOptions) -> Result<PathBuf> {
-    match opts.sysroot.is_host() {
-        true => Ok(PathBuf::from("/")),
-        false => std::fs::canonicalize(opts.sysroot.path()).with_context(|| {
-            format!(
-                "reading --sysroot {}",
-                display::printable(opts.sysroot.path())
-            )
-        }),
-    }
-}
-
-// Who the database belongs to, in the messages: this host, or the `--sysroot` root.
-fn database_owner(root: &Path) -> String {
-    if resolver::is_host(root) {
-        "this host".to_string()
-    } else {
-        format!("--sysroot {}", display::printable(root))
-    }
-}
-
-fn no_database_warning(apk: bool, whose: &str) -> String {
-    if apk {
-        format!(
-            "--packages: {whose} uses apk, which `--packages` does not read yet, so the report \
-             names no packages"
-        )
-    } else {
-        format!("--packages: {whose} has no dpkg or rpm database, so the report names no packages")
-    }
-}
-
-// Ask the host which package owns each bundled file. `None` means "not known": the lookup
-// is off, the host has no package database, or the lookup failed.
-//
-// How a host that cannot answer is treated depends on what was asked:
-// - the default selection stays quiet. It is on for every pack with a JSON report, `--sbom` or
-//   `--scan`, so it must not turn a pack that worked into one that fails, or nag on a host with
-//   neither dpkg nor rpm;
-// - an explicit `report` gets a warning, and the report says `null`;
-// - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
-//   carries the package data, and shipping one without it would look the same from outside;
-// - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
-//   and the owners that lookup found are kept, so the report still names them. Only
-//   rpm 4.11 goes quietly; any other cause warns, since the SBOM and the scan see no packages.
-//   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
-//   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
-//   same reason. A write error in the output tree still fails the pack.
-//
-// `root` is where the database is read: the host's `/`, or the `--sysroot` root.
-//
-// `manager` is a parameter so each of those is testable on any host. It is a function, so
-// `--packages none` probes nothing: "looks nothing up" includes the probe.
-//
-// Returns the selection the rest of the pack goes by, beside the owners: a failed lookup of the
-// default `sbom` above can turn it off, and the records staged later must follow that.
-fn lookup_owners(
-    files: &[(PathBuf, PathBuf)],
-    conventions: &[(&str, PathBuf)],
-    selection: PackagesSelection,
-    root: &Path,
-    manager: impl FnOnce() -> Option<packages::Manager>,
-    // (--sbom, --scan): whether each reader of the records is on.
-    readers: (bool, bool),
-    warnings: &mut Vec<String>,
-) -> Result<(PackagesSelection, Option<Owners>)> {
-    if !selection.any() {
-        return Ok((selection, None));
-    }
-    let asked = selection.records_label();
-    let Some(manager) = manager() else {
-        let apk = resolver::canonical_in(root, &root.join("lib/apk/db/installed"))
-            .is_some_and(|db| db.exists());
-        let whose = database_owner(root);
-        let unread = (!apk).then(|| packages::unread_database_in(root)).flatten();
-        if let Some((db, tool)) = unread {
-            let why =
-                format!("{whose} has a {db} database, but this host has no `{tool}` to read it");
-            if selection.requires_records() {
-                bail!("{}", missing_tool_error(asked, &why, tool));
-            }
-            if selection.explicit {
-                warnings.push(format!(
-                    "--packages: {why}, so the report names no packages. Install {tool} on this \
-                     host"
-                ));
-            }
-            return Ok((selection, None));
-        }
-        if selection.requires_records() {
-            bail!("{}", no_records_error(asked, apk, &whose));
-        }
-        if selection.explicit {
-            warnings.push(no_database_warning(apk, &whose));
-        }
-        return Ok((selection, None));
-    };
-    let owners = |records| packages::owners_in(manager, root, files, conventions, records);
-    let found = owners(selection.needs_records());
-    // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
-    // the records, also when the text report has no `report`. When only the records failed
-    // (rpm 4.11), the owners are kept and the pack stays quiet. Records that failed for another
-    // cause keep the owners too, with a warning. Any other failure retries once
-    // without the records (dpkg's failed `-s` then succeeds quietly). A failure that repeats
-    // warns below.
-    let (selection, found) = match found {
-        Err(err) if selection.sbom && !selection.explicit => {
-            let without = PackagesSelection {
-                sbom: false,
-                ..selection
-            };
-            // Only the records failed: the owners are known, so the database is not asked again.
-            let found = match err.downcast::<packages::RecordsFailed>() {
-                Ok(failed) => {
-                    let cause = failed.cause();
-                    if cause.downcast_ref::<crate::rpm::NoExportdb>().is_none() {
-                        let missed = match readers {
-                            (true, true) => {
-                                "the SBOM has no package records, and the scan did not see the \
-                                 packages"
-                            }
-                            (false, true) => "the scan did not see the packages",
-                            _ => "the SBOM has no package records",
-                        };
-                        // One line: the text report escapes a whole warning that holds a break.
-                        warnings.push(format!(
-                            "--packages: the package records failed, so {missed}: {}",
-                            lookup_cause(cause, " | ")
-                        ));
-                    }
-                    Ok(failed.owners)
-                }
-                Err(_) => owners(false),
-            };
-            (without, found)
-        }
-        found => (selection, found),
-    };
-    let owners = match found {
-        Ok(owners) => {
-            // Not asked is not the same as not owned, and the two look alike in the list.
-            if !owners.unasked.is_empty() {
-                warnings.push(format!(
-                    "--packages: dpkg reads `*`, `?`, `[` and `\\` in a path as a pattern, so \
-                     these files were not looked up and name no package: {}",
-                    // A path can hold a newline or a terminal escape, and the text
-                    // report prints warnings as they are.
-                    owners
-                        .unasked
-                        .iter()
-                        .map(|p| display::escape_for_display(p))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            Some(owners)
-        }
-        Err(err) if selection.requires_records() => {
-            bail!(
-                "--packages {asked}: the package lookup failed: {}",
-                lookup_cause(&err, "\n  | ")
-            );
-        }
-        Err(err) => {
-            // One line: the text report escapes a whole warning that holds a line break.
-            warnings.push(format!(
-                "package lookup failed: {}",
-                lookup_cause(&err, " | ")
-            ));
-            None
-        }
-    };
-    Ok((selection, owners))
-}
-
-/// A failed package lookup's cause, with `sep` in place of the `\n  | ` that starts each
-/// line of a tool quote. The package manager's words can quote a path or a database string
-/// back. A tool quote is escaped already, so each piece is escaped only when it still breaks a
-/// line: a `\u{1b}` does not become `\\u{1b}`, and a raw line break anywhere else is escaped.
-fn lookup_cause(err: &anyhow::Error, sep: &str) -> String {
-    let text = format!("{err:#}");
-    let pieces: Vec<_> = text
-        .split("\n  | ")
-        .map(display::escape_if_line_breaking)
-        .collect();
-    pieces.join(sep)
-}
-
-// `--packages sbom` has two readers, syft (`--sbom`) and grype (`--scan`). With neither on,
-// nothing reads the records, so the output is turned off. An explicit `sbom` says so: asking
-// for something and getting nothing must not be quiet. The default `sbom` was not asked for,
-// so it goes quietly. With `sbom` alone that also skips the lookup, whose answer would go
-// nowhere. Not an error: a configuration file can set the output once, for packs that pass
-// `--sbom` only some of the time.
-//
-// Only `sbom` is ever cleared here. The report reads `report` alone, so `report_packages`
-// gives the same answer for this selection and for `opts.packages`.
-fn drop_unread_sbom(
-    selection: PackagesSelection,
-    reads_tree: bool,
-    warnings: &mut Vec<String>,
-) -> PackagesSelection {
-    if !selection.sbom || reads_tree {
-        return selection;
-    }
-    if selection.explicit {
-        warnings.push(
-            "--packages sbom: neither --sbom nor --scan is on, so nothing reads the package \
-             records and this output does nothing. Add --sbom or --scan, or remove sbom from \
-             --packages"
-                .to_string(),
-        );
-    }
-    PackagesSelection {
-        sbom: false,
-        ..selection
-    }
-}
-
-// The report's `packages` field. `None` (JSON `null`) is "not reported": the output is off,
-// or the host could not answer. An empty list is a real answer: dpkg was asked, and no
-// package owns any bundled file. A gate must be able to tell the two apart.
-fn report_packages(selection: &PackagesSelection, owners: Option<Owners>) -> Option<Vec<Package>> {
-    owners.filter(|_| selection.report).map(|o| o.packages)
-}
-
 // Sum the sizes of the staged rootfs's regular files — the uncompressed image content,
 // including the NSS default-includes, the regenerated ld.so.cache, and the runtime extras
 // (`--ca-certs`/`--tz`/`--init`), `--add-file` copies and `--locale` data that land after
@@ -1142,70 +448,6 @@ fn staged_size(dir: &Path) -> Result<u64> {
         }
     }
     Ok(total)
-}
-
-// glibc reads LC_ALL first, then each per-category LC_*, then LANG, so any of the three
-// selects a locale.
-fn locale_selectors(env: &[String]) -> Vec<&str> {
-    env.iter()
-        .filter_map(|e| e.split_once('='))
-        .filter(|(key, _)| *key == "LANG" || key.starts_with("LC_"))
-        .map(|(_, value)| value)
-        .filter(|value| !value.is_empty())
-        .collect()
-}
-
-// glibc resolves these without any data on disk, so selecting one is never a mismatch.
-const BUILTIN_LOCALES: &[&str] = &["C", "POSIX", "C.UTF-8"];
-
-// `LANG=en_US.utf8` and `--locale en_US.UTF-8` name one locale to glibc. Compare names with
-// the case folded and the codeset punctuation dropped, keeping any modifier.
-fn normalize_locale(name: &str) -> String {
-    let (base, modifier) = name.split_once('@').unwrap_or((name, ""));
-    let (lang, codeset) = base.split_once('.').unwrap_or((base, ""));
-    let codeset: String = codeset
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    format!(
-        "{}.{}@{}",
-        lang.to_ascii_lowercase(),
-        codeset.to_ascii_lowercase(),
-        modifier.to_ascii_lowercase()
-    )
-}
-
-// A staged locale that nothing selects is dead weight, and a selector naming a locale the
-// pack did not stage is worse: glibc falls back to the C locale, and a program that ignores
-// the setlocale return value never says so. The selection lives in the image environment,
-// not in the locale data, so both cases are named rather than shipped silently.
-fn locale_env_warning(locales: &[String], env: &[String]) -> Option<String> {
-    let first = locales.first()?;
-    let selectors = locale_selectors(env);
-    if selectors.is_empty() {
-        return Some(format!(
-            "staged {} locale(s), but the image sets no LANG, LC_ALL or LC_* entry, so the \
-             binary runs in the C locale. Add --env LANG={first}",
-            locales.len()
-        ));
-    }
-    let staged: Vec<String> = locales.iter().map(|l| normalize_locale(l)).collect();
-    let missing: Vec<&str> = selectors
-        .iter()
-        .filter(|s| {
-            let norm = normalize_locale(s);
-            !staged.contains(&norm) && !BUILTIN_LOCALES.iter().any(|b| normalize_locale(b) == norm)
-        })
-        .copied()
-        .collect();
-    (!missing.is_empty()).then(|| {
-        format!(
-            "the image selects {}, which the pack did not stage, so glibc falls back to the C \
-             locale there. Staged: {}",
-            missing.join(", "),
-            locales.join(", ")
-        )
-    })
 }
 
 // Enforce `--max-size` against the FULLY staged rootfs (after default-includes and
@@ -2184,48 +1426,6 @@ fn init_entrypoint(tini: &str, base: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-// A valid, lowercase Docker tag derived from the binary name.
-fn image_tag(binary: &Path) -> String {
-    let name = binary
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    format!("scratchsmith/{}:packed", path_component(&name))
-}
-
-// `name` as one reference path component, `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`. Each other
-// character becomes `-`, a run of separators the grammar does not allow becomes one `-`, and a
-// leading or trailing separator is dropped. A name that is already valid is kept as it is.
-fn path_component(name: &str) -> String {
-    let mapped: String = name
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | '0'..='9' | '.' | '_' | '-' => c,
-            _ => '-',
-        })
-        .collect();
-    let mut out = String::new();
-    let mut sep = String::new();
-    for c in mapped.chars() {
-        if c.is_ascii_alphanumeric() {
-            if !out.is_empty() && !sep.is_empty() {
-                let allowed =
-                    matches!(sep.as_str(), "." | "_" | "__") || sep.bytes().all(|b| b == b'-');
-                out.push_str(if allowed { &sep } else { "-" });
-            }
-            sep.clear();
-            out.push(c);
-        } else {
-            sep.push(c);
-        }
-    }
-    if out.is_empty() {
-        "image".into()
-    } else {
-        out
-    }
-}
-
 #[cfg(test)]
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping, and the lib build without cfg(test) still checks production code.
@@ -2235,7 +1435,7 @@ mod tests {
     use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
     use crate::test_support::required;
 
-    const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
+    pub(super) const NO_GLIBC_ID: &str = "no dynamic glibc /usr/bin/id";
 
     #[test]
     fn apply_fetched_hands_the_build_to_the_pack_and_keeps_the_users_labels() {
@@ -2287,14 +1487,14 @@ mod tests {
 
     // This host's `/usr/bin/id`, when it is a dynamic glibc ELF: the tests that pack or patch
     // a real glibc program read only this.
-    fn glibc_id() -> Option<&'static Path> {
+    pub(super) fn glibc_id() -> Option<&'static Path> {
         let id = Path::new("/usr/bin/id");
         let info = resolver::read_elf_info(id).ok()?;
         (info.uses_libc() == Some(Libc::Glibc)).then_some(id)
     }
 
     // A dynamic glibc program for this host's machine, built in code.
-    fn glibc_program() -> resolver::ElfInfo {
+    pub(super) fn glibc_program() -> resolver::ElfInfo {
         let machine = resolver::host_machine();
         let loader = if machine == goblin::elf::header::EM_AARCH64 {
             "/lib/ld-linux-aarch64.so.1"
@@ -2316,7 +1516,7 @@ mod tests {
     }
 
     // `f`, with `dir` swapped for a link to `link` after the `locate` it runs.
-    fn swapped_after_locate<T>(dir: PathBuf, link: PathBuf, f: impl FnOnce() -> T) -> T {
+    pub(super) fn swapped_after_locate<T>(dir: PathBuf, link: PathBuf, f: impl FnOnce() -> T) -> T {
         SWAP.with(|swap| *swap.borrow_mut() = Some((dir, link)));
         AFTER_LOCATE.with(|hook| hook.set(Some(swap_once)));
         let out = f();
@@ -2370,24 +1570,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_cause_escapes_a_raw_line_once_and_keeps_a_quoted_one() {
-        // A tool quote is escaped already; a raw cause above it is not.
-        let quoted = crate::proc::quote_output(b"locked \x1b[2J\nagain", 20);
-        let err = anyhow::anyhow!("dpkg-query -S failed:{quoted}").context("owner of /x\ny");
-        let one = lookup_cause(&err, " | ");
-        assert!(!one.chars().any(display::breaks_a_line), "{one}");
-        assert!(one.contains("owner of /x\\ny"), "{one}");
-        assert!(one.contains("failed: | locked \\u{1b}[2J | again"), "{one}");
-        assert!(!one.contains("\\\\u{1b}"), "{one}");
-        let many = lookup_cause(&err, "\n  | ");
-        assert!(
-            many.contains("failed:\n  | locked \\u{1b}[2J\n  | again"),
-            "{many}"
-        );
-        assert_eq!(many.lines().count(), 3, "{many}");
-    }
-
-    #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
         let ran = |code, stderr: &str| image::SmokeOutcome {
@@ -2436,313 +1618,6 @@ mod tests {
         res.elf_types
             .insert(lib.clone(), goblin::elf::header::ET_DYN);
         object_of(&res, &lib);
-    }
-
-    #[test]
-    fn a_glibc_version_the_staged_object_lacks_warns_once_per_object() {
-        let versions = |needed: &[(&str, &str)]| resolver::SymbolVersions {
-            needed: needed
-                .iter()
-                .map(|(f, v)| (f.to_string(), v.to_string()))
-                .collect(),
-            defined: Vec::new(),
-        };
-        let defines = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let provided = HashMap::from([
-            (
-                "libc.so.6".to_string(),
-                defines(&["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.34", "GLIBC_2.35"]),
-            ),
-            ("ld-linux-x86-64.so.2".to_string(), defines(&["GLIBC_2.3"])),
-            ("libplain.so.1".to_string(), Vec::new()),
-        ]);
-        let objects = [
-            // Needs two versions libc lacks: named once, by the higher one.
-            (
-                PathBuf::from("/app/new"),
-                versions(&[
-                    ("libc.so.6", "GLIBC_2.34"),
-                    ("libc.so.6", "GLIBC_2.38"),
-                    ("libc.so.6", "GLIBC_2.36"),
-                ]),
-            ),
-            // Everything it needs is there, from libc and from the loader.
-            (
-                PathBuf::from("/app/old"),
-                versions(&[
-                    ("libc.so.6", "GLIBC_2.2.5"),
-                    ("ld-linux-x86-64.so.2", "GLIBC_2.3"),
-                ]),
-            ),
-            // Not glibc's, and from a file this pack did not stage: neither is checked here.
-            (
-                PathBuf::from("/app/cxx"),
-                versions(&[
-                    ("libstdc++.so.6", "GLIBCXX_3.4.30"),
-                    ("libgone.so.1", "GLIBC_2.99"),
-                ]),
-            ),
-            // ld.so accepts any version from an object that defines none.
-            (
-                PathBuf::from("/app/plain"),
-                versions(&[("libplain.so.1", "GLIBC_2.99")]),
-            ),
-            // A version with no number still breaks the start.
-            (
-                PathBuf::from("/app/relr"),
-                versions(&[("libc.so.6", "GLIBC_ABI_DT_RELR")]),
-            ),
-        ];
-        let objects: Vec<_> = objects.iter().map(|(p, v)| (p.as_path(), v)).collect();
-        let provided = provided
-            .iter()
-            .map(|(name, defined)| (name.clone(), defined.as_slice()))
-            .collect();
-        let warnings = glibc_gaps(&objects, &provided);
-        assert_eq!(
-            warnings,
-            [
-                "/app/new needs GLIBC_2.38 from libc.so.6, which the staged libc.so.6 does not \
-                 define (the newest version the staged libc.so.6 defines is GLIBC_2.35), so it \
-                 will not start. Pack on a host whose glibc is 2.38 or newer",
-                "/app/relr needs GLIBC_ABI_DT_RELR from libc.so.6, which the staged libc.so.6 \
-                 does not define (the newest version the staged libc.so.6 defines is \
-                 GLIBC_2.35), so it will not start. Pack on a host with a newer glibc",
-            ]
-        );
-        // A path is escaped: the text report prints warnings as they are.
-        let odd_versions = versions(&[("libc.so.6", "GLIBC_2.99")]);
-        let odd = vec![(Path::new("/app/a\nb"), &odd_versions)];
-        let warnings = glibc_gaps(&odd, &provided);
-        assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
-    }
-
-    // Under `--sysroot` the database is the root's: a root with none is named as the one
-    // that has none, never this host.
-    #[test]
-    fn a_sysroot_with_no_database_is_named_in_the_warning_and_the_error() {
-        use crate::packages::PackagesOutput::{Image, Report};
-        let root = Path::new("/srv/root");
-        let mut warnings = Vec::new();
-        let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
-        assert_eq!(
-            warnings,
-            [
-                "--packages: --sysroot /srv/root has no dpkg or rpm database, so the report names \
-              no packages"
-            ]
-        );
-        let image = PackagesSelection::from_outputs(&[Image]).unwrap();
-        let err = lookup_owners(
-            &[],
-            &[],
-            image,
-            root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("and --sysroot /srv/root has neither"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn a_foreign_strip_takes_the_target_strip_then_llvm_strip_then_refuses() {
-        use goblin::elf::header::{EM_AARCH64, EM_X86_64};
-        let main = glibc_program();
-        let app = Path::new("/app");
-        let host = strip_program(app, &main, true, |_| false).unwrap();
-        assert_eq!(host, "strip");
-        let (other, triplet) = if main.machine == EM_AARCH64 {
-            (EM_X86_64, "x86_64-linux-gnu")
-        } else {
-            (EM_AARCH64, "aarch64-linux-gnu")
-        };
-        let foreign = resolver::ElfInfo {
-            machine: other,
-            ..main.clone()
-        };
-        let both = strip_program(app, &foreign, true, |_| true).unwrap();
-        assert_eq!(both, format!("{triplet}-strip"));
-        let llvm = strip_program(app, &foreign, true, |p| p == "llvm-strip").unwrap();
-        assert_eq!(llvm, "llvm-strip");
-        let err = strip_program(app, &foreign, true, |_| false).unwrap_err();
-        assert!(crate::error::is_usage(&err));
-        let shown = format!("{err:#}");
-        assert!(
-            shown.contains(&format!("{triplet}-strip or llvm-strip")),
-            "{shown}"
-        );
-        // Without --sysroot the combination already failed, with exit 1, and still does.
-        let err = strip_program(app, &foreign, false, |_| false).unwrap_err();
-        assert!(!crate::error::is_usage(&err));
-    }
-
-    // `--sysroot` refuses what it does not cover, as a usage error that names the cause.
-    #[test]
-    fn a_sysroot_pack_refuses_musl_and_an_unsupported_architecture() {
-        let main = glibc_program();
-        let root = Path::new("/srv/root");
-        let refuse = |info: &resolver::ElfInfo| refuse_for_sysroot(Path::new("/app"), info, root);
-        assert!(refuse(&main).is_ok());
-        let musl = resolver::ElfInfo {
-            interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),
-            ..main.clone()
-        };
-        let err = refuse(&musl).unwrap_err();
-        assert!(crate::error::is_usage(&err));
-        assert!(format!("{err:#}").contains("/app uses musl"), "{err:#}");
-        let other = resolver::ElfInfo {
-            machine: if main.machine == goblin::elf::header::EM_AARCH64 {
-                goblin::elf::header::EM_X86_64
-            } else {
-                goblin::elf::header::EM_AARCH64
-            },
-            ..main.clone()
-        };
-        // The other of the two supported machines packs; any other machine is refused.
-        assert!(refuse(&other).is_ok());
-        let riscv = resolver::ElfInfo {
-            machine: goblin::elf::header::EM_RISCV,
-            ..main.clone()
-        };
-        let err = refuse(&riscv).unwrap_err();
-        assert!(crate::error::is_usage(&err));
-        assert!(format!("{err:#}").contains("only for x86_64"), "{err:#}");
-        // A static ELF of another machine loads nothing from the root, so it packs.
-        let riscv_static = resolver::ElfInfo {
-            interpreter: None,
-            ..riscv
-        };
-        assert!(refuse(&riscv_static).is_ok());
-    }
-
-    #[test]
-    fn an_added_binary_must_match_the_packed_binarys_loader_and_machine() {
-        let main = glibc_program();
-        let fits =
-            |added: &resolver::ElfInfo| added_binary_fits(Path::new("/app"), &main, added, "/x");
-        assert!(fits(&main).is_ok());
-        // A static ELF, or a shared library, names no loader and fits any image.
-        let static_elf = resolver::ElfInfo {
-            interpreter: None,
-            ..main.clone()
-        };
-        assert!(fits(&static_elf).is_ok());
-        let other_loader = resolver::ElfInfo {
-            interpreter: Some("/opt/glibc/ld.so".to_string()),
-            ..main.clone()
-        };
-        let err = fits(&other_loader).unwrap_err().to_string();
-        assert!(
-            err.contains("loads through `/opt/glibc/ld.so`, and the packed binary through `"),
-            "{err}"
-        );
-        let other_machine = resolver::ElfInfo {
-            machine: if main.machine == goblin::elf::header::EM_AARCH64 {
-                goblin::elf::header::EM_X86_64
-            } else {
-                goblin::elf::header::EM_AARCH64
-            },
-            ..main.clone()
-        };
-        let err = fits(&other_machine).unwrap_err().to_string();
-        assert!(err.contains("One image runs one architecture"), "{err}");
-        let other_class = resolver::ElfInfo {
-            is_64: !main.is_64,
-            ..main.clone()
-        };
-        assert!(fits(&other_class).is_err());
-        // One libc for every program in one image (D9), in both directions.
-        let musl = resolver::ElfInfo {
-            interpreter: Some("/lib/ld-musl-x86_64.so.1".to_string()),
-            ..main.clone()
-        };
-        assert_eq!(
-            format!("{:#}", fits(&musl).unwrap_err()),
-            "--add-binary /x uses musl, and /app uses glibc. Pack programs of one libc in one \
-             image."
-        );
-        let err = added_binary_fits(Path::new("/app"), &musl, &main, "/x").unwrap_err();
-        assert_eq!(
-            format!("{err:#}"),
-            "--add-binary /x uses glibc, and /app uses musl. Pack programs of one libc in one \
-             image."
-        );
-        assert!(added_binary_fits(Path::new("/app"), &musl, &musl, "/x").is_ok());
-    }
-
-    #[test]
-    fn an_added_binary_that_uses_origin_must_stay_in_its_real_directory() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = std::fs::canonicalize(tmp.path())
-            .unwrap()
-            .join("opt/tool/bin");
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("tool");
-        std::fs::write(&src, b"elf").unwrap();
-        let add = |dst: &Path| AddFile {
-            src: src.clone(),
-            dst: dst.to_path_buf(),
-        };
-        let plain = glibc_program();
-        let moved = add(Path::new("/usr/local/bin/tool"));
-        // No `$ORIGIN`: any destination works.
-        assert!(origin_fits(&plain, &moved, &src, "t").is_ok());
-        for origin in ["$ORIGIN/../lib", "${ORIGIN}/../lib"] {
-            let info = resolver::ElfInfo {
-                runpaths: vec![origin.to_string()],
-                ..plain.clone()
-            };
-            let err = origin_fits(&info, &moved, &src, "t")
-                .unwrap_err()
-                .to_string();
-            assert!(
-                err.contains(&format!("`--add-binary t:{}`", src.display())),
-                "{err}"
-            );
-            // Its real directory, under another name, is fine.
-            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, "t").is_ok());
-        }
-        let rpath = resolver::ElfInfo {
-            rpaths: vec!["$ORIGIN".to_string()],
-            ..plain.clone()
-        };
-        assert!(origin_fits(&rpath, &moved, &src, "t").is_err());
-    }
-
-    #[test]
-    fn the_add_file_hint_is_only_for_a_file_that_is_not_an_elf() {
-        let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("run.sh");
-        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
-        assert!(is_readable_non_elf(Path::new("/"), &script));
-        let empty = tmp.path().join("empty");
-        std::fs::write(&empty, b"").unwrap();
-        assert!(is_readable_non_elf(Path::new("/"), &empty));
-        let elf = tmp.path().join("elf");
-        let bytes = crate::test_support::dso_bytes(resolver::host_machine(), [], vec![0]);
-        std::fs::write(&elf, bytes).unwrap();
-        assert!(!is_readable_non_elf(Path::new("/"), &elf));
-        assert!(!is_readable_non_elf(
-            Path::new("/"),
-            &tmp.path().join("missing")
-        ));
-        assert!(!is_readable_non_elf(Path::new("/"), tmp.path()));
     }
 
     #[test]
@@ -2857,80 +1732,6 @@ mod tests {
                 shared,
                 link("/app/libs/libown.so.1", "/opt/other/libown.so.1.0")
             ]
-        );
-    }
-
-    #[test]
-    fn a_binary_built_for_this_hosts_glibc_packs_with_no_version_warning() {
-        let id = required!(glibc_id(), NO_GLIBC_ID);
-        let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
-        assert_eq!(
-            glibc_version_warnings(id, &[], &resolution),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn a_binary_that_needs_a_newer_glibc_than_the_staged_one_is_named() {
-        // /usr/bin/id with one needed `GLIBC_2.x` name rewritten to `GLIBC_2.99`, in place
-        // and at the same length, so only the version it needs changes.
-        let id = required!(glibc_id(), NO_GLIBC_ID);
-        let bytes = id_needing_glibc_2_99(id);
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("id");
-        std::fs::write(&binary, &bytes).unwrap();
-        let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
-        let warnings = glibc_version_warnings(&binary, &[], &resolution);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        // From libc.so.6 on most hosts, but the loader is the other glibc object it can name.
-        let expected = format!("{} needs GLIBC_2.99 from ", binary.display());
-        assert!(warnings[0].starts_with(&expected), "{warnings:?}");
-        assert!(
-            warnings[0].ends_with("glibc is 2.99 or newer"),
-            "{warnings:?}"
-        );
-    }
-
-    #[test]
-    fn an_apk_host_is_named_when_packages_cannot_be_read() {
-        let apk = no_records_error("sbom", true, "this host");
-        assert!(
-            apk.contains("this host uses apk, which `--packages` does not read yet"),
-            "{apk}"
-        );
-        assert!(
-            apk.ends_with("Remove sbom from --packages to pack without it"),
-            "{apk}"
-        );
-        assert!(no_records_error("sbom", false, "this host").contains("this host has neither"));
-        assert!(no_database_warning(true, "this host").contains("uses apk"));
-        assert!(no_database_warning(false, "this host").contains("no dpkg or rpm database"));
-        assert_eq!(database_owner(Path::new("/")), "this host");
-        assert_eq!(database_owner(Path::new("/srv/r")), "--sysroot /srv/r");
-    }
-
-    #[test]
-    fn the_no_database_errors_keep_their_full_text() {
-        assert_eq!(
-            no_records_error("sbom", true, "this host"),
-            "--packages sbom needs a dpkg or rpm database to name the packages, and this host \
-             uses apk, which `--packages` does not read yet. Remove sbom from --packages to pack \
-             without it"
-        );
-        assert_eq!(
-            no_records_error("image", false, "--sysroot /srv/r"),
-            "--packages image needs a dpkg or rpm database to name the packages, and --sysroot \
-             /srv/r has neither. Remove image from --packages to pack without it"
-        );
-        assert_eq!(
-            missing_tool_error(
-                "sbom",
-                "this host has a rpm database, but this host has no `rpm` to read it",
-                "rpm"
-            ),
-            "--packages sbom needs a dpkg or rpm database to name the packages, and this host has \
-             a rpm database, but this host has no `rpm` to read it. Install rpm on this host, or \
-             remove sbom from --packages to pack without it"
         );
     }
 
@@ -3137,118 +1938,6 @@ mod tests {
         let err = check_output_dir(&out).unwrap_err().to_string();
         assert!(err.contains("John\\'s\\nout"), "{err}");
         assert!(!err.contains('\n'), "{err}");
-    }
-
-    #[test]
-    fn a_host_that_cannot_name_packages_fails_only_what_asked_for_records() {
-        use crate::packages::PackagesOutput::{Image, None as Off, Report, Sbom};
-        let select = |outputs: &[_]| PackagesSelection::from_outputs(outputs).unwrap();
-        // No dpkg and no rpm on this "host", whatever the real one has.
-        let lookup = |selection: &PackagesSelection| {
-            let mut warnings = Vec::new();
-            let result = lookup_owners(
-                &[],
-                &[],
-                *selection,
-                Path::new("/"),
-                || None,
-                (false, false),
-                &mut warnings,
-            );
-            (result.map(|(_, owners)| owners), warnings)
-        };
-
-        // The default is on for every pack with a JSON report, `--sbom` or `--scan`: it must
-        // not fail one, or say anything. Its `sbom` output included, on either report.
-        let default = PackagesSelection::default();
-        assert!(default.sbom, "the default must include sbom");
-        for selection in [default, default.for_text_report()] {
-            let (result, warnings) = lookup(&selection);
-            assert!(
-                matches!(result, Ok(None)) && warnings.is_empty(),
-                "{warnings:?}"
-            );
-        }
-        // Off is off, down to the probe: `none` must not even ask whether dpkg is there.
-        let mut warnings = Vec::new();
-        let probe = || -> Option<packages::Manager> { panic!("--packages none probed the host") };
-        let result = lookup_owners(
-            &[],
-            &[],
-            select(&[Off]),
-            Path::new("/"),
-            probe,
-            (false, false),
-            &mut warnings,
-        );
-        assert!(matches!(result, Ok((_, None))) && warnings.is_empty());
-        // An explicit report cannot be filled, and says so, and the pack goes on.
-        let (result, warnings) = lookup(&select(&[Report]));
-        assert!(matches!(result, Ok(None)));
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        // An SBOM or an image that was asked to carry the data must not ship without it.
-        for (outputs, named) in [
-            (&[Sbom][..], "--packages sbom "),
-            (&[Image][..], "--packages image "),
-            (&[Report, Sbom, Image][..], "--packages sbom,image "),
-        ] {
-            let (result, _) = lookup(&select(outputs));
-            let err = format!("{:#}", result.expect_err("records were asked for"));
-            assert!(err.contains(named) && err.contains("dpkg or rpm"), "{err}");
-        }
-
-        // "Not known" and "known to be none" must stay apart in the report.
-        let on = PackagesSelection::default();
-        assert_eq!(report_packages(&on, None), None);
-        assert_eq!(report_packages(&on, Some(Owners::default())), Some(vec![]));
-        assert_eq!(
-            report_packages(&select(&[Image]), Some(Owners::default())),
-            None
-        );
-    }
-
-    #[test]
-    fn an_sbom_output_with_no_reader_is_dropped_with_a_warning() {
-        use crate::packages::PackagesOutput::{Image, Report, Sbom};
-        let select = |outputs: &[_]| PackagesSelection::from_outputs(outputs).unwrap();
-        let drop = |selection, reads_tree| {
-            let mut warnings = Vec::new();
-            (
-                drop_unread_sbom(selection, reads_tree, &mut warnings),
-                warnings,
-            )
-        };
-
-        // Neither syft nor grype runs: `sbom` goes, and with it the only reason to look up.
-        let (kept, warnings) = drop(select(&[Sbom]), false);
-        assert!(!kept.any() && !kept.needs_records());
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("--packages sbom") && warnings[0].contains("--scan"));
-        // The other outputs are kept as they were.
-        let (kept, warnings) = drop(select(&[Report, Sbom, Image]), false);
-        assert!(kept.report && kept.image && !kept.sbom);
-        assert_eq!(warnings.len(), 1);
-
-        // A reader is on, or `sbom` was not asked for: nothing changes and nothing is said.
-        for (selection, reads_tree) in [
-            (select(&[Report, Sbom]), true),
-            (select(&[Report, Image]), false),
-            (PackagesSelection::default(), true),
-        ] {
-            let (kept, warnings) = drop(selection, reads_tree);
-            assert_eq!(kept, selection);
-            assert!(warnings.is_empty(), "{warnings:?}");
-        }
-
-        // The default `sbom` with no reader goes too, but quietly: the user did not ask for it.
-        let default = PackagesSelection::default();
-        assert!(default.sbom, "the default must include sbom");
-        let (kept, warnings) = drop(default, false);
-        assert!(kept.report && !kept.sbom && !kept.explicit);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        // With the text report too, so a default text pack looks nothing up.
-        let (kept, warnings) = drop(default.for_text_report(), false);
-        assert!(!kept.any() && warnings.is_empty(), "{warnings:?}");
     }
 
     fn resolution(sonames: &[&str]) -> resolver::Resolution {
@@ -3507,7 +2196,7 @@ mod tests {
 
     // TASK-455: what the resolver read of a library, with no file at its path. A check that
     // read the library again would find nothing there and pass.
-    fn read_object(
+    pub(super) fn read_object(
         libc: Option<resolver::Libc>,
         needed: &[(&str, &str)],
         defined: &[&str],
@@ -3534,7 +2223,10 @@ mod tests {
         resolver::Object { info, versions }
     }
 
-    fn with_read_libs(dir: &Path, libs: Vec<(&str, resolver::Object)>) -> resolver::Resolution {
+    pub(super) fn with_read_libs(
+        dir: &Path,
+        libs: Vec<(&str, resolver::Object)>,
+    ) -> resolver::Resolution {
         let mut res = resolution(&[]);
         for (soname, object) in libs {
             let path = dir.join(soname);
@@ -3547,49 +2239,11 @@ mod tests {
         res
     }
 
-    fn program(interpreter: &str) -> resolver::ElfInfo {
+    pub(super) fn program(interpreter: &str) -> resolver::ElfInfo {
         resolver::ElfInfo {
             interpreter: Some(interpreter.into()),
             ..read_object(None, &[], &[]).info
         }
-    }
-
-    #[test]
-    fn the_glibc_check_judges_what_the_resolver_read_of_each_library() {
-        let dir = tempfile::tempdir().unwrap();
-        let libc = read_object(None, &[], &["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.17"]);
-        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.99")], &[]);
-        let res = with_read_libs(dir.path(), vec![("libc.so.6", libc), ("libx.so.1", lib)]);
-        let warnings = glibc_version_warnings(&dir.path().join("exe"), &[], &res);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("GLIBC_2.99"), "{warnings:?}");
-    }
-
-    #[test]
-    fn an_added_programs_glibc_library_in_a_musl_image_is_judged_by_what_was_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let lib = read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[]);
-        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
-        let main = program("/lib/ld-musl-x86_64.so.1");
-        let added = dir.path().join("added");
-        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
-            .expect_err("the library read needs glibc");
-        assert!(
-            format!("{err:#}").contains("loads glibc through"),
-            "{err:#}"
-        );
-    }
-
-    #[test]
-    fn an_added_programs_musl_library_in_a_glibc_image_is_judged_by_what_was_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let lib = read_object(Some(resolver::Libc::Musl), &[], &[]);
-        let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
-        let main = program("/lib64/ld-linux-x86-64.so.2");
-        let added = dir.path().join("added");
-        let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
-            .expect_err("the library read is musl's");
-        assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
     }
 
     #[test]
@@ -3742,53 +2396,6 @@ mod tests {
         // An edge that did not resolve ships nothing.
         res.edges[0].to = None;
         assert!(!deny(&res, "libcompress.so.9"));
-    }
-
-    #[test]
-    fn tag_is_lowercase_and_namespaced() {
-        assert_eq!(
-            image_tag(Path::new("/usr/bin/MyApp")),
-            "scratchsmith/myapp:packed"
-        );
-    }
-
-    #[test]
-    fn the_default_tag_is_a_valid_reference_for_any_name() {
-        // TASK-210. Each of these gave an invalid reference before.
-        for (name, want) in [
-            ("c++filt", "c--filt"),
-            ("my app", "my-app"),
-            (".hidden", "hidden"),
-            ("naïve", "na-ve"),
-            ("Ünïcode-tool", "n-code-tool"),
-            ("a._b", "a-b"),
-            ("a___b", "a-b"),
-            ("+++", "image"),
-            ("x86_64-linux-gnu-g++", "x86_64-linux-gnu-g"),
-        ] {
-            let tag = image_tag(&Path::new("/usr/bin").join(name));
-            assert_eq!(tag, format!("scratchsmith/{want}:packed"), "{name}");
-            tag.parse::<oci_client::Reference>()
-                .unwrap_or_else(|e| panic!("{name}: {tag}: {e}"));
-        }
-    }
-
-    #[test]
-    fn a_tag_that_is_valid_today_is_unchanged() {
-        for name in [
-            "myapp",
-            "my-app",
-            "my--app",
-            "my_app",
-            "my__app",
-            "ld.so",
-            "python3.12",
-        ] {
-            assert_eq!(
-                image_tag(&Path::new("/usr/bin").join(name)),
-                format!("scratchsmith/{name}:packed")
-            );
-        }
     }
 
     #[test]
@@ -3963,64 +2570,6 @@ mod tests {
         );
     }
 
-    // Shorthand for the warning over one staged locale and one env entry.
-    fn locale_warning(env: &[&str]) -> Option<String> {
-        let locales = vec!["en_US.UTF-8".to_string()];
-        let env: Vec<String> = env.iter().map(|e| (*e).to_string()).collect();
-        locale_env_warning(&locales, &env)
-    }
-
-    #[test]
-    fn staged_locale_without_any_selector_warns() {
-        let warning = locale_warning(&[]).expect("a staged locale needs a selector");
-        assert!(warning.contains("LANG=en_US.UTF-8"), "{warning}");
-        // No locale staged means nothing to select, so there is nothing to say.
-        assert!(locale_env_warning(&[], &[]).is_none());
-    }
-
-    #[test]
-    fn a_selector_naming_the_staged_locale_is_quiet() {
-        assert!(locale_warning(&["LANG=en_US.UTF-8"]).is_none());
-        assert!(locale_warning(&["LC_ALL=en_US.UTF-8"]).is_none());
-        // glibc reads each per-category LC_* as well, so one of those selects it too.
-        assert!(locale_warning(&["LC_TIME=en_US.UTF-8"]).is_none());
-        // glibc treats en_US.utf8 and en_US.UTF-8 as one locale, so the codeset punctuation
-        // and the case must not decide this.
-        assert!(locale_warning(&["LANG=en_us.utf8"]).is_none());
-        // An empty value selects nothing, so it reads as no selector at all.
-        assert!(locale_warning(&["LANG="]).is_some());
-    }
-
-    #[test]
-    fn a_selector_naming_an_unstaged_locale_warns() {
-        // The invisible failure this feature exists to prevent: the image selects a locale
-        // whose data it does not carry, so glibc silently falls back to C.
-        let warning = locale_warning(&["LANG=fr_FR.UTF-8"]).expect("mismatch must warn");
-        assert!(warning.contains("fr_FR.UTF-8"), "{warning}");
-        assert!(warning.contains("en_US.UTF-8"), "{warning}");
-        // A per-category selector naming an unstaged locale fails for that category alone,
-        // which is just as invisible.
-        assert!(locale_warning(&["LANG=en_US.UTF-8", "LC_TIME=fr_FR.UTF-8"]).is_some());
-        // C and POSIX need no data on disk, so selecting one is never a mismatch.
-        assert!(locale_warning(&["LANG=C"]).is_none());
-        assert!(locale_warning(&["LC_ALL=POSIX"]).is_none());
-        assert!(locale_warning(&["LANG=C.UTF-8"]).is_none());
-    }
-
-    #[test]
-    fn locale_names_normalize_down_to_what_glibc_sees() {
-        assert_eq!(
-            normalize_locale("en_US.UTF-8"),
-            normalize_locale("en_us.utf8")
-        );
-        // A modifier is part of the identity, and a missing codeset is not the same locale.
-        assert_ne!(normalize_locale("de_DE.UTF-8"), normalize_locale("de_DE"));
-        assert_ne!(
-            normalize_locale("de_DE.UTF-8@euro"),
-            normalize_locale("de_DE.UTF-8")
-        );
-    }
-
     #[test]
     fn upx_with_an_sbom_or_a_scan_is_deprecated() {
         // TASK-387 (F301, decision-079): warned now, refused in 3.0.
@@ -4083,17 +2632,6 @@ mod tests {
         assert_eq!(opens(), before, "the root was opened again by its path");
     }
 
-    // TASK-563. `--add-binary`'s data-file check opens the file inside the root.
-    #[test]
-    fn a_readable_non_elf_check_reads_no_host_file() {
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        std::fs::write(host.join("data"), b"HOST SECRET").unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/data"), b"root").unwrap();
-        assert!(is_readable_non_elf(&root, &root.join("in/data")));
-        assert!(!is_readable_non_elf(&root, &root.join("d/data")));
-    }
-
     // TASK-563. The --upx scan-gate check reads the binary inside the root.
     #[test]
     fn the_upx_scan_gate_check_reads_the_binary_in_the_root() {
@@ -4118,104 +2656,6 @@ mod tests {
         assert_not_found(&err);
     }
 
-    // `id`, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
-    fn id_needing_glibc_2_99(id: &Path) -> Vec<u8> {
-        let mut bytes = std::fs::read(id).unwrap();
-        let at = bytes
-            .windows(11)
-            .position(|w| {
-                w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
-            })
-            .expect("id needs a two-digit GLIBC_2.x version");
-        bytes[at + 8..at + 10].copy_from_slice(b"99");
-        bytes
-    }
-
-    // TASK-563. The glibc version check reads the binary inside the root.
-    #[test]
-    fn the_glibc_version_check_reads_the_binary_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99(bin);
-        std::fs::write(host.join("id"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/id"), &id).unwrap();
-        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = Root::new(root.clone());
-        let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        let warnings = glibc_version_warnings(&root.join("d/id"), &[], &resolution);
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
-    // TASK-563. The musl check of an --add-binary file reads it inside the root.
-    #[test]
-    fn the_added_file_libc_check_reads_it_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = std::fs::read(bin).unwrap();
-        std::fs::write(host.join("lib.so"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/lib.so"), &id).unwrap();
-        let mut main = resolver::read_elf_info(bin).unwrap();
-        main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
-        let theirs = resolver::Resolution {
-            sysroot: Root::new(root.clone()),
-            ..Default::default()
-        };
-        let bin = Path::new("/app");
-        let fits = |added: &Path| added_libs_fit(bin, &main, added, &theirs, "x");
-        let err = fits(&root.join("in/lib.so")).unwrap_err();
-        assert!(err.to_string().contains("loads glibc"), "{err:#}");
-        fits(&root.join("d/lib.so")).unwrap();
-    }
-
-    // TASK-563. An apk database is looked for inside the root.
-    #[test]
-    fn the_apk_database_is_looked_for_in_the_root() {
-        use crate::packages::PackagesOutput::Report;
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let db = host.join("apk/db/installed");
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        std::fs::write(&db, b"").unwrap();
-        std::fs::create_dir_all(root.join("lib")).unwrap();
-        std::os::unix::fs::symlink("../d/apk", root.join("lib/apk")).unwrap();
-        let mut warnings = Vec::new();
-        let report = PackagesSelection::from_outputs(&[Report]).unwrap();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            &root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("no dpkg or rpm database"),
-            "{warnings:?}"
-        );
-        // The control: the same database really in the root is found.
-        std::fs::remove_file(root.join("lib/apk")).unwrap();
-        std::fs::create_dir_all(root.join("lib/apk/db")).unwrap();
-        std::fs::write(root.join("lib/apk/db/installed"), b"").unwrap();
-        let mut warnings = Vec::new();
-        lookup_owners(
-            &[],
-            &[],
-            report,
-            &root,
-            || None,
-            (false, false),
-            &mut warnings,
-        )
-        .unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("uses apk"), "{warnings:?}");
-    }
-
     // TASK-563. A `--sysroot` binary is read inside the root, also when its directory is
     // swapped for a host link after `locate` found it.
     #[test]
@@ -4237,64 +2677,5 @@ mod tests {
             build_rootfs(&root.join("app/exe"), &dest, &opts, true).map(drop)
         });
         assert_not_found(&result.unwrap_err());
-    }
-
-    // TASK-563. An `--add-binary` file is read inside the root, also when its directory is
-    // swapped for a host link after `locate` found it. The hint for a non-ELF file reads it
-    // there too.
-    #[test]
-    fn an_add_binary_dir_swapped_after_locate_reads_no_host_byte() {
-        let id = required!(glibc_id(), NO_GLIBC_ID);
-        let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
-        let root = base.join("root");
-        std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::copy(id, root.join("app/tool")).unwrap();
-        std::fs::create_dir_all(base.join("host")).unwrap();
-        std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
-        let main = resolver::read_elf_info(id).unwrap();
-        let added = [AddFile {
-            src: root.join("app/tool"),
-            dst: PathBuf::from("/tool"),
-        }];
-        let mut resolution = resolver::Resolution::default();
-        let result = swapped_after_locate(root.join("app"), base.join("host"), || {
-            add_binary_libs(
-                Path::new("/app"),
-                &main,
-                &mut resolution,
-                &added,
-                &Sysroot::new(&root),
-            )
-        });
-        let err = result.unwrap_err();
-        assert_not_found(&err);
-        assert!(
-            !format!("{err:#}").contains("add it with --add-file"),
-            "{err:#}"
-        );
-    }
-
-    // TASK-563. The glibc version check finds an added file inside the root.
-    #[test]
-    fn the_glibc_version_check_finds_an_added_file_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99(bin);
-        std::fs::write(host.join("id"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/id"), &id).unwrap();
-        std::fs::copy(bin, root.join("in/plain")).unwrap();
-        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = Root::new(root.clone());
-        let warn = |added: &str| {
-            let added = [AddFile {
-                src: root.join(added),
-                dst: PathBuf::from("/x"),
-            }];
-            glibc_version_warnings(&root.join("in/plain"), &added, &resolution)
-        };
-        assert_eq!(warn("in/id").len(), 1);
-        assert_eq!(warn("d/id"), Vec::<String>::new());
     }
 }

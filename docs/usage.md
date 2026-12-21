@@ -97,7 +97,8 @@ exits 1.
 
 Standard output or standard error can also be a socket, which no program can open by its path. An
 archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. Up to 2.6.4, outside
-GitHub Actions, such a pack failed.
+GitHub Actions, such a pack failed. If the socket is non-blocking and its reader is slow, the pack
+still fails, with exit 1.
 
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
@@ -105,9 +106,8 @@ through that filter, because a change breaks the archive. Such paths are `/dev/s
 `/dev/stderr` and `/dev/fd/1`. Another path to the real stream, such as `/dev/fd/3` after `3>&1`, is
 written as it is, as in 2.6.4. So with `--oci-archive /dev/fd/3 > image.tar 3>&1` in GitHub Actions,
 the report still overwrites the first bytes of the archive. When the step sends standard output or
-standard error to a file, as
-with `> image.tar`, or to `/dev/null`, it gets the exact archive. When the stream goes anywhere
-else, such as a pipe, scratchsmith checks each part of the archive before it writes it. The runner's
+standard error to a file, as with `> image.tar`, or to `/dev/null`, it gets the exact archive. When
+the stream goes anywhere else, such as a pipe, scratchsmith checks each part of the archive before it writes it. The runner's
 log is a pipe too, and the runner acts on a workflow command there. So scratchsmith stops before the
 write that holds the first text that the filter changes. The pack then fails with exit 1 and the
 error `error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
@@ -782,6 +782,34 @@ One image has one loader. The pack fails when the added file:
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
+## Add a library loaded with dlopen
+
+A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
+that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
+its report warns:
+
+```text
+warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
+```
+
+If the image lacks the library, the program fails when it opens it. glibc's error is like
+`libplugin.so.1: cannot open shared object file`, and musl's is like
+`Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
+with `graph` first, then pack:
+
+```sh
+scratchsmith graph --include libplugin.so.1 ./app
+scratchsmith pack --include libplugin.so.1 ./app
+```
+
+`--include` takes a soname or a path, and repeats. A soname is found by the binary's own search
+rules. If `graph` marks it `(missing)`, give the absolute path instead, such as
+`--include /opt/app/plugins/libplugin.so.1`. A relative path is read from the binary's directory,
+not from the current directory. The libraries that the added library needs are staged too. A musl
+program finds a library added by path only if it opens it by that path, or if the directory is on
+its search path. The warning stays after you add the library, because scratchsmith cannot tell
+whether the list is complete. In `scratchsmith.toml`, the key is `include`.
+
 ## Keep a symlink as a symlink
 
 Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
@@ -907,8 +935,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
       it as an unresolved dependency.
     - A file read under `DIR` sits in the image at its path without the prefix.
-    - The binary, `--include`, `--add-binary` and `--add-file` paths are host paths. Under `DIR`
-      they lose the prefix too, and outside it they keep their own path. A link at such a path under
+    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. So a
+      library outside `DIR` is not found that way. A relative one is read from the binary's
+      directory, which can be outside `DIR`.
+    - The binary, `--add-binary` and `--add-file` paths are host paths. Under `DIR` they lose the
+      prefix too, and outside it they keep their own path. A link at such a path under
       `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`,
       and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
       link, `pack` or `graph` fails with exit `1`.
@@ -1716,7 +1747,8 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 If a command cannot write its output to standard output, scratchsmith prints `error: writing stdout
 failed:` with the reason on standard error and exits 1. A full disk is one cause. A standard output
 that is open only for reading, as with `1< file`, is another. The line and the exit code come at the
-end of the command, so a `--push` still completes.
+end of the command, so a `--push` still completes. `pack --watch` goes on instead (see [Pack again on
+every change](#pack-again-on-every-change)).
 
 A write to a closed pipe fails too. When `head` (or `grep -q`) exits before scratchsmith ends its
 output, scratchsmith exits 1. When the pipe takes the whole output before `head` exits, no write
@@ -1865,3 +1897,39 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w 
 
 Tags: `:toolbox` (the latest `vX.Y.Z` release), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its
 signature as the [verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.
+
+## Troubleshooting
+
+**The container fails with ``version `GLIBC_2.38' not found``.** The binary was built against a
+newer glibc than the one in the image. The pack report warned about it and named the version. Pack
+on a host whose glibc is as new as the one the binary was built against. See
+[Quick start](#quick-start).
+
+**The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
+library that the binary needs. `graph` prints the whole tree and marks each such library
+`(missing)`. Give it the same `--include` and `--sysroot` as the pack. If the tree has no
+`(missing)`, run `graph` on each `--add-binary` file too, with the same `--sysroot` but no
+`--include`. With `--verbose` it also names the directories that each object searches. See
+[Inspect the dependency graph](#inspect-the-dependency-graph) and
+[See each decision with `--verbose`](#see-each-decision-with-verbose).
+
+```sh
+scratchsmith graph --verbose ./app
+```
+
+**The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
+(musl), but the pack succeeded.** The program probably opens that library with `dlopen`. See
+[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+
+**You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
+and the pack fails if the binary cannot start. See
+[which results fail it](#supply-chain-output-smoke-run-and-size-gates).
+
+```sh
+scratchsmith pack --smoke ./app
+```
+
+**A script needs the exit code.** `0` is success, `2` is a usage error (scratchsmith refused the
+command line), and `1` is any other failure.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
+full rule and its exceptions.

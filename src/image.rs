@@ -77,7 +77,8 @@ pub fn load_into_engine(
 // where the stream may append. The report that follows on standard output then overwrote the
 // archive's start (TASK-659). So write through standard output itself, which keeps its offset.
 // A socket cannot be opened by a path at all (ENXIO), so write through the stream there too, for
-// standard error as well (TASK-671).
+// standard error as well (TASK-671). Its copy keeps a parent's O_NONBLOCK, so a slow reader can
+// fail the pack (EAGAIN), but a socket has no other way.
 // Only there: a pipe's copy would keep a parent's O_NONBLOCK, and a file on standard error usually
 // holds a warning before the archive, which the truncation drops. With `> f 2>&1`, `/dev/stderr`
 // is standard output's file too, so a warning stays before the archive.
