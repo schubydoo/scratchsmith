@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{fake_tools, skip_required, small_fixture};
+use common::{fake_tools, one_page_pipe, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -485,17 +485,6 @@ fn verbose_text_comes_before_the_archive(path: &str) {
     }
 }
 
-// A pipe that holds one page. In a bigger one, the output of the two tests below fits, and they
-// pass with no wait at all.
-fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
-    use std::os::fd::AsRawFd;
-    let (reader, writer) = std::io::pipe().unwrap();
-    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
-    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
-    assert_eq!(size, 4096, "{}", std::io::Error::last_os_error());
-    (reader, writer)
-}
-
 #[test]
 fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     // TASK-655: the filter's pipe takes the whole output, so scratchsmith's own writes end at
@@ -505,7 +494,9 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("a")).unwrap();
     std::fs::create_dir(tmp.path().join("b")).unwrap();
-    for i in 0..400 {
+    let (mut reader, writer, size) = one_page_pipe();
+    // About 8 pages of names.
+    for i in 0..size / 11 {
         let name = format!("file-{i}-{}", "x".repeat(80));
         std::fs::write(tmp.path().join("b").join(name), b"").unwrap();
     }
@@ -513,11 +504,10 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     assert!(plain.status.success(), "{plain:?}");
     // More than the pipe below holds, and less than the filter's own pipe.
     assert!(
-        (16 << 10..48 << 10).contains(&plain.stdout.len()),
+        (4 * size..12 * size).contains(&plain.stdout.len()),
         "{}",
         plain.stdout.len()
     );
-    let (mut reader, writer) = one_page_pipe();
     let child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["diff", "a", "b"])
@@ -563,16 +553,14 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_a_hooks_output() {
         return skip_required("no /usr/bin/id to pack");
     };
     let tmp = tempfile::tempdir().unwrap();
-    let text: String = (0..400)
-        .map(|i| format!("line {i} {}\n", "x".repeat(80)))
-        .collect();
+    let (mut reader, writer, size) = one_page_pipe();
+    let text = "a line of text\n".repeat(8 * size / 15);
     std::fs::write(tmp.path().join("text"), &text).unwrap();
     std::fs::write(
         tmp.path().join("s.toml"),
         "[hooks]\npost-pack = [[\"cat\", \"text\"]]\n",
     )
     .unwrap();
-    let (mut reader, writer) = one_page_pipe();
     let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])

@@ -77,8 +77,8 @@ webpki-root-certs = "1"
 base64 = "0.23"
 # `process`: kill the process group of a step that ran past its limit (`src/proc.rs`).
 # `stdio`: route standard output and error through the workflow-command filter
-# (`src/actions.rs`).
-rustix = { version = "1", features = ["fs", "process", "stdio"] }
+# (`src/actions.rs`). `event`: see whether a process still holds that filter's pipe.
+rustix = { version = "1", features = ["event", "fs", "process", "stdio"] }
 # Pass a SIGINT, SIGTERM, SIGHUP or SIGQUIT on to the process group of a running tool or hook,
 # then end by it (`src/proc.rs`). It adds signal-hook-registry. libc, already in the build,
 # reads whether a signal came in ignored and raises the signal again.

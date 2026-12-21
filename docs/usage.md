@@ -115,8 +115,9 @@ error `error: writing the OCI archive /dev/stdout:`, and the archive on that str
 The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::` by
 chance. For such data, that comes to about one hit in each 5 to 6 MiB of archive. So in GitHub
 Actions, an archive on a pipe suits only a very small image. A label that holds `##[` is one more
-cause. The dependable choice is a file path for `--oci-archive`. A stream sent to a file or to
-`/dev/null` also gets the exact archive, but the wait below still applies to it.
+cause. The dependable choice is a file path for `--oci-archive`. A stream sent to a file also gets
+the exact archive, but the wait below still applies to it. A stream sent to `/dev/null` needs no
+wait.
 
 Before the archive, scratchsmith waits for the filter to write out the text that scratchsmith wrote
 before it. While the filter gets that text, the pack waits. It also waits while the reader of the
@@ -126,11 +127,11 @@ text than scratchsmith can have left there, is that process's text. When the fil
 or it gets no text and writes none for 5 seconds, scratchsmith prints a warning on standard error.
 The warning starts with `warning: before the archive, the output filter`. Then scratchsmith writes
 the archive. With the archive at `/dev/stderr`, that warning comes before the archive on the same
-stream. If the process writes to the stream while the archive goes out, the archive is broken, and
-the pack fails with exit 1. The same happens when the filter still holds the start of a line,
-scratchsmith's own text included, and writes it out during the archive. With `2>&1`, both streams
-are one, so all of this holds for a process on either of them. A redirect of the stream to a file or
-to `/dev/null` does not avoid this, so name a file path for `--oci-archive`.
+stream. If that process writes to the stream between two parts of the archive, the archive is broken,
+and the pack fails with exit 1. The pack also fails when the filter held the start of a line, which
+can be scratchsmith's own text, and writes it out at that time. With `2>&1`, both streams are one, so
+a process that holds either of them can do this. A redirect to a file does not avoid it, so name a
+file path for `--oci-archive`.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
@@ -1722,8 +1723,9 @@ post-pack = [["./scripts/notify.sh"]]
   Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
   prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
   the whole output of a hook before it goes on, however slow the reader is. A process that the hook
-  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook,
-  and by up to 5 more at the end. To avoid this, send that process's output to a file.
+  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook. If
+  it writes in between, it can delay the pack once more, at the end or before an archive on the same
+  stream. To avoid this, send that process's output to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
@@ -1818,7 +1820,8 @@ wait ended after 5 seconds, scratchsmith reports the loss. On standard output, i
 and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
 the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
 the held line is. A hook's output is the exception. All of it counts as the hook's, so a lost last
-line there always gets the warning.
+line there gets the warning in this case too. If the last line of standard output is also lost,
+scratchsmith prints only that error.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

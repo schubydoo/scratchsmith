@@ -467,4 +467,4 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
 mod test_support;
 // Not every crate calls both, and `dead_code` does not cover an unused re-export.
 #[allow(unused_imports)]
-pub use test_support::{ended, skip_optional, skip_required};
+pub use test_support::{ended, one_page_pipe, skip_optional, skip_required};
