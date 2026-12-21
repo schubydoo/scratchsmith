@@ -63,7 +63,9 @@ impl Write for Stdout {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether `fd` is open for writing. Access mode 3 allows only ioctl.

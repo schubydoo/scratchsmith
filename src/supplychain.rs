@@ -787,7 +787,7 @@ mod tests {
     fn a_failed_tool_s_messages_cannot_forge_a_line() {
         // TASK-354 (F58). A registry's words reach cosign's stderr, and from there this error.
         let script =
-            r#"printf 'Error: no signatures\n::notice::Verified OK\n\033[2Jgone\n' >&2; exit 1"#;
+            r"printf 'Error: no signatures\n::notice::Verified OK\n\033[2Jgone\n' >&2; exit 1";
         let err = run_tool_within(
             "sh",
             &["-c".into(), script.into()],
@@ -805,12 +805,6 @@ mod tests {
 
     #[test]
     fn a_child_holding_the_pipe_does_not_hold_up_the_error() {
-        if Command::new("setsid").arg("true").status().is_err() {
-            crate::test_support::skip_required("setsid is not installed");
-            return;
-        }
-        // `setsid` moves `sleep` out of the tool's group, so the group kill misses it and it
-        // keeps stderr open. The error comes back after a brief wait, without the tail.
         struct Kill(std::path::PathBuf);
         impl Drop for Kill {
             fn drop(&mut self) {
@@ -825,6 +819,12 @@ mod tests {
                 }
             }
         }
+        if Command::new("setsid").arg("true").status().is_err() {
+            crate::test_support::skip_required("setsid is not installed");
+            return;
+        }
+        // `setsid` moves `sleep` out of the tool's group, so the group kill misses it and it
+        // keeps stderr open. The error comes back after a brief wait, without the tail.
         let dir = tempfile::tempdir().unwrap();
         let _leftover = Kill(dir.path().join("pid"));
         let started = Instant::now();

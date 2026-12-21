@@ -130,6 +130,7 @@ pub fn write_oci_archive(
     cfg: &ImageConfig,
     out: &Path,
 ) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let built = build_image(staged, cfg)?;
 
     let manifest = serde_json::json!({
@@ -203,7 +204,6 @@ pub fn write_oci_archive(
     // `tempfile` gives it a random name and opens it O_EXCL, so a name planted in a shared
     // directory (a symlink to some other file) is never followed. Mode 0666 at open means the
     // umask applies, which is the mode `File::create` gave a new archive.
-    use std::os::unix::fs::PermissionsExt;
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -286,6 +286,7 @@ pub(crate) fn build_image(staged: &StagedTree, cfg: &ImageConfig) -> Result<Buil
 // A docker-archive is a tar of: the image config, the single rootfs layer, and a
 // manifest.json tying them together. `docker load` reads exactly this shape.
 fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let config_name = format!("{}.json", built.config_digest);
     // The layer file is referenced by its gzip digest; the config records the
     // uncompressed diff_id. docker sniffs the gzip so the .tar name is fine.
@@ -298,7 +299,6 @@ fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()>
     let manifest_bytes = serde_json::to_vec(&manifest)?;
 
     // Owner-only: the archive holds the whole image, private `--add-file` content included.
-    use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -394,7 +394,7 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
         let entry = entry.map_err(|e| {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.
-            let at = e.path().map(printable).unwrap_or_else(|| printable(root));
+            let at = e.path().map_or_else(|| printable(root), printable);
             anyhow::Error::new(e).context(format!("reading the staged rootfs entry {at}"))
         })?;
         let path = entry.into_path();
@@ -506,7 +506,7 @@ fn append_exact<W: Write>(
     let mut rest = limited.into_inner();
     let more = loop {
         match rest.read(&mut [0u8; 1]) {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             other => break other.with_context(reading)?,
         }
     };
@@ -677,7 +677,7 @@ fn merged_env(user: &[String]) -> Vec<String> {
     for entry in user {
         let key = key_of(entry);
         match env.iter_mut().find(|e| key_of(e) == key) {
-            Some(slot) => *slot = entry.clone(),
+            Some(slot) => slot.clone_from(entry),
             None => env.push(entry.clone()),
         }
     }

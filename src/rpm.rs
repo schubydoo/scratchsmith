@@ -247,7 +247,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     }
     let messages_cut = until_sent(&messages, &child, &mut grace_spent).err();
     let messages = {
-        let said = said.lock().unwrap_or_else(|e| e.into_inner());
+        let said = said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         said[said.len().saturating_sub(crate::proc::STDERR_KEPT)..].to_vec()
     };
     // Every kill of the group is done: only now is rpmdb reaped and its pid, the group's id,
@@ -995,6 +997,7 @@ mod tests {
     // sleep is short, so a failed run leaves nothing for long, and the stop beats its end.
     #[test]
     fn take_pipes_stops_and_reaps_a_child_without_its_pipes() {
+        use std::os::unix::process::ExitStatusExt;
         let mut command = std::process::Command::new("/bin/sleep");
         command
             .arg("5")
@@ -1016,7 +1019,6 @@ mod tests {
             .try_wait()
             .unwrap()
             .expect("take_pipes reaped the child");
-        use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
         assert!(started.elapsed() < Duration::from_secs(4));
     }
@@ -1332,6 +1334,14 @@ mod tests {
     // body is read; one at the limits is read, in reads of at most 64 KiB, as bytes arrive.
     #[test]
     fn the_header_cap_is_rpms_own_and_reads_stay_small() {
+        // A list, and the largest read asked of it.
+        struct Asks<'a>(&'a [u8], usize);
+        impl std::io::Read for Asks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
         let lead = |entries: u32, data: u32| {
             let mut lead = MAGIC.to_vec();
             lead.extend_from_slice(&entries.to_be_bytes());
@@ -1343,13 +1353,6 @@ mod tests {
             assert!(format!("{err:#}").contains("over rpm's own"), "{err:#}");
         }
         // At the limits the lead passes, and the list then ends inside the body.
-        struct Asks<'a>(&'a [u8], usize);
-        impl std::io::Read for Asks<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.1 = self.1.max(buf.len());
-                self.0.read(buf)
-            }
-        }
         let at_cap = [lead(0xffff, 0x0fff_ffff), vec![0; 100_000]].concat();
         let mut headers = Headers::new(Asks(&at_cap, 0));
         let err = headers.next_header().unwrap_err();

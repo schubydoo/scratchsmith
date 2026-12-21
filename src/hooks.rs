@@ -138,7 +138,7 @@ mod tests {
     fn hooks(pre: &[&[&str]], post: &[&[&str]]) -> Hooks {
         let list = |l: &[&[&str]]| {
             l.iter()
-                .map(|argv| argv.iter().map(|s| s.to_string()).collect())
+                .map(|argv| argv.iter().map(ToString::to_string).collect())
                 .collect()
         };
         Hooks {

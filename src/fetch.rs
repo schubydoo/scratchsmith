@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// How long `go install` may run before it is stopped. A cold module cache on a slow link can
 /// take minutes; a build still running after this has hung.
-const GO_INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
+const GO_INSTALL_LIMIT: Duration = Duration::from_mins(30);
 
 /// `GOFLAGS` for every build: no host paths in the binary, and no change to a `go.mod`.
 const GO_FLAGS: &str = "-trimpath -mod=readonly";
@@ -631,7 +631,6 @@ fn match_prefix_patterns(globs: &str, target: &str) -> bool {
 
 // `path.Match` for `*` and `?`, which never match a `/`.
 fn glob_match(glob: &str, name: &str) -> bool {
-    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
     fn go(g: &[char], n: &[char]) -> bool {
         match g.split_first() {
             None => n.is_empty(),
@@ -642,6 +641,7 @@ fn glob_match(glob: &str, name: &str) -> bool {
             Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
         }
     }
+    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
     go(&g, &n)
 }
 
@@ -692,8 +692,8 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
                 module = Some((
                     m.to_string(),
                     v.to_string(),
-                    rest.first().map(|s| s.to_string()),
-                ))
+                    rest.first().map(ToString::to_string),
+                ));
             }
             ["dep", d, ..] => deps.push(d.to_string()),
             _ => {}
@@ -928,7 +928,7 @@ mod tests {
             "github.com/o/r"
         ));
         // The same patterns apply to each dependency.
-        let deps = |list: &[&str]| list.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let deps = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
         let corp = env("", "corp.com", "");
         assert_eq!(
             unchecked_deps(&corp, "ex.com/m", &deps(&["golang.org/x/text"])),

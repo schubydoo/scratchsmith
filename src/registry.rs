@@ -289,11 +289,10 @@ impl PushedDigest {
     /// Fails on a [`PushedDigest::Mismatch`].
     pub fn for_signing(self) -> Result<String> {
         match self {
-            Self::Confirmed(reference) => Ok(reference),
-            // The registry named no digest (a tag-based `Location`), so it chose nothing:
-            // sign the digest of the bytes we sent. cosign looks it up, so a registry that
-            // stored other bytes fails the signing instead of passing it.
-            Self::Unreported(reference) => Ok(reference),
+            // `Unreported`: the registry named no digest (a tag-based `Location`), so it chose
+            // nothing: sign the digest of the bytes we sent. cosign looks it up, so a registry
+            // that stored other bytes fails the signing instead of passing it.
+            Self::Confirmed(reference) | Self::Unreported(reference) => Ok(reference),
             // The same refusal text as before the enum: the facts, framed as a refusal.
             Self::Mismatch(err) => {
                 bail!("cannot sign: {err:#}; refusing to sign a digest the registry chose")
@@ -383,7 +382,9 @@ pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
     };
     let is_index = match fields.get("mediaType").and_then(|v| v.as_str()) {
         Some(media_type) => is_multi_arch_media_type(media_type),
-        None => fields.get("manifests").is_some_and(|v| v.is_array()),
+        None => fields
+            .get("manifests")
+            .is_some_and(serde_json::Value::is_array),
     };
     Ok(if is_index {
         ManifestKind::Index
@@ -1240,20 +1241,16 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn param(rest: &str) -> Option<(&str, String, &str)> {
         let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
         let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
-        let (value, tail) = match after.strip_prefix('"') {
-            Some(q) => {
-                let mut value = String::new();
-                let tail = quoted(q, |c| value.push(c))?;
-                (value, tail)
+        let (value, tail) = if let Some(q) = after.strip_prefix('"') {
+            let mut value = String::new();
+            let tail = quoted(q, |c| value.push(c))?;
+            (value, tail)
+        } else {
+            let (value, tail) = after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
+            if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
+                return None;
             }
-            None => {
-                let (value, tail) =
-                    after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
-                if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
-                    return None;
-                }
-                (value.to_string(), tail)
-            }
+            (value.to_string(), tail)
         };
         Some((name, value, tail))
     }
@@ -2780,7 +2777,7 @@ mod tests {
     }
 
     // A mock whose token endpoint redirects to `/elsewhere`, which counts its hits.
-    fn exchange_against_a_redirect(http: reqwest::Client) -> (Result<RegistryAuth>, usize) {
+    fn exchange_against_a_redirect(http: &reqwest::Client) -> (Result<RegistryAuth>, usize) {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
@@ -2808,7 +2805,7 @@ mod tests {
                 &endpoint,
                 "owner/img",
                 Access::Push,
-                &http,
+                http,
             )
             .await;
             let hits = server
@@ -3251,13 +3248,13 @@ mod tests {
 
     #[test]
     fn a_redirected_token_exchange_is_refused_and_not_followed() {
-        let (got, hits) = exchange_against_a_redirect(test_token_client());
+        let (got, hits) = exchange_against_a_redirect(&test_token_client());
         let err = got.expect_err("a redirect must be refused");
         assert!(format!("{err:#}").contains("redirect"), "{err:#}");
         assert_eq!(hits, 0, "the refresh token went to the redirect target");
         // A client that follows redirects has resent the body by then; its answer is still
         // not used.
-        let (got, _) = exchange_against_a_redirect(reqwest::Client::new());
+        let (got, _) = exchange_against_a_redirect(&reqwest::Client::new());
         assert!(format!("{:#}", got.expect_err("followed")).contains("redirect"));
     }
 
@@ -3290,6 +3287,7 @@ mod tests {
 
     #[test]
     fn the_bundled_roots_round_trip_through_pem() {
+        use base64::Engine;
         // The PEM is what the platform verifier reads back through SSL_CERT_FILE, so every
         // root must survive the encoding, byte for byte.
         let pem = bundled_roots_pem();
@@ -3304,7 +3302,6 @@ mod tests {
             roots.len()
         );
 
-        use base64::Engine;
         let decoded: Vec<Vec<u8>> = pem
             .split("-----END CERTIFICATE-----\n")
             .filter(|block| !block.is_empty())

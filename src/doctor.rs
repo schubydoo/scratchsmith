@@ -265,9 +265,7 @@ fn tini_status(tool: &Tool, picked: Option<(PathBuf, Option<String>)>, run: Runn
             let (version, limit) = match run_version(&path, tool.version_args, run) {
                 Err(TimedOut) => ("no answer".to_string(), Some(NO_ANSWER)),
                 Ok(found) => (
-                    found
-                        .map(|out| version_text(&out))
-                        .unwrap_or_else(|| "version unknown".to_string()),
+                    found.map_or_else(|| "version unknown".to_string(), |out| version_text(&out)),
                     warning.is_some().then_some(
                         "dynamically linked, so --init stages it with a warning; install \
                          tini-static for an init that needs nothing from the image",
@@ -444,29 +442,24 @@ mod tests {
     const OLD_RPMDB_HELP: &str = "  --initdb      initialize database\n";
 
     // A host where only strip and rpm answer, and `rpmdb --help` prints `rpmdb_help`.
-    fn fake(command: &Command, rpmdb_help: &str) -> Result<Option<Output>, TimedOut> {
+    fn fake(command: &Command, rpmdb_help: &str) -> Option<Output> {
         let program = command.get_program().to_str().unwrap();
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         let stdout = match (program, &args[..]) {
             ("strip", ["--version"]) => "GNU strip (GNU Binutils) 2.42\nCopyright\n",
             ("rpm", ["--version"]) => "RPM version 4.18.2\n",
             ("rpmdb", ["--help"]) => rpmdb_help,
-            _ => return Ok(None),
+            _ => return None,
         };
-        Ok(Some(Output {
+        Some(Output {
             status: std::process::ExitStatus::from_raw(0),
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
-        }))
+        })
     }
 
-    fn fake_new_rpm(command: Command) -> Result<Option<Output>, TimedOut> {
-        fake(&command, NEW_RPMDB_HELP)
-    }
-
-    fn fake_old_rpm(command: Command) -> Result<Option<Output>, TimedOut> {
-        fake(&command, OLD_RPMDB_HELP)
-    }
+    const FAKE_NEW_RPM: Runner = |command| Ok(fake(&command, NEW_RPMDB_HELP));
+    const FAKE_OLD_RPM: Runner = |command| Ok(fake(&command, OLD_RPMDB_HELP));
 
     fn tool(name: &str) -> &'static Tool {
         TOOLS.iter().find(|t| t.name == name).unwrap()
@@ -486,26 +479,26 @@ mod tests {
     #[test]
     fn probes_through_the_runner() {
         assert_eq!(
-            probe_tool(tool("strip"), fake_new_rpm),
+            probe_tool(tool("strip"), FAKE_NEW_RPM),
             status("strip", Some("GNU strip (GNU Binutils) 2.42"), None)
         );
         assert_eq!(
-            probe_tool(tool("docker"), fake_new_rpm),
+            probe_tool(tool("docker"), FAKE_NEW_RPM),
             status("docker", None, None)
         );
         assert_eq!(
-            probe_tool(tool("rpm"), fake_new_rpm),
+            probe_tool(tool("rpm"), FAKE_NEW_RPM),
             status("rpm", Some("RPM version 4.18.2"), None)
         );
         assert_eq!(
-            probe_tool(tool("rpm"), fake_old_rpm),
+            probe_tool(tool("rpm"), FAKE_OLD_RPM),
             status(
                 "rpm",
                 Some("RPM version 4.18.2"),
                 rpm_records_limit(Some(OLD_RPMDB_HELP))
             )
         );
-        let old = probe_tool(tool("rpm"), fake_old_rpm);
+        let old = probe_tool(tool("rpm"), FAKE_OLD_RPM);
         assert!(
             old.limit.is_some_and(|l| l.contains("--exportdb")),
             "{old:?}"
@@ -517,12 +510,12 @@ mod tests {
     }
 
     // rpm answers, but its rpmdb hangs.
-    fn fake_rpmdb_hangs(command: Command) -> Result<Option<Output>, TimedOut> {
+    const FAKE_RPMDB_HANGS: Runner = |command| {
         if command.get_program() == "rpmdb" {
             return Err(TimedOut);
         }
-        fake(&command, NEW_RPMDB_HELP)
-    }
+        Ok(fake(&command, NEW_RPMDB_HELP))
+    };
 
     #[test]
     fn a_probe_that_times_out_says_no_answer() {
@@ -531,7 +524,7 @@ mod tests {
             status("docker", Some("no answer"), Some(NO_ANSWER))
         );
         assert_eq!(
-            probe_tool(tool("rpm"), fake_rpmdb_hangs),
+            probe_tool(tool("rpm"), FAKE_RPMDB_HANGS),
             status("rpm", Some("RPM version 4.18.2"), Some(RPMDB_NO_ANSWER))
         );
         let picked = (PathBuf::from("/x/tini"), Some("dynamic".to_string()));
@@ -542,7 +535,7 @@ mod tests {
 
     #[test]
     fn probe_reports_every_known_tool_in_order() {
-        let names: Vec<_> = probe_with(fake_new_rpm).iter().map(|s| s.name).collect();
+        let names: Vec<_> = probe_with(FAKE_NEW_RPM).iter().map(|s| s.name).collect();
         let tools: Vec<_> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(names, tools);
     }
@@ -611,7 +604,7 @@ mod tests {
     fn tini_reports_the_binary_init_would_stage() {
         // No version answers: the path still shows, and nothing is limited.
         let picked = (PathBuf::from("/nonexistent/tini-static"), None);
-        let status = tini_status(tini_tool(), Some(picked), fake_new_rpm);
+        let status = tini_status(tini_tool(), Some(picked), FAKE_NEW_RPM);
         assert_eq!(
             status.version.as_deref(),
             Some("version unknown (/nonexistent/tini-static)")
@@ -625,11 +618,11 @@ mod tests {
             PathBuf::from("/nonexistent/tini"),
             Some("dynamic".to_string()),
         );
-        let status = tini_status(tini_tool(), Some(picked), fake_new_rpm);
+        let status = tini_status(tini_tool(), Some(picked), FAKE_NEW_RPM);
         assert!(status.version.is_some());
         assert!(status.limit.is_some_and(|l| l.contains("tini-static")));
 
-        let status = tini_status(tini_tool(), None, fake_new_rpm);
+        let status = tini_status(tini_tool(), None, FAKE_NEW_RPM);
         assert!(status.version.is_none() && status.limit.is_none());
     }
 

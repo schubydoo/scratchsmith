@@ -63,7 +63,7 @@ impl SmokeOutcome {
     /// missing interpreter, or bad exec. This is the staging failure a smoke-run
     /// exists to catch, distinct from the app's own non-zero exit.
     pub fn loader_failed(&self) -> bool {
-        matches!(self.code, Some(126) | Some(127))
+        matches!(self.code, Some(126 | 127))
             || self.stderr.contains("error while loading shared libraries")
             || self.stderr.contains("cannot open shared object file")
             // musl's loader: a missing library, and a symbol no loaded library defines.
@@ -177,16 +177,15 @@ fn run_bounded(
         }
     };
     let start = std::time::Instant::now();
-    let status = match wait_until(&mut child, start + limit)? {
-        Some(status) => status.code(),
-        None => {
-            stop();
-            if wait_until(&mut child, std::time::Instant::now() + grace)?.is_none() {
-                let _ = child.kill();
-                child.wait()?;
-            }
-            None
+    let status = if let Some(status) = wait_until(&mut child, start + limit)? {
+        status.code()
+    } else {
+        stop();
+        if wait_until(&mut child, std::time::Instant::now() + grace)?.is_none() {
+            let _ = child.kill();
+            child.wait()?;
         }
+        None
     };
     Ok(SmokeOutcome {
         code: status,

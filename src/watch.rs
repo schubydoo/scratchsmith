@@ -125,6 +125,7 @@ mod tests {
         // The "linker": each poll advances the file one step. Same length throughout, so
         // only the mtime tells the versions apart.
         let mut polls = 0;
+        #[allow(clippy::match_same_arms)] // one arm per poll, in order
         let mut sleep = || {
             polls += 1;
             match polls {
