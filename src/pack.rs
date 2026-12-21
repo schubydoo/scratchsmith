@@ -1723,7 +1723,7 @@ mod tests {
         std::fs::remove_file(&lib).unwrap();
         std::fs::copy(&loader, &lib).unwrap();
         let out = base.join("out");
-        crate::stager::stage(bin, &into, &out, Default::default()).unwrap();
+        crate::stager::stage(bin, &into, &out, stager::SymlinkMode::default()).unwrap();
         let staged = out.join(into.image_path(&lib).strip_prefix("/").unwrap());
         assert!(
             std::fs::read(&staged).unwrap() == original,
@@ -2444,7 +2444,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             libc: None,
         };
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         // Their walk pins what it read, as a real walk does, so the record survives only when
         // the pins merge comes after the record loops.
         theirs
@@ -2490,7 +2490,7 @@ mod tests {
             e_type: goblin::elf::header::ET_DYN,
             libc: None,
         };
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         theirs
             .objects
             .insert(path.clone(), resolver::Object { info, versions });
@@ -2542,7 +2542,7 @@ mod tests {
         let mut res = resolution(&[]);
         // What the resolver read of the file, which the gate takes its DT_SONAME from.
         let info = resolver::parse_elf_info(&std::fs::read(&real).unwrap()).unwrap();
-        let versions = Default::default();
+        let versions = resolver::SymbolVersions::default();
         let object = resolver::Object { info, versions };
         res.objects.insert(real.clone(), object);
         res.libs = vec![lib("/opt/app/libcompat.so.1")];
