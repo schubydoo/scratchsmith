@@ -3,6 +3,7 @@
 use super::size::human_size;
 use super::TextReport;
 use serde::Serialize;
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// One file in a directory diff (`diff` subcommand): its path relative to the rootfs root
 /// and its size in bytes.
@@ -73,56 +74,59 @@ impl TextReport for DiffReport {
         // tar headers): escaped if it holds a character that breaks a line, or it could
         // forge one here.
         for f in &self.added {
-            out.push_str(&format!(
-                "+ {} ({})\n",
+            let _ = writeln!(
+                out,
+                "+ {} ({})",
                 crate::display::escape_if_line_breaking(&f.path),
                 human_size(f.size)
-            ));
+            );
         }
         for f in &self.removed {
-            out.push_str(&format!(
-                "- {} ({})\n",
+            let _ = writeln!(
+                out,
+                "- {} ({})",
                 crate::display::escape_if_line_breaking(&f.path),
                 human_size(f.size)
-            ));
+            );
         }
         for path in &self.changed {
-            out.push_str(&format!(
-                "~ {}\n",
-                crate::display::escape_if_line_breaking(path)
-            ));
+            let _ = writeln!(out, "~ {}", crate::display::escape_if_line_breaking(path));
         }
         for m in &self.mode_changed {
-            out.push_str(&format!(
-                "~ {} (mode {} -> {})\n",
+            let _ = writeln!(
+                out,
+                "~ {} (mode {} -> {})",
                 crate::display::escape_if_line_breaking(&m.path),
                 m.before,
                 m.after
-            ));
+            );
         }
         for path in &self.dirs_added {
-            out.push_str(&format!(
-                "+ {}/ (empty directory)\n",
+            let _ = writeln!(
+                out,
+                "+ {}/ (empty directory)",
                 crate::display::escape_if_line_breaking(path)
-            ));
+            );
         }
         for path in &self.dirs_removed {
-            out.push_str(&format!(
-                "- {}/ (empty directory)\n",
+            let _ = writeln!(
+                out,
+                "- {}/ (empty directory)",
                 crate::display::escape_if_line_breaking(path)
-            ));
+            );
         }
         let sign = if self.size_after >= self.size_before {
             "+"
         } else {
             "-"
         };
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "size: {} -> {} ({sign}{})",
             human_size(self.size_before),
             human_size(self.size_after),
             human_size(self.size_after.abs_diff(self.size_before))
-        ));
+        );
         out
     }
 }

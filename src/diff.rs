@@ -7,6 +7,7 @@ use crate::report::{DiffFile, DiffMode, DiffReport};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -217,7 +218,7 @@ fn report_path(path: &OsStr) -> String {
     for chunk in bytes.utf8_chunks() {
         out.push_str(&crate::display::escape_for_display(chunk.valid()));
         for b in chunk.invalid() {
-            out.push_str(&format!("\\x{b:02x}"));
+            let _ = write!(out, "\\x{b:02x}");
         }
     }
     out
