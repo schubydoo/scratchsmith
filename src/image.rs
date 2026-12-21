@@ -76,20 +76,33 @@ pub fn load_into_engine(
 // outside GitHub Actions) opened again is a new open file description: at offset 0 and truncated,
 // where the stream may append. The report that follows on standard output then overwrote the
 // archive's start (TASK-659). So write through standard output itself, which keeps its offset.
-// Only there, and only when standard output is open for writing (not `1< file`): a pipe's copy
-// would keep a parent's O_NONBLOCK, and standard error usually holds a warning before the
-// archive, which the truncation drops.
+// A socket cannot be opened by a path at all (ENXIO), so write through the stream there too, for
+// standard error as well (TASK-671).
+// Only there: a pipe's copy would keep a parent's O_NONBLOCK, and a file on standard error usually
+// holds a warning before the archive, which the truncation drops. With `> f 2>&1`, `/dev/stderr`
+// is standard output's file too, so a warning stays before the archive.
+// And only when the stream is open for writing: a copy of `1< file` cannot take the archive.
 fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{FileType, OFlags};
+    use rustix::fs::FileType;
     use std::os::fd::AsFd;
-    let stdout = std::io::stdout();
-    let fd = stdout.as_fd();
-    let writable = rustix::fs::fcntl_getfl(fd).is_ok_and(|f| f & OFlags::ACCMODE != OFlags::RDONLY);
-    if let (true, Ok(target), Ok(s)) = (writable, rustix::fs::stat(out), rustix::fs::fstat(fd)) {
-        if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile
-            && (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino)
-        {
-            return Ok(std::fs::File::from(fd.try_clone_to_owned()?));
+    let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+    let streams = [
+        (
+            stdout.as_fd(),
+            &[FileType::RegularFile, FileType::Socket][..],
+        ),
+        (stderr.as_fd(), &[FileType::Socket]),
+    ];
+    for (fd, kinds) in streams {
+        if let (Ok(target), Ok(s)) = (rustix::fs::stat(out), rustix::fs::fstat(fd)) {
+            if kinds.contains(&FileType::from_raw_mode(s.st_mode))
+                && (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino)
+                && crate::stdout::writable(fd)
+            {
+                // Text that std still holds goes before the archive.
+                let _ = crate::stdout::Stdout.flush();
+                return Ok(std::fs::File::from(fd.try_clone_to_owned()?));
+            }
         }
     }
     std::fs::File::create(out)

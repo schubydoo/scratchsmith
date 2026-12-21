@@ -89,13 +89,23 @@ reader stops at the archive's end, so it reads the archive. With `>>`, the archi
 go after what the file held, and a file that held text is then not a tar. For a file that holds
 only the archive, for example to compare its checksum, name that file as the destination. Outside
 GitHub Actions, up to 2.6.4, scratchsmith opened such a path again at its start. So the report
-overwrote the first bytes of the archive, and `>>` emptied the file first.
+overwrote the first bytes of the archive, and `>>` emptied the file first. With `--watch`, each
+round adds its archive and its report to the file, and a tar reader reads only the first archive. A
+standard output that is open only for reading (`1< file`) cannot take the archive, so scratchsmith
+still opens that path again. The file then holds the archive, but the report is lost and the pack
+exits 1.
+
+Standard output or standard error can also be a socket, which no program can open by its path. An
+archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. Up to 2.6.4, outside
+GitHub Actions, such a pack failed.
 
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
 through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
 `/dev/stderr` and `/dev/fd/1`. Another path to the real stream, such as `/dev/fd/3` after `3>&1`, is
-written as it is, as in 2.6.4. When the step sends standard output or standard error to a file, as
+written as it is, as in 2.6.4. So with `--oci-archive /dev/fd/3 > image.tar 3>&1` in GitHub Actions,
+the report still overwrites the first bytes of the archive. When the step sends standard output or
+standard error to a file, as
 with `> image.tar`, or to `/dev/null`, it gets the exact archive. When the stream goes anywhere
 else, such as a pipe, scratchsmith checks each part of the archive before it writes it. The runner's
 log is a pipe too, and the runner acts on a workflow command there. So scratchsmith stops before the

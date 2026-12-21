@@ -3622,7 +3622,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
         return common::skip_required("no /usr/bin/id to pack");
     };
     let tmp = tempfile::tempdir().unwrap();
-    let pack = |out: &std::path::Path, stdout: std::fs::File| {
+    let pack = |out: &std::path::Path, stdout: std::process::Stdio| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .arg("pack")
             .arg("--oci-archive")
@@ -3633,10 +3633,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .unwrap()
     };
     let file = tmp.path().join("img.tar");
-    let packed = pack(
-        &file,
-        std::fs::File::create(tmp.path().join("report")).unwrap(),
-    );
+    let packed = pack(&file, std::process::Stdio::null());
     assert!(packed.status.success(), "{packed:?}");
     let archive = std::fs::read(&file).unwrap();
 
@@ -3649,7 +3646,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .write(true)
             .open(&redirected)
             .unwrap();
-        let out = pack(std::path::Path::new("/dev/stdout"), stdout);
+        let out = pack(std::path::Path::new("/dev/stdout"), stdout.into());
         assert!(out.status.success(), "{out:?}");
         let got = std::fs::read(&redirected).unwrap();
         let rest = got.strip_prefix(kept).expect("the file lost what it held");
@@ -3658,6 +3655,29 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .expect("the archive on stdout is not whole");
         let report = std::str::from_utf8(report).unwrap();
         assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    }
+
+    // Other paths to standard output's file: a second descriptor for it, and a symbolic link.
+    let alias = tmp.path().join("alias");
+    std::os::unix::fs::symlink("/dev/stdout", &alias).unwrap();
+    for out in [std::path::Path::new("/dev/fd/3"), &alias] {
+        let run = Command::new("sh")
+            .args([
+                "-c",
+                "exec \"$0\" pack --oci-archive \"$1\" \"$2\" > \"$3\" 3>&1",
+            ])
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args([out, fixture, &redirected])
+            .env_remove("GITHUB_ACTIONS")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let got = std::fs::read(&redirected).unwrap();
+        let report = got
+            .strip_prefix(archive.as_slice())
+            .unwrap_or_else(|| panic!("the archive at {} is not whole", out.display()));
+        let report = std::str::from_utf8(report).unwrap();
+        assert!(report.contains("wrote OCI archive"), "{report}");
     }
 
     // Standard error usually carries text before the archive, here the `--verbose` lines. A path
@@ -3681,7 +3701,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
     std::fs::write(&redirected, b"").unwrap();
     let out = pack(
         std::path::Path::new("/dev/stdout"),
-        std::fs::File::open(&redirected).unwrap(),
+        std::fs::File::open(&redirected).unwrap().into(),
     );
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(
@@ -3693,6 +3713,54 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
         got == archive,
         "the archive on a read-only stdout is not exact"
     );
+}
+
+// TASK-671: a socket cannot be opened by its /dev path (ENXIO), so an archive to a stream that is
+// one failed. Now it goes through the stream itself, as under GitHub Actions.
+#[test]
+fn an_oci_archive_on_a_stream_that_is_a_socket_is_whole() {
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let Some(fixture) = common::small_fixture() else {
+        return common::skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = |out: &std::path::Path, stdout: Stdio, stderr: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--oci-archive"])
+            .args([out, fixture])
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap()
+    };
+    let file = tmp.path().join("img.tar");
+    let mut child = pack(&file, Stdio::null(), Stdio::null());
+    assert!(child.wait().unwrap().success());
+    let archive = std::fs::read(&file).unwrap();
+
+    for name in ["/dev/stdout", "/dev/stderr"] {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let theirs = Stdio::from(OwnedFd::from(theirs));
+        let (stdout, stderr) = match name {
+            "/dev/stdout" => (theirs, Stdio::null()),
+            _ => (Stdio::null(), theirs),
+        };
+        let mut child = pack(std::path::Path::new(name), stdout, stderr);
+        // Read to the end first: the archive does not fit in the socket's buffer.
+        let mut got = Vec::new();
+        ours.read_to_end(&mut got).unwrap();
+        let shown = String::from_utf8_lossy(&got[..got.len().min(300)]);
+        assert!(child.wait().unwrap().success(), "{name}: {shown}");
+        // The report follows on standard output. Standard error can hold a warning first.
+        let whole = match name {
+            "/dev/stdout" => got.starts_with(&archive),
+            _ => got.ends_with(&archive),
+        };
+        assert!(whole, "the archive on {name} is not whole: {shown}");
+    }
 }
 
 #[test]

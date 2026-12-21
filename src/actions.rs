@@ -621,7 +621,7 @@ impl Late {
 /// device gets the bytes as they are. Any other stream, such as the runner's log, gets them
 /// through [`Checked`] (decision-126). A filter that does not drain gets a warning, and the
 /// write fails only if it writes to the stream while the bytes go out. Any other file, another
-/// path to the real stream included (TASK-659, TASK-662), is written as it is.
+/// path to the real stream included (TASK-662), is written as it is.
 pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
