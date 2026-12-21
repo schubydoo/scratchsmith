@@ -579,10 +579,17 @@ impl Check {
     // Nothing that runs under it takes `WRITE` again, or waits on a pump.
     fn take(&mut self, buf: Option<&[u8]>, to: &mut dyn Write) -> std::io::Result<()> {
         let mut written = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        // Another writer put a line here since the last send (the other stream on the same
-        // pipe, as with `2>&1`, or a hook's filter), so the runner reads what follows as a new
-        // line. Its write began with a line break, as this send leaves the line open.
+        // Another writer put text here since the last send (the other stream on the same pipe,
+        // as with `2>&1`, or a hook's filter). Its write began with a line break, as this send
+        // leaves the line open. If it left its own line open, a line break here keeps these
+        // bytes off it, as `write_locked` does: its `#` and these `#[` would read as `##[`. The
+        // stream already mixes in other text, so the break costs no exactness. Either way the
+        // runner reads what follows as a new line.
         if written.count != self.seen {
+            if written.open {
+                to.write_all(b"\n")?;
+                written.open = false;
+            }
             self.n.break_line();
             self.line = 0;
         }
@@ -783,6 +790,36 @@ mod tests {
         out.write_all(b"ok\n:").unwrap();
         out.finish().unwrap();
         assert!(WRITE.lock().unwrap().open);
+    }
+
+    #[test]
+    fn an_open_line_from_another_writer_does_not_join_the_checked_bytes() {
+        // The other writer's line ends in `#` and stays open, and the archive goes on with `#[`.
+        // Joined, the runner would read `##[`.
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _serial = serial();
+        let sink = Shared::default();
+        let mut out = Checked::new(sink.clone());
+        out.write_all(b"ab\n").unwrap();
+        write_locked(&mut sink.clone(), b"lib #").unwrap();
+        let _ = out.write_all(b"#[x");
+        let _ = out.finish();
+        let sent = sink.0.lock().unwrap().clone();
+        assert!(
+            !sent.windows(3).any(|w| w == b"##["),
+            "{:?}",
+            String::from_utf8_lossy(&sent)
+        );
     }
 
     #[test]
