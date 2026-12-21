@@ -2149,6 +2149,7 @@ fn write_musl_path_file(dest: &Path, search: &MuslSearch) -> Result<()> {
 // ldconfig skips libraries of another architecture, so for a loader of another
 // architecture the cache is built in Rust instead (`ldcache`).
 fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
+    use std::fmt::Write;
     let mut dirs = BTreeSet::new();
     for lib in &resolution.libs {
         if let Some(dir) = resolution.image_path(&lib.path).parent() {
@@ -2161,7 +2162,10 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         }
     }
 
-    let body: String = dirs.iter().map(|d| format!("{}\n", d.display())).collect();
+    let mut body = String::new();
+    for dir in &dirs {
+        let _ = writeln!(body, "{}", dir.display());
+    }
     write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
 
     match foreign_loader(resolution) {
