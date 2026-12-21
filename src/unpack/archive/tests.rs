@@ -608,21 +608,16 @@ fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
     // read other bytes than the entry unpack verified.
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("link.tar");
-    for (name, kind) in [
-        ("index.json", tar::EntryType::Symlink),
-        ("index.json", tar::EntryType::Link),
-        ("manifest.json", tar::EntryType::Symlink),
-        ("blobs/sha256", tar::EntryType::Symlink),
-        ("blobs", tar::EntryType::Symlink),
+    for (name, kind, read_as) in [
+        ("index.json", tar::EntryType::Symlink, "a file"),
+        ("index.json", tar::EntryType::Link, "a file"),
+        ("manifest.json", tar::EntryType::Symlink, "a file"),
+        ("blobs/sha256", tar::EntryType::Symlink, "a directory"),
+        ("blobs", tar::EntryType::Symlink, "a directory"),
     ] {
         std::fs::write(&path, tar_entries(&[(name, kind, 0o777, "elsewhere")])).unwrap();
         let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("is not one"), "{name}: {err}");
-        let read_as = if name.ends_with(".json") {
-            "a file"
-        } else {
-            "a directory"
-        };
         assert!(err.to_string().contains(read_as), "{name}: {err}");
     }
 }

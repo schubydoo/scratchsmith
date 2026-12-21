@@ -230,12 +230,12 @@ pub(super) fn walk_in_root_at(
     mode: Walk,
     own: Option<&std::collections::HashSet<DirId>>,
 ) -> Result<Option<Walked>> {
-    let make = mode == Walk::Make;
-    let strict = mode != Walk::Lookup;
     use rustix::fs::FileType;
     use rustix::io::Errno;
     // The loader's limit on symlinks in one path (MAXSYMLINKS).
     const MAX_LINKS: usize = 40;
+    let make = mode == Walk::Make;
+    let strict = mode != Walk::Lookup;
     let opening = || opening_in(root.path, rel);
     let mut chain = Chain::default();
     // `rel` is read one part at a time, so a hostile entry name costs nothing past the first

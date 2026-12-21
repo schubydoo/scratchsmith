@@ -153,7 +153,7 @@ fn a_platform_that_no_image_or_several_images_match_is_refused() {
         "{err}"
     );
 
-    let bare = br#"{}"#.to_vec();
+    let bare = b"{}".to_vec();
     let lone = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest(&bare) },
         "layers": [],
@@ -170,9 +170,9 @@ fn a_platform_that_no_image_or_several_images_match_is_refused() {
 
 // TASK-469: one image whose layer holds a file named `name`, so the file shows which image
 // unpacked. Returns its manifest, then the blobs it needs.
-fn named_image(name: &str, config: serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2]) {
+fn named_image(name: &str, config: &serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2]) {
     let layer = tar_of(&[(name, name.as_bytes())]);
-    let config = serde_json::to_vec(&config).unwrap();
+    let config = serde_json::to_vec(config).unwrap();
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&config) },
         "layers": [layer_descriptor(TAR, &layer)],
@@ -188,7 +188,7 @@ fn a_config_only_x86_64_image_matches_linux_amd64() {
     let amd64: Platform = "linux/amd64".parse().unwrap();
     let (manifest, [config, layer]) = named_image(
         "who",
-        serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
+        &serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
     );
     let index = serde_json::json!({ "manifests": [{ "digest": digest_of(&manifest) }] });
     let archive = oci_archive(tmp.path(), &index, &[&manifest, &config, &layer]);
@@ -201,7 +201,7 @@ fn a_config_only_x86_64_image_matches_linux_amd64() {
 fn a_descriptor_that_says_x86_64_matches_linux_amd64() {
     let tmp = tempfile::tempdir().unwrap();
     let amd64: Platform = "linux/amd64".parse().unwrap();
-    let (manifest, [config, layer]) = named_image("who", serde_json::json!({}));
+    let (manifest, [config, layer]) = named_image("who", &serde_json::json!({}));
     let index = serde_json::json!({ "manifests": [{
         "digest": digest_of(&manifest),
         "platform": { "os": "linux", "architecture": "x86_64" },
@@ -221,7 +221,7 @@ fn armhf_and_armel_images_read_as_arm_v7_and_v6() {
     for arch in ["armhf", "armel"] {
         let (manifest, rest) = named_image(
             arch,
-            serde_json::json!({ "os": "linux", "architecture": arch }),
+            &serde_json::json!({ "os": "linux", "architecture": arch }),
         );
         manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
         blobs.push(manifest);
@@ -273,7 +273,7 @@ fn arm64_and_arm64_v8_images_are_one_platform() {
             serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
         ),
     ] {
-        let (manifest, rest) = named_image(name, config);
+        let (manifest, rest) = named_image(name, &config);
         manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
         blobs.push(manifest);
         blobs.extend(rest);
@@ -296,7 +296,7 @@ fn config_only_archive(dir: &Path, images: &[(&str, serde_json::Value)]) -> Path
     let mut blobs: Vec<Vec<u8>> = Vec::new();
     let mut manifests = Vec::new();
     for (name, config) in images {
-        let (manifest, rest) = named_image(name, config.clone());
+        let (manifest, rest) = named_image(name, config);
         manifests.push(serde_json::json!({ "digest": digest_of(&manifest) }));
         blobs.push(manifest);
         blobs.extend(rest);
@@ -808,7 +808,7 @@ fn a_descriptor_label_does_not_hide_the_image_that_docker_loads() {
 fn arm64_with_and_without_v8_are_one_platform_to_manifest_json() {
     let arm = test_image("arm64", "arm");
     let v8 = test_image_with(
-        serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
+        &serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
         "v8",
     );
     let arm64: Platform = "linux/arm64".parse().unwrap();
@@ -825,7 +825,7 @@ fn arm64_with_and_without_v8_are_one_platform_to_manifest_json() {
 fn a_platform_spelled_as_an_alias_does_not_hide_the_image_that_docker_loads() {
     let shown = test_image("amd64", "shown");
     let spelled = test_image_with(
-        serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
+        &serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
         "spelled",
     );
     assert_two_images_for_one_host(&[(&shown, None), (&spelled, None)], &spelled, None);
@@ -844,7 +844,7 @@ fn a_386_image_beside_an_amd64_one_refuses_the_archive() {
 fn an_arm_v6_image_beside_an_arm_v7_one_refuses_the_archive() {
     let arm = |variant: &str| {
         test_image_with(
-            serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant }),
+            &serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant }),
             variant,
         )
     };

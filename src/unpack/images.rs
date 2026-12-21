@@ -162,23 +162,19 @@ fn platform_parts(
     descriptor: &serde_json::Value,
     manifest: &serde_json::Value,
 ) -> Result<(Option<String>, Option<String>, Option<String>)> {
-    Ok(match descriptor["platform"].as_object() {
-        Some(p) => {
-            let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-            (field("os"), field("architecture"), field("variant"))
-        }
-        None => {
-            let config_digest = strip_sha256(
-                manifest["config"]["digest"]
-                    .as_str()
-                    .context("image manifest has no config descriptor")?,
-            )?;
-            let config = checked_json(&blob(blobs, config_digest)?, Doc::Config)
-                .context("parsing image config")?;
-            let field = |key: &str| config[key].as_str().map(str::to_owned);
-            (field("os"), field("architecture"), field("variant"))
-        }
-    })
+    if let Some(p) = descriptor["platform"].as_object() {
+        let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        return Ok((field("os"), field("architecture"), field("variant")));
+    }
+    let config_digest = strip_sha256(
+        manifest["config"]["digest"]
+            .as_str()
+            .context("image manifest has no config descriptor")?,
+    )?;
+    let config =
+        checked_json(&blob(blobs, config_digest)?, Doc::Config).context("parsing image config")?;
+    let field = |key: &str| config[key].as_str().map(str::to_owned);
+    Ok((field("os"), field("architecture"), field("variant")))
 }
 
 // The error for a `platform` that more than one image matches.

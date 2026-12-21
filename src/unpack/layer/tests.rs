@@ -230,6 +230,7 @@ fn a_whiteout_whose_name_is_not_utf8_deletes_its_file() {
 
 #[test]
 fn an_entry_whose_host_path_passes_path_max_unpacks() {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     // TASK-251. tar wrote each entry by its full host path, so one longer than PATH_MAX
     // (4096 bytes) failed with "File name too long". 90 levels of 50 bytes is 4590.
     let tmp = tempfile::tempdir().unwrap();
@@ -257,7 +258,6 @@ fn an_entry_whose_host_path_passes_path_max_unpacks() {
 
     // Read back the same way, one directory at a time, since the full path is too long
     // for the test to name.
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let open = |at: &OwnedFd, name: &str| {
         rustix::fs::openat(at, name, OFlags::PATH | OFlags::DIRECTORY, Mode::empty()).unwrap()
     };

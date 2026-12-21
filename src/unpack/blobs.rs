@@ -268,6 +268,8 @@ impl<R: Read> Read for Rehash<R> {
 }
 
 // A sink never fails, so a write error is the spool's.
+// By value, as `map_err` passes it.
+#[allow(clippy::needless_pass_by_value)]
 fn spool_err(err: std::io::Error) -> std::io::Error {
     std::io::Error::new(err.kind(), format!("writing the spool file: {err}"))
 }

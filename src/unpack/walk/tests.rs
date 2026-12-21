@@ -112,8 +112,8 @@ fn the_fast_path_opens_existing_directories_as_the_walk_does() {
 // The hook of the CI step that forces the walk keeps openat2 from answering.
 #[test]
 fn the_force_walk_hook_turns_the_fast_path_off() {
-    required!(openat2_answers(), NO_OPENAT2);
     use tar::EntryType::{Directory, Regular};
+    required!(openat2_answers(), NO_OPENAT2);
     let layer = tar_shapes(&[
         ("a/", Directory, ""),
         ("a/b/", Directory, ""),
@@ -135,8 +135,8 @@ fn the_force_walk_hook_turns_the_fast_path_off() {
 // answers nothing, and without it the fast path answers.
 #[test]
 fn the_force_walk_variable_takes_effect() {
-    required!(openat2_answers(), NO_OPENAT2);
     use tar::EntryType::{Directory, Regular};
+    required!(openat2_answers(), NO_OPENAT2);
     let forced = std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1");
     let layer = tar_shapes(&[("a/", Directory, ""), ("a/f", Regular, "1")]);
     let tmp = tempfile::tempdir().unwrap();
@@ -235,9 +235,9 @@ fn the_walk_refuses_a_lower_symlink_behind_an_own_one() {
 // Any other error keeps the fast path for each next file (the root-level `a/` tries none).
 #[test]
 fn openat2_is_not_tried_again_after_enosys_or_eperm() {
-    allow_fast_path();
     use rustix::io::Errno;
     use tar::EntryType::{Directory, Regular};
+    allow_fast_path();
     let layer = tar_shapes(&[
         ("a/", Directory, ""),
         ("a/f1", Regular, "1"),
@@ -267,6 +267,7 @@ fn openat2_is_not_tried_again_after_enosys_or_eperm() {
 #[test]
 fn an_entry_reached_through_a_lower_link_by_way_of_the_layers_own_link_is_refused() {
     use tar::EntryType::{Directory, Link, Regular, Symlink};
+    type Layer<'a> = &'a [(&'a str, tar::EntryType, &'a str)];
     let lower = tar_shapes(&[
         ("elsewhere/", Directory, ""),
         ("a/", Directory, ""),
@@ -274,7 +275,6 @@ fn an_entry_reached_through_a_lower_link_by_way_of_the_layers_own_link_is_refuse
         ("x", Symlink, "elsewhere"),
         ("d/x", Symlink, "../elsewhere"),
     ]);
-    type Layer<'a> = &'a [(&'a str, tar::EntryType, &'a str)];
     let shapes: [(&str, Layer); 9] = [
         (
             "own link to a lower link",
@@ -462,10 +462,10 @@ fn check_id_refuses_a_different_directory() {
 
 #[test]
 fn a_symlink_that_climbs_above_the_root_is_refused() {
+    use tar::EntryType::{Regular, Symlink};
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(dest.join("a")).unwrap();
-    use tar::EntryType::{Regular, Symlink};
     let layer = tar_entries(&[
         ("a/up", Symlink, 0o777, "../.."),
         ("a/up/x", Regular, 0o644, "x"),
@@ -480,10 +480,10 @@ fn a_symlink_that_climbs_above_the_root_is_refused() {
 
 #[test]
 fn a_symlink_loop_on_the_way_is_named_as_one() {
+    use tar::EntryType::{Regular, Symlink};
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
-    use tar::EntryType::{Regular, Symlink};
     let layer = tar_entries(&[
         ("l1", Symlink, 0o777, "l2"),
         ("l2", Symlink, 0o777, "l1"),
