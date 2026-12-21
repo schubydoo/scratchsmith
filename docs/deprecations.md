@@ -145,7 +145,7 @@ holds the file open, as it does a library. A file that the command names twice, 
 also given as `--add-binary`, can get a read for each. `pack` also refuses a file that was written
 in place after its read, by the same check as below.
 
-Past 256 files: past 256 files held open at once, or past half of a lower `ulimit -n`, `pack` keeps
+Past 256 files: past 256 files held open at once, or fewer under a low `ulimit -n`, `pack` keeps
 the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit `1`.
 Any other NSS module is copied from the file that its check read. Its copy must match the hash of
 that read, so a change in place is refused the same way.

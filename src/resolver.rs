@@ -720,8 +720,8 @@ pub(crate) fn read_start(root: &Path, path: &Path) -> Result<(StartFile, Vec<u8>
 }
 
 /// How many files the whole process holds open at most (one count across every resolution,
-/// `--add-binary` ones included), well under the usual limit of 1024 open files. It is never more
-/// than half of `ulimit -n`. A file past it is fingerprinted instead.
+/// `--add-binary` ones included), well under the usual limit of 1024 open files. A low `ulimit -n`
+/// lowers it (see `pin_cap`). A file past it is fingerprinted instead.
 pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1277,15 +1277,18 @@ thread_local!(pub(crate) static PIN_CAP: std::cell::Cell<Option<usize>> = const 
 thread_local!(static DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 fn pin_cap() -> usize {
+    // Each --add-binary file takes a slot, so a low `ulimit -n` must leave descriptors free for
+    // the rest of the pack: a walk of the image tree holds up to 32, and the output filters
+    // under GitHub Actions hold some too.
+    const REST: u64 = 48;
     #[cfg(test)]
     if let Some(cap) = PIN_CAP.with(std::cell::Cell::get) {
         return cap;
     }
-    // Each --add-binary file takes a slot, so a low `ulimit -n` must leave descriptors free for
-    // the rest of the pack.
     let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
-    let half = limit.map_or(MAX_PINS, |n| usize::try_from(n / 2).unwrap_or(MAX_PINS));
-    half.min(MAX_PINS)
+    limit.map_or(MAX_PINS, |n| {
+        usize::try_from((n / 2).min(n.saturating_sub(REST))).map_or(MAX_PINS, |n| n.min(MAX_PINS))
+    })
 }
 
 /// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
