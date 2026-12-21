@@ -3111,9 +3111,9 @@ printed <code>::add-mask::sha256:</code> blanks every job output that holds a di
 longer than 64 KiB is ended there.</p>
 <p>File commands still work: a hook can still write to <code>$GITHUB_OUTPUT</code>, <code>$GITHUB_ENV</code> and
 <code>$GITHUB_STEP_SUMMARY</code>.</p>
-<p>Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
-prints <code>error: writing stdout failed:</code> with the reason on standard error and exits 1. The line and
-the exit code come at the end of the command. So a <code>--push</code> still completes, and <code>pack --watch</code> does
+<p>Under GitHub Actions, as elsewhere, when a command fails to write its output to standard output,
+scratchsmith prints <code>error: writing stdout failed:</code> with the reason on standard error and exits 1.
+The line and the exit code come at the end of the command. So a <code>--push</code> still completes, and <code>pack --watch</code> does
 not print the line while it watches. An archive on standard output (<code>pack --oci-archive
 /dev/stdout</code>) is different. It does not go through the filter, so a failed write of the archive
 fails the pack at once, with <code>error: writing the OCI archive /dev/stdout:</code> and the reason. Under
