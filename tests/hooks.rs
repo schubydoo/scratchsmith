@@ -156,7 +156,7 @@ fn a_failed_pre_pack_hook_stops_the_pack() {
         "{}",
         text(&out.stderr)
     );
-    assert!(out.stdout.is_empty());
+    assert_eq!(text(&out.stdout), "", "stdout of the refused pack");
     assert!(!tmp.path().join("rootfs").exists());
     assert!(!tmp.path().join("post").exists());
 }

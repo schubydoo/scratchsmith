@@ -1,4 +1,5 @@
-//! Render the size + security report as text or JSON (`--format json` for CI gates).
+//! What the `--format text` and `--format json` reports share: the traits, the list of JSON
+//! Schemas and the re-exports. Each report is in its own submodule.
 
 mod diff;
 mod graph;
@@ -27,9 +28,8 @@ pub trait TextReport {
     fn to_text(&self) -> String;
 }
 
-// An untrusted value for a report line. Names, ids and the interpreter in the graph tree come
-// out of the packed binary and its search paths, so a line break in one would forge a line of
-// the tree.
+// An untrusted value for a line of the `graph`, `unpack` or `verify` report, such as a library
+// name out of the packed binary: a line break in one would forge a line of the report.
 fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     crate::display::escape_if_line_breaking(text)
 }

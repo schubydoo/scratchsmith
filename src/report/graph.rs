@@ -2,6 +2,7 @@
 
 use super::{shown, TextReport};
 use serde::Serialize;
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// One object in a dependency graph (`graph` subcommand): a resolved file plus the
 /// objects it directly needs, referenced by real path so every edge resolves to a node.
@@ -28,9 +29,9 @@ pub struct DepNode {
 pub struct DepGraphReport {
     /// The root object's id (the binary's real path).
     pub root: String,
-    /// The PT_INTERP loader's image path, if the binary is dynamic.
+    /// The `PT_INTERP` loader's image path, if the binary is dynamic.
     pub interpreter: Option<String>,
-    /// The C library the root loads through: `glibc` or `musl`. `None` with no PT_INTERP.
+    /// The C library the root loads through: `glibc` or `musl`. `None` with no `PT_INTERP`.
     pub libc: Option<crate::resolver::Libc>,
     /// The root the libraries were read under (`--sysroot`), `/` when unset. Node ids are
     /// paths read under it.
@@ -39,6 +40,9 @@ pub struct DepGraphReport {
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
+    /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
+    #[serde(skip)]
+    pub(crate) missing_shown: String,
 }
 
 impl TextReport for DepGraphReport {
@@ -53,20 +57,17 @@ impl TextReport for DepGraphReport {
         if let Some(root) = by_id.get(self.root.as_str()) {
             // A fixed word starts the line, so the binary's file name cannot start one, where
             // the runner would read a workflow command in it (TASK-432).
-            out.push_str(&format!(
-                "binary: {} ({})\n",
-                shown(&root.name),
-                shown(&root.id)
-            ));
+            let _ = writeln!(out, "binary: {} ({})", shown(&root.name), shown(&root.id));
             let mut seen = std::collections::HashSet::new();
             seen.insert(root.id.as_str());
             render_children(root, &by_id, &mut seen, "", &mut out);
         }
         if let Some(interp) = &self.interpreter {
-            out.push_str(&format!(
-                "interpreter: {}\n",
+            let _ = writeln!(
+                out,
+                "interpreter: {}",
                 crate::display::escape_if_line_breaking(interp)
-            ));
+            );
         }
         out.trim_end().to_string()
     }
@@ -90,13 +91,14 @@ fn render_children<'a>(
         let child_prefix = if last { "    " } else { "│   " };
         if let Some(child) = by_id.get(child_id.as_str()) {
             if seen.contains(child_id.as_str()) {
-                out.push_str(&format!("{prefix}{glyph}{} (*)\n", shown(&child.name)));
+                let _ = writeln!(out, "{prefix}{glyph}{} (*)", shown(&child.name));
             } else {
-                out.push_str(&format!(
-                    "{prefix}{glyph}{} ({})\n",
+                let _ = writeln!(
+                    out,
+                    "{prefix}{glyph}{} ({})",
                     shown(&child.name),
                     shown(&child.id)
-                ));
+                );
                 seen.insert(child.id.as_str());
                 render_children(child, by_id, seen, &format!("{prefix}{child_prefix}"), out);
             }
@@ -106,10 +108,11 @@ fn render_children<'a>(
         idx += 1;
         let (_, glyph) = branch(idx, total);
         // A raw DT_NEEDED string from the binary: escaped, or it could forge a line here.
-        out.push_str(&format!(
-            "{prefix}{glyph}{} (missing)\n",
+        let _ = writeln!(
+            out,
+            "{prefix}{glyph}{} (missing)",
             crate::display::escape_for_display(soname)
-        ));
+        );
     }
 }
 

@@ -209,6 +209,7 @@ fn archive_budget(meta: &std::fs::Metadata) -> Budget {
 }
 
 // The most bytes one archive entry may hold, and its stored name for an error.
+#[derive(Clone, Copy)]
 struct EntryLimit<'a> {
     name: &'a str,
     cap: u64,

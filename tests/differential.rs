@@ -245,10 +245,10 @@ fn source(layout: &Layout, object: usize) -> String {
     for c in &children {
         writeln!(src, "extern int f{}(void);", c.index).unwrap();
     }
-    let sum: String = children
-        .iter()
-        .map(|c| format!(" + f{}()", c.index))
-        .collect();
+    let mut sum = String::new();
+    for c in &children {
+        write!(sum, " + f{}()", c.index).unwrap();
+    }
     if object == 0 {
         let expect = total(&layout.libs, 0);
         writeln!(

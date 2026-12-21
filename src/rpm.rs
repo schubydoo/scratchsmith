@@ -24,11 +24,13 @@ use std::time::{Duration, Instant};
 /// question with a known answer, whether the database knows the package that provides `rpm`.
 /// The name of that package varies (`rpm-ndb` on openSUSE Leap), so the question is by
 /// capability and not by name.
+#[must_use]
 pub fn available() -> bool {
     available_in(Path::new("/"))
 }
 
 /// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
+#[must_use]
 pub fn available_in(root: &Path) -> bool {
     // The database is found as the root sees it. One that rpm would read elsewhere still counts,
     // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
@@ -48,6 +50,7 @@ pub fn available_in(root: &Path) -> bool {
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
 /// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
 /// is no working rpm, or when rpm answers a path that is not absolute.
+#[must_use]
 pub fn db_dir_in(root: &Path) -> Option<PathBuf> {
     let db = db_path()?;
     Some(root.join(db.strip_prefix("/").unwrap_or(&db)))
@@ -110,6 +113,10 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it. The list is a `Result` of its own: when only it
 /// fails, the owners are still known, and a caller that can do without the records keeps them.
+///
+/// # Errors
+///
+/// Fails when rpm cannot answer for a file or a package. Failed records are the inner `Result`.
 pub fn owners(
     root: &Path,
     files: &[(PathBuf, PathBuf)],
@@ -240,7 +247,9 @@ fn export_headers(root: &Path, wanted: &[&Nevra]) -> Result<Vec<u8>> {
     }
     let messages_cut = until_sent(&messages, &child, &mut grace_spent).err();
     let messages = {
-        let said = said.lock().unwrap_or_else(|e| e.into_inner());
+        let said = said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         said[said.len().saturating_sub(crate::proc::STDERR_KEPT)..].to_vec()
     };
     // Every kill of the group is done: only now is rpmdb reaped and its pid, the group's id,
@@ -453,9 +462,8 @@ fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
 // an rpm that reads a Berkeley DB can leave stale locks, then SIGKILL to the group after proc's
 // grace. The caller reaps it.
 fn stop(child: &std::process::Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-    }
+    let pid = rustix::process::Pid::from_child(child);
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
     // Ended includes a failed check, after which the pid may no longer be held.
     if !exited_within(child, crate::proc::GRACE) {
         crate::proc::kill_group(child);
@@ -476,9 +484,7 @@ enum Life {
 // group's id, so `kill_group` cannot reach another group.
 fn life(child: &std::process::Child) -> Life {
     use rustix::process::{waitid, WaitId, WaitIdOptions};
-    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
-        return Life::Unknown;
-    };
+    let pid = rustix::process::Pid::from_child(child);
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     match waitid(WaitId::Pid(pid), options) {
         Ok(None) => Life::Runs,
@@ -812,6 +818,10 @@ fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
 /// The package name of every header in a header list, in order, with `None` for a header
 /// that carries no readable key. A byte-level entry point for fuzzing: it runs the reader that
 /// `--packages` reads `rpmdb --exportdb` with, and the same field reads, on any bytes.
+///
+/// # Errors
+///
+/// Fails when `list` is not a header list, is cut short, or declares a header over rpm's limits.
 pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
     let mut names = Vec::new();
     let mut headers = Headers::new(list);
@@ -876,6 +886,11 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// Berkeley DB backend an environment lock and region files. None is
 /// part of the data and a reader rebuilds what it needs, so they are left behind here. For
 /// the sqlite backend that leaves one file.
+///
+/// # Errors
+///
+/// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails or
+/// writes no database.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let tmp = crate::tempdir::private_tempdir(".tmp")
         .context("creating a directory to build the rpm database in")?;
@@ -982,6 +997,7 @@ mod tests {
     // sleep is short, so a failed run leaves nothing for long, and the stop beats its end.
     #[test]
     fn take_pipes_stops_and_reaps_a_child_without_its_pipes() {
+        use std::os::unix::process::ExitStatusExt;
         let mut command = std::process::Command::new("/bin/sleep");
         command
             .arg("5")
@@ -1003,7 +1019,6 @@ mod tests {
             .try_wait()
             .unwrap()
             .expect("take_pipes reaped the child");
-        use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
         assert!(started.elapsed() < Duration::from_secs(4));
     }
@@ -1089,7 +1104,10 @@ mod tests {
         // refuses every helper thread fails here with "1 at once".
         let peak = peak.load(SeqCst);
         assert!(peak > 1 && peak <= QUERIES_AT_ONCE, "{peak} at once");
-        assert!(in_parallel(&[] as &[usize], |_| Ok(())).unwrap().is_empty());
+        assert_eq!(
+            in_parallel(&[] as &[usize], |_| Ok(())).unwrap(),
+            [] as [(); 0]
+        );
 
         // Job 30 fails early and job 7 fails late: the error is job 7's, the first in order,
         // and every job before it ran, as in a loop. After a failure workers stop taking
@@ -1199,10 +1217,11 @@ mod tests {
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
     fn header(name: &str, epoch: Option<u32>, version: &str, release: &str, arch: &str) -> Vec<u8> {
+        let len = |n: usize| u32::try_from(n).unwrap();
         let mut index = Vec::new();
         let mut data = Vec::new();
         let string = |tag: u32, value: &str, data: &mut Vec<u8>, index: &mut Vec<u8>| {
-            for field in [tag, TYPE_STRING, data.len() as u32, 1] {
+            for field in [tag, TYPE_STRING, len(data.len()), 1] {
                 index.extend_from_slice(&field.to_be_bytes());
             }
             data.extend_from_slice(value.as_bytes());
@@ -1217,14 +1236,14 @@ mod tests {
             while data.len() % 4 != 0 {
                 data.push(0);
             }
-            for field in [TAG_EPOCH, TYPE_INT32, data.len() as u32, 1] {
+            for field in [TAG_EPOCH, TYPE_INT32, len(data.len()), 1] {
                 index.extend_from_slice(&field.to_be_bytes());
             }
             data.extend_from_slice(&epoch.to_be_bytes());
         }
         let mut out = MAGIC.to_vec();
-        out.extend_from_slice(&((index.len() / 16) as u32).to_be_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(&len(index.len() / 16).to_be_bytes());
+        out.extend_from_slice(&len(data.len()).to_be_bytes());
         out.extend_from_slice(&index);
         out.extend_from_slice(&data);
         out
@@ -1308,13 +1327,21 @@ mod tests {
         );
         assert!(filter_headers(&[], &[&want_glibc]).is_err());
         // Nothing wanted is nothing kept, from any list.
-        assert!(filter_headers(&list, &[]).unwrap().is_empty());
+        assert_eq!(filter_headers(&list, &[]).unwrap(), [] as [u8; 0]);
     }
 
     // TASK-453: a header past rpm's own limits is refused from its 16-byte lead, before its
     // body is read; one at the limits is read, in reads of at most 64 KiB, as bytes arrive.
     #[test]
     fn the_header_cap_is_rpms_own_and_reads_stay_small() {
+        // A list, and the largest read asked of it.
+        struct Asks<'a>(&'a [u8], usize);
+        impl std::io::Read for Asks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
         let lead = |entries: u32, data: u32| {
             let mut lead = MAGIC.to_vec();
             lead.extend_from_slice(&entries.to_be_bytes());
@@ -1326,13 +1353,6 @@ mod tests {
             assert!(format!("{err:#}").contains("over rpm's own"), "{err:#}");
         }
         // At the limits the lead passes, and the list then ends inside the body.
-        struct Asks<'a>(&'a [u8], usize);
-        impl std::io::Read for Asks<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.1 = self.1.max(buf.len());
-                self.0.read(buf)
-            }
-        }
         let at_cap = [lead(0xffff, 0x0fff_ffff), vec![0; 100_000]].concat();
         let mut headers = Headers::new(Asks(&at_cap, 0));
         let err = headers.next_header().unwrap_err();
