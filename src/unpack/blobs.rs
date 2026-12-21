@@ -1,7 +1,7 @@
 //! The verified blobs of an archive, the reader that hashes one again as it is used, the spool
 //! files that hold a piped archive's blobs and the layer being applied, and the capped gunzip.
 
-use super::limits::{shown, MAX_JSON_BYTES, MAX_LAYER_BYTES, SHOWN_MAX};
+use super::limits::{shown, Source, MAX_JSON_BYTES, MAX_LAYER_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::image::hex;
 use anyhow::{bail, Context, Result};
@@ -115,13 +115,13 @@ pub(super) fn spool_file(dir: &Path) -> Result<std::fs::File> {
 thread_local!(static SPOOL_FILES: std::cell::RefCell<Vec<std::fs::File>> =
     const { std::cell::RefCell::new(Vec::new()) });
 
-// Every verified blob: where each sits in `file`, by its sha256 hex digest. `file` is the
-// archive itself when it is a regular file (`in_place`), and for a pipe the spool file.
+// Every verified blob: where each sits in `file` (its start and length), by its sha256 hex
+// digest. `file` is the archive itself for `Source::File`, and for `Source::Pipe` the spool file.
 #[derive(Debug)]
 pub(super) struct Blobs {
     pub(super) file: std::fs::File,
     pub(super) at: HashMap<String, (u64, u64)>,
-    pub(super) in_place: bool,
+    pub(super) source: Source,
 }
 
 impl Blobs {
@@ -130,18 +130,17 @@ impl Blobs {
     }
 
     pub(super) fn reader<'a>(&'a self, digest: &'a str) -> Result<Region<'a>> {
-        let &(start, len) = self.at.get(digest).with_context(|| {
+        let &at = self.at.get(digest).with_context(|| {
             format!(
                 "archive is missing blob sha256:{}",
                 shown(digest, SHOWN_MAX)
             )
         })?;
-        let name = if self.in_place {
-            "the OCI archive"
-        } else {
-            SPOOL
+        let name = match self.source {
+            Source::File => "the OCI archive",
+            Source::Pipe => SPOOL,
         };
-        Ok(Region::new(&self.file, name, digest, start, len))
+        Ok(Region::new(&self.file, name, digest, at))
     }
 }
 
@@ -158,12 +157,12 @@ pub(super) struct Region<'a> {
 }
 
 impl<'a> Region<'a> {
+    // `start` and `len` come as one pair, as `Blobs::at` holds them.
     pub(super) fn new(
         file: &'a std::fs::File,
         name: &'static str,
         digest: &'a str,
-        start: u64,
-        len: u64,
+        (start, len): (u64, u64),
     ) -> Self {
         Region {
             file,

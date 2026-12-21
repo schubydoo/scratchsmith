@@ -27,9 +27,9 @@ fn a_walk_through_dot_dot_counts_the_path_where_it_lands() {
         std::os::unix::fs::symlink(&link, dest.join("s")).unwrap();
         let dest = std::fs::canonicalize(&dest).unwrap();
         let rel = format!("s/{rel}");
-        let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut 0);
+        let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, None);
         if fits {
-            let (_, image) = walked.unwrap().unwrap();
+            let Walked { image, .. } = walked.unwrap().unwrap();
             assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
         } else {
             let err = walked.unwrap_err();
@@ -83,12 +83,20 @@ fn the_fast_path_opens_existing_directories_as_the_walk_does() {
     std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
     let own = std::collections::HashSet::new();
     let rel = Path::new("a/b");
-    let (mut held, mut made, mut fast) = (None, 0, true);
+    let (mut held, mut fast) = (None, true);
     let root = held_root(&mut held, tmp.path(), rel).unwrap();
     let (tries, hits) = (openat2_tries(), openat2_hits());
-    let (fd, image) = make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+    let Walked {
+        dir: fd,
+        image,
+        made,
+    } = make_dir_in_root(root, rel, &own, &mut fast).unwrap();
     assert_eq!((openat2_tries(), openat2_hits()), (tries + 1, hits + 1));
-    let (walked_fd, walked) = walk_in_root(tmp.path(), rel, Walk::Make, Some(&own), &mut 0)
+    let Walked {
+        dir: walked_fd,
+        image: walked,
+        ..
+    } = walk_in_root(tmp.path(), rel, Walk::Make, Some(&own))
         .unwrap()
         .unwrap();
     assert_eq!(image, walked);
@@ -98,7 +106,7 @@ fn the_fast_path_opens_existing_directories_as_the_walk_does() {
     assert_eq!((made, fast), (0, true));
     // A `.` part gives the walk's image path too.
     let rel = Path::new("a/./b");
-    let (_, image) = make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+    let Walked { image, .. } = make_dir_in_root(root, rel, &own, &mut fast).unwrap();
     assert_eq!(openat2_hits(), hits + 2);
     // Path equality skips an inner `.`, so compare the bytes.
     assert_eq!(image.as_os_str(), "/a/b");
@@ -510,7 +518,7 @@ fn a_whiteout_deletes_in_the_directory_it_opened_not_by_path() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret"), b"out").unwrap();
 
-    let (dir, _) = open_dir_in_root(&dest, Path::new("a")).unwrap().unwrap();
+    let Walked { dir, .. } = open_dir_in_root(&dest, Path::new("a")).unwrap().unwrap();
     std::fs::rename(dest.join("a"), dest.join("b")).unwrap();
     std::os::unix::fs::symlink(&outside, dest.join("a")).unwrap();
     remove_at(&dir, OsStr::new("secret"), &dest.join("a")).unwrap();
@@ -539,8 +547,7 @@ fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
     // 4 KiB of link text and 61 KiB of entry path: each under the limit, past it together.
     let rel = format!("s/{}", vec![part.as_str(); 241].join("/"));
     assert!(rel.len() < MAX_IMAGE_PATH);
-    let mut made = 0;
-    let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap_err();
+    let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, None).unwrap_err();
     assert!(
         format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
         "{err:#}"
@@ -548,8 +555,9 @@ fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
     // Without the link the same entry path resolves within the limit.
     let other = "z".repeat(255);
     let rel = vec![other.as_str(); 241].join("/");
-    let mut made = 0;
-    walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap();
+    let Walked { made, .. } = walk_in_root(&dest, Path::new(&rel), Walk::Make, None)
+        .unwrap()
+        .unwrap();
     assert_eq!(made, 241);
 }
 

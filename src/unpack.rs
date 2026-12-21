@@ -27,7 +27,7 @@ use self::blobs::{
 use self::images::{docker_manifest_agrees, manifest_for, platform_of, strip_sha256};
 use self::json::{checked_json, Doc};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
-use self::limits::{gib, shown, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
+use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::UnpackReport;
@@ -174,8 +174,8 @@ fn run_within(
                 &spooled,
             )?;
             stored.check(digest)?;
-            Region::new(&spooled, SPOOL, digest, 0, len)
-        } else if media.ends_with("tar") && blobs.in_place {
+            Region::new(&spooled, SPOOL, digest, (0, len))
+        } else if media.ends_with("tar") && blobs.source == Source::File {
             // Copied as it is, so MAX_ENTRY_BYTES, which `read_archive` held it to, bounds it.
             spooled = spool_file(&spool)?;
             let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, &spooled);
@@ -193,7 +193,7 @@ fn run_within(
             out.flush().map_err(spool_err)?;
             drop(out);
             stored.check(digest)?;
-            Region::new(&spooled, SPOOL, digest, 0, stored_len)
+            Region::new(&spooled, SPOOL, digest, (0, stored_len))
         } else if media.ends_with("tar") {
             // A piped archive's blob is in the spool already: read it in place, no second copy.
             blobs.reader(digest)?

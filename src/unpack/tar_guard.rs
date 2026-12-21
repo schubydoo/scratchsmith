@@ -1,6 +1,6 @@
 //! Bound what the tar crate reads of the OCI archive before `read_archive` sees an entry.
 
-use super::limits::{MAX_PIPE_BYTES, META_MAX};
+use super::limits::{Budget, Source, MAX_PIPE_BYTES, META_MAX};
 use std::io::Read;
 
 // The OCI archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
@@ -13,7 +13,7 @@ pub(super) struct TarGuard<R> {
     inner: R,
     read: u64,
     max: u64,
-    pipe: bool,
+    source: Source,
     // Where the next header or sparse extension block starts, while it still follows tar.
     next: Option<u64>,
     at: Block,
@@ -29,16 +29,22 @@ enum Block {
     Header,
     // A GNU sparse extension block, with the blocks the chain may still take and the length of
     // the data that follows the chain.
-    SparseExt { left: u64, size: u64 },
+    SparseExt(SparseChain),
+}
+
+#[derive(Clone, Copy)]
+struct SparseChain {
+    left: u64,
+    size: u64,
 }
 
 impl<R: Read> TarGuard<R> {
-    pub(super) fn new(inner: R, max: u64, pipe: bool) -> Self {
+    pub(super) fn new(inner: R, budget: &Budget) -> Self {
         TarGuard {
             inner,
             read: 0,
-            max,
-            pipe,
+            max: budget.left,
+            source: budget.source,
             next: Some(0),
             at: Block::Header,
             block: Vec::with_capacity(512),
@@ -74,7 +80,7 @@ impl<R: Read> TarGuard<R> {
                 let block = std::mem::take(&mut self.block);
                 match self.at {
                     Block::Header => self.header(&block, pos)?,
-                    Block::SparseExt { left, size } => self.sparse_ext(&block, pos, left, size)?,
+                    Block::SparseExt(chain) => self.sparse_ext(&block, pos, chain)?,
                 }
             }
         }
@@ -141,10 +147,10 @@ impl<R: Read> TarGuard<R> {
             match header.as_gnu() {
                 Some(gnu) if gnu.is_extended() => {
                     self.next = Some(end);
-                    self.at = Block::SparseExt {
+                    self.at = Block::SparseExt(SparseChain {
                         left: META_MAX / 512,
                         size,
-                    };
+                    });
                     return Ok(());
                 }
                 Some(_) => {}
@@ -159,8 +165,8 @@ impl<R: Read> TarGuard<R> {
     }
 
     // A sparse extension block that ends at `end`.
-    fn sparse_ext(&mut self, block: &[u8], end: u64, left: u64, size: u64) -> std::io::Result<()> {
-        if left == 0 {
+    fn sparse_ext(&mut self, block: &[u8], end: u64, chain: SparseChain) -> std::io::Result<()> {
+        if chain.left == 0 {
             return Err(std::io::Error::other(format!(
                 "refusing a GNU sparse entry in the OCI archive whose extension blocks run past \
                  {META_MAX} bytes"
@@ -169,12 +175,12 @@ impl<R: Read> TarGuard<R> {
         // `isextended`, at byte 504 of an extension block.
         if block[504] == 1 {
             self.next = Some(end);
-            self.at = Block::SparseExt {
-                left: left - 1,
-                size,
-            };
+            self.at = Block::SparseExt(SparseChain {
+                left: chain.left - 1,
+                size: chain.size,
+            });
         } else {
-            self.after(end, size);
+            self.after(end, chain.size);
         }
         Ok(())
     }
@@ -206,10 +212,11 @@ impl<R: Read> Read for TarGuard<R> {
         let n = self.inner.read(buf)?;
         self.read += n as u64;
         if self.read > self.max {
-            return Err(std::io::Error::other(if self.pipe {
-                format!("the piped OCI archive runs past {MAX_PIPE_BYTES} bytes (16 GiB); refusing")
-            } else {
-                "the OCI archive grew while unpack read it; refusing".to_string()
+            return Err(std::io::Error::other(match self.source {
+                Source::Pipe => format!(
+                    "the piped OCI archive runs past {MAX_PIPE_BYTES} bytes (16 GiB); refusing"
+                ),
+                Source::File => "the OCI archive grew while unpack read it; refusing".to_string(),
             }));
         }
         self.follow(&buf[..n])?;

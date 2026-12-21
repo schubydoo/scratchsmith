@@ -13,7 +13,7 @@ fn a_short_spool_region_is_an_unexpected_eof() {
     let file = tempfile::tempfile().unwrap();
     file.write_all_at(b"abc", 0).unwrap();
     let mut bytes = Vec::new();
-    let err = Region::new(&file, SPOOL, "ab12", 1, 8)
+    let err = Region::new(&file, SPOOL, "ab12", (1, 8))
         .read_to_end(&mut bytes)
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");

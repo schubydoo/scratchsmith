@@ -28,12 +28,12 @@ fn a_blob_stored_many_times_is_spooled_once() {
     std::fs::write(&path, tar_of(&entries)).unwrap();
     let spool = spool_file(tmp.path()).unwrap();
     let Layout { blobs, .. } = read_archive(&path, spool.try_clone().unwrap()).unwrap();
-    assert!(blobs.in_place);
+    assert_eq!(blobs.source, Source::File);
     assert_eq!(spool.metadata().unwrap().len(), 0);
     assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
     let fifo = piped(tmp.path(), tar_of(&entries));
     let Layout { blobs, .. } = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap();
-    assert!(!blobs.in_place);
+    assert_eq!(blobs.source, Source::Pipe);
     assert_eq!(blobs.file.metadata().unwrap().len(), body.len() as u64);
     assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
 
@@ -249,30 +249,38 @@ fn read_archive_skips_unused_sparse_entries_unread() {
 
 #[test]
 fn an_entry_reading_past_the_archive_size_fails() {
-    let mut budget = 16;
+    let mut budget = Budget {
+        left: 16,
+        source: Source::File,
+    };
     let mut buf = Vec::new();
     read_bounded(
         &b"0123456789abcdef"[..],
         &mut budget,
-        16,
-        false,
-        "index.json",
+        EntryLimit {
+            name: "index.json",
+            cap: 16,
+        },
         &mut buf,
     )
     .unwrap();
     assert_eq!(
-        (buf.len(), budget),
+        (buf.len(), budget.left),
         (16, 0),
         "exactly the archive size is fine"
     );
 
-    let mut budget = 16;
+    let mut budget = Budget {
+        left: 16,
+        source: Source::File,
+    };
     let err = read_bounded(
         std::io::repeat(0),
         &mut budget,
-        64,
-        false,
-        "index.json\u{1b}[2J",
+        EntryLimit {
+            name: "index.json\u{1b}[2J",
+            cap: 64,
+        },
         &mut std::io::sink(),
     )
     .unwrap_err();
@@ -284,13 +292,17 @@ fn an_entry_reading_past_the_archive_size_fails() {
         "the entry name must be escaped: {msg}"
     );
 
-    let mut budget = 16;
+    let mut budget = Budget {
+        left: 16,
+        source: Source::Pipe,
+    };
     let err = read_bounded(
         std::io::repeat(0),
         &mut budget,
-        64,
-        true,
-        "index.json",
+        EntryLimit {
+            name: "index.json",
+            cap: 64,
+        },
         &mut std::io::sink(),
     )
     .unwrap_err()
@@ -302,26 +314,34 @@ fn an_entry_reading_past_the_archive_size_fails() {
 fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
     // A sparse or huge file on disk reports a huge length, and a pipe gets a 16 GiB budget,
     // so the budget alone lets one entry fill memory.
-    let mut budget = u64::MAX;
+    let mut budget = Budget {
+        left: u64::MAX,
+        source: Source::Pipe,
+    };
     let mut buf = Vec::new();
     read_bounded(
         &b"01234567"[..],
         &mut budget,
-        8,
-        true,
-        "index.json",
+        EntryLimit {
+            name: "index.json",
+            cap: 8,
+        },
         &mut buf,
     )
     .unwrap();
     assert_eq!(buf.len(), 8, "exactly the cap is fine");
 
-    let mut budget = u64::MAX;
+    let mut budget = Budget {
+        left: u64::MAX,
+        source: Source::Pipe,
+    };
     let err = read_bounded(
         std::io::repeat(0),
         &mut budget,
-        8,
-        true,
-        "blobs/sha256/x\u{1b}[2J",
+        EntryLimit {
+            name: "blobs/sha256/x\u{1b}[2J",
+            cap: 8,
+        },
         &mut std::io::sink(),
     )
     .unwrap_err()
@@ -362,7 +382,8 @@ fn a_pipe_archive_has_a_total_budget() {
     });
     // `metadata` does not open the FIFO, so the writer still meets the read below.
     let meta = std::fs::metadata(&fifo).unwrap();
-    assert_eq!(archive_budget(&meta), MAX_PIPE_BYTES);
+    let budget = archive_budget(&meta);
+    assert_eq!((budget.left, budget.source), (MAX_PIPE_BYTES, Source::Pipe));
     let Layout { blobs, .. } =
         read_archive(&fifo, spool_file(tmp.path()).unwrap()).expect("an honest pipe still unpacks");
     assert!(blobs.contains_key(&digest));
@@ -481,18 +502,16 @@ fn read_archive_bounds_a_huge_name_in_each_refusal() {
 fn read_bounded_bounds_a_huge_name_in_each_refusal() {
     let huge = "\x1f".repeat(1 << 20);
     let mut bad = Vec::new();
-    for (budget, cap, pipe, words) in [
-        (u64::MAX, 8, false, "is larger than 8 bytes"),
-        (16, 64, true, "takes the piped archive past"),
-        (16, 64, false, "more bytes than the archive itself"),
+    for (left, cap, source, words) in [
+        (u64::MAX, 8, Source::File, "is larger than 8 bytes"),
+        (16, 64, Source::Pipe, "takes the piped archive past"),
+        (16, 64, Source::File, "more bytes than the archive itself"),
     ] {
-        let mut budget = budget;
+        let mut budget = Budget { left, source };
         let err = read_bounded(
             std::io::repeat(0),
             &mut budget,
-            cap,
-            pipe,
-            &huge,
+            EntryLimit { name: &huge, cap },
             &mut std::io::sink(),
         )
         .unwrap_err();
@@ -520,13 +539,17 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
         "{err}"
     );
 
-    let mut budget = u64::MAX;
+    let mut budget = Budget {
+        left: u64::MAX,
+        source: Source::Pipe,
+    };
     let err = read_bounded(
         std::io::repeat(0),
         &mut budget,
-        8,
-        true,
-        forged,
+        EntryLimit {
+            name: forged,
+            cap: 8,
+        },
         &mut std::io::sink(),
     )
     .unwrap_err();
@@ -549,13 +572,17 @@ fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
         )),
         "{err}"
     );
-    let mut budget = u64::MAX;
+    let mut budget = Budget {
+        left: u64::MAX,
+        source: Source::Pipe,
+    };
     let err = read_bounded(
         std::io::repeat(0),
         &mut budget,
-        8,
-        true,
-        quoted,
+        EntryLimit {
+            name: quoted,
+            cap: 8,
+        },
         &mut std::io::sink(),
     )
     .unwrap_err();

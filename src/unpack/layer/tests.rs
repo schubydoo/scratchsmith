@@ -34,8 +34,10 @@ fn a_marker_naming_no_file_is_no_deletion() {
     let canon = std::fs::canonicalize(&dest).unwrap();
     for stripped in ["", ".", "..", "a/b"] {
         apply_whiteout(
-            &canon,
-            &dest,
+            Dest {
+                canon: &canon,
+                given: &dest,
+            },
             Path::new("d"),
             OsStr::new(stripped),
             &mut Default::default(),
@@ -612,8 +614,10 @@ fn whiteout_refuses_to_delete_through_a_symlink_out_of_dest() {
         )
         .unwrap_err();
         apply_whiteout(
-            &canon,
-            &dest,
+            Dest {
+                canon: &canon,
+                given: &dest,
+            },
             Path::new("etc"),
             OsStr::new(stripped),
             &mut Default::default(),
@@ -673,8 +677,10 @@ fn a_whiteout_follows_an_image_symlink_with_dest_as_root() {
         let (dir, name) = marker.split_once("/.wh.").unwrap();
         let canon = std::fs::canonicalize(&dest).unwrap();
         apply_whiteout(
-            &canon,
-            &dest,
+            Dest {
+                canon: &canon,
+                given: &dest,
+            },
             Path::new(dir),
             OsStr::new(name),
             &mut Default::default(),
@@ -703,8 +709,10 @@ fn a_whiteout_through_a_link_clears_the_record_where_it_deleted() {
     std::os::unix::fs::symlink("/usr/lib", dest.join("lib")).unwrap();
     let canon = std::fs::canonicalize(&dest).unwrap();
     apply_whiteout(
-        &canon,
-        &dest,
+        Dest {
+            canon: &canon,
+            given: &dest,
+        },
         Path::new("lib"),
         OsStr::new("su"),
         &mut applied,
@@ -750,8 +758,10 @@ fn a_symlink_loop_in_a_whiteout_path_deletes_nothing() {
     .unwrap_err();
     let canon = std::fs::canonicalize(&dest).unwrap();
     apply_whiteout(
-        &canon,
-        &dest,
+        Dest {
+            canon: &canon,
+            given: &dest,
+        },
         Path::new("loop"),
         OsStr::new("x"),
         &mut Default::default(),
@@ -1019,4 +1029,33 @@ fn the_records_kept_across_layers_stop_at_the_limit() {
         "{err:#}"
     );
     apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
+}
+
+// TASK-514: a whiteout's errors name the directory as the user gave it, not its canonical path.
+#[test]
+fn a_whiteout_error_names_the_target_as_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("out/d")).unwrap();
+    let given = tmp.path().join("link");
+    std::os::unix::fs::symlink("out", &given).unwrap();
+    // A name past NAME_MAX, so the stat fails, as root too.
+    let name = "n".repeat(300);
+    let layer = tar_of(&[(&format!("d/.wh.{name}"), b"")]);
+    let err = apply_layer(Cursor::new(&layer), &given, &mut Applied::default()).unwrap_err();
+    let shown = given.join("d").join(&name);
+    assert_eq!(err.to_string(), format!("stat \"{}\"", shown.display()));
+}
+
+// TASK-514: a whiteout beneath a regular file fails, and the walk names the place under its root.
+#[test]
+fn a_whiteout_beneath_a_lower_file_names_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = std::fs::canonicalize(tmp.path()).unwrap();
+    std::fs::write(dest.join("f"), b"x").unwrap();
+    let layer = tar_of(&[("f/.wh.x", b"")]);
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("opening \"{}\"", dest.join("f").display())
+    );
 }
