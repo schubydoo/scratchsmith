@@ -786,6 +786,29 @@ fn a_manifest_json_for_one_platform_leaves_another_to_unpack() {
     assert_eq!(std::fs::read(out.join("who")).unwrap(), b"arm");
 }
 
+// TASK-685: manifest.json may name an image that index.json lists only through a nested index.
+#[test]
+fn a_manifest_json_that_names_an_image_of_a_nested_index_unpacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let arm = test_image("arm64", "arm");
+    let inner = serde_json::json!({ "manifests": [{ "digest": digest_of(&arm.manifest) }] });
+    // The nested index takes the place of an image's manifest, so that index.json lists it.
+    let nested = TestImage {
+        manifest: serde_json::to_vec(&inner).unwrap(),
+        ..test_image("arm64", "arm")
+    };
+    let archive = docker_save(
+        tmp.path(),
+        &[&shown, &nested],
+        &serde_json::json!([loads(&arm)]),
+        &[&arm],
+    );
+    let out = tmp.path().join("out");
+    run(&archive, &out).unwrap();
+    assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+}
+
 // The platform is the one docker load reads, from the config: an index descriptor that
 // labels the hidden amd64 image arm64 does not hide it.
 #[test]

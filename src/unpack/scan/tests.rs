@@ -102,6 +102,30 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
     }
 }
 
+// TASK-685: a PAX global header is no entry to the scan, so a marker for the path it names is no
+// conflict and deletes the lower file.
+#[test]
+fn a_whiteout_of_the_path_a_pax_global_header_names_applies() {
+    let body = b"20 comment=a commit\n";
+    let mut layer = raw_entry(
+        tar::EntryType::XGlobalHeader,
+        "d/x",
+        body.len() as u64,
+        body,
+    );
+    layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "d/.wh.x", 0, &[]));
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("d")).unwrap();
+    std::fs::write(tmp.path().join("d/x"), b"lower").unwrap();
+    apply_layer(
+        Cursor::new(&ended(layer)),
+        tmp.path(),
+        &mut Applied::default(),
+    )
+    .unwrap();
+    assert!(!tmp.path().join("d/x").exists());
+}
+
 // A target where a lower layer made `var/run -> /run`, which holds `old.pid`.
 //
 // TASK-315 (F6). unpack followed `var/run -> /run`; a runtime that extracts each layer
