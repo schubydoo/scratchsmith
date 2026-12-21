@@ -1,5 +1,5 @@
-//! The verified blobs of an archive, each hashed again as it is read, and the spool files that
-//! hold a piped archive's blobs and the layer being applied.
+//! The verified blobs of an archive, the reader that hashes one again as it is used, the spool
+//! files that hold a piped archive's blobs and the layer being applied, and the capped gunzip.
 
 use super::limits::{shown, MAX_JSON_BYTES, MAX_LAYER_BYTES, SHOWN_MAX};
 use crate::display::printable;
