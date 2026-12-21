@@ -34,6 +34,7 @@ pub fn parse_size(s: &str) -> Result<u64> {
 }
 
 /// Format a byte count as a human-readable decimal size (e.g. `8.4 MB`) for messages.
+#[must_use]
 pub fn human_size(bytes: u64) -> String {
     for (unit, div) in [("GB", 1_000_000_000u64), ("MB", 1_000_000), ("KB", 1_000)] {
         if bytes >= div {

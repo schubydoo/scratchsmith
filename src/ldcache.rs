@@ -228,6 +228,7 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 /// [`climbing_soname_read`], whose cost is linear in the file size and whose memory is fixed.
 /// This list is for tests and fuzzing.
 #[doc(hidden)]
+#[must_use]
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
@@ -238,6 +239,7 @@ pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
 /// read a small, fixed number of times, and only the name it returns is copied (TASK-579). It
 /// holds every start and copies the whole name; [`climbing_soname_read`] holds at most 65536
 /// starts, refuses a file with more, and copies the name's first `NAME_KEPT_MAX` bytes.
+#[must_use]
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     match climbing_soname_in(bytes, usize::MAX) {
         Ok(found) => found.map(|(start, _)| name_at(bytes, start)),

@@ -33,6 +33,7 @@ pub enum Relro {
 
 impl Relro {
     /// The name the text report prints; the JSON value matches it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Relro::Full => "full",
@@ -79,6 +80,7 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
 
 /// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF.
 /// A byte-level entry point for fuzzing.
+#[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
     Elf::parse(bytes).ok().map(|elf| analyze_elf(&elf))
 }
@@ -131,6 +133,7 @@ fn analyze_elf(elf: &Elf) -> Hardening {
 
 impl Hardening {
     /// Which of the requested gates this binary violates.
+    #[must_use]
     pub fn violations(&self, gates: &[Gate]) -> Vec<Gate> {
         gates
             .iter()

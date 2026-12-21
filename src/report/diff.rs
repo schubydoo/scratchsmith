@@ -49,6 +49,7 @@ pub struct DiffReport {
 
 impl DiffReport {
     /// Whether the two trees differ at all — the signal for `diff --exit-code`.
+    #[must_use]
     pub fn has_changes(&self) -> bool {
         !self.added.is_empty()
             || !self.removed.is_empty()
