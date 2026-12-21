@@ -412,7 +412,8 @@ mod tests {
             "/usr/bin/id has NX"
         );
         let elf = Elf::parse(&bytes).unwrap();
-        let (phoff, phentsize) = (elf.header.e_phoff as usize, elf.header.e_phentsize as usize);
+        let phoff = usize::try_from(elf.header.e_phoff).unwrap();
+        let phentsize = usize::from(elf.header.e_phentsize);
         let types: Vec<u32> = elf.program_headers.iter().map(|ph| ph.p_type).collect();
         let stack = types
             .iter()

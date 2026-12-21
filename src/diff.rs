@@ -672,7 +672,7 @@ mod tests {
         use std::io::{Seek, SeekFrom, Write};
         // Small on purpose: this pins how a holey file compares, not the streaming, which no
         // unit test can tell apart from a whole-file read without a file larger than memory.
-        const SIZE: u64 = 1 << 20;
+        const SIZE: usize = 1 << 20;
         let tmp = tempfile::tempdir().unwrap();
         let (a, b, c) = (
             tmp.path().join("a"),
@@ -684,18 +684,18 @@ mod tests {
         fs::create_dir_all(&a).unwrap();
         let mut f = fs::File::create(a.join("big")).unwrap();
         f.write_all(b"head").unwrap();
-        f.seek(SeekFrom::Start(SIZE - 4)).unwrap();
+        f.seek(SeekFrom::Start(SIZE as u64 - 4)).unwrap();
         f.write_all(b"tail").unwrap();
         drop(f);
-        let mut full = vec![0u8; SIZE as usize];
+        let mut full = vec![0u8; SIZE];
         full[..4].copy_from_slice(b"head");
-        full[SIZE as usize - 4..].copy_from_slice(b"tail");
+        full[SIZE - 4..].copy_from_slice(b"tail");
         write(&b, "big", &full);
         // One byte set inside the hole, past the first chunk.
-        full[SIZE as usize / 2] = 1;
+        full[SIZE / 2] = 1;
         write(&c, "big", &full);
 
-        assert_eq!(scan(&a).unwrap().files[OsStr::new("big")].size, SIZE);
+        assert_eq!(scan(&a).unwrap().files[OsStr::new("big")].size, SIZE as u64);
         assert!(!build(&a, &b).unwrap().has_changes());
         assert_eq!(build(&a, &c).unwrap().changed, ["big"]);
     }
