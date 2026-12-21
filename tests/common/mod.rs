@@ -418,6 +418,8 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 /// by its own name shares its tag with every checkout that runs on the same daemon, and the
 /// cleanup of one run removes the image that another run is about to start. By default a pack
 /// stages the target of a link at its real path, so the image is the same with the link.
+/// The pack report is not: with no entrypoint set, it has the TASK-564 link warning, because the
+/// link's name differs from the target's.
 pub fn own_name(bin: &Path) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let name = bin.file_name().unwrap().to_str().unwrap();
