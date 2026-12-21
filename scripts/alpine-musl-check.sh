@@ -1,6 +1,6 @@
 #!/bin/sh
-# The Alpine CI job's in-container half (plan 025, slice 4). Run it inside alpine:3.21 with the
-# static musl scratchsmith:
+# The Alpine CI job's in-container half (plan 025, slice 4). Run it inside the job's ALPINE image
+# (ci.yml) with the static musl scratchsmith:
 #
 #   scripts/alpine-musl-check.sh <scratchsmith> <out-dir>
 #
@@ -13,8 +13,8 @@
 #    The runner then loads and runs the archive, where Docker is, and makes one HTTPS request
 #    with it, which needs the CA bundle at Alpine's /etc/ssl/cert.pem.
 # 3. `pack --oci-archive <out-dir>/static.tar <scratchsmith>`: a static program, packed where
-#    /sbin/ldconfig is Alpine's stub that exits 1. A static program has no loader, so the pack
-#    must not run it (TASK-302). The runner runs the archive's `--version`.
+#    /sbin/ldconfig is Alpine's stub, which writes no cache. A static program has no loader,
+#    so the pack must not run it (TASK-302). The runner runs the archive's `--version`.
 # 4. `pack go`, with Alpine's Go, of a module served by a file proxy (no network, so GOSUMDB is
 #    off): the default build, which is static, to <out-dir>/hello.tar, and with `--cgo`, which
 #    on Alpine is a dynamic musl program, to <out-dir>/hellocgo.tar (TASK-304). The runner runs

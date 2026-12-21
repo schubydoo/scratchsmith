@@ -123,8 +123,8 @@ for `gcc` too, the C compiler that `pack go --cgo` runs on the program's cgo cod
 included. If `CC`
 names another compiler, `pack go --cgo` runs that one instead, but `doctor` checks only `gcc`.
 
-`doctor` exits `0` whatever tools are missing, so it cannot gate a CI job. Under GitHub Actions,
-a failed write of its report to standard output exits `1` (see [In CI](usage.md#in-ci)). Each
+`doctor` exits `0` whatever tools are missing, so it cannot gate a CI job. A failed write of its
+report to standard output exits `1` (see [In CI](usage.md#in-ci)). Each
 row starts with `ok`, `warn` or `MISS`. `warn` means that the tool is present but cannot do all
 of its job on this host. `MISS` means that the tool was not found. Each command that `doctor`
 runs (a version command, or `rpmdb --help`) gets 5 seconds. A tool that does not answer in time is

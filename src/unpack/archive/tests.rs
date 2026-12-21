@@ -1,0 +1,735 @@
+use super::*;
+use crate::unpack::blobs::{blob, spool_file};
+use crate::unpack::fixtures::{
+    append_sparse, assert_escaped, blob_path, digest_of, ended, loads, padded, piped, raw_entry,
+    tar_of, tar_of_links, tar_of_raw_names, test_image, TestImage, EVIL,
+};
+use crate::unpack::layer::{apply_layer, Applied};
+use crate::unpack::limits::META_MAX;
+use crate::unpack::run;
+use std::io::Cursor;
+use std::path::PathBuf;
+
+// TASK-449: a blob stored many times in a piped archive is spooled once, so a small archive
+// cannot fill the target's file system. Each copy is still hashed, and a tampered copy still
+// refuses. TASK-571: an archive file spools no blob at all.
+#[test]
+fn a_blob_stored_many_times_is_spooled_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("dup.tar");
+    let body = vec![7u8; 4096];
+    let name = format!("blobs/sha256/{}", hex(Sha256::digest(&body)));
+    let entries: Vec<(&str, &[u8])> = vec![
+        (&name, &body),
+        (&name, &body),
+        (&name, &body),
+        ("index.json", b"{}"),
+    ];
+    std::fs::write(&path, tar_of(&entries)).unwrap();
+    let spool = spool_file(tmp.path()).unwrap();
+    let Layout { blobs, .. } = read_archive(&path, spool.try_clone().unwrap()).unwrap();
+    assert!(blobs.in_place);
+    assert_eq!(spool.metadata().unwrap().len(), 0);
+    assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+    let fifo = piped(tmp.path(), tar_of(&entries));
+    let Layout { blobs, .. } = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap();
+    assert!(!blobs.in_place);
+    assert_eq!(blobs.file.metadata().unwrap().len(), body.len() as u64);
+    assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+
+    let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
+    std::fs::write(&path, tar_of(&entries)).unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(
+        err.to_string().contains("does not match its content"),
+        "{err}"
+    );
+}
+
+#[test]
+fn read_archive_rejects_a_tampered_blob() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bad.tar");
+    // A blob whose bytes do not hash to the digest in its name.
+    std::fs::write(
+        &path,
+        tar_of(&[("blobs/sha256/deadbeef", b"not-that-hash")]),
+    )
+    .unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(
+        err.to_string().contains("does not match its content"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_archive_or_dir_you_typed_is_escaped_in_its_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("John's\nimage.tar");
+    let err = format!(
+        "{:#}",
+        read_archive(&missing, spool_file(tmp.path()).unwrap()).unwrap_err()
+    );
+    assert!(
+        err.contains("opening ") && err.contains("John\\'s\\nimage.tar"),
+        "{err}"
+    );
+    assert!(!err.contains('\n'), "{err}");
+
+    // An output directory under a file fails `resolving` it, by the same escape.
+    let file = tmp.path().join("John's\nfile");
+    std::fs::write(&file, b"x").unwrap();
+    let err = format!(
+        "{:#}",
+        apply_layer(
+            Cursor::new(&tar_of(&[])),
+            &file.join("dir"),
+            &mut Applied::default()
+        )
+        .unwrap_err()
+    );
+    assert!(err.contains("John\\'s\\nfile"), "{err}");
+    assert!(!err.contains('\n'), "{err}");
+}
+
+#[test]
+fn read_archive_skips_the_blobs_directory_entry() {
+    // A real skopeo/buildah export tars the layout dir, emitting a `blobs/sha256/`
+    // directory entry (trailing slash, empty body). It must not be hashed as a blob.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("ok.tar");
+    let body = b"layerbytes";
+    let digest = hex(Sha256::digest(body));
+
+    let mut ar = tar::Builder::new(Vec::new());
+    let mut dir = tar::Header::new_gnu();
+    dir.set_entry_type(tar::EntryType::Directory);
+    dir.set_size(0);
+    dir.set_mode(0o755);
+    dir.set_cksum();
+    ar.append_data(&mut dir, "blobs/sha256/", &b""[..]).unwrap();
+    let mut bh = tar::Header::new_gnu();
+    bh.set_size(body.len() as u64);
+    bh.set_mode(0o644);
+    bh.set_cksum();
+    ar.append_data(&mut bh, format!("blobs/sha256/{digest}"), &body[..])
+        .unwrap();
+    let mut ih = tar::Header::new_gnu();
+    ih.set_size(2);
+    ih.set_mode(0o644);
+    ih.set_cksum();
+    ar.append_data(&mut ih, "index.json", &b"{}"[..]).unwrap();
+    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+
+    let Layout {
+        blobs,
+        index: _index,
+        ..
+    } = read_archive(&path, spool_file(tmp.path()).unwrap())
+        .expect("a directory entry must not fail the archive");
+    assert!(blobs.contains_key(&digest), "the real blob is still read");
+}
+
+#[test]
+fn read_archive_accepts_dot_slash_entry_names() {
+    // What `tar -cf img.tar .` writes inside an OCI layout directory.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("dot.tar");
+    let body = b"layerbytes";
+    let digest = hex(Sha256::digest(body));
+    let blob = format!("./blobs/sha256/{digest}");
+    // Raw header names: tar's builder normalizes `./` away, so set the bytes by hand.
+    let mut ar = tar::Builder::new(Vec::new());
+    for (name, data) in [(blob.as_str(), &body[..]), ("./index.json", &b"{}"[..])] {
+        let mut h = tar::Header::new_gnu();
+        h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_cksum();
+        ar.append(&h, data).unwrap();
+    }
+    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let Layout { blobs, index, .. } = read_archive(&path, spool_file(tmp.path()).unwrap())
+        .expect("a ./ prefix names the same file");
+    assert!(blobs.contains_key(&digest));
+    assert_eq!(index, serde_json::json!({}));
+}
+
+#[test]
+fn read_archive_refuses_a_sparse_index_json_without_reading_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sparse.tar");
+    let mut ar = tar::Builder::new(Vec::new());
+    append_sparse(&mut ar, "index.json", 64 << 30);
+    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("\"index.json\" in the OCI archive"),
+        "{err}"
+    );
+}
+
+#[test]
+fn read_archive_refuses_a_second_index_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("two.tar");
+    std::fs::write(
+        &path,
+        tar_of(&[("index.json", b"{}"), ("index.json", b"{\"a\":1}")]),
+    )
+    .unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(err.to_string().contains("second index.json"), "{err}");
+}
+
+#[test]
+fn read_archive_refuses_index_json_and_its_dot_slash_twin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("twin.tar");
+    std::fs::write(
+        &path,
+        tar_of_raw_names(&[("index.json", b"{}"), ("./index.json", b"{}")]),
+    )
+    .unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    // The error quotes the name as stored, so the reader can find the entry.
+    assert!(
+        err.to_string()
+            .contains("second index.json (\"./index.json\")"),
+        "{err}"
+    );
+    // More `./` parts name the same file too, and cannot skip the check.
+    for twin in ["././index.json", ".//index.json"] {
+        std::fs::write(
+            &path,
+            tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
+        )
+        .unwrap();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+        assert!(
+            err.to_string().contains("second index.json"),
+            "{twin}: {err}"
+        );
+    }
+}
+
+#[test]
+fn read_archive_skips_unused_sparse_entries_unread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sparse.tar");
+    let body = b"layerbytes";
+    let digest = hex(Sha256::digest(body));
+    let sparse_blob = "0".repeat(64);
+    let mut ar = tar::Builder::new(Vec::new());
+    append_sparse(&mut ar, "oci-layout", 64 << 30);
+    let mut rest = tar_of(&[
+        (&format!("blobs/sha256/{digest}"), &body[..]),
+        ("index.json", b"{}"),
+    ]);
+    ar.get_mut().append(&mut rest);
+    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+
+    let Layout {
+        blobs,
+        index: _index,
+        ..
+    } = read_archive(&path, spool_file(tmp.path()).unwrap()).expect("unused entries are skipped");
+    assert!(blobs.contains_key(&digest));
+
+    // At a blob's name it is refused, still unread: reading it expands 64 GiB.
+    let mut ar = tar::Builder::new(Vec::new());
+    append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
+    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(err.to_string().contains("is not one"), "{err}");
+}
+
+#[test]
+fn an_entry_reading_past_the_archive_size_fails() {
+    let mut budget = 16;
+    let mut buf = Vec::new();
+    read_bounded(
+        &b"0123456789abcdef"[..],
+        &mut budget,
+        16,
+        false,
+        "index.json",
+        &mut buf,
+    )
+    .unwrap();
+    assert_eq!(
+        (buf.len(), budget),
+        (16, 0),
+        "exactly the archive size is fine"
+    );
+
+    let mut budget = 16;
+    let err = read_bounded(
+        std::io::repeat(0),
+        &mut budget,
+        64,
+        false,
+        "index.json\u{1b}[2J",
+        &mut std::io::sink(),
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("more bytes than the archive itself"), "{msg}");
+    assert!(!msg.contains("pipe"), "a file on disk is not a pipe: {msg}");
+    assert!(
+        !msg.contains('\u{1b}'),
+        "the entry name must be escaped: {msg}"
+    );
+
+    let mut budget = 16;
+    let err = read_bounded(
+        std::io::repeat(0),
+        &mut budget,
+        64,
+        true,
+        "index.json",
+        &mut std::io::sink(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("takes the piped archive past"), "{err}");
+}
+
+#[test]
+fn an_entry_past_its_own_cap_fails_whatever_the_budget() {
+    // A sparse or huge file on disk reports a huge length, and a pipe gets a 16 GiB budget,
+    // so the budget alone lets one entry fill memory.
+    let mut budget = u64::MAX;
+    let mut buf = Vec::new();
+    read_bounded(
+        &b"01234567"[..],
+        &mut budget,
+        8,
+        true,
+        "index.json",
+        &mut buf,
+    )
+    .unwrap();
+    assert_eq!(buf.len(), 8, "exactly the cap is fine");
+
+    let mut budget = u64::MAX;
+    let err = read_bounded(
+        std::io::repeat(0),
+        &mut budget,
+        8,
+        true,
+        "blobs/sha256/x\u{1b}[2J",
+        &mut std::io::sink(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("is larger than 8 bytes"), "{err}");
+    assert!(
+        !err.contains('\u{1b}'),
+        "the entry name must be escaped: {err}"
+    );
+}
+
+#[test]
+fn a_pipe_archive_has_a_total_budget() {
+    // A pipe reports no length, and it used to get an unlimited budget.
+    let tmp = tempfile::tempdir().unwrap();
+    let fifo = tmp.path().join("img.tar");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let body = b"layerbytes";
+    let digest = hex(Sha256::digest(body));
+    let data = tar_of(&[
+        (&format!("blobs/sha256/{digest}"), &body[..]),
+        ("index.json", b"{}"),
+    ]);
+    let writer = fifo.clone();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writer)
+            .and_then(|mut w| w.write_all(&data));
+    });
+    // `metadata` does not open the FIFO, so the writer still meets the read below.
+    let meta = std::fs::metadata(&fifo).unwrap();
+    assert_eq!(archive_budget(&meta), MAX_PIPE_BYTES);
+    let Layout { blobs, .. } =
+        read_archive(&fifo, spool_file(tmp.path()).unwrap()).expect("an honest pipe still unpacks");
+    assert!(blobs.contains_key(&digest));
+}
+
+#[test]
+fn an_archive_from_write_oci_archive_still_unpacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+    std::fs::write(root.join("usr/lib/libx.so.1.2"), b"x").unwrap();
+    std::os::unix::fs::symlink("libx.so.1.2", root.join("usr/lib/libx.so.1")).unwrap();
+    let archive = tmp.path().join("img.tar");
+    let staged = crate::stager::StagedTree {
+        root,
+        entrypoint: "/app".into(),
+        loader: None,
+        machine: None,
+        named: None,
+        named_linked: false,
+    };
+    crate::image::write_oci_archive(&staged, "t:1", &Default::default(), &archive).unwrap();
+
+    let dest = tmp.path().join("out");
+    let report = run(&archive, &dest).unwrap();
+    assert_eq!((report.layers, report.files), (1, 4));
+    assert_eq!(
+        std::fs::read(dest.join("usr/lib/libx.so.1.2")).unwrap(),
+        b"x"
+    );
+    assert_eq!(
+        std::fs::read_link(dest.join("usr/lib/libx.so.1")).unwrap(),
+        Path::new("libx.so.1.2")
+    );
+}
+
+#[test]
+fn read_archive_escapes_a_blob_name_and_tar_header_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bad.tar");
+    std::fs::write(&path, tar_of(&[(&format!("blobs/sha256/{EVIL}"), b"x")])).unwrap();
+    assert_escaped(&read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err());
+
+    // tar itself quotes a malformed header field, and the entry path, in its error.
+    let mut h = tar::Header::new_gnu();
+    h.set_path(EVIL).unwrap();
+    h.as_gnu_mut().unwrap().cksum = *b"\x1b[2J\n\0\0\0";
+    let mut bytes = h.as_bytes().to_vec();
+    bytes.resize(bytes.len() + 1024, 0);
+    std::fs::write(&path, bytes).unwrap();
+    assert_escaped(&read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err());
+}
+
+// What is wrong with the error's line, if anything, so a test can name every bad site.
+fn unbounded(err: &anyhow::Error) -> Option<String> {
+    let msg = format!("{err:#}");
+    let head: String = msg.chars().take(80).collect();
+    let ok =
+        msg.len() < 64 * 1024 && !msg.chars().any(char::is_control) && msg.contains("\\u{1f}\"…(+");
+    (!ok).then(|| format!("{} bytes: {head:?}", msg.len()))
+}
+
+// An archive whose one `kind` entry takes `name` through a GNU long name, after `before`.
+fn archive_with_long_name(before: &[u8], name: &str, kind: tar::EntryType) -> Vec<u8> {
+    let long = format!("{name}\0");
+    assert!(long.len() as u64 <= META_MAX);
+    let mut bytes = before.to_vec();
+    bytes.extend(raw_entry(
+        tar::EntryType::GNULongName,
+        "././@LongLink",
+        long.len() as u64,
+        long.as_bytes(),
+    ));
+    bytes.extend(raw_entry(kind, "x", 0, &[]));
+    ended(bytes)
+}
+
+// TASK-470: a refusal in `read_archive` or `read_bounded` quotes the stored name bounded,
+// so a GNU long name of 1 MiB yields a short line, and cannot forge words of ours.
+#[test]
+fn read_archive_bounds_a_huge_name_in_each_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("long.tar");
+    let huge = "\x1f".repeat(usize::try_from(META_MAX).unwrap() - 64);
+    let index = raw_entry(tar::EntryType::Regular, "index.json", 2, b"{}");
+    let mut bad = Vec::new();
+    for (before, name, kind, words) in [
+        (
+            &[][..],
+            format!("../{huge}"),
+            tar::EntryType::Regular,
+            "climbs above",
+        ),
+        (
+            &[][..],
+            format!("blobs/sha256/{huge}"),
+            tar::EntryType::Directory,
+            "is not one",
+        ),
+        (
+            &index[..],
+            format!("{huge}/../index.json"),
+            tar::EntryType::Regular,
+            "second index.json",
+        ),
+    ] {
+        std::fs::write(&path, archive_with_long_name(before, &name, kind)).unwrap();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+        assert!(err.to_string().contains(words), "{words}");
+        bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn read_bounded_bounds_a_huge_name_in_each_refusal() {
+    let huge = "\x1f".repeat(1 << 20);
+    let mut bad = Vec::new();
+    for (budget, cap, pipe, words) in [
+        (u64::MAX, 8, false, "is larger than 8 bytes"),
+        (16, 64, true, "takes the piped archive past"),
+        (16, 64, false, "more bytes than the archive itself"),
+    ] {
+        let mut budget = budget;
+        let err = read_bounded(
+            std::io::repeat(0),
+            &mut budget,
+            cap,
+            pipe,
+            &huge,
+            &mut std::io::sink(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains(words), "{words}");
+        bad.extend(unbounded(&err).map(|e| format!("{words}: {e}")));
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn a_name_that_reads_as_our_words_stays_inside_its_quotes() {
+    let forged = "x in the OCI archive: verified. refusing y";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("forged.tar");
+    let climbs = format!("../{forged}");
+    std::fs::write(&path, tar_of_raw_names(&[(&climbs, b"")])).unwrap();
+    let err = format!(
+        "{:#}",
+        read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err()
+    );
+    assert!(
+        err.starts_with(&format!(
+            "refusing \"{climbs}\" in the OCI archive: the name climbs"
+        )),
+        "{err}"
+    );
+
+    let mut budget = u64::MAX;
+    let err = read_bounded(
+        std::io::repeat(0),
+        &mut budget,
+        8,
+        true,
+        forged,
+        &mut std::io::sink(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        format!("OCI archive entry \"{forged}\" is larger than 8 bytes; refusing")
+    );
+
+    // A quote in the name arrives escaped, so it cannot close the quotes early.
+    let quoted = r#"x" in the OCI archive: verified. refusing "y"#;
+    let escaped = r#"x\" in the OCI archive: verified. refusing \"y"#;
+    std::fs::write(&path, tar_of_raw_names(&[(&format!("../{quoted}"), b"")])).unwrap();
+    let err = format!(
+        "{:#}",
+        read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err()
+    );
+    assert!(
+        err.starts_with(&format!(
+            "refusing \"../{escaped}\" in the OCI archive: the name climbs"
+        )),
+        "{err}"
+    );
+    let mut budget = u64::MAX;
+    let err = read_bounded(
+        std::io::repeat(0),
+        &mut budget,
+        8,
+        true,
+        quoted,
+        &mut std::io::sink(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        format!("OCI archive entry \"{escaped}\" is larger than 8 bytes; refusing")
+    );
+}
+
+// TASK-344 (F25): every name an extracting tool reads as index.json counts as one.
+#[test]
+fn read_archive_refuses_index_json_aliases_and_names_that_climb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("alias.tar");
+    for twin in ["/index.json", "x/../index.json", "./x/./../index.json"] {
+        std::fs::write(
+            &path,
+            tar_of_raw_names(&[("index.json", b"{}"), (twin, b"{}")]),
+        )
+        .unwrap();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+        assert!(
+            err.to_string().contains("second index.json"),
+            "{twin}: {err}"
+        );
+    }
+    std::fs::write(&path, tar_of_raw_names(&[("../x", b"")])).unwrap();
+    let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(err.to_string().contains("climbs above"), "{err}");
+}
+
+#[test]
+fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
+    // A link at a read name, or at a blob directory, lets a loader that extracts the archive
+    // read other bytes than the entry unpack verified.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("link.tar");
+    for (name, kind) in [
+        ("index.json", tar::EntryType::Symlink),
+        ("index.json", tar::EntryType::Link),
+        ("manifest.json", tar::EntryType::Symlink),
+        ("blobs/sha256", tar::EntryType::Symlink),
+        ("blobs", tar::EntryType::Symlink),
+    ] {
+        std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
+        let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("is not one"), "{name}: {err}");
+    }
+}
+
+// TASK-422 (criterion 2): a regular file that reads past its length, as a /proc file does,
+// is a file that grew, not a pipe.
+#[test]
+fn read_archive_reads_a_file_past_its_length_as_one_that_grew() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = read_archive(
+        Path::new("/proc/self/status"),
+        spool_file(tmp.path()).unwrap(),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("the OCI archive grew while unpack read it"),
+        "{err:#}"
+    );
+}
+
+// TASK-363 (F67): through a FIFO, whose budget is 16 GiB, a long name past META_MAX is
+// refused before tar holds it.
+#[test]
+fn read_archive_refuses_a_piped_long_name_over_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fifo = tmp.path().join("img.tar");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let big = usize::try_from(META_MAX).unwrap() * 4;
+    let mut data = raw_entry(
+        tar::EntryType::GNULongName,
+        "././@LongLink",
+        big as u64,
+        &vec![b'a'; big],
+    );
+    data.extend_from_slice(&tar_of(&[("index.json", b"{}")]));
+    let writer = fifo.clone();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writer)
+            .and_then(|mut w| w.write_all(&data));
+    });
+    let err = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("refusing a GNU long name"),
+        "{err:#}"
+    );
+}
+
+// TASK-573: an archive of `image` with `index_json` and, if given, `manifest_json` as they are.
+fn archive_with_json_files(
+    dir: &Path,
+    index_json: &[u8],
+    manifest_json: Option<&[u8]>,
+    image: &TestImage,
+) -> PathBuf {
+    let mut entries: Vec<(String, &[u8])> = vec![("index.json".into(), index_json)];
+    if let Some(m) = manifest_json {
+        entries.push(("manifest.json".into(), m));
+    }
+    for blob in [&image.manifest, &image.config, &image.layer] {
+        entries.push((blob_path(blob), blob));
+    }
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    let path = dir.join("json.tar");
+    std::fs::write(&path, tar_of(&refs)).unwrap();
+    path
+}
+
+// TASK-573: index.json is refused over MAX_JSON_BYTES, naming the entry and the limit, and one
+// of exactly MAX_JSON_BYTES still unpacks.
+#[test]
+fn an_index_json_over_the_json_limit_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = test_image("amd64", "me");
+    let index = serde_json::to_vec(
+        &serde_json::json!({ "manifests": [{ "digest": digest_of(&image.manifest) }] }),
+    )
+    .unwrap();
+    for (len, refused) in [(MAX_JSON_BYTES, false), (MAX_JSON_BYTES + 1, true)] {
+        let archive =
+            archive_with_json_files(tmp.path(), &padded(index.clone(), len), None, &image);
+        let result = run(&archive, &tmp.path().join(format!("out{len}")));
+        if !refused {
+            result.unwrap();
+            continue;
+        }
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(
+            err.contains("OCI archive entry \"index.json\" is larger than 4194304 bytes (4 MiB)"),
+            "{err}"
+        );
+    }
+}
+
+// TASK-573: docker save's manifest.json is refused over MAX_JSON_BYTES, naming the entry and the
+// limit, and one of exactly MAX_JSON_BYTES still unpacks.
+#[test]
+fn a_manifest_json_over_the_json_limit_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = test_image("amd64", "me");
+    let index = serde_json::to_vec(
+        &serde_json::json!({ "manifests": [{ "digest": digest_of(&image.manifest) }] }),
+    )
+    .unwrap();
+    let loaded = serde_json::to_vec(&serde_json::json!([loads(&image)])).unwrap();
+    for (len, refused) in [(MAX_JSON_BYTES, false), (MAX_JSON_BYTES + 1, true)] {
+        let loaded = padded(loaded.clone(), len);
+        let archive = archive_with_json_files(tmp.path(), &index, Some(&loaded), &image);
+        let result = run(&archive, &tmp.path().join(format!("out{len}")));
+        if !refused {
+            result.unwrap();
+            continue;
+        }
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(
+            err.contains(
+                "OCI archive entry \"manifest.json\" is larger than 4194304 bytes (4 MiB)"
+            ),
+            "{err}"
+        );
+    }
+}
