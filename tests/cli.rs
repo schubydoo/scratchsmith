@@ -3361,10 +3361,11 @@ fn watch_packs_again_when_the_binary_changes() {
 }
 
 #[test]
-fn watch_keeps_each_report_after_its_archive_on_stdout_in_actions() {
-    // TASK-654: in GitHub Actions the archive goes to the real stdout past the filter, so the
-    // filter must write out the last round's report first, or it can land inside the archive.
-    // The label puts `##[` in the archive, which the filter would rewrite.
+fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdout() {
+    // TASK-654: in GitHub Actions an archive on stdout redirected to a file goes past the filter
+    // unchanged, `##[` from the label included, and each round's report follows its archive.
+    // A round's report is out long before the next archive, so this does not prove that
+    // `raw_output` drains the filter first: the test stays green without that wait.
     let Some(fixture) = small_fixture() else {
         skip_required("no id binary to pack");
         return;

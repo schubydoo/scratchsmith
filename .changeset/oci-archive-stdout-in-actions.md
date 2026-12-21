@@ -1,7 +1,7 @@
 ---
-default: patch
+default: security
 ---
 
-#### `--oci-archive /dev/stdout` writes the archive unchanged in GitHub Actions
+#### In GitHub Actions, an OCI archive on a stream is exact, or the pack fails
 
-In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands. Through 2.6.4, `pack --oci-archive /dev/stdout` sent the archive through that filter too. A `##[` or a line start `::` in the archive bytes was changed, and the archive broke. Now the archive goes to the real standard output unchanged, and the report follows it.
+Through 2.6.4 in GitHub Actions, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through the workflow-command filter. A `##[` or a line start `::` in the archive was changed, the archive broke, and the pack exited 0. Now a stream sent to a file gets the exact archive. Any other stream gets the exact bytes up to the first workflow command for the runner. There the write stops, and the pack fails with exit 1.

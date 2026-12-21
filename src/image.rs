@@ -113,7 +113,7 @@ pub fn write_oci_archive(
         "manifests": [manifest_desc],
     });
 
-    let write = |file: &std::fs::File| -> Result<()> {
+    let write = |file: &mut dyn Write| -> Result<()> {
         let mut ar = tar::Builder::new(file);
         append_bytes(&mut ar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#)?;
         append_bytes(&mut ar, "index.json", &serde_json::to_vec(&index)?)?;
@@ -138,9 +138,12 @@ pub fn write_oci_archive(
         .is_some_and(|m| !m.is_file() && !m.is_dir())
     {
         return std::fs::File::create(out)
-            .and_then(crate::actions::direct_stdout)
+            .and_then(crate::actions::raw_output)
             .map_err(anyhow::Error::from)
-            .and_then(|file| write(&file))
+            .and_then(|mut file| {
+                write(&mut file)?;
+                Ok(file.finish()?)
+            })
             .with_context(|| format!("writing the OCI archive {}", printable(out)));
     }
 
@@ -171,7 +174,7 @@ pub fn write_oci_archive(
     if let Some(old) = existing.as_ref().filter(|m| m.is_file()) {
         tmp.as_file().set_permissions(old.permissions())?;
     }
-    write(tmp.as_file())?;
+    write(&mut tmp.as_file())?;
     // On any error above or here, dropping `tmp` removes the sibling. A signal does not: an
     // interrupted pack can leave one `.scratchsmith-oci-*.tmp` beside the archive.
     tmp.persist(out)

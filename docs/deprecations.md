@@ -703,6 +703,21 @@ A Rust program built with `cargo auditable` does carry its crate list, and the c
 hide it from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program
 now.
 
+### An OCI archive with a workflow command, written to a stream in GitHub Actions
+
+In GitHub Actions, scratchsmith sends its output through a filter that changes workflow
+commands. Through 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive
+through that filter too. When the archive held `##[` or a line that starts with `::`, for example
+from a label, the filter changed those bytes. The archive was then broken, and the pack still
+exited `0`.
+
+Now the archive does not go through the filter. A stream that the step sends to a file gets the
+exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
+command in the archive acts on the job. So scratchsmith checks the archive as it writes it. At the
+first text that the filter changes, the write stops, and the pack fails with exit `1`. No working
+image depends on this case, because the archive was always broken. Give `--oci-archive` a file
+path, or send the stream to a file, as with `> image.tar`.
+
 ## Tolerances ending in 2.0
 
 No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list

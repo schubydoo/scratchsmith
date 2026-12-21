@@ -18,8 +18,8 @@
 //! where `#\u0023[` decodes to the same text, and no JSON line starts with `::`.
 //!
 //! An archive that `pack --oci-archive /dev/stdout` writes is not text, and a rewrite would
-//! break it, so it goes to the real standard output past the filter, through
-//! [`direct_stdout`] (TASK-654).
+//! break it, so it goes to the real stream past the filter, through [`raw_output`]: as it is to
+//! a regular file, and to any other stream only while it holds no command (TASK-654).
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -187,16 +187,18 @@ static WRITE: Mutex<bool> = Mutex::new(false);
 // Set while scratchsmith's output is routed.
 static HOOK_SINK: OnceLock<OwnedFd> = OnceLock::new();
 
-// Standard output's filter, set while scratchsmith's output is routed. Its pump can be
-// replaced, which is how [`direct_stdout`] waits for it to write out what came before.
-struct StdoutRoute {
+// The filter of standard output (0) and of standard error (1), set while scratchsmith's output
+// is routed. A pump can be replaced, which is how [`raw_output`] waits for it to write out what
+// came before.
+struct StreamRoute {
     original: OwnedFd,
-    failed: Arc<Mutex<Option<std::io::Error>>>,
+    // Standard output's only: a failed write there fails the run.
+    failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
     // Sent when the current pump has written all it read.
     done: mpsc::Receiver<()>,
 }
 
-static STDOUT_ROUTE: Mutex<Option<StdoutRoute>> = Mutex::new(None);
+static STREAMS: Mutex<[Option<StreamRoute>; 2]> = Mutex::new([None, None]);
 
 // A line held this long without its end is ended by the writer, so a stream with no line break
 // cannot grow without limit. The filter then reads what follows as a new line.
@@ -301,8 +303,6 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
 /// [`Routed::finish`], or until this drops.
 pub struct Routed {
     originals: [OwnedFd; 2],
-    // Standard error's pump. Standard output's is in [`STDOUT_ROUTE`].
-    done: mpsc::Receiver<()>,
     // The first failed write to the real standard output, set when it happens.
     stdout_failed: Arc<Mutex<Option<std::io::Error>>>,
     restored: bool,
@@ -324,27 +324,36 @@ fn route() -> std::io::Result<Routed> {
     ];
     // Only a failed write to standard output fails the run.
     let stdout_failed: Arc<Mutex<Option<std::io::Error>>> = Arc::default();
-    let stdout_done = pump_stdout(&originals[0], &stdout_failed)?;
-    *STDOUT_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(StdoutRoute {
-        original: originals[0].try_clone()?,
-        failed: Arc::clone(&stdout_failed),
-        done: stdout_done,
-    });
-    let (reader, writer) = std::io::pipe()?;
-    let to = std::fs::File::from(originals[1].try_clone()?);
-    let (tx, done) = mpsc::channel();
-    // Must not read the environment: see the thread rule on `registry::registry_clients`.
-    std::thread::spawn(move || {
-        pump(reader, to, Neutraliser::default(), None);
-        let _ = tx.send(());
-    });
-    rustix::stdio::dup2_stderr(&writer)?;
+    let hook_sink = originals[1].try_clone()?;
+    let stderr = std::fs::File::from(originals[1].try_clone()?);
+    // Everything that can fail comes before the first dup2, except the second dup2, which undoes
+    // the first. A failure then leaves both streams as they were.
+    let mut routes = Vec::with_capacity(2);
+    for (i, original) in originals.iter().enumerate() {
+        let failed = (i == 0).then(|| Arc::clone(&stdout_failed));
+        let (writer, done) = start_pump(original, failed.clone())?;
+        let route = StreamRoute {
+            original: original.try_clone()?,
+            failed,
+            done,
+        };
+        routes.push((writer, route));
+    }
+    rustix::stdio::dup2_stdout(&routes[0].0)?;
+    if let Err(err) = rustix::stdio::dup2_stderr(&routes[1].0) {
+        let _ = rustix::stdio::dup2_stdout(&originals[0]);
+        return Err(err.into());
+    }
+    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, (_, route)) in routes.into_iter().enumerate() {
+        streams[i] = Some(route);
+    }
+    drop(streams);
     // The build aborts on a panic, which would lose a message still in the pipe, so the
     // message goes straight to the real standard error, rewritten the same way.
     // It says what the default hook says: the thread, the message and, as RUST_BACKTRACE
     // asks, a backtrace.
-    let _ = HOOK_SINK.set(originals[1].try_clone()?);
-    let stderr = std::fs::File::from(originals[1].try_clone()?);
+    let _ = HOOK_SINK.set(hook_sink);
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("<unnamed>");
@@ -359,60 +368,158 @@ fn route() -> std::io::Result<Routed> {
     }));
     Ok(Routed {
         originals,
-        done,
         stdout_failed,
         restored: false,
     })
 }
 
-// A new pipe on standard output, with a pump that filters it to `original`. Putting the pipe
-// on fd 1 closes the last write end of the pipe before it, if any.
-fn pump_stdout(
+// A new pipe, with a pump that filters it to `original`. The caller puts the write end on its
+// fd, which closes the last write end of the pipe before it, if any.
+fn start_pump(
     original: &OwnedFd,
-    failed: &Arc<Mutex<Option<std::io::Error>>>,
-) -> std::io::Result<mpsc::Receiver<()>> {
+    failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
+) -> std::io::Result<(std::io::PipeWriter, mpsc::Receiver<()>)> {
     let (reader, writer) = std::io::pipe()?;
     let to = std::fs::File::from(original.try_clone()?);
-    let failed = Arc::clone(failed);
     let (tx, done) = mpsc::channel();
     // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
-        pump(reader, to, Neutraliser::default(), Some(&failed));
+        pump(reader, to, Neutraliser::default(), failed.as_deref());
         let _ = tx.send(());
     });
-    rustix::stdio::dup2_stdout(&writer)?;
-    Ok(done)
+    Ok((writer, done))
 }
 
-/// The file to write exact bytes into, such as an archive, at a path the user named. While
-/// scratchsmith's output is routed, a path to standard output (`/dev/stdout`) opens the
-/// filter's pipe, and the filter would rewrite the bytes (TASK-654). For that pipe this returns
-/// the real standard output, once the filter has written out all that came before, so a
-/// report printed earlier stays ahead of the bytes. Any other file comes back unchanged.
-pub fn direct_stdout(file: std::fs::File) -> std::io::Result<std::fs::File> {
-    let mut route = STDOUT_ROUTE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(route) = route.as_mut() else {
-        return Ok(file);
-    };
-    if !same_file(file.as_fd(), std::io::stdout().as_fd())? {
-        return Ok(file);
+fn dup2_stream(i: usize, writer: &std::io::PipeWriter) -> std::io::Result<()> {
+    match i {
+        0 => rustix::stdio::dup2_stdout(writer)?,
+        _ => rustix::stdio::dup2_stderr(writer)?,
     }
+    Ok(())
+}
+
+/// Where to write exact bytes, such as an archive, that go to a path the user named. Made by
+/// [`raw_output`]; call [`RawOutput::finish`] after the last write.
+pub struct RawOutput {
+    file: std::fs::File,
+    check: Option<Check>,
+}
+
+/// The writer for exact bytes at a path the user named, opened as `file`. While scratchsmith's
+/// output is routed, a path to standard output or standard error (`/dev/stdout`) opens the
+/// filter's pipe, and the filter would rewrite the bytes (TASK-654). For that pipe, this waits
+/// for the filter to write out all that came before, then writes to the real stream past the
+/// filter. A real stream that is a regular file gets the bytes as they are. Any other stream,
+/// such as the runner's log, gets them only while they hold nothing the filter would rewrite:
+/// at the first such byte the write fails, so no workflow command reaches the runner
+/// (decision-126). Any other file is written as it is.
+pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
+    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+    let fds = [stdout.as_fd(), stderr.as_fd()];
+    let mut stream = None;
+    for (i, fd) in fds.into_iter().enumerate() {
+        if streams[i].is_some() && same_file(file.as_fd(), fd)? {
+            stream = Some(i);
+        }
+    }
+    let Some(i) = stream else {
+        return Ok(RawOutput { file, check: None });
+    };
+    let route = streams[i].as_mut().expect("checked above");
     // The file holds the pipe open too, and the pump ends only once every write end closes.
     drop(file);
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = stdout.lock();
     let _ = stdout.flush();
-    let old = std::mem::replace(
-        &mut route.done,
-        pump_stdout(&route.original, &route.failed)?,
-    );
-    // As in `Routed::restore`, a child that outlived its step may still hold the old pipe.
-    let _ = old.recv_timeout(Duration::from_secs(5));
-    Ok(std::fs::File::from(route.original.try_clone()?))
+    let (writer, done) = start_pump(&route.original, route.failed.clone())?;
+    dup2_stream(i, &writer)?;
+    let old = std::mem::replace(&mut route.done, done);
+    // A process that holds the old pipe could write its text into the middle of the bytes later,
+    // so the write fails rather than run that risk.
+    if old.recv_timeout(Duration::from_secs(5)).is_err() {
+        return Err(std::io::Error::other(
+            "the output filter did not finish within 5 seconds, so a process may still be \
+             writing to it. Name a file path, or redirect the stream to a file",
+        ));
+    }
+    let file = std::fs::File::from(route.original.try_clone()?);
+    let regular = rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&file)?.st_mode)
+        == rustix::fs::FileType::RegularFile;
+    let check = (!regular).then(Check::default);
+    Ok(RawOutput { file, check })
 }
 
 fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io::Result<bool> {
     let (a, b) = (rustix::fs::fstat(a)?, rustix::fs::fstat(b)?);
     Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+}
+
+impl Write for RawOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(check) = &mut self.check else {
+            return self.file.write(buf);
+        };
+        check.n.feed(buf, &mut check.out);
+        check.unsent.extend_from_slice(buf);
+        check.send(&mut self.file)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl RawOutput {
+    /// Write the bytes still held for the check.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        if let Some(check) = &mut self.check {
+            check.n.finish(&mut check.out);
+            check.send(&mut self.file)?;
+        }
+        self.file.flush()
+    }
+}
+
+// The filter's own rewrite, run only to see whether it changes anything. What it settles
+// unchanged is sent, and the rest waits, so no part of a command that spans two writes goes out.
+#[derive(Default)]
+struct Check {
+    n: Neutraliser,
+    // Bytes taken but not yet sent.
+    unsent: Vec<u8>,
+    // What the filter settled from them.
+    out: Vec<u8>,
+    // The length of the line open at the end of what was sent.
+    line: usize,
+}
+
+impl Check {
+    fn send(&mut self, to: &mut std::fs::File) -> std::io::Result<()> {
+        // A rewrite always changes the second byte of what it replaces, so a rewritten
+        // command never reads as the bytes it came from.
+        if !self.unsent.starts_with(&self.out) {
+            return Err(std::io::Error::other(
+                "in GitHub Actions, the bytes hold text that the runner would read as a \
+                 workflow command, so scratchsmith stopped writing them to this stream. Name a \
+                 file path, or redirect the stream to a file",
+            ));
+        }
+        to.write_all(&self.out)?;
+        self.unsent.drain(..self.out.len());
+        // The filter ends a line held this long, so what follows is checked as a line start,
+        // as the filter would rewrite it.
+        self.line = match self.out.iter().rposition(|&b| b == b'\r' || b == b'\n') {
+            Some(i) => self.out.len() - i - 1,
+            None => self.line + self.out.len(),
+        };
+        if self.line > LONGEST_LINE {
+            self.line = 0;
+            self.n.break_line();
+        }
+        self.out.clear();
+        Ok(())
+    }
 }
 
 // Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
@@ -503,16 +610,12 @@ impl Routed {
         // that outlived the pack still holds one, so the wait for the rest has a limit.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
-        let stdout = STDOUT_ROUTE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(route) = stdout {
+        let streams = std::mem::take(&mut *STREAMS.lock().unwrap_or_else(|e| e.into_inner()));
+        for route in streams.into_iter().flatten() {
             if route.done.recv_timeout(Duration::from_secs(5)).is_err() {
-                return;
+                break;
             }
         }
-        let _ = self.done.recv_timeout(Duration::from_secs(5));
     }
 }
 
@@ -524,7 +627,62 @@ impl Drop for Routed {
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_code, neutralise, neutralise_hook, pump, Lines, Neutraliser, LONGEST_LINE};
+    use super::{
+        failed_code, neutralise, neutralise_hook, pump, Check, Lines, Neutraliser, RawOutput,
+        LONGEST_LINE,
+    };
+    use std::io::{Read, Seek, Write};
+
+    // Write `chunks` through the check, and return each write's outcome and what reached the
+    // stream.
+    fn checked(chunks: &[&[u8]]) -> (Vec<bool>, Vec<u8>) {
+        let file = tempfile::tempfile().unwrap();
+        let mut out = RawOutput {
+            file: file.try_clone().unwrap(),
+            check: Some(Check::default()),
+        };
+        let mut wrote: Vec<bool> = chunks.iter().map(|c| out.write_all(c).is_ok()).collect();
+        wrote.push(out.finish().is_ok());
+        let mut file = file;
+        file.rewind().unwrap();
+        let mut sent = Vec::new();
+        file.read_to_end(&mut sent).unwrap();
+        (wrote, sent)
+    }
+
+    #[test]
+    fn checked_bytes_go_out_as_they_are_until_a_command() {
+        // TASK-654 (decision-126): bytes the filter would leave alone go out unchanged.
+        let clean: &[&[u8]] = &[b"a::b ##", b" [x\n", b" :x: #[\0\xff"];
+        assert_eq!(checked(clean), (vec![true; 4], clean.concat()));
+        // A command fails the write before any part of it goes out, also across two writes,
+        // and nothing after it is sent.
+        for (chunks, sent) in [
+            (&[b"ok\n:" as &[u8], b":error::x"][..], &b"ok\n"[..]),
+            (&[b"ok\n  ::error::x\n"], b""),
+            (&[b"lib #", b"#[error]"], b"lib "),
+            (&[b"ok\r", b"::x"], b"ok\r"),
+        ] {
+            let (wrote, out) = checked(chunks);
+            assert!(wrote.contains(&false), "{chunks:?}");
+            assert_eq!(out, sent, "{chunks:?}");
+            assert!(!out.windows(3).any(|w| w == b"##["));
+        }
+        // A cut-off command at the end is no command, as for the filter.
+        assert_eq!(checked(&[b"ok\n:"]), (vec![true, true], b"ok\n:".to_vec()));
+    }
+
+    #[test]
+    fn checked_bytes_after_a_long_line_start_a_line() {
+        // The filter ends a line held past LONGEST_LINE, so it would rewrite a `::` that follows.
+        let long = vec![b'a'; LONGEST_LINE + 1];
+        let (wrote, out) = checked(&[&long, b"::x"]);
+        assert_eq!(wrote, [true, false, false]);
+        assert_eq!(out, long);
+        let short = vec![b'a'; LONGEST_LINE];
+        let (wrote, _) = checked(&[&short, b"::x"]);
+        assert_eq!(wrote, [true, true, true]);
+    }
 
     fn n(s: &str) -> String {
         String::from_utf8(neutralise(s.as_bytes())).unwrap()

@@ -128,46 +128,125 @@ fn scratchsmith_own_output_keeps_no_add_mask() {
     }
 }
 
-#[test]
-fn an_oci_archive_on_stdout_is_written_unchanged() {
-    // TASK-654: `--oci-archive /dev/stdout` opens the filter's pipe, so the archive's bytes went
-    // through the rewrite. The label puts `##[` in the config, which the tar holds as it is.
-    let Some(fixture) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let fixture: &'static str = fixture.to_str().unwrap();
-    let pack = |out: &'static str| {
-        [
-            "pack",
-            "--label",
-            "note=##[error]x",
-            "--oci-archive",
-            out,
-            fixture,
-        ]
-    };
-    let file = run(tmp.path(), &pack("img.tar"), true);
+// `pack --oci-archive <out>` of the fixture under GitHub Actions, with standard output and
+// standard error going where the caller says. `label` puts `##[` in the image config, which the
+// tar holds as it is.
+fn pack_archive(
+    dir: &std::path::Path,
+    out: &str,
+    label: bool,
+    streams: [std::process::Stdio; 2],
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    cmd.current_dir(dir).arg("pack");
+    if label {
+        cmd.args(["--label", "note=##[error]x"]);
+    }
+    let [stdout, stderr] = streams;
+    cmd.args([
+        "--oci-archive",
+        out,
+        small_fixture().unwrap().to_str().unwrap(),
+    ])
+    .env("GITHUB_ACTIONS", "true")
+    .stdout(stdout)
+    .stderr(stderr)
+    .output()
+    .unwrap()
+}
+
+// TASK-654 (decision-126): `--oci-archive /dev/stdout` opened the filter's pipe, so the filter
+// rewrote the archive and the pack exited 0. Now the archive goes past the filter: as it is to a
+// regular file, and to any other stream only while the runner would read no workflow command in
+// it. Each case runs for standard output and for standard error.
+const STREAMS: [&str; 2] = ["/dev/stdout", "/dev/stderr"];
+
+// The archive of the fixture in a file, with or without the label.
+fn file_archive(dir: &std::path::Path, label: bool) -> Vec<u8> {
+    use std::process::Stdio;
+    let out = pack_archive(dir, "img.tar", label, [Stdio::null(), Stdio::piped()]);
     assert!(
-        file.status.success(),
+        out.status.success(),
         "{}",
-        String::from_utf8_lossy(&file.stderr)
+        String::from_utf8_lossy(&out.stderr)
     );
-    let archive = std::fs::read(tmp.path().join("img.tar")).unwrap();
+    std::fs::read(dir.join("img.tar")).unwrap()
+}
+
+// The streams for a pack whose stream `i` (0 standard output, 1 standard error) is `at`, with
+// the other one piped, and a way to read stream `i` back from a piped run.
+fn streams_for(i: usize, at: std::process::Stdio) -> [std::process::Stdio; 2] {
+    use std::process::Stdio;
+    match i {
+        0 => [at, Stdio::piped()],
+        _ => [Stdio::piped(), at],
+    }
+}
+
+fn stream_of(i: usize, out: &std::process::Output) -> &[u8] {
+    match i {
+        0 => &out.stdout,
+        _ => &out.stderr,
+    }
+}
+
+#[test]
+fn an_oci_archive_on_a_stream_redirected_to_a_file_is_exact() {
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), true);
     assert!(archive.windows(3).any(|w| w == b"##["));
-    for actions in [false, true] {
-        let out = run(tmp.path(), &pack("/dev/stdout"), actions);
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let file = tmp.path().join("redirected");
+        let at = std::process::Stdio::from(std::fs::File::create(&file).unwrap());
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        assert!(out.status.success(), "{path}: {out:?}");
+        let got = std::fs::read(&file).unwrap();
         assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+            got.starts_with(&archive),
+            "{path}: the redirected archive differs"
         );
+    }
+}
+
+#[test]
+fn an_oci_archive_with_no_command_on_a_piped_stream_is_exact() {
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), false);
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::piped();
+        let out = pack_archive(tmp.path(), path, false, streams_for(i, at));
+        assert!(out.status.success(), "{path}: {out:?}");
+        let got = stream_of(i, &out);
         assert!(
-            out.stdout.starts_with(&archive),
-            "actions={actions}: the archive on stdout differs from the one in a file"
+            got.starts_with(&archive),
+            "{path}: the piped archive differs"
         );
-        // The report after it is scratchsmith's own text, and still filtered.
-        let report = String::from_utf8_lossy(&out.stdout[archive.len()..]);
-        assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    }
+}
+
+#[test]
+fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
+    // A pipe may be the runner's log, so the command never reaches it.
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::piped();
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{path}: {stderr}");
+        let error = format!("error: writing the OCI archive {path}: ");
+        assert!(stderr.contains(&error), "{path}: {stderr}");
+        assert!(stderr.contains("Name a file path"), "{path}: {stderr}");
+        let got = stream_of(i, &out);
+        let command = got.windows(10).any(|w| w == b"##[error]x");
+        assert!(!command, "{path}: the command reached the stream");
     }
 }
