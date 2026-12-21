@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)] // an unknown key is a typo, not a silent no-op
+#[allow(clippy::struct_excessive_bools)] // each bool is a scratchsmith.toml key, so contract
 pub struct Config {
     /// The binary to pack, if not given on the command line.
     pub binary: Option<PathBuf>,

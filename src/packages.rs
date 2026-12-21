@@ -42,6 +42,7 @@ pub enum PackagesOutput {
 /// A default output runs only where it has a reader: the text report drops `report`, and a
 /// pack with neither `--sbom` nor `--scan` drops `sbom`. Neither drop warns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // the outputs turn on in any combination
 pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
