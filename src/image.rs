@@ -72,6 +72,25 @@ pub fn load_into_engine(
     Ok(())
 }
 
+// A path to standard output or standard error (`/dev/stdout`, or `/dev/fd/3` after `3>&1`) opened
+// again is a new open file description: at offset 0 and truncated, where the stream may append.
+// The report that follows on that stream then overwrote the archive's start (TASK-659). So
+// write through the stream itself, which keeps its offset and flags.
+fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsFd;
+    if let Ok(target) = rustix::fs::stat(out) {
+        let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+        for fd in [stdout.as_fd(), stderr.as_fd()] {
+            if rustix::fs::fstat(fd)
+                .is_ok_and(|s| (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino))
+            {
+                return Ok(std::fs::File::from(fd.try_clone_to_owned()?));
+            }
+        }
+    }
+    std::fs::File::create(out)
+}
+
 /// Write an **OCI image-layout** tarball (`oci-layout` + `index.json` + `blobs/sha256/*`)
 /// with no Docker daemon. `skopeo`, `buildah`, and OCI-aware tooling read this
 /// shape (as does `docker load` where the containerd image store is enabled). The config
@@ -138,7 +157,7 @@ pub fn write_oci_archive(
         .as_ref()
         .is_some_and(|m| !m.is_file() && !m.is_dir())
     {
-        return std::fs::File::create(out)
+        return open_stream(out)
             .and_then(crate::actions::raw_output)
             .map_err(anyhow::Error::from)
             .and_then(|mut file| {
