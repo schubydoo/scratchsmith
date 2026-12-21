@@ -442,6 +442,89 @@ fn a_bad_locale_in_the_config_names_the_key() {
     }
 }
 
+// A value that would start a line of its own, printed raw.
+const FORGED: &str = "a\nerror: forged";
+
+// Run a `pack` that must be refused with `code`. `None` when the refusal is one line that shows
+// `FORGED` escaped, else what it printed.
+fn forged_line(config: Option<&str>, args: &[&str], code: i32) -> Option<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    command.args(["pack", "--no-build", "-o"]);
+    command.arg(tmp.path().join("rootfs"));
+    if let Some(config) = config {
+        let path = tmp.path().join("s.toml");
+        std::fs::write(&path, config).unwrap();
+        command.arg("--config").arg(path);
+    }
+    let out = command.args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let clean = out.status.code() == Some(code)
+        && stderr.lines().count() == 1
+        && stderr.contains(r"a\nerror: forged");
+    (!clean).then(|| format!("{args:?}, {config:?}: {:?} {stderr}", out.status.code()))
+}
+
+// TASK-683: a flag's value, quoted in a refusal, stays on the error's one line.
+#[test]
+fn a_flag_value_cannot_forge_an_error_line() {
+    let path = format!("{FORGED}/");
+    let no_dst = format!("{FORGED}:");
+    // The last colon splits a spec, so a DST with a break of its own must hold none.
+    let relative = format!("{FORGED}:b\nforged");
+    let climbs = format!("{FORGED}:/../b");
+    let bad: Vec<String> = [
+        &["--locale", &path][..],
+        &["--locale", FORGED, "--locale", FORGED],
+        &["--max-size", FORGED],
+        &["--add-file", &no_dst],
+        &["--add-file", &relative],
+        &["--add-file", &climbs],
+        &["--add-binary", &relative],
+    ]
+    .into_iter()
+    .filter_map(|flags| forged_line(None, &[flags, &["/nonexistent-binary"]].concat(), 2))
+    .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n---\n"));
+}
+
+// TASK-683: the same for a config value and for the name of a profile.
+#[test]
+fn a_config_value_cannot_forge_an_error_line() {
+    const BIN: &str = "/nonexistent-binary";
+    let in_profile =
+        |base: &str, body: &str| format!("{base}\n[\"profile\".\"a\\nerror: forged\"]\n{body}\n");
+    let fetch = "binary = \"x\"\n[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
+    let selected = ["--profile", FORGED, BIN];
+    let strip = "strip = true";
+    let nested = r#"[profile.x.profile."a\nerror: forged"]"#;
+    let outer = r#"[profile."a\nerror: forged".profile.x]"#;
+    let bad: Vec<String> = [
+        // No such profile: the name asked for, and the names defined.
+        (
+            in_profile("", strip),
+            &["--profile", "b\nforged", BIN][..],
+            2,
+        ),
+        (in_profile("", strip).replace("a\\n", "b\\n"), &selected, 2),
+        (format!("{nested}\n{strip}"), &[BIN], 1),
+        (format!("{outer}\n{strip}"), &[BIN], 1),
+        // Each message that says where a value is set.
+        (in_profile(fetch, strip), &selected[..2], 2),
+        (in_profile("[hooks]\ntimeout-secs = 0", strip), &selected, 2),
+        (in_profile("", "label = [\"x\"]"), &selected, 2),
+        (in_profile("", "locale = [\"x/y\"]"), &selected, 2),
+        (in_profile("", "smoke = true"), &selected, 2),
+        (in_profile("smoke = true", "smoke = true"), &selected, 2),
+        (r#"label = ["a\nerror: forged"]"#.into(), &[BIN], 2),
+        (r#"env = ["a\nerror: forged"]"#.into(), &[BIN], 2),
+    ]
+    .into_iter()
+    .filter_map(|(config, args, code)| forged_line(Some(&config), args, code))
+    .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n---\n"));
+}
+
 #[test]
 fn a_locale_already_in_the_tree_is_not_a_usage_error() {
     // The command line names the locale once. Something else put it in the tree first, so the

@@ -615,6 +615,7 @@ pub(crate) fn bare_entry_error(kind: &str, entry: &str) -> String {
              Write `NAME=value`, or remove the entry"
         );
     }
+    let entry = crate::display::escape_if_line_breaking(entry);
     format!(
         "{kind} needs the form `NAME=value`, but `{entry}` has no `=`. \
          Write `{entry}=<value>`, or `{entry}=` for an empty value"

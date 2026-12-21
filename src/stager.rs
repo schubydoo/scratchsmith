@@ -407,16 +407,23 @@ impl AddFile {
     /// As [`AddFile::parse`].
     pub fn parse_as(spec: &str, flag: &str) -> Result<AddFile> {
         let (src, dst) = spec.rsplit_once(':').unwrap_or((spec, spec));
+        let shown = crate::display::escape_if_line_breaking;
         if src.is_empty() || dst.is_empty() {
-            bail!("{flag} '{spec}': expected SRC or SRC:DST, both non-empty");
+            bail!(
+                "{flag} '{}': expected SRC or SRC:DST, both non-empty",
+                shown(spec)
+            );
         }
         let dst_path = Path::new(dst);
         if !dst_path.is_absolute() {
             // Name both halves: a colon inside a bare SRC splits the spec in a way the user
             // never intended, and "the image path must be absolute" alone would not show it.
             bail!(
-                "{flag} '{spec}': read '{src}' as the source and '{dst}' as the image path, \
-                 but the image path must be absolute, e.g. ./app.conf:/etc/app.conf"
+                "{flag} '{}': read '{}' as the source and '{}' as the image path, \
+                 but the image path must be absolute, e.g. ./app.conf:/etc/app.conf",
+                shown(spec),
+                shown(src),
+                shown(dst)
             );
         }
         // The image path is joined under the staging root, so a `..` would write outside it.
@@ -424,7 +431,10 @@ impl AddFile {
             .components()
             .any(|c| c == std::path::Component::ParentDir)
         {
-            bail!("{flag} '{spec}': the image path must not contain '..'");
+            bail!(
+                "{flag} '{}': the image path must not contain '..'",
+                shown(spec)
+            );
         }
         Ok(AddFile {
             src: PathBuf::from(src),
@@ -783,12 +793,13 @@ fn stage_locales_with_host(
     let mut warnings = Vec::new();
     for name in locales {
         let name = validate_locale_name(name, None)?;
+        let shown = crate::display::escape_if_line_breaking(name);
         let image = Path::new(LOCALE_ROOT).join(name);
         if is_staged(dest, &image) {
             // A name given twice is refused in `cli::validate_pack_request`, so this is something
             // else in the tree: an --add-file, or a reused --no-build output dir. Not usage.
             bail!(
-                "--locale: {name} is already in the image; --locale will not replace what is \
+                "--locale: {shown} is already in the image; --locale will not replace what is \
                  staged there"
             );
         }
@@ -797,10 +808,11 @@ fn stage_locales_with_host(
             let at = root.join(image.strip_prefix("/").unwrap_or(&image));
             if let Some(dir) = crate::resolver::canonical_in(root, &at).filter(|d| d.is_dir()) {
                 copy_dir_into(root, &dir, &target).with_context(|| {
-                    format!("--locale: staging {name} from {}", printable(&dir))
+                    format!("--locale: staging {shown} from {}", printable(&dir))
                 })?;
                 continue;
             }
+            // `name` as it is: the text report escapes a warning, and the JSON keeps the value.
             warnings.push(format!(
                 "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so it comes from \
                  this host, and the root's libc may not read it. Compile it in the root to \
@@ -811,7 +823,7 @@ fn stage_locales_with_host(
         let host_dir = host.join(LOCALE_ROOT.trim_start_matches('/')).join(name);
         if host_dir.is_dir() {
             copy_dir_into(Path::new("/"), &host_dir, &target).with_context(|| {
-                format!("--locale: staging {name} from {}", printable(&host_dir))
+                format!("--locale: staging {shown} from {}", printable(&host_dir))
             })?;
             continue;
         }
@@ -835,7 +847,10 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
         // The file holds a list, so name the key and quote only the entry.
         let what = match config {
             Some(at) => format!("`locale` in {at}: {}", crate::display::quoted(name)),
-            None => format!("--locale '{name}'"),
+            None => format!(
+                "--locale '{}'",
+                crate::display::escape_if_line_breaking(name)
+            ),
         };
         bail!(crate::error::UsageError(format!(
             "{what}: name a locale such as en_US.UTF-8, not a path"
@@ -854,6 +869,8 @@ fn compile_locale(name: &str, target: &Path) -> Result<()> {
 // "could not run" path, which is otherwise only reachable on a host without localedef.
 fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
     let (input, charmap) = localedef_input(name)?;
+    let shown = crate::display::escape_if_line_breaking;
+    let name = shown(name);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -873,7 +890,9 @@ fn compile_locale_with(program: &str, name: &str, target: &Path) -> Result<()> {
         })?;
     if !out.status.success() {
         bail!(
-            "--locale {name}: localedef -i {input} -f {charmap} failed:{}",
+            "--locale {name}: localedef -i {} -f {} failed:{}",
+            shown(&input),
+            shown(&charmap),
             crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
         );
     }
@@ -895,6 +914,8 @@ fn localedef_input(name: &str) -> Result<(String, String)> {
             Some(m) => format!("{base}.UTF-8@{m}"),
             None => format!("{base}.UTF-8"),
         };
+        let shown = crate::display::escape_if_line_breaking;
+        let (name, suggestion) = (shown(name), shown(&suggestion));
         bail!(
             "--locale '{name}': name the character map too, as in {suggestion}. Only a locale \
              already built at {LOCALE_ROOT}/{name} on this host can leave it out"
@@ -6744,5 +6765,52 @@ mod tests {
         let err = stage_locales(&dest, &["en_US.UTF-8".to_string()]).unwrap_err();
         assert!(err.to_string().contains("already in the image"), "{err}");
         assert!(!crate::error::is_usage(&err), "{err}");
+    }
+
+    #[test]
+    fn a_locale_name_cannot_forge_a_line() {
+        // TASK-683. Only `/`, `.` and `..` are refused, so any other name reaches these messages.
+        let name = "zz\nerror: forged";
+        let full = format!("{name}.UTF\n8");
+        let tmp = tempfile::tempdir().unwrap();
+        let clean = |what: &str, err: anyhow::Error| {
+            let err = format!("{err:#}");
+            assert!(err.contains("zz\\nerror: forged"), "{what}: {err:?}");
+            assert!(!err.contains('\n'), "{what}: {err:?}");
+        };
+        clean(
+            "a path",
+            validate_locale_name(&format!("{name}/"), None).unwrap_err(),
+        );
+        clean("no character map", localedef_input(name).unwrap_err());
+        clean(
+            "no localedef",
+            compile_locale_with("scratchsmith-no-such-localedef", &full, tmp.path()).unwrap_err(),
+        );
+        // `false` prints nothing, so the whole error is scratchsmith's own text.
+        clean(
+            "localedef failed",
+            compile_locale_with("false", &full, &tmp.path().join("out")).unwrap_err(),
+        );
+        // Already staged, then a copy that fails, from the root and from the host.
+        let dest = tmp.path().join("staged");
+        fs::create_dir_all(dest.join("usr/lib/locale").join(name)).unwrap();
+        clean(
+            "already staged",
+            stage_locales(&dest, &[name.to_string()]).unwrap_err(),
+        );
+        let root = tmp.path().join("root");
+        let locale = root.join("usr/lib/locale").join(name);
+        fs::create_dir_all(&locale).unwrap();
+        std::os::unix::fs::symlink("gone", locale.join("LC_CTYPE")).unwrap();
+        for (what, from, host) in [
+            ("from the root", root.as_path(), Path::new("/")),
+            ("from the host", Path::new("/"), root.as_path()),
+        ] {
+            let dest = tmp.path().join(what);
+            let err = stage_locales_with_host(&dest, &[name.into()], from, host).unwrap_err();
+            assert!(err.to_string().starts_with("--locale: staging"), "{err}");
+            clean(what, err);
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Command-line surface and dispatch.
 
 use crate::config::OrBase;
-use crate::display::printable;
+use crate::display::{escape_if_line_breaking, printable};
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -33,7 +33,7 @@ fn pack_target(
     let at = || {
         let at = config.map(printable).unwrap_or_default();
         match profile {
-            Some(name) => format!("{at} with [profile.{name}]"),
+            Some(name) => format!("{at} with {}", profile_table(name)),
             None => at,
         }
     };
@@ -704,7 +704,7 @@ fn load_pack_config(args: &mut PackArgs) -> Result<(crate::config::Config, Trace
         match (&config, &profile) {
             _ if !cli.is_empty() => "the command line".to_string(),
             (Some(path), Some(name)) if in_profile.is_some_and(|p| !pick(p).is_empty()) => {
-                format!("{} [profile.{name}]", printable(path))
+                format!("{} {}", printable(path), profile_table(name))
             }
             (Some(path), _) => printable(path),
             (None, _) => "the command line".to_string(),
@@ -720,7 +720,7 @@ fn load_pack_config(args: &mut PackArgs) -> Result<(crate::config::Config, Trace
         let path = config.as_ref()?;
         match &profile {
             Some(name) if file.profile.get(name).is_some_and(pick) => {
-                Some(format!("{} [profile.{name}]", printable(path)))
+                Some(format!("{} {}", printable(path), profile_table(name)))
             }
             _ if pick(&file) => Some(printable(path)),
             _ => None,
@@ -792,7 +792,7 @@ fn resolve_target(
         .as_deref()
         .map_or("the config".into(), printable);
     let hooks_from = match &trace.profile {
-        Some(name) => format!("{hooks_from} with [profile.{name}]"),
+        Some(name) => format!("{hooks_from} with {}", profile_table(name)),
         None => hooks_from,
     };
     let hooks =
@@ -1067,7 +1067,8 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
             None => "--locale".to_string(),
         };
         bail!(UsageError(format!(
-            "{what}: {dup} is given more than once; give each locale only once"
+            "{what}: {} is given more than once; give each locale only once",
+            escape_if_line_breaking(dup)
         )));
     }
     // Path equality compares components, so `/etc//x` and `/etc/./x` match `/etc/x`.
@@ -1263,6 +1264,12 @@ fn emit(report: &impl JsonReport, format: Format) -> Result<()> {
     Ok(())
 }
 
+// A profile's table header for a message. The name comes from `--profile`, and a quoted TOML key
+// can hold a line break too.
+fn profile_table(name: &str) -> String {
+    format!("[profile.{}]", escape_if_line_breaking(name))
+}
+
 // Where a config boolean that came out true is set, and how to turn it off. Profiles OR
 // booleans (`select_profile`), so a profile cannot unset the base: every place it is set is
 // named. `set` is (in the base, in the selected profile).
@@ -1277,10 +1284,16 @@ fn bool_set_in(
     };
     match (set, profile) {
         ((true, true), Some(name)) => {
-            format!("`{key} = true` is set in both {path} and its [profile.{name}]: remove it from both")
+            format!(
+                "`{key} = true` is set in both {path} and its {}: remove it from both",
+                profile_table(name)
+            )
         }
         ((false, true), Some(name)) => {
-            format!("`{key} = true` is set in {path} [profile.{name}]: remove it there")
+            format!(
+                "`{key} = true` is set in {path} {}: remove it there",
+                profile_table(name)
+            )
         }
         (_, Some(_)) => format!(
             "`{key} = true` is set in {path}, and a profile cannot turn it off: remove it there"
@@ -1296,20 +1309,20 @@ fn delivered(report: &crate::report::PackReport) -> String {
         report
             .pushed
             .as_ref()
-            .map(|r| format!("the image was pushed as {r}")),
+            .map(|r| format!("the image was pushed as {}", escape_if_line_breaking(r))),
         report
             .archive
             .as_ref()
-            .map(|a| format!("the image was written to {a}")),
+            .map(|a| format!("the image was written to {}", escape_if_line_breaking(a))),
         report
             .tag
             .as_ref()
-            .map(|t| format!("the image was loaded as {t}")),
+            .map(|t| format!("the image was loaded as {}", escape_if_line_breaking(t))),
         // --no-build builds no image.
         report
             .staged_dir
             .as_ref()
-            .map(|d| format!("the rootfs was staged in {d}")),
+            .map(|d| format!("the rootfs was staged in {}", escape_if_line_breaking(d))),
     ];
     match at.into_iter().flatten().next() {
         Some(at) => format!("after {at}"),
@@ -1521,6 +1534,49 @@ mod tests {
             bool_set_in("sign", None, None, (false, false)),
             "drop `sign`"
         );
+    }
+
+    #[test]
+    fn the_place_a_failed_hook_names_cannot_forge_a_line() {
+        // TASK-683. The first place set in the report is the one named.
+        let evil = |field: &str| Some(format!("{field}\nerror: forged"));
+        let mut report: crate::report::PackReport = crate::report::PackReport {
+            tag: None,
+            archive: None,
+            pushed: evil("pushed"),
+            staged_dir: evil("staged"),
+            entrypoint: "/x".into(),
+            interpreter: None,
+            libc: None,
+            sysroot: "/".into(),
+            size: crate::stager::SizeReport::default(),
+            warnings: vec![],
+            smoke_ok: None,
+            sbom: None,
+            scan: None,
+            signed: None,
+            timings: crate::report::Timings::default(),
+            packages: None,
+            source: None,
+        };
+        let pushed = delivered(&report);
+        report.pushed = None;
+        report.archive = evil("archive");
+        let archive = delivered(&report);
+        report.archive = None;
+        report.tag = evil("tag");
+        let tag = delivered(&report);
+        report.tag = None;
+        let staged = delivered(&report);
+        for (text, field) in [
+            (pushed, "pushed"),
+            (archive, "archive"),
+            (tag, "tag"),
+            (staged, "staged"),
+        ] {
+            let shown = format!("{field}\\nerror: forged");
+            assert!(text.ends_with(&shown), "{field}: {text:?}");
+        }
     }
 
     #[test]

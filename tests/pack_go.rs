@@ -271,6 +271,34 @@ fn a_missing_go_is_a_failure_with_a_hint() {
     assert!(stderr(&out).contains("go not found"), "{}", stderr(&out));
 }
 
+// TASK-683. The build information is text out of the built program. `go version -m` puts each
+// field on a line of its own, so a carriage return or an escape is what can still forge one.
+#[test]
+fn a_package_path_in_the_build_information_cannot_forge_a_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go = r#"case "$1" in
+env) printf '{"GOHOSTOS":"linux","GOHOSTARCH":"amd64"}' ;;
+install) : > "$GOBIN/b" ;;
+version) printf 'x: go1.24.7\n\tpath\ta.com/c\rerror: forged\033[2J\n\tmod\ta.com/b\tv1.0.0\n' ;;
+esac"#;
+    let path = fake_tools(tmp.path(), &[("go", go)]);
+    let out = scratchsmith()
+        .args(["pack", "go", "a.com/b@v1.0.0", "-n", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    let stderr = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr:?}");
+    assert!(
+        stderr.contains(
+            "go install a.com/b@v1.0.0 built the package \
+             a.com/c\\rerror: forged\\u{1b}[2J, not a.com/b"
+        ),
+        "{stderr:?}"
+    );
+}
+
 #[test]
 fn the_documented_fetch_config_reaches_the_build() {
     // The second toml block of docs/configuration.md is the one with `[fetch]`. With no Go on
