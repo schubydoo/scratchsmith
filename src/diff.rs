@@ -7,6 +7,7 @@ use crate::report::{DiffFile, DiffMode, DiffReport};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -217,7 +218,7 @@ fn report_path(path: &OsStr) -> String {
     for chunk in bytes.utf8_chunks() {
         out.push_str(&crate::display::escape_for_display(chunk.valid()));
         for b in chunk.invalid() {
-            out.push_str(&format!("\\x{b:02x}"));
+            let _ = write!(out, "\\x{b:02x}");
         }
     }
     out
@@ -226,6 +227,10 @@ fn report_path(path: &OsStr) -> String {
 /// Compare two staged rootfs directories, reporting the files added in `b`, removed from
 /// `a`, and changed between them, the files and directories whose mode changed, the empty
 /// directories in only one tree, plus each side's total file size.
+///
+/// # Errors
+///
+/// Fails if a tree cannot be walked, or a file or symlink in it cannot be read.
 pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
     let old_tree = scan(a)?;
     let new_tree = scan(b)?;
@@ -657,7 +662,7 @@ mod tests {
         let link = open(&tmp.path().join("link")).expect_err("a link is refused");
         let cause = link
             .downcast_ref::<std::io::Error>()
-            .and_then(|e| e.raw_os_error());
+            .and_then(std::io::Error::raw_os_error);
         assert_eq!(cause, Some(libc::ELOOP), "{link:#}");
         open(&tmp.path().join("file")).expect("a regular file opens");
     }
@@ -667,7 +672,7 @@ mod tests {
         use std::io::{Seek, SeekFrom, Write};
         // Small on purpose: this pins how a holey file compares, not the streaming, which no
         // unit test can tell apart from a whole-file read without a file larger than memory.
-        const SIZE: u64 = 1 << 20;
+        const SIZE: usize = 1 << 20;
         let tmp = tempfile::tempdir().unwrap();
         let (a, b, c) = (
             tmp.path().join("a"),
@@ -679,18 +684,18 @@ mod tests {
         fs::create_dir_all(&a).unwrap();
         let mut f = fs::File::create(a.join("big")).unwrap();
         f.write_all(b"head").unwrap();
-        f.seek(SeekFrom::Start(SIZE - 4)).unwrap();
+        f.seek(SeekFrom::Start(SIZE as u64 - 4)).unwrap();
         f.write_all(b"tail").unwrap();
         drop(f);
-        let mut full = vec![0u8; SIZE as usize];
+        let mut full = vec![0u8; SIZE];
         full[..4].copy_from_slice(b"head");
-        full[SIZE as usize - 4..].copy_from_slice(b"tail");
+        full[SIZE - 4..].copy_from_slice(b"tail");
         write(&b, "big", &full);
         // One byte set inside the hole, past the first chunk.
-        full[SIZE as usize / 2] = 1;
+        full[SIZE / 2] = 1;
         write(&c, "big", &full);
 
-        assert_eq!(scan(&a).unwrap().files[OsStr::new("big")].size, SIZE);
+        assert_eq!(scan(&a).unwrap().files[OsStr::new("big")].size, SIZE as u64);
         assert!(!build(&a, &b).unwrap().has_changes());
         assert_eq!(build(&a, &c).unwrap().changed, ["big"]);
     }

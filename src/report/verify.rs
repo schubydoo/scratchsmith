@@ -2,6 +2,7 @@
 
 use super::{shown, TextReport};
 use serde::Serialize;
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// The outcome of a passing `verify`. A failing check prints no report: the error and the
 /// exit code carry it. Fields are a contract, like `IndexReport`.
@@ -37,34 +38,34 @@ impl TextReport for VerifyReport {
         // the digest, so those hold no control character, but nothing here enforces that.
         let mut out = format!("verified signature: {}\n", shown(&self.image));
         if self.identity_is_regexp {
-            out.push_str(&format!(
-                "  signed by an identity that matches {}\n",
+            let _ = writeln!(
+                out,
+                "  signed by an identity that matches {}",
                 shown(&self.identity)
-            ));
+            );
         } else {
-            out.push_str(&format!(
-                "  signed by the identity {}\n",
-                shown(&self.identity)
-            ));
+            let _ = writeln!(out, "  signed by the identity {}", shown(&self.identity));
         }
-        out.push_str(&format!("  issued by {}\n", shown(&self.issuer)));
+        let _ = writeln!(out, "  issued by {}", shown(&self.issuer));
         if let Some(kind) = &self.attestation {
             // Trusted: one of scratchsmith's own words (`SbomFormat::cosign_predicate_type`).
-            out.push_str(&format!(
-                "verified attestation: {kind} SBOM, same identity and issuer\n"
-            ));
+            let _ = writeln!(
+                out,
+                "verified attestation: {kind} SBOM, same identity and issuer"
+            );
         }
         out.push_str(
             "note: this proves who signed this image digest. It does not prove that the image \
              is safe, or that the SBOM is complete.\n",
         );
         if let Some(digest) = &self.tag_digest {
-            out.push_str(&format!(
+            let _ = writeln!(
+                out,
                 "note: {} is a tag. It pointed to {} when verify ran. A tag can move, so pin \
-                 the digest.\n",
+                 the digest.",
                 shown(&self.requested),
                 shown(digest)
-            ));
+            );
         }
         if self.kind == crate::registry::ManifestKind::Index {
             out.push_str(

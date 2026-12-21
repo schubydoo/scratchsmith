@@ -184,3 +184,18 @@ fn diff_report_text_shows_modes_and_empty_directories() {
         "~ bin/app (mode 0755 -> 0644)\n+ tmp/ (empty directory)\n- var/old/ (empty directory)\nsize: 0 B -> 0 B (+0 B)"
     );
 }
+
+#[test]
+fn the_size_delta_keeps_its_sign_past_i64_max() {
+    // A sparse file claims up to 8 EiB on tmpfs or XFS, so two of them pass `i64::MAX`.
+    let report = |size_before, size_after| DiffReport {
+        size_before,
+        size_after,
+        ..Default::default()
+    };
+    let huge = 10_000_000_000_000_000_000;
+    let grown = report(0, huge).to_text();
+    assert!(grown.ends_with("(+10000000000.0 GB)"), "{grown}");
+    let shrunk = report(huge, 0).to_text();
+    assert!(shrunk.ends_with("(-10000000000.0 GB)"), "{shrunk}");
+}

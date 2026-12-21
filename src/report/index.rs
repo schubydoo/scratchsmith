@@ -2,6 +2,7 @@
 
 use super::TextReport;
 use serde::Serialize;
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// One per-arch child listed in a pushed image index.
 #[derive(Debug, Clone, Serialize)]
@@ -37,21 +38,22 @@ impl TextReport for IndexReport {
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
             let w = crate::display::escape_if_line_breaking(w);
-            out.push_str(&format!("warning: {w}\n"));
+            let _ = writeln!(out, "warning: {w}");
         }
-        out.push_str(&format!("pushed index {}\n", self.pushed));
+        let _ = writeln!(out, "pushed index {}", self.pushed);
         for m in &self.manifests {
             // The platform comes from a registry-served config blob: escaped if it holds a
             // character that breaks a line, or it could forge one here.
-            out.push_str(&format!(
-                "  {} {} ({})\n",
+            let _ = writeln!(
+                out,
+                "  {} {} ({})",
                 crate::display::escape_if_line_breaking(&m.platform),
                 m.digest,
                 m.source
-            ));
+            );
         }
         if let Some(signed) = &self.signed {
-            out.push_str(&format!("signed {signed}\n"));
+            let _ = writeln!(out, "signed {signed}");
         }
         out.trim_end().to_string()
     }

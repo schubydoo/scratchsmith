@@ -795,7 +795,8 @@ its report warns:
 warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
 ```
 
-If the image lacks the library, the program fails when it opens it. glibc's error is like
+Only the packed binary is checked, not a library or an `--add-binary` program. If the image lacks
+the library that a program opens, the program fails at that point. glibc's error is like
 `libplugin.so.1: cannot open shared object file`, and musl's is like
 `Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
 with `graph` first, then pack:
@@ -805,13 +806,15 @@ scratchsmith graph --include libplugin.so.1 ./app
 scratchsmith pack --include libplugin.so.1 ./app
 ```
 
-`--include` takes a soname or a path, and repeats. A soname is found by the binary's own search
-rules. If `graph` marks it `(missing)`, give the absolute path instead, such as
-`--include /opt/app/plugins/libplugin.so.1`. A relative path is read from the binary's directory,
-not from the current directory. The libraries that the added library needs are staged too. A musl
-program finds a library added by path only if it opens it by that path, or if the directory is on
-its search path. The warning stays after you add the library, because scratchsmith cannot tell
-whether the list is complete. In `scratchsmith.toml`, the key is `include`.
+`--include` takes a soname or a path, and repeats. A value with no `/` is a soname, which is found
+by the binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
+`--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`. A relative path is
+read from the directory of the binary's real file, not from the current directory. The image has the
+library at the same path. So a program that opens it by a relative path also needs `--workdir` set to
+that directory. The libraries that the added library needs are staged too. A musl program
+finds a library added by path only if it opens it by that path, or if the directory is on its search
+path. The warning stays after you add the library, because scratchsmith cannot tell whether the list
+is complete. In `scratchsmith.toml`, the key is `include`.
 
 ## Keep a symlink as a symlink
 
@@ -938,14 +941,17 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
       it as an unresolved dependency.
     - A file read under `DIR` sits in the image at its path without the prefix.
-    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. So a
-      library outside `DIR` is not found that way. A relative one is read from the binary's
-      directory, which can be outside `DIR`.
-    - The binary, `--add-binary` and `--add-file` paths are host paths. Under `DIR` they lose the
-      prefix too, and outside it they keep their own path. A link at such a path under
-      `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`,
-      and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
-      link, `pack` or `graph` fails with exit `1`.
+    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
+      prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
+      relative one is read from the directory of the binary's real file, which can be outside
+      `DIR`.
+    - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
+      prefix in the image, and outside `DIR` it keeps its own path. An added file or program
+      keeps its full host path, so name its place in the image:
+      `--add-file DIR/etc/app.conf:/etc/app.conf`. A link at such a path under `DIR` is followed
+      as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and `..` stops
+      there, so no host file ships. If `DIR` does not have the target of such a link, `pack` or
+      `graph` fails with exit `1`.
     - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
       directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
       hints and warnings about such copies follow links the same way. So a link under `DIR` that
@@ -1723,9 +1729,9 @@ post-pack = [["./scripts/notify.sh"]]
   Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
   prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
   the whole output of a hook before it goes on, however slow the reader is. A process that the hook
-  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook. If
-  it writes in between, it can delay the pack once more, at the end or before an archive on the same
-  stream. To avoid this, send that process's output to a file.
+  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook, or by
+  up to 10 if it writes in that time. If it writes later, it can delay the pack once more, at the end
+  or before an archive on the same stream. To avoid this, send that process's output to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
@@ -1810,18 +1816,19 @@ where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and 
 `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
 `pipefail`.
 
-At the end, scratchsmith waits for its workflow-command filter
-to write the rest of the output, for as long as a slow reader takes. So once the output no longer
-fits in the pipe, a reader that never reads holds the run until the step's timeout. A process that
-scratchsmith started can outlive the run and keep the stream open. Then the wait ends after 5
-seconds with no progress, or at once when the filter can tell that it gets text from that process.
-If the filter then holds the start of a last line with no line break, that text is lost. When the
-wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
-and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
-the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
-the held line is. A hook's output is the exception. All of it counts as the hook's, so a lost last
-line there gets the warning in this case too. If the last line of standard output is also lost,
-scratchsmith prints only that error.
+At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
+as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
+reads holds the run until the step's timeout. A process that scratchsmith started can outlive the
+run and keep the stream open. Then the wait ends after 5 seconds with no progress, or at once when
+the filter can tell that it gets text from that process. If the process stayed silent since an
+earlier wait, such as the one after its hook, there is no second wait. If the filter then holds the
+start of a last line with no line break, that text is lost. When the wait ended after 5 seconds,
+scratchsmith reports the loss. On standard output, it prints an error and exits 1. On standard
+error, it prints a warning and keeps its exit code. When the wait ended on the other process's text,
+scratchsmith reports nothing, because the filter cannot tell whose text the held line is. A hook's
+output is the exception. All of it counts as the hook's, so a lost last line there gets the warning
+in this case too. If the last line of standard output is also lost, scratchsmith prints only that
+error.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass
@@ -1911,15 +1918,16 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 
 **The container fails with ``version `GLIBC_2.38' not found``.** The binary was built against a
 newer glibc than the one in the image. The pack report warned about it and named the version. Pack
-on a host whose glibc is as new as the one the binary was built against. See
-[Quick start](#quick-start).
+on a host whose glibc is as new as the one the binary was built against, or against a root that has
+such a glibc, with [`--sysroot`](#pack-against-a-sysroot). See [Quick start](#quick-start).
 
 **The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
 library that the binary needs. `graph` prints the whole tree and marks each such library
 `(missing)`. Give it the same `--include` and `--sysroot` as the pack. If the tree has no
 `(missing)`, run `graph` on each `--add-binary` file too, with the same `--sysroot` but no
-`--include`. With `--verbose` it also names the directories that each object searches. See
-[Inspect the dependency graph](#inspect-the-dependency-graph) and
+`--include`. For a musl shared library, use the names in the pack's error instead, because `graph`
+reads that file by glibc's rules. With `--verbose`, `graph` also names the directories that each
+object searches. See [Inspect the dependency graph](#inspect-the-dependency-graph) and
 [See each decision with `--verbose`](#see-each-decision-with-verbose).
 
 ```sh
@@ -1927,8 +1935,9 @@ scratchsmith graph --verbose ./app
 ```
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
-(musl), but the pack succeeded.** The program probably opens that library with `dlopen`. See
-[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+(musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
+directory, set the `--workdir` that the warning names. Otherwise, the program probably opens that
+library with `dlopen`. See [Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
 and the pack fails if the binary cannot start. See
@@ -1939,6 +1948,6 @@ scratchsmith pack --smoke ./app
 ```
 
 **A script needs the exit code.** `0` is success, `2` is a usage error (scratchsmith refused the
-command line), and `1` is any other failure.
+command line, or a value that it could parse in `scratchsmith.toml`), and `1` is any other failure.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
 full rule and its exceptions.
