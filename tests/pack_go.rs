@@ -677,3 +677,126 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
         );
     }
 }
+
+// TASK-654: a process that `go install` leaves behind still holds the stderr filter's pipe, so
+// before an archive on that stream the filter never ends. A silent holder gets one warning and
+// the archive. A holder that writes while the archive goes out fails the pack.
+#[test]
+fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let modcache = tmp.path().join("modcache");
+    let found = Command::new("sh")
+        .args(["-c", "command -v go"])
+        .output()
+        .unwrap();
+    let go = String::from_utf8(found.stdout).unwrap().trim().to_owned();
+    let pidfile = tmp.path().join("holder");
+    // `holder` runs in the background from `go install`, with its standard output and standard
+    // error, the filter's pipe.
+    // With `to`, standard error goes to that file, and the output holds none. A pack that the
+    // holder keeps waiting is killed after a minute.
+    let pack = |name: &str, holder: &str, archive: &str, to: Option<&Path>| -> Output {
+        let wrapper = format!(
+            "case \"$1\" in install) {holder} </dev/null & echo $! > '{pid}' ;; esac\nexec '{go}' \"$@\"",
+            pid = pidfile.display()
+        );
+        let path = fake_tools(&tmp.path().join(name), &[("go", &wrapper)]);
+        let stderr = match to {
+            Some(file) => std::process::Stdio::from(std::fs::File::create(file).unwrap()),
+            None => std::process::Stdio::piped(),
+        };
+        let mut child = scratchsmith()
+            .args([
+                "pack",
+                "go",
+                "example.com/hello@v1.0.0",
+                "--oci-archive",
+                archive,
+            ])
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", &modcache)
+            .env("GITHUB_ACTIONS", "true")
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
+        let reader = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut got = Vec::new();
+                std::io::Read::read_to_end(&mut err, &mut got).unwrap();
+                got
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                break child.wait().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let out = Output {
+            status,
+            stdout: Vec::new(),
+            stderr: reader.map(|r| r.join().unwrap()).unwrap_or_default(),
+        };
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+            let _ = std::fs::remove_file(&pidfile);
+        }
+        out
+    };
+    let reference = pack("plain", ":", "ref.tar", None);
+    assert!(reference.status.success(), "{}", stderr(&reference));
+    let archive = std::fs::read(tmp.path().join("ref.tar")).unwrap();
+    let warning = "warning: before the archive, the output filter got text from a process";
+
+    let silent = pack("silent", "sleep 60", "/dev/stderr", None);
+    let text = String::from_utf8_lossy(&silent.stderr);
+    assert_eq!(text.matches(warning).count(), 1, "{text}");
+    let head = &archive[..512];
+    let at = silent
+        .stderr
+        .windows(head.len())
+        .position(|w| w == head)
+        .expect("no archive on stderr");
+    if scratchsmith::actions::neutralise(&archive) == archive {
+        assert!(silent.status.success(), "{text}");
+        assert!(
+            silent.stderr[at..].starts_with(&archive),
+            "the archive differs"
+        );
+    } else {
+        assert_eq!(silent.status.code(), Some(1), "{text}");
+    }
+
+    // Without a pause, so a write lands inside even a fast exact archive.
+    let writer = "sh -c 'while :; do echo late; done'";
+    let broken = "wrote to the stream while scratchsmith wrote the archive there";
+    let late = pack("writer", writer, "/dev/stderr", None);
+    let text = String::from_utf8_lossy(&late.stderr);
+    assert_eq!(late.status.code(), Some(1), "{text}");
+    assert!(text.contains(broken), "{text}");
+    // Standard error in a file gets the exact archive, so only the late text can fail it.
+    let file = tmp.path().join("stderr");
+    let late = pack("writer", writer, "/dev/stderr", Some(&file));
+    let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+    assert_eq!(late.status.code(), Some(1), "{text}");
+    assert!(text.contains(broken), "{text}");
+
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+}

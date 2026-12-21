@@ -5,9 +5,27 @@
 //! size (the rest). scratchsmith's own output may hold no command the runner reads; a hook's may
 //! hold `::add-mask::` alone. Neither may depend on how the input was split, and both must leave
 //! JSON (the whole input) that parses to the same value.
+//!
+//! The same input also goes through `Checked`, the check of the raw bytes that an archive on a
+//! stream in GitHub Actions gets (TASK-654): it is the only code between image bytes and a
+//! possible runner log. What it sends is a prefix of the input and holds no command, it refuses
+//! exactly what the filter would change, and it sends the whole input when it refuses nothing.
 
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::actions::{neutralise, neutralise_hook, Neutraliser};
+// The filter ends a line held `LONGEST_LINE` long, which can change its verdict.
+use scratchsmith::actions::{neutralise, neutralise_hook, Checked, Neutraliser, LONGEST_LINE};
+use std::io::Write;
+
+fn no_command(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.split(['\r', '\n']) {
+        assert!(!line.contains("##["), "a legacy command was sent: {line:?}");
+        assert!(
+            !line.trim_start().starts_with("::"),
+            "a command was sent: {line:?}"
+        );
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&head, rest)) = data.split_first() else {
@@ -32,12 +50,41 @@ fuzz_target!(|data: &[u8]| {
             "a command is left (hook filter: {hook}): {line:?}"
         );
     }
+    let chunk = usize::from(head >> 1).max(1);
     let mut split = Vec::new();
-    for chunk in rest.chunks(usize::from(head >> 1).max(1)) {
-        n.feed(chunk, &mut split);
+    for part in rest.chunks(chunk) {
+        n.feed(part, &mut split);
     }
     n.finish(&mut split);
     assert_eq!(split, whole, "the output depends on the chunk size");
+
+    let mut checked = Checked::new(Vec::new());
+    let sent_all = rest
+        .chunks(chunk)
+        .all(|part| checked.write_all(part).is_ok())
+        && checked.finish().is_ok();
+    let sent = checked.sink();
+    assert!(
+        rest.starts_with(sent),
+        "the check sent bytes that are not the input"
+    );
+    no_command(sent);
+    let long = rest
+        .split(|&b| b == b'\r' || b == b'\n')
+        .any(|line| line.len() > LONGEST_LINE);
+    if !long {
+        assert_eq!(
+            sent_all,
+            neutralise(rest) == rest,
+            "the check and the filter disagree"
+        );
+    }
+    if sent_all {
+        assert_eq!(
+            sent, rest,
+            "the check refused nothing but did not send it all"
+        );
+    }
     // The whole input here, so a JSON seed stays JSON.
     if let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) {
         for out in [neutralise(data), neutralise_hook(data)] {

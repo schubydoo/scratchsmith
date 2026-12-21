@@ -36,17 +36,19 @@ A breaking change to any of these requires a new **major** version. This page is
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
       error from clap, or a refusal made after the parse. Examples are `--watch --format json`,
       `pack` with no binary, and a config value that conflicts with a flag.
-    - `1` on any other failure, such as a failed pack. Under GitHub Actions
-      (`GITHUB_ACTIONS=true`), a failed write of a command's output to standard output is a
-      failure too. scratchsmith then prints `error: writing stdout failed: <reason>`
-      on standard error and exits `1`. Both come at the end of the command. So a push still
-      completes, and `pack --watch` does not print the line while it watches. A watch ended by
-      Ctrl-C ends by that signal (or, as PID 1, its `128`+n exit), so it never prints the line. A
-      run that already exits `2` for a usage error still exits `2`. A write to a closed pipe counts
-      too: after `head` exits, the next write into `| head` fails. clap's own text (`--help`,
-      `--version` and a parse error) is not covered and keeps its own exit code. Outside Actions, a
-      failed write to standard output can still end the run with a panic, which in a release
-      binary aborts the process (SIGABRT, which a shell reports as `134`).
+    - `1` on any other failure, such as a failed pack. Under GitHub Actions (`GITHUB_ACTIONS=true`),
+      a failed write of a command's output to standard output is a failure too. scratchsmith then
+      prints `error: writing stdout failed: <reason>` on standard error and exits `1`. Both come at
+      the end of the command. So a push still completes, and `pack --watch` does not print the line
+      while it watches. An archive written to standard output (`pack --oci-archive /dev/stdout`) is
+      the exception. A failed write of it fails the pack at once with `error: writing the OCI
+      archive ...`, and the exit is still `1`. A watch ended by Ctrl-C ends by that signal (or, as
+      PID 1, its `128`+n exit), so it never prints the line. A run that already exits `2` for a
+      usage error still exits `2`. A write to a closed pipe counts too: after `head` exits, the next
+      write into `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
+      covered and keeps its own exit code. Outside Actions, a failed write to standard output can
+      still end the run with a panic, which in a release binary aborts the process (SIGABRT, which a
+      shell reports as `134`).
 
   The exceptions and history:
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still

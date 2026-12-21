@@ -703,6 +703,31 @@ A Rust program built with `cargo auditable` does carry its crate list, and the c
 hide it from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a program
 now.
 
+### An OCI archive with a workflow command, written to a stream in GitHub Actions
+
+In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
+From 2.6.0 to 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through
+that filter too. When the archive held `##[` or a line that starts with `::`, the filter changed
+those bytes. The compressed layer can hold such bytes by chance, about once in each 5 to 6 MiB of
+archive. So any image was at risk, and a big one more often. A label that holds `##[` is one more
+example. The archive was then broken, and the pack still exited `0`.
+
+Now an archive at a path that opens the filter's pipe does not go through the filter. A stream that
+the step sends to a file or to `/dev/null` gets the exact archive. Any other stream, such as a pipe,
+can be the runner's log, where a workflow command in the archive acts on the job. So scratchsmith
+checks the archive as it writes it. The write stops before the part that holds the first text that
+the filter changes, and the pack fails with exit `1`. No working image depends on this case: from
+2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
+2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
+So in GitHub Actions, an archive on a pipe suits only a very small image.
+
+Before the archive, the filter writes out the text that came before it. A process that scratchsmith
+started can still hold the stream open. The filter can then get text from that process, or get no
+text and write none for 5 seconds. Then the pack warns and writes the archive. If that process
+writes to the stream while the archive goes out, the pack fails with exit `1`. Otherwise it exits
+`0`. In every earlier release, such text went into the middle of the archive, so that archive was
+always broken too. In GitHub Actions, the dependable choice is a file path for `--oci-archive`.
+
 ## Tolerances ending in 2.0
 
 No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{skip_required, small_fixture};
+use common::{skip_optional, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -125,5 +125,318 @@ fn scratchsmith_own_output_keeps_no_add_mask() {
             !stdout.lines().any(|l| l.trim_start().starts_with("::")),
             "{stdout}"
         );
+    }
+}
+
+// `pack --oci-archive <out>` of the fixture under GitHub Actions, with standard output and
+// standard error going where the caller says. `label` puts `##[` in the image config, which the
+// tar holds as it is.
+fn pack_archive(
+    dir: &std::path::Path,
+    out: &str,
+    label: bool,
+    streams: [std::process::Stdio; 2],
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    cmd.current_dir(dir).arg("pack");
+    if label {
+        cmd.args(["--label", "note=##[error]x"]);
+    }
+    let [stdout, stderr] = streams;
+    cmd.args([
+        "--oci-archive",
+        out,
+        small_fixture().unwrap().to_str().unwrap(),
+    ])
+    .env("GITHUB_ACTIONS", "true")
+    .stdout(stdout)
+    .stderr(stderr)
+    .output()
+    .unwrap()
+}
+
+// TASK-654 (decision-126): `--oci-archive /dev/stdout` opened the filter's pipe, so the filter
+// rewrote the archive and the pack exited 0. Now the archive goes past the filter: as it is to a
+// regular file, and to any other stream only while the runner would read no workflow command in
+// it. Each case runs for standard output and for standard error.
+const STREAMS: [&str; 2] = ["/dev/stdout", "/dev/stderr"];
+
+// The archive of the fixture in a file, with or without the label.
+fn file_archive(dir: &std::path::Path, label: bool) -> Vec<u8> {
+    use std::process::Stdio;
+    let out = pack_archive(dir, "img.tar", label, [Stdio::null(), Stdio::piped()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::read(dir.join("img.tar")).unwrap()
+}
+
+// The streams for a pack whose stream `i` (0 standard output, 1 standard error) is `at`, with
+// the other one piped, and a way to read stream `i` back from a piped run.
+fn streams_for(i: usize, at: std::process::Stdio) -> [std::process::Stdio; 2] {
+    use std::process::Stdio;
+    match i {
+        0 => [at, Stdio::piped()],
+        _ => [Stdio::piped(), at],
+    }
+}
+
+fn stream_of(i: usize, out: &std::process::Output) -> &[u8] {
+    match i {
+        0 => &out.stdout,
+        _ => &out.stderr,
+    }
+}
+
+#[test]
+fn an_oci_archive_on_a_stream_redirected_to_a_file_is_exact() {
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), true);
+    assert!(archive.windows(3).any(|w| w == b"##["));
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let file = tmp.path().join("redirected");
+        let at = std::process::Stdio::from(std::fs::File::create(&file).unwrap());
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        assert!(out.status.success(), "{path}: {out:?}");
+        let got = std::fs::read(&file).unwrap();
+        // Standard output carries nothing before the archive.
+        assert!(
+            i == 1 || got.starts_with(&archive),
+            "{path}: text before the archive"
+        );
+        assert!(
+            from_the_archive(&got, &archive).starts_with(&archive),
+            "{path}: the redirected archive differs"
+        );
+    }
+}
+
+// The stream from the archive's first block on. Standard error can carry text before it, such
+// as a warning.
+fn from_the_archive<'a>(got: &'a [u8], archive: &[u8]) -> &'a [u8] {
+    let head = &archive[..archive.len().min(512)];
+    match got.windows(head.len()).position(|w| w == head) {
+        Some(at) => &got[at..],
+        None => got,
+    }
+}
+
+// The part of a refused pack's stream `i` before the error: standard error carries the error
+// after the archive's start, on a new line.
+fn before_the_error<'a>(i: usize, got: &'a [u8], archive: &[u8]) -> &'a [u8] {
+    if i == 0 {
+        return got;
+    }
+    let error = b"error: writing the OCI archive /dev/stderr";
+    let at = got
+        .windows(error.len())
+        .position(|w| w == error)
+        .expect("no error on stderr");
+    let before = &got[..at];
+    match before.strip_suffix(b"\n") {
+        Some(cut) if !archive.starts_with(before) => cut,
+        _ => before,
+    }
+}
+
+#[test]
+fn an_oci_archive_on_a_piped_stream_is_exact_or_refused_as_the_filter_decides() {
+    // The compressed layer can hold a command by chance, and a new build of the fixture is a
+    // new draw. So the filter's own verdict on the file archive says which outcome is right.
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), false);
+    let clean = scratchsmith::actions::neutralise(&archive) == archive;
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::piped();
+        let out = pack_archive(tmp.path(), path, false, streams_for(i, at));
+        let got = stream_of(i, &out);
+        if clean {
+            assert!(out.status.success(), "{path}: {out:?}");
+            assert!(
+                i == 1 || got.starts_with(&archive),
+                "{path}: text before the archive"
+            );
+            assert!(
+                from_the_archive(got, &archive).starts_with(&archive),
+                "{path}: the piped archive differs"
+            );
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{path}: {out:?}");
+            let sent = from_the_archive(before_the_error(i, got, &archive), &archive);
+            assert!(
+                archive.starts_with(sent),
+                "{path}: not a prefix of the archive"
+            );
+            let filtered = scratchsmith::actions::neutralise(sent);
+            assert_eq!(filtered, sent, "{path}: the sent part holds a command");
+        }
+    }
+}
+
+#[test]
+fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
+    // A pipe may be the runner's log, so the command never reaches it.
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::piped();
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{path}: {stderr}");
+        let error = format!("error: writing the OCI archive {path}: ");
+        assert!(stderr.contains(&error), "{path}: {stderr}");
+        assert!(stderr.contains("Name a file path"), "{path}: {stderr}");
+        let got = stream_of(i, &out);
+        let command = got.windows(10).any(|w| w == b"##[error]x");
+        assert!(!command, "{path}: the command reached the stream");
+    }
+}
+
+#[test]
+fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
+    // No runner reads the null device as a log, so the archive goes there as it is.
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::null();
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        assert!(out.status.success(), "{path}: {out:?}");
+    }
+}
+
+// Whether `/proc/<pid>/wchan` names what a sleeping child waits on. It reads `0` where the
+// kernel hides it.
+fn wait_channels_show() -> bool {
+    let Ok(mut sleep) = Command::new("sleep").arg("10").spawn() else {
+        return false;
+    };
+    let wchan = format!("/proc/{}/wchan", sleep.id());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut shows = false;
+    while !shows && std::time::Instant::now() < deadline {
+        let now = std::fs::read_to_string(&wchan).unwrap_or_default();
+        shows = !now.is_empty() && now != "0";
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = sleep.kill();
+    let _ = sleep.wait();
+    shows
+}
+
+#[test]
+fn text_before_an_archive_on_stderr_is_written_out_first() {
+    // The verbose lines wait in the stderr filter, which waits for room on a full pipe, when
+    // the archive starts. The archive must wait for the filter to write them out first. The
+    // archive may hold a command by chance and be refused, so the check is on its first
+    // block, a tar header with no command, which goes out in both outcomes.
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    if !wait_channels_show() {
+        return skip_optional("/proc/<pid>/wchan names no wait on this host");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // Verbose lines name the binary's path, so a long one gives many KiB of text that the
+    // filter is still working through when it next takes the lock. With the short path, a
+    // pack without the drain still passed: the filter took the lock first.
+    let mut long = tmp.path().to_path_buf();
+    for _ in 0..14 {
+        long.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&long).unwrap();
+    let binary = long.join("id");
+    std::fs::copy(fixture, &binary).unwrap();
+    let reference = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--oci-archive", "img.tar"])
+        .arg(&binary)
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    assert!(reference.status.success(), "{reference:?}");
+    let archive = std::fs::read(tmp.path().join("img.tar")).unwrap();
+    let header = &archive[..512];
+    assert_eq!(scratchsmith::actions::neutralise(header), header);
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    // One page, nearly full: a verbose line no longer fits until this test reads.
+    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
+    let size = unsafe {
+        libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096);
+        libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ)
+    };
+    let filler = vec![b'.'; usize::try_from(size).unwrap() - 16];
+    writer.write_all(&filler).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .arg(&binary)
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    // Wait until scratchsmith's main thread sleeps for good: on the filter's end with the
+    // drain, or, without it, on the lock that the filter holds while it waits for room, or on
+    // the full pipe. Only a read here lets it go, so a missing drain shows, and the drain has
+    // no time limit while the filter writes. Before the archive, the main thread sleeps only
+    // for moments, so two looks apart rule those out.
+    let wchan = format!("/proc/{}/wchan", child.id());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let waits = |now: &str| now.contains("futex") || now.contains("pipe");
+    loop {
+        let now = std::fs::read_to_string(&wchan).unwrap_or_default();
+        if waits(&now) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if waits(&std::fs::read_to_string(&wchan).unwrap_or_default()) {
+                break;
+            }
+        }
+        if std::time::Instant::now() > deadline || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            panic!("scratchsmith's main thread never waited: {now}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut got = Vec::new();
+    reader.read_to_end(&mut got).unwrap();
+    let status = child.wait().unwrap();
+    let got = &got[filler.len()..];
+    let at = got
+        .windows(header.len())
+        .position(|w| w == header)
+        .expect("the archive's first block is not on stderr whole");
+    let before = String::from_utf8_lossy(&got[..at]);
+    assert!(before.contains("verbose: "), "{before}");
+    // About 20 KB here. Over the 64 KiB of the filter's pipe, the main thread waits on that full
+    // pipe before the archive, the wait above starts too early, and the test proves nothing.
+    assert!(
+        before.len() < 32 * 1024,
+        "{} bytes of verbose text",
+        before.len()
+    );
+    let after = String::from_utf8_lossy(&got[at..]);
+    assert!(
+        !after.contains("verbose: "),
+        "a verbose line came after the archive started: {after}"
+    );
+    if scratchsmith::actions::neutralise(&archive) == archive {
+        assert!(status.success(), "{after}");
+        assert!(got[at..].starts_with(&archive), "the archive differs");
+    } else {
+        assert_eq!(status.code(), Some(1), "{after}");
     }
 }
