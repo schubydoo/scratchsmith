@@ -298,8 +298,8 @@ pub struct PackArgs {
     /// each --add-file source). Default: copy-all, which copies the target's content.
     #[arg(long = "symlinks", value_name = "MODE")]
     pub symlinks: Option<crate::stager::SymlinkMode>,
-    /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin;
-    /// repeatable.
+    /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin; repeatable.
+    /// A relative path starts at the binary's directory.
     #[arg(long = "include", value_name = "LIB")]
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
@@ -398,7 +398,8 @@ pub enum Command {
         /// Path to the dynamically linked binary to inspect.
         binary: PathBuf,
         /// Also resolve these extra libraries (soname or path), like `pack --include`;
-        /// repeatable — e.g. a `dlopen`'d plugin.
+        /// repeatable — e.g. a `dlopen`'d plugin. A relative path starts at the binary's
+        /// directory.
         #[arg(long = "include", value_name = "LIB")]
         include: Vec<String>,
         /// Read the libraries and the loader under this root directory instead
