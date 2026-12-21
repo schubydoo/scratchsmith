@@ -96,9 +96,18 @@ pub fn check_complete(report: &DepGraphReport) -> Result<()> {
     if report.missing.is_empty() {
         Ok(())
     } else {
+        let needs: Vec<_> = report
+            .nodes
+            .iter()
+            .flat_map(|n| {
+                n.missing
+                    .iter()
+                    .map(|name| (Path::new(&n.id), name.as_str()))
+            })
+            .collect();
         bail!(
             "unresolved dependencies: {}",
-            resolver::missing_for_display(&report.missing)
+            resolver::missing_for_display(&report.missing, &needs, Path::new(&report.sysroot))
         );
     }
 }

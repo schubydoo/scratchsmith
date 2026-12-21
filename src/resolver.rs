@@ -11,7 +11,7 @@
 //! finds a library there only through the image's ld.so.cache, so a DT_NEEDED file counts only
 //! when ldconfig caches it under the NEEDED name. An `--include` file there counts as in 1.x.
 
-use crate::display::{escape_for_display, printable};
+use crate::display::{escape_for_display, printable, quoted};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -834,6 +834,15 @@ impl Resolution {
             };
             Some((e, at, to))
         })
+    }
+
+    /// `missing`, joined for an error line (see [`missing_for_display`]).
+    pub(crate) fn missing_for_display(&self) -> String {
+        let unresolved = self.edges.iter().filter(|e| e.to.is_none());
+        let needs: Vec<_> = unresolved
+            .map(|e| (e.from.as_path(), e.soname.as_str()))
+            .collect();
+        missing_for_display(&self.missing, &needs, self.root())
     }
 
     /// The loader's image path, rendered for a report. `None` when the ELF carries no
@@ -4442,12 +4451,52 @@ pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
 ///
 /// Each one is also quoted. The list is joined with a comma, and a soname can hold a comma
 /// and a space, so without the quotes one crafted name would read as two libraries.
-pub fn missing_for_display(missing: &[String]) -> String {
-    missing
-        .iter()
-        .map(|soname| format!("\"{}\"", escape_for_display(soname)))
-        .collect::<Vec<_>>()
-        .join(", ")
+///
+/// A name with a slash is followed by each path it was read as. `needs` holds the unresolved
+/// names with the real path of the object that needs each, and `root` is the sysroot.
+pub(crate) fn missing_for_display(
+    missing: &[String],
+    needs: &[(&Path, &str)],
+    root: &Path,
+) -> String {
+    let shown = missing.iter().map(|soname| {
+        let mut reads = Vec::new();
+        for (from, _) in needs.iter().filter(|(_, name)| name == soname) {
+            if let Some(read) = read_for_display(soname, from, root) {
+                push_unique(&mut reads, read);
+            }
+        }
+        let name = format!("\"{}\"", escape_for_display(soname));
+        match reads.is_empty() {
+            true => name,
+            false => format!("{name} ({})", reads.join("; ")),
+        }
+    });
+    shown.collect::<Vec<_>>().join(", ")
+}
+
+// The path that `soname`, needed by the object at `from`, was read as. `None` when the name says
+// it all: a bare name, or an absolute path on the host.
+fn read_for_display(soname: &str, from: &Path, root: &Path) -> Option<String> {
+    let relative = Path::new(soname).is_relative();
+    if is_bare(soname) || (is_host(root) && !relative) {
+        return None;
+    }
+    let show = |path: &Path| quoted(&path.to_string_lossy());
+    let at = named_path(soname, from.parent().unwrap_or(Path::new("/")), root);
+    // Shown as a chroot of the root names it: a link or a `..` in it leads the host elsewhere.
+    let mut read = match at.strip_prefix(root) {
+        Ok(rel) if !is_host(root) => format!(
+            "read as {} in the --sysroot root {}",
+            show(&Path::new("/").join(rel)),
+            show(root)
+        ),
+        _ => format!("read as {}", show(&at)),
+    };
+    if relative {
+        read.push_str(&format!(", from the directory of {}", show(from)));
+    }
+    Some(read)
 }
 
 /// Append `item` to `v` unless already present. A parent can list a soname twice.
@@ -10141,15 +10190,81 @@ pub(crate) mod tests {
         let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
         // The list keeps the real soname: `--require` and `--deny` match on it.
         assert_eq!(res.missing, [evil, "libok.so"]);
-        let shown = missing_for_display(&res.missing);
+        let shown = res.missing_for_display();
         assert!(
             !shown.contains('\n') && !shown.contains('\x1b'),
             "{shown:?}"
         );
         assert_eq!(shown, r#""libx.so\nerror: forged\u{1b}[2J", "libok.so""#);
         // A comma inside one name stays inside its quotes: one library, not two.
-        let two = missing_for_display(&["liba.so, libb.so".to_string()]);
+        let two = missing_for_display(&["liba.so, libb.so".to_string()], &[], root);
         assert_eq!(two, r#""liba.so, libb.so""#);
+    }
+
+    #[test]
+    fn a_missing_path_shows_where_it_was_read() {
+        let app = Path::new("/srv/root/app/exe");
+        let lib = Path::new("/srv/root/lib/liba.so");
+        let outside = Path::new("/work/exe");
+        let shown = |needs: &[(&Path, &str)], root: &str| {
+            let mut missing = Vec::new();
+            for (_, name) in needs {
+                push_unique(&mut missing, name.to_string());
+            }
+            missing_for_display(&missing, needs, Path::new(root))
+        };
+        // On the host, mixed with names that say it all. An object that lists a name twice shows
+        // once.
+        assert_eq!(
+            shown(
+                &[
+                    (app, "libbare.so"),
+                    (app, "../x.so"),
+                    (lib, "../x.so"),
+                    (lib, "../x.so"),
+                    (app, "/opt/y.so"),
+                ],
+                "/"
+            ),
+            r#""libbare.so", "../x.so" (read as "/srv/root/app/../x.so", from the directory of "/srv/root/app/exe"; read as "/srv/root/lib/../x.so", from the directory of "/srv/root/lib/liba.so"), "/opt/y.so""#
+        );
+        // Under a sysroot, `..` stops at the root, so the host's spelling would name another file.
+        let in_root = r#"in the --sysroot root "/srv/root""#;
+        for (from, name, want) in [
+            (app, "libbare.so", String::new()),
+            (
+                app,
+                "../../x.so",
+                format!(
+                    r#" (read as "/app/../../x.so" {in_root}, from the directory of "/srv/root/app/exe")"#
+                ),
+            ),
+            (
+                app,
+                "/opt/y.so",
+                format!(r#" (read as "/opt/y.so" {in_root})"#),
+            ),
+            (
+                app,
+                "/srv/root/opt/y.so",
+                format!(r#" (read as "/opt/y.so" {in_root})"#),
+            ),
+            (
+                outside,
+                "sub/x.so",
+                r#" (read as "/work/sub/x.so", from the directory of "/work/exe")"#.to_string(),
+            ),
+        ] {
+            assert_eq!(
+                shown(&[(from, name)], "/srv/root"),
+                format!("\"{name}\"{want}")
+            );
+        }
+        // A crafted path forges no line and no second library.
+        assert_eq!(
+            shown(&[(outside, "d/a\n\"), \"b.so")], "/"),
+            r#""d/a\n\"), \"b.so" (read as "/work/d/a\n\"), \"b.so", from the directory of "/work/exe")"#
+        );
     }
 
     #[test]
