@@ -140,9 +140,10 @@ is also one of those libraries, such as `libresolv.so.2`, is copied from the sam
 
 The binary: through 2.6.4, `pack` read the binary and each `--add-binary` file again by its path
 for each check and for the copy. A file swapped in after the first read could ship without the
-libraries it needs, and `pack` exited `0`. Now `pack` reads each of them once and holds it open, as
-it does a library. It also refuses one that was written in place after that read, by the same check
-as below.
+libraries it needs, and `pack` exited `0`. Now one read serves the checks and the copy, and `pack`
+holds the file open, as it does a library. A file that the command names twice, such as the binary
+also given as `--add-binary`, can get a read for each. `pack` also refuses a file that was written
+in place after its read, by the same check as below.
 
 Past 256 files: past 256 files held open at once, or past half of a lower `ulimit -n`, `pack` keeps
 the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit `1`.
