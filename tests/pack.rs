@@ -200,7 +200,12 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
 #[test]
 fn tmp_stages_an_empty_sticky_tmp_without_docker() {
     use std::os::unix::fs::PermissionsExt;
-    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    // Not scratchsmith itself: a packed binary keeps its host path, so a checkout under /tmp
+    // would put its own directories into the staged /tmp.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("rootfs");
     let opts = PackOptions {
