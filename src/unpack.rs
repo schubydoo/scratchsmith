@@ -35,12 +35,22 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 /// Extract the OCI archive at `archive` into `dest`, applying every layer in order.
+///
+/// # Errors
+///
+/// Fails when the archive cannot be read, when a check or a limit refuses it, or when `dest`
+/// cannot be written. `dest` may then hold part of the image.
 pub fn run(archive: &Path, dest: &Path) -> Result<UnpackReport> {
     run_for(archive, dest, None)
 }
 
 /// As [`run`], applying the image for `platform` when the archive holds more than one. With no
 /// platform, the index's first manifest is applied, with a warning when it lists more.
+///
+/// # Errors
+///
+/// Fails as [`run`] does, and for a `platform` that no image in the archive matches, or more
+/// than one.
 pub fn run_for(archive: &Path, dest: &Path, platform: Option<&Platform>) -> Result<UnpackReport> {
     run_within(archive, dest, platform, MAX_TOTAL_BYTES)
 }
