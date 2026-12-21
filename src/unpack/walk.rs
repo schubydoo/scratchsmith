@@ -440,19 +440,29 @@ fn open_dir(at: impl AsFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
     )
 }
 
+// Stat `name` in `dir` itself, never through a symlink. `None` when it is absent. `shown_dir`
+// names `dir` in messages.
+pub(super) fn stat_nofollow(
+    dir: &OwnedFd,
+    name: &OsStr,
+    shown_dir: &Path,
+) -> Result<Option<rustix::fs::Stat>> {
+    match rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(e) => Err(e)
+            .with_context(|| format!("stat {}", shown(shown_dir.join(name).display(), SHOWN_MAX))),
+    }
+}
+
 // Remove `name` in `dir`: a file, a symlink (never followed), or a directory tree. A missing
 // target is not an error. `shown_dir` names `dir` in messages.
 pub(super) fn remove_at(dir: &OwnedFd, name: &OsStr, shown_dir: &Path) -> Result<()> {
     use rustix::fs::{AtFlags, FileType};
     let shown_path = shown_dir.join(name);
     let removing = || format!("removing {}", shown(shown_path.display(), SHOWN_MAX));
-    let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("stat {}", shown(shown_path.display(), SHOWN_MAX)))
-        }
+    let Some(stat) = stat_nofollow(dir, name, shown_dir)? else {
+        return Ok(());
     };
     if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         // O_NOFOLLOW: a directory swapped for a symlink since the stat fails here.
@@ -544,13 +554,8 @@ fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
     let mut subdirs = Vec::new();
     for name in names {
         let shown_path = shown_dir.join(&name);
-        let stat = match rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(rustix::io::Errno::NOENT) => continue,
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("stat {}", shown(shown_path.display(), SHOWN_MAX)))
-            }
+        let Some(stat) = stat_nofollow(dir, &name, shown_dir)? else {
+            continue;
         };
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
             subdirs.push(name);

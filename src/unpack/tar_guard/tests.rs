@@ -487,3 +487,19 @@ fn the_tar_guard_budget_ends_at_its_last_byte() {
         assert!(err.to_string().contains(said), "{err}");
     }
 }
+
+// TASK-515: the limit in the message is built from MAX_PIPE_BYTES, and reads as before.
+#[test]
+fn the_tar_guard_pipe_message_names_the_limit() {
+    let bytes = tar_of(&[("a", b"x")]);
+    let budget = Budget {
+        left: 1,
+        source: Source::Pipe,
+    };
+    let mut guard = TarGuard::new(&bytes[..], &budget);
+    let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the piped OCI archive runs past 17179869184 bytes (16 GiB); refusing"
+    );
+}

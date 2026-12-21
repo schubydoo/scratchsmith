@@ -5,7 +5,7 @@ use super::blobs::{Blobs, Hashing, SPOOL_BUF};
 use super::headers::read_two_ways;
 use super::json::{checked_json, Doc};
 use super::limits::{
-    escape_tar_err, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
+    escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
     SHOWN_MAX,
 };
 use super::tar_guard::TarGuard;
@@ -252,9 +252,10 @@ fn read_bounded(
     }
     if len > budget.left && budget.source == Source::Pipe {
         bail!(
-            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes (16 GiB); \
+            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes ({}); \
              refusing",
-            shown(name, SHOWN_MAX)
+            shown(name, SHOWN_MAX),
+            gib(MAX_PIPE_BYTES)
         );
     }
     if len > budget.left {

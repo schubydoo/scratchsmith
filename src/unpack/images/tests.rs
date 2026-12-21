@@ -1020,3 +1020,69 @@ fn a_missing_or_malformed_manifest_part_is_named() {
         assert_eq!(err.to_string(), says);
     }
 }
+
+// TASK-515: the two walks over the index differ on purpose. With a manifest.json, the search for
+// the image that `docker load` reads skips a descriptor whose manifest is absent, has no digest
+// or nests too deep, so a partial archive still unpacks. `--platform` refuses each.
+#[test]
+fn a_partial_index_unpacks_without_a_platform_and_fails_with_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let manifest_json = serde_json::to_vec(&serde_json::json!([loads(&shown)])).unwrap();
+    let listing = |descriptor: &serde_json::Value| {
+        serde_json::to_vec(&serde_json::json!({ "manifests": [descriptor] })).unwrap()
+    };
+    let inner = listing(&serde_json::json!({ "digest": digest_of(&shown.manifest) }));
+    let middle = listing(&serde_json::json!({ "digest": digest_of(&inner) }));
+    let absent = digest_of(b"absent");
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    for (i, (second, refusal)) in [
+        (
+            serde_json::json!({ "digest": absent }),
+            format!(
+                "archive is missing blob sha256:{:?}",
+                hex(Sha256::digest(b"absent"))
+            ),
+        ),
+        (
+            serde_json::json!({}),
+            "manifest descriptor has no digest".to_string(),
+        ),
+        (
+            serde_json::json!({ "digest": digest_of(&middle) }),
+            "archive nests an image index more than one level deep".to_string(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let index = serde_json::to_vec(&serde_json::json!({
+            "manifests": [{ "digest": digest_of(&shown.manifest) }, second],
+        }))
+        .unwrap();
+        let blobs = [
+            &shown.manifest,
+            &shown.config,
+            &shown.layer,
+            &inner,
+            &middle,
+        ];
+        let names = blobs.map(|b| blob_path(b));
+        let mut entries: Vec<(&str, &[u8])> =
+            vec![("index.json", &index), ("manifest.json", &manifest_json)];
+        entries.extend(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(blobs.map(Vec::as_slice)),
+        );
+        let archive = tmp.path().join("partial.tar");
+        std::fs::write(&archive, tar_of(&entries)).unwrap();
+
+        let out = tmp.path().join(format!("out{i}"));
+        run(&archive, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+        let err = run_for(&archive, &tmp.path().join("strict"), Some(&amd64)).unwrap_err();
+        assert_eq!(err.to_string(), refusal);
+    }
+}

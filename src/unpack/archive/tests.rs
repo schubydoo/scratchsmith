@@ -766,3 +766,18 @@ fn a_manifest_json_over_the_json_limit_is_refused() {
         );
     }
 }
+
+// TASK-515: the limit in the message is built from MAX_PIPE_BYTES, and reads as before.
+#[test]
+fn the_read_bounded_pipe_message_names_the_limit() {
+    let mut budget = Budget {
+        left: 1,
+        source: Source::Pipe,
+    };
+    let limit = EntryLimit { name: "a", cap: 8 };
+    let err = read_bounded(&b"xy"[..], &mut budget, limit, &mut std::io::sink()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "OCI archive entry \"a\" takes the piped archive past 17179869184 bytes (16 GiB); refusing"
+    );
+}

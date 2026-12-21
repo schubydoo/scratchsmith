@@ -7,7 +7,7 @@ use super::scan::{
 };
 use super::walk::{
     chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
-    walk_in_root_at, DirId, Root, Walk, Walked,
+    stat_nofollow, walk_in_root_at, DirId, Root, Walk, Walked,
 };
 use crate::display::printable;
 use anyhow::{bail, Context, Result};
@@ -354,20 +354,14 @@ fn replace_existing(
     entry_is_dir: bool,
     applied: &mut Applied,
 ) -> Result<()> {
-    use rustix::fs::{AtFlags, FileType};
+    use rustix::fs::FileType;
     let Place {
         parent: dir,
         name,
         image,
     } = at;
-    let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(e) => {
-            return Err(e).with_context(|| {
-                format!("stat {}", shown(shown_dir.join(name).display(), SHOWN_MAX))
-            })
-        }
+    let Some(stat) = stat_nofollow(dir, name, shown_dir)? else {
+        return Ok(());
     };
     let was_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
     if was_dir && entry_is_dir {

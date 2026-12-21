@@ -1,6 +1,6 @@
 //! Bound what the tar crate reads of the OCI archive before `read_archive` sees an entry.
 
-use super::limits::{Budget, Source, MAX_PIPE_BYTES, META_MAX};
+use super::limits::{gib, Budget, Source, MAX_PIPE_BYTES, META_MAX};
 use std::io::Read;
 
 // The OCI archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
@@ -214,7 +214,8 @@ impl<R: Read> Read for TarGuard<R> {
         if self.read > self.max {
             return Err(std::io::Error::other(match self.source {
                 Source::Pipe => format!(
-                    "the piped OCI archive runs past {MAX_PIPE_BYTES} bytes (16 GiB); refusing"
+                    "the piped OCI archive runs past {MAX_PIPE_BYTES} bytes ({}); refusing",
+                    gib(MAX_PIPE_BYTES)
                 ),
                 Source::File => "the OCI archive grew while unpack read it; refusing".to_string(),
             }));

@@ -666,3 +666,25 @@ fn a_step_up_into_a_moved_directory_is_refused() {
         "\"/a\" moved while unpacking, so unpack stopped"
     );
 }
+
+// TASK-515: a stat that fails names the path, and an absent one is no error. A symlink is
+// itself, not its target.
+#[test]
+fn stat_nofollow_reads_a_link_itself_and_names_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("absent", tmp.path().join("l")).unwrap();
+    let dir = open_root(tmp.path()).unwrap();
+    let stat = |name: &str| stat_nofollow(&dir, OsStr::new(name), Path::new("/shown"));
+    let link = stat("l").unwrap().unwrap();
+    assert_eq!(
+        rustix::fs::FileType::from_raw_mode(link.st_mode),
+        rustix::fs::FileType::Symlink
+    );
+    assert!(stat("absent").unwrap().is_none());
+    // A name past NAME_MAX, so the stat fails, as root too.
+    let long = "n".repeat(300);
+    assert_eq!(
+        stat(&long).unwrap_err().to_string(),
+        format!("stat \"/shown/{long}\"")
+    );
+}
