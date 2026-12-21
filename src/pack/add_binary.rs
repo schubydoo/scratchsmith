@@ -36,7 +36,7 @@ pub(super) fn add_binary_libs(
             resolver::locate(root, &add.src).with_context(|| format!("--add-binary {shown}"))?;
         #[cfg(test)]
         super::tests::run_hook(&super::tests::AFTER_LOCATE, &real);
-        let (read, _) = resolver::read_start(root, &real).map_err(|e| {
+        let (start, _) = resolver::read_start(root, &real).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(root, &real) {
@@ -49,19 +49,19 @@ pub(super) fn add_binary_libs(
         })?;
         #[cfg(test)]
         super::tests::run_hook(&super::tests::AFTER_READ, &real);
-        let info = &read.object.info;
+        let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
         origin_fits(info, add, &real, &shown)?;
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
         let theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&read, program, sysroot)
+            resolver::resolve_musl_library(&start, program, sysroot)
         } else {
-            resolver::resolve_start(&read, sysroot, &[])
+            resolver::resolve_start(&start, sysroot, &[])
         }
         .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &read, &theirs, &shown)?;
+        added_libs_fit(binary, main, &start, &theirs, &shown)?;
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
         let files = [add.dst.file_name(), real.file_name()];
@@ -78,7 +78,7 @@ pub(super) fn add_binary_libs(
             names.extend(files);
             names.extend(info.soname.clone());
         }
-        files_read.push(read);
+        files_read.push(start);
     }
     Ok((names, files_read))
 }

@@ -1311,7 +1311,7 @@ fn stage_nss_module(
             .push(format!("NSS module not found: {name}"));
         return Ok(());
     };
-    let read = check_nss_module(name, &real, &file, libc_info)?;
+    let checked = check_nss_module(name, &real, &file, libc_info)?;
     (hooks.after_check)(&real);
     // A module that is also a library of the binary (libresolv, or a libnss_*
     // in its DT_NEEDED) lands on the same image path as that library, so it
@@ -1328,7 +1328,7 @@ fn stage_nss_module(
     // must be the bytes just checked (TASK-410). A held module's copy is refused
     // by its stamp in `copy_from_handle` instead (TASK-574).
     if pin.is_none() {
-        let digest = resolution.pins.digest(&real).unwrap_or(&read);
+        let digest = resolution.pins.digest(&real).unwrap_or(&checked);
         check_staged_digest(&real, &staged, Some(digest))?;
     }
     // The same check on the copy, so a link swapped in after the first
@@ -6062,12 +6062,12 @@ mod tests {
         (tmp, dest)
     }
 
-    fn add_link(dest: &Path, src: PathBuf, dst: &str, mode: SymlinkMode) -> Result<Vec<String>> {
+    fn add_link(dest: &Path, src: PathBuf, at: &str, mode: SymlinkMode) -> Result<Vec<String>> {
         stage_added_files(
             dest,
             &[AddFile {
                 src,
-                dst: PathBuf::from(dst),
+                dst: PathBuf::from(at),
             }],
             mode,
         )

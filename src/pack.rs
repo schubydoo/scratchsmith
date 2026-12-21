@@ -1696,9 +1696,9 @@ mod tests {
     fn an_added_programs_library_swapped_after_resolution_ships_what_was_read() {
         use resolver::LinkInfoSource;
         let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let mut into = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
-        let libc = into.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
-        let loader = into.interpreter.as_ref().unwrap().source.clone();
+        let mut ours = resolver::resolve(bin, &resolver::Sysroot::new(Path::new("/"))).unwrap();
+        let libc = ours.libs.iter().find(|l| l.soname == "libc.so.6").unwrap();
+        let loader = ours.interpreter.as_ref().unwrap().source.clone();
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
         // The added program's own library, which the packed binary does not need.
@@ -1713,9 +1713,9 @@ mod tests {
         });
         theirs.elf_types.insert(lib.clone(), info.unwrap().e_type);
         theirs.pins.insert(lib.clone(), pin);
-        into.merge(theirs);
+        ours.merge(theirs);
         assert!(
-            into.pins.get(&lib).is_some(),
+            ours.pins.get(&lib).is_some(),
             "the added library is not held"
         );
         // Another shared object of the same type at its path, so only the bytes tell.
@@ -1723,8 +1723,8 @@ mod tests {
         std::fs::remove_file(&lib).unwrap();
         std::fs::copy(&loader, &lib).unwrap();
         let out = base.join("out");
-        crate::stager::stage(bin, &into, &out, stager::SymlinkMode::default()).unwrap();
-        let staged = out.join(into.image_path(&lib).strip_prefix("/").unwrap());
+        crate::stager::stage(bin, &ours, &out, stager::SymlinkMode::default()).unwrap();
+        let staged = out.join(ours.image_path(&lib).strip_prefix("/").unwrap());
         assert!(
             std::fs::read(&staged).unwrap() == original,
             "the added library was not staged from what the resolver read"
@@ -2302,7 +2302,7 @@ mod tests {
             host("libz.so.1").ok(),
             "no host libz to read a DT_SONAME from"
         );
-        let libm = optional!(host("libm.so.6").ok(), "no host libm to swap in");
+        let other = optional!(host("libm.so.6").ok(), "no host libm to swap in");
         // The program is scripted: it names libz by its development link, so only the DT_SONAME
         // of the file gives the name `libz.so.1`. Each library is read by the real reader.
         struct Program(PathBuf);
@@ -2348,7 +2348,7 @@ mod tests {
         assert_eq!(res.libs.len(), 1, "{res:?}");
         // Another library takes the path after the walk, as a rename does.
         let swap = root.join("app/lib/swap");
-        std::fs::copy(libm, &swap).unwrap();
+        std::fs::copy(other, &swap).unwrap();
         std::fs::rename(&swap, &lib).unwrap();
         let deny = |name: &str| {
             check_lib_policy(
@@ -2425,7 +2425,7 @@ mod tests {
     fn an_added_programs_library_keeps_its_dt_soname_for_the_gate() {
         // An --add-binary walk's libraries join the packed one's with what their walk read, so
         // a library named by another link is still denied by its DT_SONAME.
-        let mut into = resolution(&[]);
+        let mut ours = resolution(&[]);
         let lib = PathBuf::from("/opt/added/lib/libsecret.so.9.1");
         let mut theirs = resolver::Resolution::default();
         theirs.libs.push(resolver::ResolvedLib {
@@ -2453,9 +2453,9 @@ mod tests {
         theirs
             .objects
             .insert(lib, resolver::Object { info, versions });
-        into.merge(theirs);
+        ours.merge(theirs);
         let denied = check_lib_policy(
-            &into,
+            &ours,
             &[],
             &[],
             LibPolicy {
@@ -2473,9 +2473,9 @@ mod tests {
     fn an_added_walks_record_of_a_path_whose_pin_is_ours_is_not_kept() {
         // The packed binary's walk holds the pin of a file it took as no ELF. A later added
         // walk that read an ELF there read other bytes: its record must not describe ours.
-        let mut into = resolution(&[]);
+        let mut ours = resolution(&[]);
         let path = PathBuf::from("/opt/shared/data.bin");
-        into.pins
+        ours.pins
             .insert(path.clone(), Some(resolver::Pin::Digest([7; 32])));
         let mut theirs = resolver::Resolution::default();
         let info = resolver::ElfInfo {
@@ -2497,14 +2497,14 @@ mod tests {
         theirs
             .elf_types
             .insert(path.clone(), goblin::elf::header::ET_DYN);
-        into.merge(theirs);
+        ours.merge(theirs);
         assert!(
-            !into.objects.contains_key(&path),
+            !ours.objects.contains_key(&path),
             "a record of other bytes than the pinned ones was kept"
         );
         // Its type goes with its record: an ELF type with no record trips `object_of`.
-        assert!(!into.elf_types.contains_key(&path), "{:?}", into.elf_types);
-        assert!(object_of(&into, &path).is_none());
+        assert!(!ours.elf_types.contains_key(&path), "{:?}", ours.elf_types);
+        assert!(object_of(&ours, &path).is_none());
     }
 
     #[test]
