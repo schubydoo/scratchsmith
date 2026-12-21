@@ -1,7 +1,7 @@
 //! Packs against a `--sysroot` root, and other packs that check where each library comes from.
-//! No test here needs a Docker daemon or the network. Most need a glibc host with
-//! `/usr/bin/id`, whose loader and libraries `mirror_libraries` copies into a root. One also
-//! needs `cc` and the host's CA bundle. A test skips when its need is missing.
+//! No test here needs a Docker daemon or the network. Most copy the loader and the libraries of
+//! `/usr/bin/id` into a root (`mirror_libraries`) and skip without that program. One also needs
+//! `cc` and the host's CA bundle. On a musl host most of them fail, because they look for glibc.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.

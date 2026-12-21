@@ -1,8 +1,9 @@
 //! End-to-end packs of real binaries. A test that calls `docker_available` needs a live Docker
 //! daemon and skips without one. The others stage a rootfs or write an archive, and need none.
-//! The `serial` group in `.config/nextest.toml` names this file, so keep each Docker test here.
-//! `tests/pack_sysroot.rs` holds the `--sysroot` tests, and `tests/pack_push_mock.rs` the pushes
-//! to a mock registry.
+//! The `serial` group in `.config/nextest.toml` names this file, so keep its Docker tests here.
+//! `tests/pack_sysroot.rs` holds the other `--sysroot` tests, and `tests/pack_push_mock.rs` the
+//! pushes to a mock registry. The ignored `--sysroot` test here needs skopeo and the network, and
+//! `distro-image.yml` runs it by name.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
