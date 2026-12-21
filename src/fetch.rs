@@ -75,6 +75,10 @@ impl SourceSpec {
 
 /// Parse a Go source spec: a package path, `@`, and an exact version. The command line and
 /// the config decide it, so each refusal is a usage error, worded to say what to pass instead.
+///
+/// # Errors
+///
+/// The error is the message to show, when `spec` is not a package path with an exact version.
 pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> {
     // A Go package path and version are printable ASCII. Refusing the rest first also keeps a
     // control character or line break out of every message below, which quote the spec.
@@ -370,6 +374,12 @@ fn go_env() -> Result<GoEnv> {
 
 /// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
 /// host's architecture, with the local toolchain only, and with cgo on only when `cgo` is set.
+///
+/// # Errors
+///
+/// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
+/// limit, and when it did not build the one program that `spec` names. With `cgo`, a musl host that
+/// is not `x86_64` is refused too.
 pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;

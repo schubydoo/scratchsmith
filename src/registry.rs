@@ -20,6 +20,11 @@ use std::time::Duration;
 /// plain-HTTP (matching Docker's insecure-localhost default), which also lets CI test
 /// against a local `registry:2`. Returns what the registry said about the pushed manifest's
 /// digest; a plain push succeeds whatever it said, and only `--sign` needs a confirmed one.
+///
+/// # Errors
+///
+/// Fails on a bad reference, a login or a rootfs that cannot be read, and an upload that the
+/// registry refuses. A digest mismatch is not an error here: [`Pushed::digest`] holds it.
 pub fn push_to_registry(
     staged: &StagedTree,
     reference: &str,
@@ -206,6 +211,10 @@ pub struct Pushed {
 /// Parse a `--push-untagged` reference, which names a repository and nothing else. oci-client
 /// reads a bare `app` as `app:latest`, so a tag the user wrote is found in the text: it is a
 /// `:` after the last `/` (a registry port comes before the first one).
+///
+/// # Errors
+///
+/// Fails when `raw` is not an image reference, or names a tag or a digest.
 pub fn untagged_reference(raw: &str) -> Result<Reference> {
     let reference: Reference = raw
         .parse()
@@ -268,6 +277,10 @@ pub enum PushedDigest {
 
 impl PushedDigest {
     /// The reference to sign, or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a [`PushedDigest::Mismatch`].
     pub fn for_signing(self) -> Result<String> {
         match self {
             Self::Confirmed(reference) => Ok(reference),
@@ -307,6 +320,10 @@ pub struct Resolved {
 }
 
 /// Parse an image reference given on the command line. A bad one is a usage error.
+///
+/// # Errors
+///
+/// Fails with a usage error when `image` is not an image reference.
 pub fn parse_image_reference(image: &str) -> Result<Reference> {
     image
         .parse()
@@ -317,6 +334,11 @@ pub fn parse_image_reference(image: &str) -> Result<Reference> {
 /// Read `reference` from its registry, once, and return its digest and manifest kind. A tag
 /// is resolved to the digest it points to now, so a caller that checks the digest checks what
 /// it reports, even if the tag moves later.
+///
+/// # Errors
+///
+/// Fails when the login cannot be read, or the registry serves no readable manifest for
+/// `reference`.
 pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let image = reference.whole();
     let Session { client, rt, auth } = open_session(reference, Access::Pull)?;
@@ -343,6 +365,10 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
 /// Read whether registry-served manifest bytes are an image or an index. The OCI spec makes
 /// `mediaType` optional, so with none a `manifests` array marks an index. A byte-level entry
 /// point for fuzzing, since the bytes are untrusted.
+///
+/// # Errors
+///
+/// Fails when `raw` is not a JSON object.
 pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
     let manifest: serde_json::Value =
         serde_json::from_slice(raw).context("parsing the manifest")?;
@@ -382,6 +408,12 @@ const CHILD_MANIFEST_TYPES: &[&str] = &[
 /// cross-arch resolution happens. Children must live in the target's registry (a manifest
 /// list references them by digest, within the same repository). Returns the assembled
 /// entries and the pushed index's by-digest reference.
+///
+/// # Errors
+///
+/// A bad reference, or a source outside the target's repository, is a usage error. Also fails with
+/// no sources, when a source is itself an index, when two sources have one platform, and when the
+/// registry refuses a pull or the push.
 pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
     if sources.is_empty() {
         bail!("no source images given to assemble into an index");
@@ -513,6 +545,10 @@ async fn fetch_child(
 
 /// Parse a child image's manifest bytes into `(media_type, config_digest)`. A byte-level entry
 /// point for fuzzing — the manifest is whatever a registry chose to serve, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `raw` is not JSON, is a multi-arch index, or has no `config.digest`.
 pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)> {
     let manifest: serde_json::Value = serde_json::from_slice(raw)
         .with_context(|| format!("parsing the manifest for {source}"))?;
@@ -540,6 +576,10 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
 
 /// Parse a child image's config bytes into `(architecture, os, variant)`. A byte-level entry
 /// point for fuzzing — the config blob is registry-served, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `bytes` is not JSON, or has no `architecture` or no `os`.
 pub fn parse_child_config(bytes: &[u8], source: &str) -> Result<(String, String, Option<String>)> {
     let config: serde_json::Value = serde_json::from_slice(bytes)
         .with_context(|| format!("parsing the config for {source}"))?;
@@ -993,7 +1033,7 @@ fn first_with_realm<'a>(challenges: &[&'a str]) -> Option<&'a str> {
         .copied()
 }
 
-/// Exchange a Docker identity token (an OAuth2 refresh token) for a short-lived bearer
+/// Exchange a Docker identity token (an OAuth 2.0 refresh token) for a short-lived bearer
 /// access token, per the Docker token-auth spec. oci-client only knows how to obtain a token
 /// from Basic creds, so we run the `grant_type=refresh_token` POST ourselves and hand the
 /// result back as `RegistryAuth::Bearer`. Two calls: read the Bearer challenge from `/v2/`
@@ -1132,6 +1172,10 @@ fn token_realm(realm: &str, endpoint: &str) -> Result<reqwest::Url> {
 
 /// Pick the usable token from a token-endpoint response body. A byte-level entry point for
 /// fuzzing — the body comes from a third-party token host, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `body` is not a JSON token response, or its tokens are all missing or empty.
 pub fn select_token(body: &[u8], realm: &str) -> Result<String> {
     let parsed: TokenResponse = serde_json::from_slice(body)
         .with_context(|| format!("decoding the token response from {realm}"))?;

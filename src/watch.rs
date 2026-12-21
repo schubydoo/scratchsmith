@@ -23,6 +23,10 @@ fn stamp(path: &Path) -> Stamp {
 /// interrupted. The first pack fails like a plain `pack`, so a wrong path or flag is not left
 /// spinning. A later failure is printed and the watch goes on: a half-written binary or a
 /// broken build is what the next save fixes.
+///
+/// # Errors
+///
+/// Fails only when the first pack does, with its error.
 pub fn run(binary: &Path, pack: impl FnMut() -> Result<()>) -> Result<()> {
     watch(binary, pack, &mut || std::thread::sleep(POLL), || true)
 }

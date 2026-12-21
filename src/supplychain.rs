@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// SBOM output format. CycloneDX is the default (better security-tool support);
+/// SBOM output format. `CycloneDX` is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -50,6 +50,10 @@ impl SbomFormat {
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
 /// version)`, for a fetched program; without it syft names the staging directory.
+///
+/// # Errors
+///
+/// Fails when syft is missing, fails, or runs past its time limit.
 pub fn generate_sbom(
     rootfs: &Path,
     format: SbomFormat,
@@ -82,11 +86,19 @@ fn syft_args(
 
 /// Check that cosign runs. `--sign` calls it before the push, since a signing that fails
 /// after the push leaves a public image that is not signed.
+///
+/// # Errors
+///
+/// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn check_cosign() -> Result<()> {
     cosign_runs().context("--sign needs cosign, so nothing was pushed")
 }
 
 /// Check that cosign runs, before `verify` reads the registry.
+///
+/// # Errors
+///
+/// As [`check_cosign`].
 pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
@@ -105,6 +117,10 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 
 /// Keyless-sign an image (by registry reference) with cosign. Signs a pushed image by
 /// digest, so `pack --push --sign` drives it.
+///
+/// # Errors
+///
+/// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
     run_tool(Tool::Cosign, &cosign_sign_args(image_ref), Io::Terminal)
 }
@@ -114,6 +130,10 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
 }
 
 /// Attach a signed SBOM attestation to an image (by registry reference) with cosign.
+///
+/// # Errors
+///
+/// As [`cosign_sign`].
 pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
     run_tool(
         Tool::Cosign,
@@ -161,6 +181,11 @@ impl CertificateIdentity {
 }
 
 /// Check the keyless signature on an image, by digest reference, with cosign.
+///
+/// # Errors
+///
+/// Fails when no signature matches `identity` and `issuer`, and when cosign is missing or runs past
+/// its time limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
     run_tool(
         Tool::Cosign,
@@ -180,6 +205,11 @@ fn cosign_verify_args(
 }
 
 /// Check an image's attestation of `predicate_type`, by digest reference, with cosign.
+///
+/// # Errors
+///
+/// Fails when no attestation matches `identity` and `issuer`, and when cosign is missing or runs
+/// past its time limit.
 pub fn cosign_verify_attestation(
     image_ref: &str,
     predicate_type: &str,
@@ -284,8 +314,12 @@ impl ScanSummary {
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
-/// there. CycloneDX and SPDX cannot carry those functions, so a scan of the SBOM counts every
+/// there. `CycloneDX` and SPDX cannot carry those functions, so a scan of the SBOM counts every
 /// finding for the module, mostly in code the program never calls.
+///
+/// # Errors
+///
+/// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
 pub fn run_grype(rootfs: &Path) -> Result<ScanSummary> {
     let out = run_tool_capture(Tool::Grype, &grype_args(rootfs), Io::Captured)?;
     parse_grype(&out)

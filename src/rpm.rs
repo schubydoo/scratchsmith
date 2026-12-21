@@ -110,6 +110,10 @@ struct Nevra {
 /// records. The export behind that list reads every package on the host, so a pack that only
 /// fills the report does not pay for it. The list is a `Result` of its own: when only it
 /// fails, the owners are still known, and a caller that can do without the records keeps them.
+///
+/// # Errors
+///
+/// Fails when rpm cannot answer for a file or a package. Failed records are the inner `Result`.
 pub fn owners(
     root: &Path,
     files: &[(PathBuf, PathBuf)],
@@ -812,6 +816,10 @@ fn filter_headers(list: &[u8], wanted: &[&Nevra]) -> Result<Vec<u8>> {
 /// The package name of every header in a header list, in order, with `None` for a header
 /// that carries no readable key. A byte-level entry point for fuzzing: it runs the reader that
 /// `--packages` reads `rpmdb --exportdb` with, and the same field reads, on any bytes.
+///
+/// # Errors
+///
+/// Fails when `list` is not a header list, is cut short, or declares a header over rpm's limits.
 pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
     let mut names = Vec::new();
     let mut headers = Headers::new(list);
@@ -876,6 +884,11 @@ fn header_nevra(header: &[u8]) -> Option<Nevra> {
 /// Berkeley DB backend an environment lock and region files. None is
 /// part of the data and a reader rebuilds what it needs, so they are left behind here. For
 /// the sqlite backend that leaves one file.
+///
+/// # Errors
+///
+/// Fails when the private directory cannot be used, and when rpm or rpmdb is missing, fails or
+/// writes no database.
 pub fn build_database(headers: &[u8]) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
     let tmp = crate::tempdir::private_tempdir(".tmp")
         .context("creating a directory to build the rpm database in")?;

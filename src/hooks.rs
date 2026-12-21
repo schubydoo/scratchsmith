@@ -43,6 +43,11 @@ pub struct Plan {
 impl Plan {
     /// Check the table's values and keep what will run. The refusals are parses that a value
     /// makes meaningless, so the caller reports them as usage errors. `from` names the file.
+    ///
+    /// # Errors
+    ///
+    /// The error is the message to show, when `timeout-secs` is 0 or a command is empty. Both are
+    /// checked even when the hooks are off.
     pub fn new(hooks: Hooks, no_hooks: bool, from: &str) -> std::result::Result<Plan, String> {
         if hooks.timeout_secs == Some(0) {
             return Err(format!(
@@ -90,6 +95,10 @@ impl Plan {
 
     /// Run a stage's commands in order, and stop at the first that fails. Each argv is shown
     /// on stderr before it runs, since a config file is making this host run it.
+    ///
+    /// # Errors
+    ///
+    /// Fails at the first command that cannot start, exits non-zero or runs past the time limit.
     pub fn run(&self, stage: Stage, binary: &Path, report: Option<&Path>) -> Result<()> {
         let binary = std::path::absolute(binary)?;
         for argv in self.commands(stage) {

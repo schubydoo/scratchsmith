@@ -183,6 +183,10 @@ fn probe_with(run: Runner) -> Vec<ToolStatus> {
 }
 
 /// Print the report. `doctor` exits 0 whatever tools are missing; they are informational.
+///
+/// # Errors
+///
+/// Never fails: [`crate::stdout::Stdout`] keeps a failed write for `main` to report.
 pub fn run() -> Result<()> {
     // A failed write is kept for main, which reports it.
     Ok(render(&probe(), &mut crate::stdout::Stdout)?)

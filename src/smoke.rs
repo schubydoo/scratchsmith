@@ -13,11 +13,19 @@ pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
 }
 
 /// clap `value_parser` for `--label`: refuses a value with no `=`, so the CLI exits 2.
+///
+/// # Errors
+///
+/// The error is the message to show, when `s` has no `=`.
 pub fn label_pair(s: &str) -> Result<String, String> {
     named_pair("a label", s)
 }
 
 /// clap `value_parser` for `--env`, as `label_pair`.
+///
+/// # Errors
+///
+/// As [`label_pair`].
 pub fn env_pair(s: &str) -> Result<String, String> {
     named_pair("an env entry", s)
 }
@@ -42,7 +50,7 @@ pub struct SmokeOutcome {
 
 impl SmokeOutcome {
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
-    /// host with no emulator registered for that arch (binfmt_misc).
+    /// host with no emulator registered for that arch (`binfmt_misc`).
     pub fn exec_format_failed(&self) -> bool {
         self.stderr
             .to_ascii_lowercase()
@@ -92,6 +100,11 @@ fn exec_not_found(line: &str) -> bool {
 /// Run the packed image once (`<runtime> run --rm <tag> <args>`) under a timeout, so a
 /// missing-library or missing-loader failure is caught before the image is trusted.
 /// A timeout is treated as "started" — a long-running entrypoint is not a failure.
+///
+/// # Errors
+///
+/// Fails when the runtime cannot be started or waited for. A container that fails is not an error:
+/// the outcome tells.
 pub fn smoke_run(
     runtime: Runtime,
     tag: &str,

@@ -65,6 +65,10 @@ impl Default for PackagesSelection {
 impl PackagesSelection {
     /// Build a selection from the `--packages` values. Empty means the default. A `none`
     /// value must stand alone; combining it with an output is a usage error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `none` comes with another output.
     pub fn from_outputs(outputs: &[PackagesOutput]) -> Result<Self> {
         if outputs.is_empty() {
             return Ok(Self::default());
@@ -257,6 +261,11 @@ fn dpkg_available_in(root: &Path) -> bool {
 ///
 /// `want_records` says whether the SBOM or image output is on. The rpm half reads every
 /// package on the host to build its records, so it skips that for a report-only pack.
+///
+/// # Errors
+///
+/// Fails when the package manager cannot answer. The error is a [`RecordsFailed`], which holds the
+/// owners, when only the rpm records failed.
 pub fn owners(
     manager: Manager,
     files: &[(PathBuf, PathBuf)],
@@ -269,6 +278,10 @@ pub fn owners(
 /// [`owners`] from the database under `root` (`--sysroot`). That database knows a file by its
 /// path inside the root, so each host path is asked without the root prefix, and a file from
 /// outside the root (the user's binary, an `--add-file`) is not asked: it names no package.
+///
+/// # Errors
+///
+/// As [`owners`], and when a link in the database would lead the host's tool out of `root`.
 pub fn owners_in(
     manager: Manager,
     root: &Path,
@@ -934,6 +947,11 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
 /// this pack staged (the binary, a library, an `--add-file`), because the output directory
 /// starts empty. It is never replaced or removed behind the user's back. `protected` are the
 /// `--add-file` destinations, named in the error so the user knows which flag collided.
+///
+/// # Errors
+///
+/// The error is a [`RecordsSkipped`] when the records cannot be built or placed. Any other error is
+/// a failed write to `rootfs`.
 pub fn stage_records(
     rootfs: &Path,
     owners: &Owners,
@@ -944,6 +962,10 @@ pub fn stage_records(
 
 /// [`stage_records`] for owners read from the database under `root` (`--sysroot`): the
 /// os-release is that root's, which names the distribution the packages came from.
+///
+/// # Errors
+///
+/// As [`stage_records`].
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
