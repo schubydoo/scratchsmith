@@ -977,6 +977,23 @@ fn the_entries_an_image_makes_stop_at_the_limit() {
     apply_layer(Cursor::new(&nested), &fresh, &mut near(4)).unwrap();
 }
 
+// TASK-516: the check for room before a layer changes anything only reads the count.
+#[test]
+fn a_layer_refused_for_room_leaves_the_count_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let two = tar_of(&[("a", b"1"), ("b", b"2")]);
+    let mut applied = Applied {
+        made: MAX_IMAGE_ENTRIES - 1,
+        ..Applied::default()
+    };
+    let err = apply_layer(Cursor::new(&two), tmp.path(), &mut applied).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "the image's layers make more than 4000000 files, directories and links in all; refusing"
+    );
+    assert_eq!(applied.made, MAX_IMAGE_ENTRIES - 1);
+}
+
 // TASK-351 (F55): the setuid/setgid and directory-mode records hold at most
 // MAX_RECORD_BYTES of paths.
 #[test]

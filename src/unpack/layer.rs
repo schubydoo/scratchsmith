@@ -42,15 +42,21 @@ pub(super) struct Applied {
 }
 
 impl Applied {
-    // Count `n` more files, directories or links made in the image.
-    fn make(&mut self, n: u64) -> Result<()> {
-        self.made += n;
-        if self.made > MAX_IMAGE_ENTRIES {
+    // Refuse `n` more files, directories or links than the image may make, counting nothing.
+    fn check_room(&self, n: u64) -> Result<()> {
+        if self.made + n > MAX_IMAGE_ENTRIES {
             bail!(
                 "the image's layers make more than {MAX_IMAGE_ENTRIES} files, directories and \
                  links in all; refusing"
             );
         }
+        Ok(())
+    }
+
+    // Count `n` more files, directories or links made in the image.
+    fn make(&mut self, n: u64) -> Result<()> {
+        self.check_room(n)?;
+        self.made += n;
         Ok(())
     }
 
@@ -125,9 +131,7 @@ pub(super) fn apply_layer<R: Read + Seek>(
     let scan = scan_layer(&mut tar)?;
     // Refuse a layer that holds more entries than the image may make before it changes
     // anything. The walks below count the parent directories that entries make too.
-    if applied.made + scan.entries.len() as u64 > MAX_IMAGE_ENTRIES {
-        applied.make(scan.entries.len() as u64)?;
-    }
+    applied.check_room(scan.entries.len() as u64)?;
     let markers = scan
         .markers
         .iter()
