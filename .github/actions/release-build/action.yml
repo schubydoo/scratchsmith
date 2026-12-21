@@ -23,9 +23,9 @@ runs:
     - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         # Pinned, not `stable`: a rebuild must use the exact compiler that built the release.
-        # Every CI job but msrv and the stable canary pins this same value, so the tests run on
-        # the compiler that ships (scripts/check_rust_toolchains.py). Renovate reads the input
-        # itself, with no annotation.
+        # Each CI job that sets up Rust pins this same value, except msrv and the stable canary,
+        # so the tests run on the compiler that ships (scripts/check_rust_toolchains.py).
+        # Renovate reads the input itself, with no annotation.
         toolchain: 1.100.1
         target: ${{ inputs.target }}
         cache: false

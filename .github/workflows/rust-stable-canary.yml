@@ -1,7 +1,8 @@
-# Weekly run on the newest stable Rust: clippy, the build and the tests. Every other job pins
-# the release toolchain (.github/actions/release-build/action.yml), so without this run nobody
-# sees that a new Rust breaks `cargo install scratchsmith` or brings a new clippy lint until the
-# pin moves. scripts/check_rust_toolchains.py keeps `stable` out of every other workflow.
+# Weekly run on the newest stable Rust: clippy, the build and the tests. Every other job that
+# sets up Rust pins the release toolchain (.github/actions/release-build/action.yml), or the MSRV
+# in the msrv job, so without this run nobody sees that a new Rust breaks
+# `cargo install scratchsmith` or brings a new clippy lint until the pin moves.
+# scripts/check_rust_toolchains.py keeps `stable` out of every other workflow.
 # NOT a required check.
 name: Rust stable canary
 
@@ -49,6 +50,10 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
           sudo apt-get install -y --no-install-recommends upx-ucl musl-tools binutils \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Register an arm64 emulator for --smoke
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
       - name: Install syft
         uses: $/.github/actions/install-syft
       - name: Install Go
@@ -66,6 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest run --all-features --profile ci
+          SCRATCHSMITH_TEST_FORCE_WALK=1 cargo nextest run --all-features --lib unpack::
           cargo test --all-features --doc
       # Also after a failed build or test: a new lint and a break are separate findings.
       - name: Clippy (deny warnings)
