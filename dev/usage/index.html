@@ -3346,6 +3346,11 @@ object searches. See <a href="#inspect-the-dependency-graph">Inspect the depende
 <a href="#see-each-decision-with-verbose">See each decision with <code>--verbose</code></a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
+<p>If the missing name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of <code>pack</code> and
+<code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of the file
+that needs the library, with links followed, and not at the current directory. For an <code>--include</code>,
+that file is the binary. For a library path in a <code>--sysroot</code> root, absolute names included, the
+error gives the path as that root sees it, and names the root.</p>
 <p><strong>The container fails with <code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code>
 (musl), but the pack succeeded.</strong> If the pack warned that the loader opens a path from the working
 directory, set the <code>--workdir</code> that the warning names. Otherwise, the program probably opens that
