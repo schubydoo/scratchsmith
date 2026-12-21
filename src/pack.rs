@@ -257,19 +257,7 @@ fn build_rootfs(
         false => None,
     };
     let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
-    // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
-    let will_not_start = match resolution.musl {
-        None => {
-            let names = opts.add_binaries.iter().map(|a| a.src.as_path());
-            let objects: Vec<_> = std::iter::once(binary)
-                .chain(names)
-                .zip(std::iter::once(&start).chain(&added))
-                .map(|(name, read)| (name, &read.object.versions))
-                .collect();
-            glibc_version_warnings(&objects, &resolution)
-        }
-        Some(_) => Vec::new(),
-    };
+    let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -430,6 +418,27 @@ fn resolve_libraries(
         );
     }
     Ok((resolution, added_libs, added))
+}
+
+// A warning for each symbol version that the image lacks, from the one read of each file.
+fn version_gaps(
+    binary: &Path,
+    start: &StartFile,
+    added: &[StartFile],
+    resolution: &resolver::Resolution,
+    opts: &PackOptions,
+) -> Vec<String> {
+    // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
+    if resolution.musl.is_some() {
+        return Vec::new();
+    }
+    let names = opts.add_binaries.iter().map(|a| a.src.as_path());
+    let objects: Vec<_> = std::iter::once(binary)
+        .chain(names)
+        .zip(std::iter::once(start).chain(added))
+        .map(|(name, read)| (name, &read.object.versions))
+        .collect();
+    glibc_version_warnings(&objects, resolution)
 }
 
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
