@@ -167,6 +167,7 @@ pub struct Cli {
 
 /// The flags and positionals of `pack`.
 #[derive(clap::Args, Debug)]
+#[allow(clippy::struct_excessive_bools)] // each bool is a flag of `pack`, so contract
 pub struct PackArgs {
     /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
     /// ecosystem to build SOURCE with instead: `go`.
@@ -642,6 +643,7 @@ struct Trace {
 }
 
 // The delivery flags: the CLI sinks, the config's `push`, and the flags the sink refusals name.
+#[allow(clippy::struct_excessive_bools)] // each bool is a flag or a config key of its own
 struct SinkFlags {
     push: Option<String>,
     oci_archive: Option<PathBuf>,
