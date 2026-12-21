@@ -1,4 +1,4 @@
-//! The CLI as a usage spec (https://usage.jdx.dev), for the `usage diff --breaking` CI check.
+//! The CLI as a usage spec (<https://usage.jdx.dev>), for the `usage diff --breaking` CI check.
 //! `tests/scratchsmith.usage.kdl` is the spec of this tree, and
 //! `tests/scratchsmith.released.usage.kdl` is the spec of the last release. The `usage diff`
 //! CI job compares the two and fails on a breaking change: a removed flag, spelling, short,
@@ -7,12 +7,12 @@
 //! spec, so each release becomes the next baseline. Help text is left out, so a help edit
 //! changes neither file.
 //!
-//! cli_surface.rs pins the same surface in its own format. The spec adds conflicts, groups and
+//! `cli_surface.rs` pins the same surface in its own format. The spec adds conflicts, groups and
 //! `global`. Neither one sees clap's `requires` rules (clap has no getter for them) or a
 //! default set in code, so review those by hand.
 //!
 //! After an INTENTIONAL, reviewed change, regenerate the golden:
-//!   BLESS=1 cargo test --test usage_spec
+//!   `BLESS=1 cargo test --test usage_spec`
 
 use clap::CommandFactory;
 use scratchsmith::cli::Cli;
