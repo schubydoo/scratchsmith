@@ -44,6 +44,9 @@
 /// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
 ///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
 ///   and the resolver tests that compare `walk_in_root` with it).
+/// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
+///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
+///   and a skip there takes 2 s.
 /// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
 ///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
 ///   `src/lint.rs` and `src/resolver.rs` rely on.

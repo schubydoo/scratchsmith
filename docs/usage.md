@@ -117,8 +117,10 @@ or it gets no text and writes none for 5 seconds, scratchsmith prints a warning 
 The warning starts with `warning: before the archive, the output filter`. Then scratchsmith writes
 the archive. With the archive at `/dev/stderr`, that warning comes before the archive on the same
 stream. If the process writes to the stream while the archive goes out, the archive is broken, and
-the pack fails with exit 1. A redirect of the stream to a file or to `/dev/null` does not avoid
-this, so name a file path for `--oci-archive`.
+the pack fails with exit 1. The same happens when the filter still holds the start of a line,
+scratchsmith's own text included, and writes it out during the archive. With `2>&1`, both streams
+are one, so all of this holds for a process on either of them. A redirect of the stream to a file or
+to `/dev/null` does not avoid this, so name a file path for `--oci-archive`.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),

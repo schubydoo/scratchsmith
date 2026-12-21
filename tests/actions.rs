@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{fake_tools, skip_optional, skip_required, small_fixture};
+use common::{fake_tools, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -295,7 +295,10 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
         assert_eq!(out.status.code(), Some(1), "{path}: {stderr}");
         let error = format!("error: writing the OCI archive {path}: ");
         assert!(stderr.contains(&error), "{path}: {stderr}");
-        assert!(stderr.contains("Name a file path"), "{path}: {stderr}");
+        assert!(
+            stderr.contains("Name a file path for --oci-archive"),
+            "{path}: {stderr}"
+        );
         let got = stream_of(i, &out);
         let command = got.windows(10).any(|w| w == b"##[error]x");
         assert!(!command, "{path}: the command reached the stream");
@@ -337,6 +340,17 @@ fn wait_channels_show() -> bool {
 
 #[test]
 fn text_before_an_archive_on_stderr_is_written_out_first() {
+    verbose_text_comes_before_the_archive("/dev/stderr");
+}
+
+#[test]
+fn with_2_1_text_on_stderr_before_an_archive_on_stdout_is_written_out_first() {
+    // TASK-663: both filters write to the one stream, so the archive waits for both.
+    verbose_text_comes_before_the_archive("/dev/stdout");
+}
+
+// Pack to `path`, with both streams on one pipe.
+fn verbose_text_comes_before_the_archive(path: &str) {
     // The verbose lines wait in the stderr filter, which waits for room on a full pipe, when
     // the archive starts. The archive must wait for the filter to write them out first. The
     // archive may hold a command by chance and be refused, so the check is on its first
@@ -347,7 +361,7 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
         return skip_required("no /usr/bin/id to pack");
     };
     if !wait_channels_show() {
-        return skip_optional("/proc/<pid>/wchan names no wait on this host");
+        return skip_required("/proc/<pid>/wchan names no wait on this host");
     }
     let tmp = tempfile::tempdir().unwrap();
     // Verbose lines name the binary's path, so a long one gives many KiB of text that the
@@ -382,10 +396,10 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     writer.write_all(&filler).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
-        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .args(["--verbose", "pack", "--oci-archive", path])
         .arg(&binary)
         .env("GITHUB_ACTIONS", "true")
-        .stdout(std::process::Stdio::null())
+        .stdout(writer.try_clone().unwrap())
         .stderr(writer)
         .spawn()
         .unwrap();
@@ -418,7 +432,7 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     let at = got
         .windows(header.len())
         .position(|w| w == header)
-        .expect("the archive's first block is not on stderr whole");
+        .expect("the archive's first block is not on the stream whole");
     let before = String::from_utf8_lossy(&got[..at]);
     assert!(before.contains("verbose: "), "{before}");
     // About 20 KB here. Over the 64 KiB of the filter's pipe, the main thread waits on that full
