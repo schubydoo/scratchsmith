@@ -477,7 +477,7 @@ pub(crate) fn open_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags.bits() as i32)
+        .custom_flags(flags.bits().cast_signed())
         .open(path)
 }
 
@@ -1271,11 +1271,11 @@ mod tests {
             "application/vnd.oci.image.layer.v1.tar+gzip"
         );
         assert_eq!(
-            manifest["config"]["size"].as_u64().unwrap() as usize,
+            manifest["config"]["size"],
             blobs.get(&cdig).expect("config blob").len()
         );
         assert_eq!(
-            manifest["layers"][0]["size"].as_u64().unwrap() as usize,
+            manifest["layers"][0]["size"],
             blobs.get(&ldig).expect("layer blob").len()
         );
     }

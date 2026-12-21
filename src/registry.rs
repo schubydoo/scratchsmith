@@ -173,6 +173,12 @@ fn blob_decision(digest: &str, present: &std::result::Result<bool, BlobCheckFail
     }
 }
 
+// A descriptor's `size`, which oci-client holds as an i64.
+#[allow(clippy::cast_possible_wrap)] // a slice is never longer than isize::MAX bytes
+fn blob_size(bytes: &[u8]) -> i64 {
+    bytes.len() as i64
+}
+
 /// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
 /// hashes every blob again. The blob check and the upload use the same digests.
 fn image_manifest(
@@ -185,13 +191,13 @@ fn image_manifest(
         config: OciDescriptor {
             media_type: config.media_type.clone(),
             digest: format!("sha256:{config_digest}"),
-            size: config.data.len() as i64,
+            size: blob_size(&config.data),
             ..Default::default()
         },
         layers: vec![OciDescriptor {
             media_type: layer.media_type.clone(),
             digest: format!("sha256:{layer_digest}"),
-            size: layer.data.len() as i64,
+            size: blob_size(&layer.data),
             annotations: layer.annotations.clone(),
             ..Default::default()
         }],
@@ -536,7 +542,7 @@ async fn fetch_child(
         source: source.to_string(),
         media_type,
         digest,
-        size: raw.len() as i64,
+        size: blob_size(&raw),
         architecture,
         os,
         variant,

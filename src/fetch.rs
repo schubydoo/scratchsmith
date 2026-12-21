@@ -483,7 +483,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         source: PackedSource {
             image_path: spec.image_path(),
             report,
-            fetch_ms: started.elapsed().as_millis() as u64,
+            fetch_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         },
         warnings,
         labels,

@@ -460,9 +460,8 @@ fn said_text(messages: &[u8], cut: Option<Unsent>) -> String {
 // an rpm that reads a Berkeley DB can leave stale locks, then SIGKILL to the group after proc's
 // grace. The caller reaps it.
 fn stop(child: &std::process::Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-    }
+    let pid = rustix::process::Pid::from_child(child);
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
     // Ended includes a failed check, after which the pid may no longer be held.
     if !exited_within(child, crate::proc::GRACE) {
         crate::proc::kill_group(child);
@@ -483,9 +482,7 @@ enum Life {
 // group's id, so `kill_group` cannot reach another group.
 fn life(child: &std::process::Child) -> Life {
     use rustix::process::{waitid, WaitId, WaitIdOptions};
-    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
-        return Life::Unknown;
-    };
+    let pid = rustix::process::Pid::from_child(child);
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     match waitid(WaitId::Pid(pid), options) {
         Ok(None) => Life::Runs,
@@ -1215,10 +1212,11 @@ mod tests {
 
     // Build one header the way rpm lays it out: index entries, then the data they point at.
     fn header(name: &str, epoch: Option<u32>, version: &str, release: &str, arch: &str) -> Vec<u8> {
+        let len = |n: usize| u32::try_from(n).unwrap();
         let mut index = Vec::new();
         let mut data = Vec::new();
         let string = |tag: u32, value: &str, data: &mut Vec<u8>, index: &mut Vec<u8>| {
-            for field in [tag, TYPE_STRING, data.len() as u32, 1] {
+            for field in [tag, TYPE_STRING, len(data.len()), 1] {
                 index.extend_from_slice(&field.to_be_bytes());
             }
             data.extend_from_slice(value.as_bytes());
@@ -1233,14 +1231,14 @@ mod tests {
             while data.len() % 4 != 0 {
                 data.push(0);
             }
-            for field in [TAG_EPOCH, TYPE_INT32, data.len() as u32, 1] {
+            for field in [TAG_EPOCH, TYPE_INT32, len(data.len()), 1] {
                 index.extend_from_slice(&field.to_be_bytes());
             }
             data.extend_from_slice(&epoch.to_be_bytes());
         }
         let mut out = MAGIC.to_vec();
-        out.extend_from_slice(&((index.len() / 16) as u32).to_be_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(&len(index.len() / 16).to_be_bytes());
+        out.extend_from_slice(&len(data.len()).to_be_bytes());
         out.extend_from_slice(&index);
         out.extend_from_slice(&data);
         out

@@ -173,7 +173,7 @@ mod tests {
         ] {
             let fd = rustix::fs::open(
                 "/dev/null",
-                rustix::fs::OFlags::from_bits_retain(mode as u32),
+                rustix::fs::OFlags::from_bits_retain(mode.cast_unsigned()),
                 rustix::fs::Mode::empty(),
             )
             .unwrap();
