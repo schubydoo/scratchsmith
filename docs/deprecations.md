@@ -707,10 +707,11 @@ now.
 
 In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
 From 2.6.0 to 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through
-that filter too. When the archive held `##[` or a line that starts with `::`, the filter changed
-those bytes. The compressed layer can hold such bytes by chance, about once in each 5 to 6 MiB of
-archive. So any image was at risk, and a big one more often. A label that holds `##[` is one more
-example. The archive was then broken, and the pack still exited `0`.
+that filter too. When the archive held `##[`, or a line that starts with `::` after any leading
+whitespace, the filter changed those bytes. The compressed layer can hold such bytes by chance,
+about once in each 5 to 6 MiB of archive. So any image was at risk, and a big one more often. A
+label that holds `##[` is one more example. The archive was then broken, and the pack still exited
+`0`.
 
 Now an archive at a path that opens the filter's pipe does not go through the filter. A stream that
 the step sends to a file or to `/dev/null` gets the exact archive. Any other stream, such as a pipe,
