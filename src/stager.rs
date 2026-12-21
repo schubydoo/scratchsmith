@@ -18,8 +18,8 @@ pub struct StagedTree {
     pub root: PathBuf,
     /// The binary's path *inside* the image — the default entrypoint.
     pub entrypoint: PathBuf,
-    /// Where the loader was placed *inside* the image: PT_INTERP resolved inside it, which can
-    /// differ from the PT_INTERP string. `None` when the binary has no PT_INTERP.
+    /// Where the loader was placed *inside* the image: `PT_INTERP` resolved inside it, which can
+    /// differ from the `PT_INTERP` string. `None` when the binary has no `PT_INTERP`.
     pub loader: Option<PathBuf>,
     /// The packed binary's ELF machine (`e_machine`), which names the image's architecture.
     /// `None` when it could not be read; the image then takes the host's.
@@ -117,6 +117,10 @@ pub const CA_BUNDLE_LINK: &str = "/etc/ssl/cert.pem";
 ///
 /// Run after `--add-file` and `--add-binary`, so a file the user put at that path is kept and
 /// no link is made. That combination worked before the link existed, and still does.
+///
+/// # Errors
+///
+/// Fails when the link or its directory cannot be made.
 pub fn stage_ca_bundle_link(dest: &Path) -> Result<()> {
     let link = Path::new(CA_BUNDLE_LINK);
     if is_staged(dest, link) {
@@ -127,6 +131,11 @@ pub fn stage_ca_bundle_link(dest: &Path) -> Result<()> {
 }
 
 /// Inject the requested runtime extras into the staged rootfs, from the host.
+///
+/// # Errors
+///
+/// Fails when a requested file is not found or cannot be copied, and when `/tmp` in `dest` cannot
+/// be made or is not a directory.
 pub fn stage_runtime_extras(dest: &Path, extras: &RuntimeExtras) -> Result<RuntimeResult> {
     let host = ExtrasFrom {
         root: Path::new("/"),
@@ -138,6 +147,11 @@ pub fn stage_runtime_extras(dest: &Path, extras: &RuntimeExtras) -> Result<Runti
 /// [`stage_runtime_extras`], reading under a `--sysroot` root first. The CA bundle and the
 /// zone file are data any machine reads, so the host's serve when the root has none. tini is
 /// a program: a foreign-arch image takes the root's or none.
+///
+/// # Errors
+///
+/// As [`stage_runtime_extras`]. Also a usage error when the root has no tini for an `init` in an
+/// image of another machine.
 pub fn stage_runtime_extras_in(
     dest: &Path,
     extras: &RuntimeExtras,
@@ -378,11 +392,19 @@ impl AddFile {
     /// Parse a `SRC[:DST]` spec. Without `:DST` the file lands at its own path, so
     /// `--add-file /etc/motd` mirrors the host. The split is on the LAST colon, so a
     /// source path containing one still parses as long as the destination does not.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `SRC` or `DST` is empty, and when the image path is relative or holds a `..`.
     pub fn parse(spec: &str) -> Result<AddFile> {
         AddFile::parse_as(spec, "--add-file")
     }
 
     /// [`AddFile::parse`] for the flag named `flag` (`--add-binary` takes the same spec).
+    ///
+    /// # Errors
+    ///
+    /// As [`AddFile::parse`].
     pub fn parse_as(spec: &str, flag: &str) -> Result<AddFile> {
         let (src, dst) = spec.rsplit_once(':').unwrap_or((spec, spec));
         if src.is_empty() || dst.is_empty() {
@@ -422,11 +444,20 @@ impl AddFile {
 ///
 /// Entries are processed in order, and "is the target in the image" is asked at that moment,
 /// so an `--add-file` link can point at an earlier `--add-file` but not at a later one.
+///
+/// # Errors
+///
+/// Fails when a source cannot be read, when one to copy is not a regular file, when an image path
+/// is already taken, and when the copy or the link cannot be written.
 pub fn stage_added_files(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> Result<Vec<String>> {
     stage_added_files_as(dest, files, mode, "--add-file")
 }
 
 /// [`stage_added_files`] for the flag named `flag`, which every message names.
+///
+/// # Errors
+///
+/// As [`stage_added_files`].
 pub fn stage_added_files_as(
     dest: &Path,
     files: &[AddFile],
@@ -439,6 +470,10 @@ pub fn stage_added_files_as(
 /// [`stage_added_files_as`] with the `--sysroot` root: a source under `root` that is copied
 /// through a link is followed as the root sees it, so a link in the root cannot copy a host
 /// file into the image (TASK-331).
+///
+/// # Errors
+///
+/// As [`stage_added_files`]. Also fails when a link in `root` leads a source to copy outside it.
 pub fn stage_added_files_in(
     dest: &Path,
     files: &[AddFile],
@@ -711,6 +746,11 @@ const LOCALE_ROOT: &str = "/usr/lib/locale";
 /// what was asked for. Two sources, in order: a per-locale directory the host already has, then
 /// `localedef`, which compiles one locale out of `/usr/share/i18n`. When neither works the pack
 /// fails, because the user named this locale explicitly.
+///
+/// # Errors
+///
+/// Fails on a name that is empty or a path, on a locale that is already in `dest`, and when the
+/// copy or `localedef` fails.
 pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
     stage_locales_in(dest, locales, Path::new("/")).map(drop)
 }
@@ -718,6 +758,10 @@ pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
 /// [`stage_locales`], taking a compiled locale from under a `--sysroot` root first. A locale
 /// the root lacks comes from this host, and a warning says so: the host's glibc compiled it,
 /// and the root's libc may read another format.
+///
+/// # Errors
+///
+/// As [`stage_locales`].
 pub fn stage_locales_in(dest: &Path, locales: &[String], root: &Path) -> Result<Vec<String>> {
     stage_locales_with_host(dest, locales, root, Path::new("/"))
 }
@@ -960,6 +1004,7 @@ pub struct IncludeReport {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive] // may gain modules in a minor; not a stable exhaustive library API
+#[allow(clippy::doc_markdown)] // these docs are the `--nss` help text, which shows a backtick as is
 pub enum NssModule {
     /// Local-file lookups (/etc/passwd, /etc/hosts, ...): the libnss_files module.
     Files,
@@ -995,6 +1040,10 @@ impl NssSelection {
 
     /// Build a selection from the `--nss` values. Empty means the default set. A `none`
     /// value must stand alone; combining it with a module is a usage error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when [`NssModule::None`] comes with another value.
     pub fn from_modules(modules: &[NssModule]) -> Result<Self> {
         if modules.is_empty() {
             return Ok(Self::default());
@@ -1079,6 +1128,11 @@ nobody:x:65534:
 /// Under `--sysroot`, a `binary` in the root must already be its real path there, as the root's
 /// lookup gives it (TASK-339). It is opened inside the root, so a link left in it is followed as
 /// the root sees it, never through the host.
+///
+/// # Errors
+///
+/// Fails when `resolution` has a missing library, when a file cannot be staged or is not what the
+/// resolver read, and when the loader's cache or path file cannot be made.
 pub fn stage(
     binary: &Path,
     resolution: &Resolution,
@@ -1121,6 +1175,10 @@ pub struct StageOptions<'a> {
 /// that only the binary's RUNPATH reaches is found through the cache alone.
 ///
 /// [`Placement`] says where the binary and its link go.
+///
+/// # Errors
+///
+/// As [`stage`] and [`stage_default_includes`].
 pub fn stage_with_includes(
     binary: &Path,
     resolution: &Resolution,
@@ -1138,6 +1196,11 @@ pub fn stage_with_includes(
 /// the staged libc), and — when `files` is staged — a minimal passwd/group. `nss`
 /// selects which modules and nsswitch sources are staged (`--nss`). Missing NSS modules
 /// become warnings, not errors. TLS CA certs are a separate opt-in (`--ca-certs`).
+///
+/// # Errors
+///
+/// Fails when an NSS module is not a shared object that the staged libc can load, when one changes
+/// while it is staged, and when a file cannot be read or written.
 pub fn stage_default_includes(
     resolution: &Resolution,
     dest: &Path,
@@ -1391,6 +1454,11 @@ pub struct SizeOptions<'a> {
 /// (it keeps the dynamic symbols the loader needs). A non-ELF `--include` is measured but
 /// never stripped. The shared objects of `opts.extra`, the NSS modules, are stripped and
 /// counted too, and the rest is left alone.
+///
+/// # Errors
+///
+/// Fails when a staged file cannot be read, and when the strip program or `upx` is missing or
+/// fails.
 pub fn strip_and_measure_with(
     dest: &Path,
     tree: &StagedTree,

@@ -710,6 +710,12 @@ impl Sink {
 
 /// Pack `binary` and deliver it via `sink` — the single entry point the CLI dispatches
 /// to. `Rootfs` stops after staging; the image sinks build the scratch image and deliver.
+///
+/// # Errors
+///
+/// Fails with a usage error when `sink` cannot honour an option in `opts`. Also fails when the
+/// binary cannot be packed, when a gate in `opts`, such as `deny` or `max_size`, does not pass, and
+/// when the delivery does not succeed.
 pub fn pack(binary: &Path, opts: &PackOptions, sink: Sink) -> Result<PackReport> {
     // The CLI has refused these already, worded for where each option was set; this is the
     // check for any other caller, and it runs before any staging.
@@ -1097,6 +1103,10 @@ fn claim_output_dir(out_dir: &Path) -> Result<()> {
 }
 
 /// Stage `binary`'s rootfs into `out_dir` and stop — no image is built (`-n -o`).
+///
+/// # Errors
+///
+/// As [`pack`] with [`Sink::Rootfs`], such as when `out_dir` is not empty.
 pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::Rootfs(out_dir.to_path_buf()))
 }
@@ -1284,6 +1294,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
 /// Pack `binary` into a scratch image loaded in the local container engine. With
 /// `opts.smoke`, run the image once afterwards and fail if the dynamic loader could
 /// not start it — the guard against a silently broken image.
+///
+/// # Errors
+///
+/// As [`pack`], a failed smoke-run included.
 pub fn run(binary: &Path, opts: &PackOptions) -> Result<PackReport> {
     pack(binary, opts, Sink::EngineLoad)
 }
