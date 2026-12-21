@@ -111,13 +111,16 @@ impl TextReport for DiffReport {
                 crate::display::escape_if_line_breaking(path)
             ));
         }
-        let delta = self.size_after as i64 - self.size_before as i64;
-        let sign = if delta >= 0 { "+" } else { "-" };
+        let sign = if self.size_after >= self.size_before {
+            "+"
+        } else {
+            "-"
+        };
         out.push_str(&format!(
             "size: {} -> {} ({sign}{})",
             human_size(self.size_before),
             human_size(self.size_after),
-            human_size(delta.unsigned_abs())
+            human_size(self.size_after.abs_diff(self.size_before))
         ));
         out
     }
