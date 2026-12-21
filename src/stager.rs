@@ -755,7 +755,7 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
     if name.contains('/') || name == "." || name == ".." {
         // The file holds a list, so name the key and quote only the entry.
         let what = match config {
-            Some(at) => format!("`locale` in {at}: {name:?}"),
+            Some(at) => format!("`locale` in {at}: {}", crate::display::quoted(name)),
             None => format!("--locale '{name}'"),
         };
         bail!(crate::error::UsageError(format!(
@@ -1731,6 +1731,11 @@ fn stage_files_at(
     let loader = stage_loader(resolution, dest)?;
 
     stage_libs(resolution, dest, loader.as_deref())?;
+    for (edge, at, real) in resolution.opened_paths() {
+        let at = resolution.image_path(&at);
+        link_found_path(dest, &at, &resolution.image_path(real))
+            .with_context(|| soname_context(&edge.soname))?;
+    }
     if let Some(search) = &resolution.musl {
         for (at, real) in &search.links {
             let at = resolution.image_path(at);
@@ -1826,7 +1831,8 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
 }
 
 // Each library: place the real file, then recreate the soname symlink the loader
-// looks up when the real file name differs (the versioned-soname case).
+// looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
+// per file, so `stage_files_at` links the paths that every other name opens.
 fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<()> {
     for lib in &resolution.libs {
         stage_lib(resolution, dest, lib, loader)?;
@@ -1860,15 +1866,12 @@ fn stage_lib(
             crate::verbose::line(|| format!("staged {}", lib.path.display()));
         }
     }
-    if lib.path.file_name() != Some(OsStr::new(&lib.soname)) {
-        symlink_soname(dest, &image, &lib.soname)?;
-        crate::verbose::line(|| {
-            format!(
-                "linked the soname `{}` to {}",
-                lib.soname,
-                lib.path.display()
-            )
-        });
+    // `./libx.so` too: ld.so.cache can then answer the bare name of a file with no DT_SONAME.
+    let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
+    if crate::resolver::is_bare(bare) {
+        let dir = image.parent().context("library has no parent dir")?;
+        link_found_path(dest, &dir.join(bare), &image)
+            .with_context(|| soname_context(&lib.soname))?;
     }
     Ok(())
 }
@@ -2118,6 +2121,26 @@ fn is_staged(dest: &Path, image: &Path) -> bool {
     staged_path(dest, image, false).is_ok_and(|p| p.symlink_metadata().is_ok())
 }
 
+/// Whether the image opens a regular file at `image`, each staged link read inside the image.
+pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
+    let mut at = image.to_path_buf();
+    // The kernel's own limit before ELOOP.
+    for _ in 0..40 {
+        let Ok(host) = staged_path(dest, &at, false) else {
+            return false;
+        };
+        let Ok(value) = std::fs::read_link(&host) else {
+            return host.is_file();
+        };
+        // A relative value starts at the link's own directory, which `staged_path` resolved.
+        let dir = host.strip_prefix(dest).ok().and_then(Path::parent);
+        at = Path::new("/")
+            .join(dir.unwrap_or(Path::new("")))
+            .join(value);
+    }
+    false
+}
+
 // Write a generated file at an image path, replacing whatever is there by a rename, as
 // `copy_into` does, so a link at that name is swapped out rather than written through.
 fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
@@ -2324,44 +2347,19 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
     )
 }
 
-// Recreate the soname symlink the loader looks up, pointing at the staged real file by a
-// relative value, so it stays valid once the tree becomes the image root. A bare soname sits
-// beside the real file, so the value is its basename. A slash-soname can name another
-// directory (a host link resolved it there), and a basename would then dangle or name the
-// link itself, so the value walks from the link's directory to the real file.
-fn symlink_soname(root: &Path, real_abs: &Path, soname: &str) -> Result<()> {
-    let dir = real_abs.parent().context("library has no parent dir")?;
-    let name = real_abs.file_name().context("library has no file name")?;
-    let image_link = soname_link_path(root, &dir.join(soname), soname)?;
-    let link = under(root, &image_link);
-    if link.symlink_metadata().is_ok() {
-        return Ok(()); // idempotent
-    }
-    // Both ends as `image_dir` reads them, so the value is free of staged links.
-    let real_image = image_dir(root, dir, false)?.join(name);
-    let link_dir = image_link.parent().unwrap_or(Path::new("/"));
-    let target = relative_link_value(link_dir, &real_image);
-    std::os::unix::fs::symlink(&target, &link).with_context(|| {
-        format!(
-            "soname {}: linking {} -> {}",
-            crate::display::escape_for_display(soname),
-            printable(&link),
-            printable(&target)
-        )
-    })?;
-    Ok(())
-}
-
-// Link a path musl's loader opens to the staged file it opens there. musl reads no cache, so a
-// library found through a directory link (`/usr/lib64 -> lib`), or a library link into
-// another directory, needs that path in the image too. A path already staged is left alone,
-// and so is a file that was never staged (a musl libc copy, which the loader replaces).
+// Link a path the loader opens to the staged file it opens there: a soname beside its file, a
+// path that a name with a slash gives, or, as musl reads no cache, a library found through a
+// directory link (`/usr/lib64 -> lib`) or a link into another directory. The value is relative,
+// so it stays valid once the tree becomes the image root. `at` can come from a raw DT_NEEDED
+// string, so `image_dir` walks it inside the image and a `..` cannot leave the staging root. A
+// path already staged is left alone, and so is a file that was never staged (a musl libc copy,
+// which the loader replaces).
 fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
+    let name = at.file_name().context("a found library has no file name")?;
     if is_staged(root, at) || !is_staged(root, real_abs) {
         return Ok(());
     }
     let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
-    let name = at.file_name().context("a found library has no file name")?;
     let dir = image_dir(root, at.parent().unwrap_or(Path::new("/")), true)?;
     let real_dir = real_abs.parent().context("library has no parent dir")?;
     let real_name = real_abs.file_name().context("library has no file name")?;
@@ -2391,19 +2389,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
         )
 }
 
-// Where a soname link goes: `dir.join(soname)` resolved inside the image (see `image_dir`). A
-// soname is a raw DT_NEEDED string, and joined raw under `root` its `..` was walked by the
-// HOST, so `../../../../etc/x` linked outside the staging root. Nothing is created on the way,
-// as the raw join created nothing, so a `..` out of a directory that is not there still fails.
-fn soname_link_path(root: &Path, raw: &Path, soname: &str) -> Result<PathBuf> {
-    use std::path::Component;
-    let shown = || crate::display::escape_for_display(soname);
-    let Some(Component::Normal(name)) = raw.components().next_back() else {
-        bail!("soname {} does not name a file", shown());
-    };
-    let dir = raw.parent().unwrap_or(Path::new("/"));
-    let dir = image_dir(root, dir, false).with_context(|| format!("soname {}", shown()))?;
-    Ok(dir.join(name))
+fn soname_context(soname: &str) -> String {
+    format!("soname {}", crate::display::escape_for_display(soname))
 }
 
 // The most bytes of a refused soname, before escaping, that its error shows: all that the check
@@ -4455,13 +4442,24 @@ mod tests {
         assert!(!staged.exists(), "the refused copy stays in the tree");
     }
 
+    // One library, needed by an object in its own directory, where a relative `soname` starts.
     fn with_lib(soname: &str, path: &Path) -> Resolution {
         Resolution {
             libs: vec![ResolvedLib {
                 soname: soname.into(),
                 path: path.to_path_buf(),
             }],
+            edges: vec![edge(&path.with_file_name("needer"), soname, path)],
             ..Resolution::default()
+        }
+    }
+
+    fn edge(from: &Path, soname: &str, to: &Path) -> crate::resolver::DepEdge {
+        crate::resolver::DepEdge {
+            from: from.to_path_buf(),
+            soname: soname.into(),
+            to: Some(to.to_path_buf()),
+            ..Default::default()
         }
     }
 
@@ -4482,35 +4480,33 @@ mod tests {
         );
     }
 
+    // TASK-672. A relative path starts at the directory of the object that names it, not at the
+    // library's, and each name of one file gets its link.
     #[test]
-    fn soname_link_path_reads_the_soname_inside_the_image() {
+    fn a_relative_path_links_from_the_needing_objects_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(tmp.path().join("app/lib")).unwrap();
-        for (raw, want) in [
-            ("/app/lib/libfoo.so.1", "/app/lib/libfoo.so.1"),
-            ("/app/lib/../lib/libfoo.so.1", "/app/lib/libfoo.so.1"),
-            ("/app/lib/./libfoo.so.1", "/app/lib/libfoo.so.1"),
-            ("/app/lib/../../../../../escaped/x", "/escaped/x"),
-            ("/../../escaped/x", "/escaped/x"),
-        ] {
-            let got = soname_link_path(tmp.path(), Path::new(raw), "s").unwrap();
-            assert_eq!(got, Path::new(want), "{raw}");
-            // With no staged link on the way, the walk is the lexical one.
-            assert_eq!(lexical_image_path(Path::new("/"), Path::new(raw)), got);
-        }
-        // A plain soname links exactly where the raw join did.
-        let plain = soname_link_path(tmp.path(), Path::new("/app/lib/libfoo.so.1"), "s");
-        assert_eq!(
-            under(tmp.path(), &plain.unwrap()),
-            under(tmp.path(), Path::new("/app/lib/libfoo.so.1"))
-        );
-        // `..` out of a directory the image lacks fails, as the raw join's symlink did, and
-        // a walk that ends on no file name never maps onto a directory.
-        for raw in ["/app/missing/../lib/x", "/app/lib/..", "/"] {
-            assert!(
-                soname_link_path(tmp.path(), Path::new(raw), "s").is_err(),
-                "{raw}"
-            );
+        let app = tmp.path().join("app");
+        let binary = make_file(&app.join("bin/run"), b"binary");
+        let real = make_file(&app.join("real/libfoo.so.1.2"), b"FOO");
+        for (i, (soname, link)) in [
+            ("plugins/libfoo.so.1", "bin/plugins/libfoo.so.1"),
+            ("./libfoo.so.1", "bin/libfoo.so.1"),
+            ("../lib/libfoo.so.1", "lib/libfoo.so.1"),
+            ("gone/../libfoo.so.1", "bin/libfoo.so.1"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dest = tmp.path().join(format!("dest{i}"));
+            // `libs` keeps the first name only.
+            let mut res = with_lib("libfoo.so.1", &real);
+            res.edges.push(edge(&binary, soname, &real));
+            stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+            assert_links_to_real(&dest, &app.join(link), &real);
+            assert_links_to_real(&dest, &app.join("real/libfoo.so.1"), &real);
+            // The path as the program opens it, each directory on the way included.
+            let raw = under(&dest, &app.join("bin").join(soname));
+            assert_eq!(fs::read(raw).unwrap(), b"FOO", "{soname}");
         }
     }
 
@@ -4544,6 +4540,117 @@ mod tests {
         assert!(above.symlink_metadata().is_err(), "linked above the root");
     }
 
+    // `libs` keeps one name per file, and here it is a path. A bare name of the same file gets its
+    // link too, but only when the loader looks for it: an object already loaded answers the rest.
+    #[test]
+    fn a_bare_name_of_a_file_named_by_path_links_when_the_loader_looks_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        let binary = make_file(&app.join("run"), b"binary");
+        let real = make_file(&app.join("real/libfoo.so.1.2"), b"FOO");
+        let mut res = with_lib("./a/libfoo.so", &real);
+        res.edges = vec![edge(&binary, "./a/libfoo.so", &real)];
+        for (name, beside_file) in [("libfoo.so", true), ("libfoo.so.1", false)] {
+            res.edges.push(crate::resolver::DepEdge {
+                beside_file,
+                ..edge(&binary, name, &real)
+            });
+        }
+        let dest = tmp.path().join("dest");
+        stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        for link in ["a/libfoo.so", "real/libfoo.so"] {
+            assert_links_to_real(&dest, &app.join(link), &real);
+        }
+        let answered = under(&dest, &app.join("real/libfoo.so.1"));
+        assert!(answered.symlink_metadata().is_err(), "linked for no reason");
+    }
+
+    #[test]
+    fn a_found_path_with_no_file_name_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = Path::new("/app/lib/libfoo.so.1");
+        make_file(&under(tmp.path(), real), b"FOO");
+        for at in ["/app/lib/..", "/app/gone/..", "/"] {
+            let err = link_found_path(tmp.path(), Path::new(at), real).unwrap_err();
+            assert!(err.to_string().contains("no file name"), "{at}: {err}");
+        }
+        assert!(!tmp.path().join("app/gone").exists());
+    }
+
+    #[test]
+    fn opens_file_reads_each_link_inside_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = &tmp.path().join("dest");
+        make_file(&dest.join("lib/libfoo.so.1"), b"FOO");
+        let host = make_file(&tmp.path().join("host.so"), b"HOST");
+        fs::create_dir_all(dest.join("app/dir.so")).unwrap();
+        for (value, at) in [
+            ("../lib/libfoo.so.1", "app/relative.so"),
+            ("/lib/libfoo.so.1", "app/absolute.so"),
+            ("/app/absolute.so", "chain.so"),
+            ("gone.so", "app/dangling.so"),
+            ("loop.so", "app/loop.so"),
+            (host.to_str().unwrap(), "app/host.so"),
+        ] {
+            std::os::unix::fs::symlink(value, dest.join(at)).unwrap();
+        }
+        for at in [
+            "/lib/libfoo.so.1",
+            "/app/relative.so",
+            "/app/absolute.so",
+            "/chain.so",
+        ] {
+            assert!(opens_file(dest, Path::new(at)), "{at}");
+        }
+        for at in [
+            "/app/dangling.so",
+            "/app/loop.so",
+            "/app/host.so",
+            "/app/dir.so",
+            "/app/gone/x.so",
+            "/",
+        ] {
+            assert!(!opens_file(dest, Path::new(at)), "{at}");
+        }
+    }
+
+    // The link at `./libn.so` can be in another directory than the file. v2.6.4 linked the name
+    // beside the file, where the cache finds it, and an image can depend on that.
+    #[test]
+    fn a_dot_path_links_beside_the_file_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = make_file(&tmp.path().join("app/run"), b"binary");
+        let real = make_file(&tmp.path().join("app/real/libn.so.1"), b"N");
+        let mut res = with_lib("./libn.so", &real);
+        res.edges = vec![edge(&binary, "./libn.so", &real)];
+        let dest = tmp.path().join("dest");
+        stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        for link in ["app/libn.so", "app/real/libn.so"] {
+            assert_links_to_real(&dest, &tmp.path().join(link), &real);
+        }
+    }
+
+    #[test]
+    fn a_relative_path_that_climbs_above_a_sysroot_links_inside_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap().join("root");
+        let binary = make_file(&root.join("app/run"), b"binary");
+        let real = make_file(&root.join("lib/libfoo.so.1.2"), b"FOO");
+        let up = "../".repeat(root.components().count() + 5);
+        let mut res = with_lib("libfoo.so.1", &real);
+        res.sysroot = crate::resolver::Root::new(root.clone());
+        let climbs = format!("{up}escaped/libfoo.so.1");
+        res.edges.push(edge(&binary, &climbs, &real));
+        let dest = tmp.path().join("dest");
+        stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        assert_eq!(
+            fs::read_link(dest.join("escaped/libfoo.so.1")).unwrap(),
+            Path::new("../lib/libfoo.so.1.2")
+        );
+        let above = tmp.path().join("escaped");
+        assert!(above.symlink_metadata().is_err(), "linked above the root");
+    }
+
     #[test]
     fn an_in_tree_dotdot_soname_links_where_the_raw_path_resolves() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4561,20 +4668,6 @@ mod tests {
             assert_eq!(fs::read_link(&raw).unwrap(), Path::new("libfoo.so.1.2.3"));
             fs::remove_file(&link).unwrap();
         }
-    }
-
-    #[test]
-    fn a_soname_dotdot_out_of_a_missing_directory_still_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("dest");
-        let binary = make_file(&tmp.path().join("src/app"), b"binary");
-        let real = make_file(&tmp.path().join("src/lib/libfoo.so.1.2.3"), b"FOO");
-
-        let res = with_lib("missing/../libfoo.so.1", &real);
-        assert!(stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).is_err());
-        let staged_dir = under(&dest, real.parent().unwrap());
-        assert!(!staged_dir.join("missing").exists(), "created a directory");
-        assert!(staged_dir.join("libfoo.so.1").symlink_metadata().is_err());
     }
 
     #[test]
@@ -4658,6 +4751,7 @@ mod tests {
                         path: fs::canonicalize(&host_link).unwrap(),
                     },
                 ],
+                edges: vec![edge(&binary, soname, &real)],
                 ..Resolution::default()
             };
             stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
@@ -4674,23 +4768,6 @@ mod tests {
                 Path::new("libbar.so.1.0")
             );
         }
-    }
-
-    #[test]
-    fn a_soname_link_into_a_missing_directory_names_the_soname() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("dest");
-        let binary = make_file(&tmp.path().join("src/app"), b"binary");
-        let real = make_file(&tmp.path().join("src/lib/libfoo.so.1.2.3"), b"FOO");
-        let res = with_lib("/../../gone/libfoo.so.1", &real);
-        let err = format!(
-            "{:#}",
-            stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap_err()
-        );
-        assert!(
-            err.contains("soname /../../gone/libfoo.so.1: linking"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -5370,17 +5447,21 @@ mod tests {
         result.unwrap();
     }
 
-    // F65: a soname link that cannot be made names the link path, and that path comes from
-    // the soname, so its control characters are escaped like the soname's.
+    // F65: a soname link that cannot be made names the soname and the path on the way, and both
+    // come from the soname, so its control characters are escaped.
     #[test]
     fn a_failed_soname_link_escapes_its_path() {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("dest");
-        let real = Path::new("/usr/lib/libx.so.1.0");
-        make_file(&under(&dest, real), b"X");
-        let err = symlink_soname(&dest, real, "gap\x1b[2J/libx.so.1").unwrap_err();
+        let binary = make_file(&tmp.path().join("app"), b"binary");
+        let real = make_file(&tmp.path().join("libx.so.1.0"), b"X");
+        // A file sits where the soname needs a directory.
+        let gap = "gap\x1b[2J";
+        make_file(&under(&dest, &tmp.path().join(gap)), b"");
+        let res = with_lib(&format!("{gap}/libx.so.1"), &real);
+        let err = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap_err();
         let err = format!("{err:#}");
-        assert!(err.contains("linking"), "{err}");
+        assert!(err.contains("soname gap"), "{err}");
         assert!(!err.contains('\x1b'), "{err}");
     }
 

@@ -19,44 +19,63 @@ use common::{
     tool_available, walk_contains,
 };
 
-// Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
-// that needs it, linked with the given dtag flag so RPATH or RUNPATH is emitted.
-// Returns the app path.
-fn build_fixture(dir: &Path, app_name: &str, dtag_flag: &str) -> PathBuf {
+// Build `dir/<lib>` with `foo()`, and `dir/<app>`, which needs it and exits 0 when `foo()` returns
+// 42. `dtags` makes `rpath` an RPATH or a RUNPATH. Returns the app path.
+fn foo_app(
+    dir: &Path,
+    lib: &str,
+    soname: Option<&str>,
+    app: &str,
+    dtags: &str,
+    rpath: &str,
+) -> PathBuf {
     std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
     std::fs::write(
         dir.join("main.c"),
         "extern int foo(void); int main(void){return foo()==42?0:1;}",
     )
     .unwrap();
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    let (lib, app) = (dir.join(lib), dir.join(app));
+    let (lib_dir, lib_name) = (lib.parent().unwrap(), lib.file_name().unwrap());
+    std::fs::create_dir_all(lib_dir).unwrap();
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
 
-    let real = dir.join("libfoo.so.1.2.3");
+    let mut args = vec!["-shared".to_string(), "-fPIC".to_string()];
+    args.extend(soname.map(|name| format!("-Wl,-soname,{name}")));
+    args.extend(["-o".to_string(), p(&lib), p(&dir.join("foo.c"))]);
+    cc(&args);
+    // The source must precede the library on the command line. Without a soname, `-l:` makes the
+    // linker record the bare file name as NEEDED, where a path would be recorded whole.
     cc(&[
-        "-shared",
-        "-fPIC",
-        "-Wl,-soname,libfoo.so.1",
+        dtags,
+        &format!("-Wl,-rpath,{rpath}"),
         "-o",
-        real.to_str().unwrap(),
-        dir.join("foo.c").to_str().unwrap(),
+        &p(&app),
+        &p(&dir.join("main.c")),
+        &format!("-L{}", lib_dir.display()),
+        &format!("-l:{}", lib_name.to_str().unwrap()),
     ]);
-    let soname_link = dir.join("libfoo.so.1");
+    app
+}
+
+// Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
+// that needs it, linked with the given dtag flag so RPATH or RUNPATH is emitted.
+// RPATH is $ORIGIN, so the app finds libfoo beside itself at runtime. Returns the app path.
+fn build_fixture(dir: &Path, app_name: &str, dtag_flag: &str) -> PathBuf {
+    let soname = "libfoo.so.1";
+    let app = foo_app(
+        dir,
+        "libfoo.so.1.2.3",
+        Some(soname),
+        app_name,
+        dtag_flag,
+        "$ORIGIN",
+    );
+    let soname_link = dir.join(soname);
     if soname_link.symlink_metadata().is_err() {
         std::os::unix::fs::symlink("libfoo.so.1.2.3", &soname_link).unwrap();
     }
-
-    // The source object must precede the library on the command line, and RPATH is
-    // $ORIGIN so the app finds libfoo beside itself at runtime.
-    let app = dir.join(app_name);
-    cc(&[
-        dtag_flag,
-        "-Wl,-rpath,$ORIGIN",
-        dir.join("main.c").to_str().unwrap(),
-        "-L",
-        dir.to_str().unwrap(),
-        "-l:libfoo.so.1",
-        "-o",
-        app.to_str().unwrap(),
-    ]);
     app
 }
 
@@ -276,6 +295,247 @@ fn pack_warns_about_dlopen_and_include_stages_extra_libs() {
         walk_contains(&out, "libextra.so.1"),
         "--include libextra.so.1 should be staged"
     );
+}
+
+// TASK-672. A relative `--include` path starts at the binary's directory, so its link does too:
+// beside the library it would be `plugins/plugins/libplugin.so.1`, a directory that is not there.
+#[test]
+fn an_include_path_with_a_directory_loads_in_the_image() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for sub in ["real", "plugins"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    std::os::unix::fs::symlink("plugins", dir.join("linkdir")).unwrap();
+    std::fs::write(dir.join("plug.c"), "int plug(void){return 42;}").unwrap();
+    // The program opens its one argument.
+    std::fs::write(
+        dir.join("main.c"),
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc,char**argv){void*h=dlopen(argv[argc-1],RTLD_NOW);\
+         if(!h){fprintf(stderr,\"%s\\n\",dlerror());return 2;}\
+         return ((int(*)(void))dlsym(h,\"plug\"))()==42?0:1;}",
+    )
+    .unwrap();
+    for lib in ["plugins/libplugin.so.1.2", "real/libother.so.1.0"] {
+        cc(&["-shared", "-fPIC", "-o", &p(lib), &p("plug.c")]);
+    }
+    std::os::unix::fs::symlink("libplugin.so.1.2", dir.join("plugins/libplugin.so.1")).unwrap();
+    std::os::unix::fs::symlink("../real/libother.so.1.0", dir.join("plugins/libother.so")).unwrap();
+    cc(&["-o", &p("app"), &p("main.c"), "-ldl"]);
+
+    let runs = chroot_available();
+    for (i, include) in [
+        "plugins/libplugin.so.1",
+        "./plugins/libplugin.so.1.2",
+        "plugins/libother.so",
+        "linkdir/libplugin.so.1",
+        "real/../plugins/libplugin.so.1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let config = p(&format!("config{i}.toml"));
+        std::fs::write(&config, format!("include = [\"{include}\"]\n")).unwrap();
+        for (how, args) in [
+            ("cli", ["--include", include]),
+            ("config", ["--config", &config]),
+        ] {
+            let rootfs = dir.join(format!("rootfs-{how}{i}"));
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", rootfs.to_str().unwrap()])
+                .args(args)
+                .arg(dir.join("app"))
+                .output()
+                .expect("run scratchsmith");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{how} {include}: {stderr}");
+            if !runs {
+                continue;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let out = in_rootfs(&rootfs, &dir.join("app"))
+                .arg(dir.join(include))
+                .output()
+                .expect("run unshare");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{how} {include}: {stderr}");
+        }
+    }
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+}
+
+// The loader opens a DT_NEEDED name with a directory in it from the working directory, so the
+// image starts only with the right one.
+#[test]
+fn a_needed_relative_path_warns_unless_the_workdir_has_it() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "int foo(void);int main(void){return foo();}",
+    )
+    .unwrap();
+    std::fs::write(dir.join("plain.c"), "int main(void){return 0;}").unwrap();
+    // With no DT_SONAME, the linker records the path as it was given.
+    run(Command::new("cc").args(["-shared", "-fPIC", "-o", "lib/libfoo.so", "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", "lib/libfoo.so"]));
+
+    let here = dir.to_str().unwrap();
+    let copy = format!("{here}/lib/libfoo.so:/lib/libfoo.so");
+    let want = format!(
+        "{here}/app needs `lib/libfoo.so`, a path that the loader opens from the working \
+         directory, and the image has no such file under /. Set --workdir {here}"
+    );
+    for (args, warns) in [
+        (vec![], true),
+        // The program needs the path whatever `--include` says of it.
+        (vec!["--include", "lib/libfoo.so"], true),
+        (vec!["--workdir", here], false),
+        (vec!["--add-file", &copy], false),
+    ] {
+        let report = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "--oci-archive", "app.tar"])
+            .args(&args)
+            .arg("app"));
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let warnings = report["warnings"].as_array().unwrap();
+        let shown = warnings.iter().filter(|w| **w == want.as_str()).count();
+        assert_eq!(shown, usize::from(warns), "{args:?}: {warnings:?}");
+    }
+    // An `--include` path alone says nothing of how the program opens it.
+    run(Command::new("cc").args(["-o", "plain", "plain.c"]));
+    let report = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--oci-archive", "app.tar"])
+        .args(["--include", "lib/libfoo.so", "plain"]));
+    assert!(!report.contains("working directory"), "{report}");
+}
+
+// One file with several names, each of which the loader looks for. `libs` keeps the first one: a
+// path here (the program needs `a/libfoo.so`, and its library needs the bare `libfoo.so`), and one
+// of two bare `--include` names (TASK-677).
+#[test]
+fn every_name_of_one_file_opens_in_the_image() {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    for (compiler, available) in [
+        ("cc", cc_available()),
+        ("musl-gcc", tool_available("musl-gcc")),
+    ] {
+        if !available {
+            skip_required(&format!("no {compiler}"));
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let build = |args: &[&str]| {
+            let out = Command::new(compiler).args(args).output().expect("run");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{compiler} {args:?}: {stderr}");
+        };
+        for (file, body) in [
+            ("foo.c", "int foo(void){return 21;}"),
+            ("bar.c", "int foo(void);int bar(void){return foo();}"),
+            (
+                "main.c",
+                "int foo(void);int bar(void);int main(void){return foo()+bar()!=42;}",
+            ),
+            (
+                "open.c",
+                "#include <dlfcn.h>\nint main(int argc,char**argv){\
+                 for(int i=1;i<argc;i++)if(!dlopen(argv[i],RTLD_NOW))return i;return 0;}",
+            ),
+        ] {
+            std::fs::write(dir.join(file), body).unwrap();
+        }
+        for sub in ["real", "a", "b"] {
+            std::fs::create_dir(dir.join(sub)).unwrap();
+        }
+        // No DT_SONAME, so ldconfig makes no link of its own.
+        build(&[
+            "-shared",
+            "-fPIC",
+            "-o",
+            &p("real/libfoo.so.1.2"),
+            &p("foo.c"),
+        ]);
+        for (value, link) in [
+            ("../real/libfoo.so.1.2", "a/libfoo.so"),
+            ("../real/libfoo.so.1.2", "b/libfoo.so"),
+            ("libfoo.so.1.2", "real/libfoo.so"),
+            ("libfoo.so.1.2", "real/libfoo.so.1"),
+        ] {
+            std::os::unix::fs::symlink(value, dir.join(link)).unwrap();
+        }
+        let packs = |app: &str, includes: &[&str], names: &[&str]| {
+            let rootfs = dir.join(format!("rootfs-{app}{}", includes.join("-")));
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "-n", "-o"]).arg(&rootfs);
+            for include in includes {
+                pack.args(["--include", include]);
+            }
+            let out = pack.arg(dir.join(app)).output().expect("run scratchsmith");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{compiler} {app}: {stderr}");
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let out = in_rootfs(&rootfs, &dir.join(app))
+                .args(names)
+                .output()
+                .expect("run unshare");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let ok = out.status.success();
+            assert!(
+                ok,
+                "{compiler} {app} {includes:?}: {:?} {stderr}",
+                out.status
+            );
+        };
+        // The bare name is found in the file's own directory, then through a link in another one.
+        for sub in ["real", "b"] {
+            let (bar, app) = (p(&format!("lib{sub}bar.so")), format!("app-{sub}"));
+            let rpath = format!("-Wl,-rpath,{}", p(sub));
+            let (dirs, foo) = (format!("-L{}", p(sub)), p("a/libfoo.so"));
+            build(&[
+                "-shared",
+                "-fPIC",
+                "-o",
+                &bar,
+                &p("bar.c"),
+                &rpath,
+                &dirs,
+                "-lfoo",
+            ]);
+            build(&["-o", &p(&app), &p("main.c"), &foo, &bar]);
+            packs(&app, &[], &[]);
+        }
+        let rpath = format!("-Wl,-rpath,{}", p("real"));
+        build(&["-o", &p("open"), &p("open.c"), &rpath, "-ldl"]);
+        let names = ["libfoo.so", "libfoo.so.1"];
+        packs("open", &names, &names);
+        packs("open", &["libfoo.so.1", "libfoo.so"], &names);
+    }
 }
 
 #[test]
@@ -524,23 +784,15 @@ fn a_platform_search_path_on_an_unnamed_arch_fails_both_graph_and_pack() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&["-shared", "-fPIC", "-o", &p("libfoo.so"), &p("foo.c")]);
-    cc(&[
+    foo_app(
+        dir,
+        "libfoo.so",
+        None,
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/$PLATFORM",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", dir.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/$PLATFORM",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
     // e_machine is the little-endian u16 at offset 18 of the ELF header.
     let mut bytes = std::fs::read(dir.join("app")).unwrap();
     bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
@@ -596,23 +848,8 @@ fn a_colon_separated_search_path_resolves_like_the_loader() {
         for list in ["/opt/none:$ORIGIN", "$ORIGIN:/opt/none"] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path();
-            std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-            std::fs::write(
-                dir.join("main.c"),
-                "extern int foo(void); int main(void){return foo()==42?0:1;}",
-            )
-            .unwrap();
+            foo_app(dir, "libfoo.so", None, "app", dtags, list);
             let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-            cc(&["-shared", "-fPIC", "-o", &p("libfoo.so"), &p("foo.c")]);
-            cc(&[
-                dtags,
-                &format!("-Wl,-rpath,{list}"),
-                "-o",
-                &p("app"),
-                &p("main.c"),
-                &format!("-L{}", dir.display()),
-                "-lfoo",
-            ]);
             // The real loader is the reference: the program starts, from another directory.
             let run = Command::new(p("app"))
                 .current_dir("/")
@@ -674,28 +911,16 @@ fn lib_token_in_a_search_path_resolves_like_the_loader() {
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let libs = dir.join("app").join(lib_dir);
-    std::fs::create_dir_all(&libs).unwrap();
-    std::fs::create_dir_all(dir.join("app/bin")).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |path: &Path| path.to_str().unwrap().to_string();
-    let lib = libs.join("libfoo.so");
-    cc(&["-shared", "-fPIC", "-o", &p(&lib), &p(&dir.join("foo.c"))]);
-    let app = dir.join("app/bin/app");
-    cc(&[
+    let lib = format!("app/{}/libfoo.so", lib_dir.display());
+    let app = foo_app(
+        dir,
+        &lib,
+        None,
+        "app/bin/app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/../$LIB",
-        "-o",
-        &p(&app),
-        &p(&dir.join("main.c")),
-        &format!("-L{}", libs.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/../$LIB",
+    );
+    let p = |path: &Path| path.to_str().unwrap().to_string();
     // The real loader is the reference: if this fails, the rule read the wrong `$LIB`.
     let run = Command::new(&app)
         .current_dir("/")
@@ -737,24 +962,15 @@ fn a_library_in_a_directory_named_with_a_colon_still_packs() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let libdir = dir.join("x:y");
-    std::fs::create_dir(&libdir).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&["-shared", "-fPIC", "-o", &p("x:y/libfoo.so"), &p("foo.c")]);
-    cc(&[
+    foo_app(
+        dir,
+        "x:y/libfoo.so",
+        None,
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/x:y",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", libdir.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/x:y",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
 
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let rootfs = dir.join("rootfs");
@@ -780,31 +996,15 @@ fn a_library_that_ldconfig_does_not_cache_in_a_colon_directory_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let libdir = dir.join("x:y");
-    std::fs::create_dir(&libdir).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&[
-        "-shared",
-        "-fPIC",
-        "-Wl,-soname,foo.so",
-        "-o",
-        &p("x:y/foo.so"),
-        &p("foo.c"),
-    ]);
-    cc(&[
+    foo_app(
+        dir,
+        "x:y/foo.so",
+        Some("foo.so"),
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/x:y",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", libdir.display()),
-        "-l:foo.so",
-    ]);
+        "$ORIGIN/x:y",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
 
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let rootfs = dir.join("rootfs");
@@ -1083,26 +1283,10 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
     for (dtags, entry, lib_dir, note) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        std::fs::create_dir_all(dir.join(lib_dir)).unwrap();
-        std::fs::create_dir_all(dir.join("app")).unwrap();
-        std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-        std::fs::write(
-            dir.join("main.c"),
-            "extern int foo(void); int main(void){return foo()==42?0:1;}",
-        )
-        .unwrap();
+        let lib = format!("{lib_dir}/libfoo.so");
+        foo_app(&dir, &lib, None, "app/app", dtags, entry);
+        let lib = dir.join(lib);
         let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-        let lib = dir.join(lib_dir).join("libfoo.so");
-        cc(&["-shared", "-fPIC", "-o", lib.to_str().unwrap(), &p("foo.c")]);
-        cc(&[
-            dtags,
-            &format!("-Wl,-rpath,{entry}"),
-            "-o",
-            &p("app/app"),
-            &p("main.c"),
-            &format!("-L{}", dir.join(lib_dir).display()),
-            "-lfoo",
-        ]);
         // The real loader is the reference: from `/`, it finds the library only where it
         // searches the entry.
         let run = Command::new(p("app/app"))
@@ -1171,27 +1355,18 @@ fn a_cpu_platform_copy_gets_a_note_or_a_hint_and_packs_as_before() {
     for (copies, code, start) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-        std::fs::write(
-            dir.join("main.c"),
-            "extern int foo(void); int main(void){return foo()==42?0:1;}",
-        )
-        .unwrap();
         let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
         for copy in copies {
-            std::fs::create_dir_all(dir.join("app").join(copy)).unwrap();
-            let lib = p(&format!("app/{copy}/libfoo.so"));
-            cc(&["-shared", "-fPIC", "-o", &lib, &p("foo.c")]);
+            let lib = format!("app/{copy}/libfoo.so");
+            foo_app(
+                &dir,
+                &lib,
+                None,
+                "app/app",
+                "-Wl,--enable-new-dtags",
+                "$ORIGIN/$PLATFORM",
+            );
         }
-        cc(&[
-            "-Wl,--enable-new-dtags",
-            "-Wl,-rpath,$ORIGIN/$PLATFORM",
-            "-o",
-            &p("app/app"),
-            &p("main.c"),
-            &format!("-L{}", p(&format!("app/{}", copies[0]))),
-            "-lfoo",
-        ]);
 
         let rootfs = dir.join("rootfs");
         let pack = Command::new(bin)

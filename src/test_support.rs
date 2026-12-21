@@ -4,8 +4,10 @@
 //! file by path, so both kinds of test skip the same way. CI rejects a bare
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
-//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder, and
-//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract.
+//! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder,
+//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
+//! `blessing`, which every golden check asks before it rewrites its golden, and `rerun`, which
+//! runs one test again in a process of its own.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -44,6 +46,9 @@
 /// - Both suite jobs run on the `ubuntu-latest` runner itself, not in a container, with a
 ///   kernel past 5.6 and no seccomp filter, so `openat2` answers (the `unpack` fast-path tests,
 ///   and the resolver tests that compare `walk_in_root` with it).
+/// - `/proc/<pid>/wchan` on `ubuntu-latest` names what a process of the same user waits on, which
+///   two tests in `tests/actions.rs` read. In CI run 50881673872 the first of them took 8.5 s,
+///   and a skip there takes 2 s.
 /// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
 ///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
 ///   `src/lint.rs` and `src/resolver.rs` rely on.
@@ -51,6 +56,8 @@
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
 /// `reason` is the text that follows `skipping: `, so each call site keeps its own wording.
+// libtest captures the print macros only, not a write to std::io::stderr().
+#[allow(clippy::disallowed_macros)]
 #[track_caller]
 pub fn skip_required(reason: &str) {
     assert!(
@@ -74,8 +81,22 @@ pub fn skip_required(reason: &str) {
 ///   there is an outage, not a broken runner.
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
+// libtest captures the print macros only, not a write to std::io::stderr().
+#[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {
     eprintln!("skipping: {reason}");
+}
+
+/// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
+/// x86_64, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
+/// in a pipe of the default size, 16 pages.
+pub fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&writer);
+    // SAFETY: fcntl on a pipe made here, with integer arguments only.
+    let size = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 1) };
+    assert!(size > 0, "{}", std::io::Error::last_os_error());
+    (reader, writer, usize::try_from(size).unwrap())
 }
 
 /// The value inside a probe's `Option`, or a [`skip_required`] report and a `return` from the
@@ -225,17 +246,56 @@ pub fn dead(stat: &str) -> bool {
         .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
 }
 
+/// Run the test `test` of this binary, given by its full path, alone in a child process with
+/// `envs` set: for a test that changes what belongs to the whole process. Returns the child's
+/// output, as `Ok` when the test passed and as `Err` when it failed. Panics when no test ran:
+/// libtest exits 0 when a name matches nothing, so a rename would otherwise pass.
+#[track_caller]
+pub fn rerun<V: AsRef<std::ffi::OsStr>>(
+    test: &str,
+    envs: impl IntoIterator<Item = (&'static str, V)>,
+) -> Result<std::process::Output, std::process::Output> {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .envs(envs)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() && stdout.contains("test result: ok. 1 passed;") {
+        return Ok(out);
+    }
+    assert!(
+        !out.status.success() && stdout.contains("test result: FAILED. 0 passed; 1 failed;"),
+        "the child did not run the test {test} to its end: {out:?}"
+    );
+    Err(out)
+}
+
+/// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite
+/// skips the compare, so a CI job that exported `BLESS` would pass any contract break.
+#[track_caller]
+pub fn blessing() -> bool {
+    let bless = std::env::var_os("BLESS").is_some();
+    assert!(
+        !(bless && in_ci()),
+        "BLESS and CI are both set. BLESS rewrites a golden and skips the compare, so the check \
+         would pass any break. Unset BLESS in the CI job."
+    );
+    bless
+}
+
 /// Compare the JSON Schema of each contract surface (a `--format json` report or
 /// `scratchsmith.toml`) with its golden `tests/<golden>`, and fail once with every change.
 /// `BLESS=1` rewrites the goldens. `normalize` first drops what is not part of the contract
 /// (doc comments, field order, the Rust type names in `title`), so such an edit needs no
 /// regen. A renamed type still changes its `$defs` key and needs one.
 pub fn check_schema_goldens(schemas: Vec<(&str, serde_json::Value)>) {
+    let bless = blessing();
     let mut changes = Vec::new();
     for (golden, mut schema) in schemas {
         normalize(&mut schema);
         let path = format!("{}/tests/{golden}", env!("CARGO_MANIFEST_DIR"));
-        if std::env::var_os("BLESS").is_some() {
+        if bless {
             let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
             std::fs::write(&path, text).expect("writing the schema golden");
             continue;

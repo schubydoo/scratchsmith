@@ -1,13 +1,18 @@
-//! End-to-end against a live Docker daemon: pack real binaries into scratch images
-//! and smoke-run them. Skipped when no Docker daemon is reachable (e.g. minimal CI).
+//! End-to-end packs of real binaries. A test that calls `docker_available` needs a live Docker
+//! daemon and skips without one. The others stage a rootfs or write an archive, and need none.
+//! The `serial` group in `.config/nextest.toml` names this file, so keep its Docker tests here.
+//! `tests/pack_sysroot.rs` holds the other `--sysroot` tests, and `tests/pack_push_mock.rs` the
+//! pushes to a mock registry. The ignored `--sysroot` test here needs skopeo and the network, and
+//! `distro-image.yml` runs it by name.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use scratchsmith::image::{smoke_run, ImageConfig, Runtime};
+use scratchsmith::image::{ImageConfig, Runtime};
 use scratchsmith::pack::PackOptions;
-use scratchsmith::resolver::{resolve, Root, Sysroot};
+use scratchsmith::resolver::{resolve, Sysroot};
+use scratchsmith::smoke::smoke_run;
 use scratchsmith::stager::{AddFile, RuntimeExtras};
 use std::path::Path;
 use std::process::Command;
@@ -15,16 +20,24 @@ use std::sync::Mutex;
 
 mod common;
 use common::{
-    docker_args, docker_available, fake_tools, grype_available, skip_optional, skip_required,
-    small_fixture, strip_available, syft_available, upx_available, DockerCleanup, FAKE_SYFT,
+    docker_args, docker_available, fake_tools, grype_available, own_name, skip_optional,
+    skip_required, small_fixture, strip_available, syft_available, upx_available, DockerCleanup,
+    FAKE_SYFT,
 };
 
-// Docker tests pack the same binary into the same derived tag, so they must not run
-// concurrently or one test's cleanup deletes another's image. Serialize them.
+// The Docker tests of one process pack the same binary into the same derived tag, so they must
+// not run concurrently or one test's cleanup deletes another's image. Serialize them. `own_name`
+// keeps the tag apart from the one of another process.
 static DOCKER: Mutex<()> = Mutex::new(());
 
 fn docker_lock() -> std::sync::MutexGuard<'static, ()> {
     DOCKER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// The tag `pack` derives from the name of `bin`, for a test whose guard must exist before the pack.
+fn derived_tag(bin: &Path) -> String {
+    let name = bin.file_name().unwrap().to_str().unwrap();
+    format!("scratchsmith/{name}:packed")
 }
 
 fn find_tini_exists() -> bool {
@@ -200,7 +213,12 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
 #[test]
 fn tmp_stages_an_empty_sticky_tmp_without_docker() {
     use std::os::unix::fs::PermissionsExt;
-    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    // Not scratchsmith itself: a packed binary keeps its host path, so a checkout under /tmp
+    // would put its own directories into the staged /tmp.
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("rootfs");
     let opts = PackOptions {
@@ -664,7 +682,7 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         return;
     }
     let _g = docker_lock();
-    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
     let opts = PackOptions {
         extras: RuntimeExtras {
             init: true,
@@ -672,7 +690,7 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         },
         ..Default::default()
     };
-    let tag = scratchsmith::pack::run(bin, &opts)
+    let tag = scratchsmith::pack::run(&bin, &opts)
         .expect("pack --init")
         .tag
         .unwrap();
@@ -709,6 +727,7 @@ fn a_tmp_image_lets_the_default_user_create_a_file_in_tmp() {
         return;
     }
     let _g = docker_lock();
+    let (_dir, touch) = own_name(touch);
     let touch_in_tmp = |tmp: bool| {
         let opts = PackOptions {
             extras: RuntimeExtras {
@@ -717,7 +736,7 @@ fn a_tmp_image_lets_the_default_user_create_a_file_in_tmp() {
             },
             ..Default::default()
         };
-        let tag = scratchsmith::pack::run(touch, &opts)
+        let tag = scratchsmith::pack::run(&touch, &opts)
             .expect("pack touch")
             .tag
             .unwrap();
@@ -753,11 +772,12 @@ fn an_added_bash_runs_in_the_image_with_no_include() {
         return;
     }
     let _g = docker_lock();
+    let (_dir, fixture) = own_name(fixture);
     let opts = PackOptions {
         add_binaries: vec![AddFile::parse("/usr/bin/bash:/bin/bash").unwrap()],
         ..Default::default()
     };
-    let tag = scratchsmith::pack::run(fixture, &opts)
+    let tag = scratchsmith::pack::run(&fixture, &opts)
         .expect("pack id with bash added")
         .tag
         .unwrap();
@@ -836,8 +856,8 @@ fn packs_a_binary_that_runs_in_docker() {
         return;
     }
     let _g = docker_lock();
-    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
-    let tag = scratchsmith::pack::run(bin, &PackOptions::default())
+    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
+    let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack should succeed")
         .tag
         .unwrap();
@@ -881,8 +901,8 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
         return;
     }
     let _g = docker_lock();
-    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
-    let tag = scratchsmith::pack::run(bin, &PackOptions::default())
+    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
+    let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack should succeed")
         .tag
         .unwrap();
@@ -1068,6 +1088,7 @@ fn upx_packed_image_smoke_runs() {
         skip_required("no id binary to pack");
         return;
     };
+    let (_dir, bin) = own_name(bin);
     let _g = docker_lock();
     // upx compresses the binary; smoke:true runs the image once and bails if the loader could
     // not start it — so a successful return proves the compressed image still starts.
@@ -1078,10 +1099,10 @@ fn upx_packed_image_smoke_runs() {
     };
     // The tag is derived from the binary's name, so the guard exists before the pack: a
     // failed smoke run returns an error with the image already loaded.
-    let tag = "scratchsmith/id:packed";
-    let _image = DockerCleanup::image(tag);
-    let report = scratchsmith::pack::run(bin, &opts).expect("upx pack + smoke-run should succeed");
-    assert_eq!(report.tag.as_deref(), Some(tag));
+    let tag = derived_tag(&bin);
+    let _image = DockerCleanup::image(&tag);
+    let report = scratchsmith::pack::run(&bin, &opts).expect("upx pack + smoke-run should succeed");
+    assert_eq!(report.tag.as_deref(), Some(tag.as_str()));
     assert_eq!(report.smoke_ok, Some(true));
     assert!(report.size.upx, "size report should flag upx");
 }
@@ -1097,6 +1118,7 @@ fn image_config_is_reflected_in_docker_inspect() {
         skip_required("no id binary to pack");
         return;
     };
+    let (_dir, bin) = own_name(bin);
     let cfg = ImageConfig {
         entrypoint: vec![],
         cmd: vec!["--version".into()],
@@ -1107,7 +1129,7 @@ fn image_config_is_reflected_in_docker_inspect() {
         healthcheck: vec!["/health".into(), "--now".into()],
     };
     let tag = scratchsmith::pack::run(
-        bin,
+        &bin,
         &PackOptions {
             image: cfg,
             ..Default::default()
@@ -1147,8 +1169,9 @@ fn config_file_applies_and_cli_overrides_it() {
         skip_required("no id binary to pack");
         return;
     };
+    let (_dir, fixture) = own_name(fixture);
     let packed = fixture.to_str().unwrap(); // the (small) binary to pack
-    let tag = "scratchsmith/id:packed"; // derived from the packed binary's name
+    let tag = &derived_tag(&fixture);
     let tmp = tempfile::tempdir().unwrap();
     let toml = tmp.path().join("scratchsmith.toml");
     std::fs::write(
@@ -1231,7 +1254,8 @@ fn smoke_run_passes_for_a_plain_binary() {
         skip_required("no id binary to pack");
         return;
     };
-    let tag = scratchsmith::pack::run(bin, &PackOptions::default())
+    let (_dir, bin) = own_name(bin);
+    let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack")
         .tag
         .unwrap();
@@ -1261,35 +1285,56 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
         skip_required("sleep not present");
         return;
     }
-    let tag = scratchsmith::pack::run(sleep, &PackOptions::default())
+    let (_dir, sleep) = own_name(sleep);
+    let tag = scratchsmith::pack::run(&sleep, &PackOptions::default())
         .expect("pack sleep")
         .tag
         .unwrap();
     let _image = DockerCleanup::image(&tag);
+    // Declared after the image guard, so it runs first: a container that still runs keeps
+    // `rmi -f` from removing the image.
+    let _smoke = SmokeContainers;
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
+    let left = SmokeContainers::ids().unwrap();
+    assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
+    assert_eq!(outcome.code, None, "{outcome:?}");
+    assert!(!outcome.loader_failed(), "{outcome:?}");
+    assert!(left.is_empty(), "a container was left: {left:?}");
+}
+
+// Removes this process's smoke containers on drop.
+struct SmokeContainers;
+
+impl SmokeContainers {
     // Look only for this process's smoke containers (smoke_run names them
     // scratchsmith-smoke-<pid>-<nanos>). The image is reproducible, so an ancestor filter also
     // matched a parallel run of this test from another checkout, and its `rm -f` killed that
     // run's container before its limit: exit 137 there, "a container was left" here (TASK-568).
-    let left = Command::new("docker")
-        .args([
-            "ps",
-            "-aq",
-            "--filter",
-            &format!("name=scratchsmith-smoke-{}-", std::process::id()),
-        ])
-        .output()
-        .unwrap();
-    let left = String::from_utf8_lossy(&left.stdout).trim().to_string();
-    if !left.is_empty() {
-        let _ = Command::new("docker").args(["rm", "-f", &left]).output();
+    fn ids() -> std::io::Result<Vec<String>> {
+        let out = Command::new("docker")
+            .args([
+                "ps",
+                "-aq",
+                "--filter",
+                &format!("name=scratchsmith-smoke-{}-", std::process::id()),
+            ])
+            .output()?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(String::from)
+            .collect())
     }
-    assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
-    assert_eq!(outcome.code, None, "{outcome:?}");
-    assert!(!outcome.loader_failed(), "{outcome:?}");
-    assert!(left.is_empty(), "a container was left: {left}");
+}
+
+impl Drop for SmokeContainers {
+    fn drop(&mut self) {
+        // No unwrap: a panic here during another panic aborts, and the image guard never runs.
+        for id in Self::ids().unwrap_or_default() {
+            drop(DockerCleanup::container(&id));
+        }
+    }
 }
 
 #[test]
@@ -1307,7 +1352,8 @@ fn smoke_run_proves_nss_lookups_work_in_image() {
         skip_required("getent not present");
         return;
     }
-    let tag = scratchsmith::pack::run(getent, &PackOptions::default())
+    let (_dir, getent) = own_name(getent);
+    let tag = scratchsmith::pack::run(&getent, &PackOptions::default())
         .expect("pack getent")
         .tag
         .unwrap();
@@ -1557,8 +1603,9 @@ fn engine_load_sink_via_pack() {
         skip_required("no id binary to pack");
         return;
     };
+    let (_dir, bin) = own_name(bin);
     let tag = scratchsmith::pack::pack(
-        bin,
+        &bin,
         &PackOptions::default(),
         scratchsmith::pack::Sink::EngineLoad,
     )
@@ -1588,10 +1635,14 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
     let tmp = tempfile::tempdir().unwrap();
     let id = tmp.path().join("id");
     std::os::unix::fs::symlink(busybox, &id).unwrap();
+    // The link must be named `id`, so the pack's own tag is the same in every process. Load the
+    // image under a tag of this process instead.
+    let archive = tmp.path().join("image.tar");
+    let tag = format!("scratchsmith/id-applet-{}:packed", std::process::id());
     let run = |opts: &PackOptions| {
-        let report =
-            scratchsmith::pack::pack(&id, opts, scratchsmith::pack::Sink::EngineLoad).unwrap();
-        let tag = report.tag.clone().expect("an image tag");
+        let sink = scratchsmith::pack::Sink::OciArchive(archive.clone());
+        let report = scratchsmith::pack::pack(&id, opts, sink).unwrap();
+        load_as(&archive, &tag);
         let _image = DockerCleanup::image(&tag);
         let out = Command::new("docker")
             .args(["run", "--rm", &tag])
@@ -1620,6 +1671,40 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
         "{warnings:?}"
     );
     assert!(stdout.starts_with("uid="), "{stdout}");
+}
+
+// Loads the image of an OCI archive into Docker as `tag`. The `manifest.json` shape that
+// `docker save` writes loads with and without the containerd image store. An OCI layout loads
+// only with it.
+fn load_as(archive: &Path, tag: &str) {
+    let (blobs, manifest) = common::read_oci_archive(archive);
+    let blob = |desc: &serde_json::Value| {
+        let digest = desc["digest"].as_str().unwrap();
+        format!("blobs/{}", digest.replacen(':', "/", 1))
+    };
+    let (config, layer) = (blob(&manifest["config"]), blob(&manifest["layers"][0]));
+    let names = serde_json::json!([{ "Config": config, "RepoTags": [tag], "Layers": [layer] }]);
+    let names = names.to_string();
+    let loadable = archive.with_extension("docker.tar");
+    let mut ar = tar::Builder::new(std::fs::File::create(&loadable).unwrap());
+    for (name, data) in [
+        (config.as_str(), blobs[&config].as_slice()),
+        (layer.as_str(), blobs[&layer].as_slice()),
+        ("manifest.json", names.as_bytes()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        ar.append_data(&mut header, name, data).unwrap();
+    }
+    ar.finish().unwrap();
+    let load = Command::new("docker")
+        .arg("load")
+        .arg("-i")
+        .arg(&loadable)
+        .output()
+        .unwrap();
+    assert!(load.status.success(), "docker load failed: {load:?}");
 }
 
 // TASK-564 without Docker or busybox: the warning's fix follows `--symlinks`, and a set
@@ -1695,239 +1780,6 @@ fn signing_path(dir: &Path) -> std::ffi::OsString {
     )
 }
 
-// A mock registry for repository `app` that accepts any blob and manifest, so a push
-// succeeds with no Docker daemon. A manifest PUT answers with its own digest.
-fn mock_registry() -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    mock_registry_with(true)
-}
-
-// As `mock_registry`, but with `location: false` a manifest PUT answers 201 with no
-// `Location`, as AWS ECR does.
-fn mock_registry_with(location: bool) -> (tokio::runtime::Runtime, wiremock::MockServer) {
-    use wiremock::matchers::{method, path, path_regex};
-    use wiremock::{Mock, ResponseTemplate};
-    let (rt, server) = common::mock_server();
-    rt.block_on(async {
-        let upload = |status| ResponseTemplate::new(status).insert_header("Location", "/upload");
-        for (verb, at, status) in [
-            ("POST", "/v2/app/blobs/uploads/", 202),
-            ("PATCH", "/upload", 202),
-            ("PUT", "/upload", 201),
-        ] {
-            Mock::given(method(verb))
-                .and(path(at))
-                .respond_with(upload(status))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(method("PUT"))
-            .and(path_regex("^/v2/app/manifests/"))
-            .respond_with(move |req: &wiremock::Request| {
-                let digest = format!("sha256:{}", common::sha256_hex(&req.body));
-                let created = ResponseTemplate::new(201);
-                if location {
-                    created
-                        .insert_header("Location", format!("/v2/app/manifests/{digest}").as_str())
-                } else {
-                    created
-                }
-            })
-            .mount(&server)
-            .await;
-    });
-    (rt, server)
-}
-
-fn received(rt: &tokio::runtime::Runtime, server: &wiremock::MockServer) -> usize {
-    rt.block_on(server.received_requests()).unwrap().len()
-}
-
-#[test]
-fn a_digest_in_push_warns_and_never_panics_when_the_registry_sends_no_location() {
-    // TASK-241. oci-client 0.18.0 panicked on a push to a digest when the manifest PUT came
-    // back with no `Location`. The push still goes to the digest, and it warns.
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let (rt, server) = mock_registry_with(false);
-    let host = server.address().to_string();
-    let tmp = tempfile::tempdir().unwrap();
-    let digest = format!("sha256:{}", "0".repeat(64));
-    for reference in [format!("{host}/app@{digest}"), format!("{host}/app:1")] {
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--packages", "none", "--push"])
-            .arg(&reference)
-            .arg(bin)
-            .env("HOME", tmp.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{reference}: {stderr}");
-        assert!(!stderr.contains("panicked"), "{reference}: {stderr}");
-        let warned = stderr.contains(&format!(
-            "warning: a digest in the --push reference ({digest}) is deprecated"
-        ));
-        assert_eq!(warned, reference.contains('@'), "{reference}: {stderr}");
-    }
-    let manifests: Vec<String> = rt
-        .block_on(server.received_requests())
-        .unwrap()
-        .iter()
-        .filter(|r| r.method.as_str() == "PUT" && r.url.path().starts_with("/v2/app/manifests/"))
-        .map(|r| r.url.path().to_string())
-        .collect();
-    assert_eq!(
-        manifests,
-        [
-            format!("/v2/app/manifests/{digest}"),
-            "/v2/app/manifests/1".to_string()
-        ]
-    );
-}
-
-#[test]
-fn verbose_says_why_a_push_uploads_a_blob() {
-    // TASK-581. A failed blob check uploads the blob in silence; --verbose names the reason.
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let (rt, server) = mock_registry();
-    rt.block_on(
-        wiremock::Mock::given(wiremock::matchers::method("HEAD"))
-            .respond_with(wiremock::ResponseTemplate::new(401))
-            .mount(&server),
-    );
-    let reference = format!("{}/app:1", server.address());
-    let tmp = tempfile::tempdir().unwrap();
-    for verbose in [true, false] {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
-        if verbose {
-            cmd.arg("--verbose");
-        }
-        let out = cmd
-            .args(["pack", "--packages", "none", "--push", &reference])
-            .arg(bin)
-            .env("HOME", tmp.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{stderr}");
-        let said = stderr
-            .lines()
-            .filter(|l| {
-                l.starts_with("verbose: the registry did not say whether it has blob sha256:")
-                    && l.contains("(401 Unauthorized)")
-                    && l.ends_with("a login that can pull lets a push skip a blob the registry has")
-            })
-            .count();
-        assert_eq!(said, if verbose { 2 } else { 0 }, "{stderr}");
-    }
-}
-
-#[test]
-fn a_missing_cosign_fails_sign_before_anything_is_pushed() {
-    // TASK-232. A PATH with no cosign, and a registry that records every request.
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let (rt, server) = mock_registry();
-    let host = server.address().to_string();
-    let tmp = tempfile::tempdir().unwrap();
-    let empty = tmp.path().join("empty");
-    std::fs::create_dir(&empty).unwrap();
-    let pack = [
-        "pack",
-        "--push",
-        &format!("{host}/app:1"),
-        "--sign",
-        bin.to_str().unwrap(),
-    ];
-    let index = [
-        "index",
-        "--sign",
-        &format!("{host}/app:multi"),
-        &format!("{host}/app:1"),
-    ];
-    for args in [&pack[..], &index[..]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(args)
-            .env("PATH", &empty)
-            .env("HOME", tmp.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
-        assert!(
-            stderr.contains("--sign needs cosign, so nothing was pushed")
-                && stderr.contains("cosign not found"),
-            "{args:?}: {stderr}"
-        );
-        assert_eq!(received(&rt, &server), 0, "{args:?} reached the registry");
-    }
-}
-
-#[test]
-fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
-    // TASK-232. cosign answers `version`, then fails to sign the pushed image. With --sbom, a
-    // sign that works and an attest that fails says the image is signed but not attested.
-    let Some(bin) = small_fixture() else {
-        skip_required("no id binary to pack");
-        return;
-    };
-    let (rt, server) = mock_registry();
-    let host = server.address().to_string();
-    let tmp = tempfile::tempdir().unwrap();
-    let sbom = tmp.path().join("sbom.json");
-    for (fails, extra, says) in [
-        ("sign", &[][..], "app:1 was pushed, but it is not signed"),
-        (
-            "attest",
-            &["--sbom", "--sbom-file", sbom.to_str().unwrap()][..],
-            "app:1 was pushed and signed, but its SBOM attestation failed",
-        ),
-    ] {
-        let dir = tmp.path().join(fails);
-        let tools = fake_tools(
-            &dir,
-            &[
-                (
-                    "cosign",
-                    &format!(r#"[ "$1" = {fails} ] || exit 0; echo "no OIDC token" >&2; exit 1"#),
-                ),
-                ("syft", FAKE_SYFT),
-            ],
-        );
-        let reference = format!("{host}/app:1");
-        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-            .args(["pack", "--packages", "none", "--push"])
-            .arg(&reference)
-            .arg("--sign")
-            .args(extra)
-            .arg(bin)
-            .env("PATH", tools)
-            .env("HOME", tmp.path())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{fails}: {stderr}");
-        assert!(
-            // TASK-233: cosign writes to scratchsmith's own stderr, so its message shows
-            // as it is, and the error points to it.
-            stderr.contains(&format!("{host}/{says}"))
-                && stderr.contains("no OIDC token\n")
-                && stderr.contains("cosign failed (exit status: 1); its messages are above"),
-            "{fails}: {stderr}"
-        );
-    }
-    assert!(
-        received(&rt, &server) > 0,
-        "the push never reached the registry"
-    );
-}
-
 // The digest the registry serves for `repo:tag`, read with a plain HTTP HEAD, so the test
 // runs the image the push stored and not whatever the daemon holds under that tag.
 fn registry_digest(port: u16, repo: &str, tag: &str) -> String {
@@ -1961,28 +1813,42 @@ fn registry_digest(port: u16, repo: &str, tag: &str) -> String {
 const REGISTRY: &str =
     "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 
-// Starts the throwaway registry `name` on loopback `port` and waits until it serves. A failed
-// `docker run` (the pull needs the network) skips the test, and a registry that never serves
-// panics. Call it with `docker_lock()` held, so the guard runs before the lock is released.
-fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
+// Starts the throwaway registry `name` on a loopback port and waits until it serves. Returns its
+// guard and the port. The container's name holds the pid and Docker picks the port, so the tests
+// of another checkout on the same daemon have their own registry. A failed `docker run` (the
+// pull needs the network) skips the test, and a registry that never serves panics. Call it with
+// `docker_lock()` held, so the guard runs before the lock is released.
+fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
+    let name = &format!("{name}-{}", std::process::id());
     let _ = Command::new("docker")
         .args(["rm", "-f", "-v", name])
         .output();
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
     // registry serves the tag the test later pulls and runs.
-    let publish = format!("127.0.0.1:{port}:5000");
+    let publish = "127.0.0.1::5000";
+    // Before `docker run`: a run that fails after it made the container leaves it.
+    let cleanup = DockerCleanup::container(name);
     let up = Command::new("docker")
-        .args(["run", "-d", "--name", name, "-p", &publish, REGISTRY])
+        .args(["run", "-d", "--name", name, "-p", publish, REGISTRY])
         .output()
         .unwrap();
     if !up.status.success() {
         skip_optional("could not start registry:2");
         return None;
     }
-    let cleanup = DockerCleanup::container(name);
+    let published = Command::new("docker")
+        .args(["port", name, "5000/tcp"])
+        .output()
+        .unwrap();
+    let published = String::from_utf8_lossy(&published.stdout);
+    let port = published
+        .trim()
+        .strip_prefix("127.0.0.1:")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("{name} has no loopback port: {published:?}"));
     for _ in 0..40 {
         if registry_serves(port) {
-            return Some(cleanup);
+            return Some((cleanup, port));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
@@ -2013,8 +1879,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
         skip_required("no Docker daemon");
         return;
     }
-    // Checked BEFORE the registry starts: under CI this is a panic, and the cleanup guard
-    // exists only once the registry does.
+    // Checked before the registry starts, so that a missing binary does not start one.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -2023,10 +1888,10 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     // A throwaway registry:2 for a real push → pull round-trip. The push path itself
     // contacts no Docker daemon; docker is only used here to run the registry + verify.
     // Declared after the lock, so it runs before the lock is released.
-    let Some(mut cleanup) = start_registry("ss-test-reg", 5099) else {
+    let Some((mut cleanup, port)) = start_registry("ss-test-reg") else {
         return;
     };
-    let reference = "localhost:5099/scratchsmith/test:v1";
+    let reference = &*format!("localhost:{port}/scratchsmith/test:v1");
 
     let report = scratchsmith::pack::pack(
         bin,
@@ -2046,7 +1911,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     .expect("re-push should succeed (blobs already present)");
 
     // The `--push` flag path through the CLI (a distinct tag on the same registry).
-    let cli_ref = "localhost:5099/scratchsmith/test:cli";
+    let cli_ref = &*format!("localhost:{port}/scratchsmith/test:cli");
     let cli = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--push", cli_ref, bin.to_str().unwrap()])
         .output()
@@ -2063,7 +1928,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("asked");
     let sbom = tmp.path().join("sbom.json");
-    let signed_ref = "localhost:5099/scratchsmith/test:signed";
+    let signed_ref = &*format!("localhost:{port}/scratchsmith/test:signed");
     let signed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args([
             "pack",
@@ -2084,8 +1949,8 @@ fn push_to_local_registry_is_pullable_and_runnable() {
         "cli --push --sign failed: {}",
         String::from_utf8_lossy(&signed.stderr)
     );
-    let digest = registry_digest(5099, "scratchsmith/test", "signed");
-    let by_digest = format!("localhost:5099/scratchsmith/test@{digest}");
+    let digest = registry_digest(port, "scratchsmith/test", "signed");
+    let by_digest = format!("localhost:{port}/scratchsmith/test@{digest}");
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         format!(
@@ -2097,7 +1962,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     // The pushed image pulls and runs, by the digest the registry stored for the tag.
     let (repo_ref, tag) = reference.rsplit_once(':').unwrap();
     let repo = repo_ref.split_once('/').unwrap().1;
-    let by_digest = format!("{repo_ref}@{}", registry_digest(5099, repo, tag));
+    let by_digest = format!("{repo_ref}@{}", registry_digest(port, repo, tag));
     cleanup.0.push(docker_args(&["rmi", "-f", &by_digest]));
     let pull = Command::new("docker")
         .args(["pull", &by_digest])
@@ -2122,23 +1987,22 @@ fn index_assembles_a_pushed_image_into_an_index() {
         skip_required("no Docker daemon");
         return;
     }
-    // Checked BEFORE the registry starts: under CI this is a panic, and the cleanup guard
-    // exists only once the registry does.
+    // Checked before the registry starts, so that a missing binary does not start one.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let _g = docker_lock();
-    // A throwaway registry:2 (distinct name/port from the push test above) for a real
+    // A throwaway registry:2 (a distinct name from the push test above) for a real
     // push -> index round-trip. The index path contacts no Docker daemon.
-    let Some(_cleanup) = start_registry("ss-test-reg-idx", 5098) else {
+    let Some((_cleanup, port)) = start_registry("ss-test-reg-idx") else {
         return;
     };
 
     // Push a per-arch image, then assemble it into an index. One child here: the full
     // pull -> assemble -> push path is what this exercises end-to-end; multi-child assembly
     // is unit-tested in registry.rs (a second real arch needs cross-arch hardware).
-    let child = "localhost:5098/scratchsmith/idx:host";
+    let child = &*format!("localhost:{port}/scratchsmith/idx:host");
     scratchsmith::pack::pack(
         bin,
         &PackOptions::default(),
@@ -2146,7 +2010,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
     )
     .expect("pushing the child image should succeed");
 
-    let target = "localhost:5098/scratchsmith/idx:multi";
+    let target = &*format!("localhost:{port}/scratchsmith/idx:multi");
     let outcome = scratchsmith::registry::push_index(target, &[child.to_string()])
         .expect("assembling and pushing the index should succeed");
     assert_eq!(outcome.entries.len(), 1);
@@ -2183,7 +2047,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
 
     // Drive the same thing through the CLI `index` subcommand (covers the `run_command` arm,
     // report building, and text output — the direct call above skips them).
-    let cli_target = "localhost:5098/scratchsmith/idx:cli";
+    let cli_target = &*format!("localhost:{port}/scratchsmith/idx:cli");
     let cli = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["index", cli_target, child])
         .output()
@@ -2253,8 +2117,8 @@ fn index_assembles_a_pushed_image_into_an_index() {
         "{report}"
     );
     let by_digest = format!(
-        "localhost:5098/scratchsmith/idx@{}",
-        registry_digest(5098, "scratchsmith/idx", "cli")
+        "localhost:{port}/scratchsmith/idx@{}",
+        registry_digest(port, "scratchsmith/idx", "cli")
     );
     assert_eq!(report["signed"], by_digest.as_str(), "{report}");
     assert_eq!(
@@ -2265,7 +2129,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
     // Passing an index as a source is rejected — the pushed `:multi` is an index, so feeding
     // it back in must fail with a clear message (covers the media-type guard).
     let err = scratchsmith::registry::push_index(
-        "localhost:5098/scratchsmith/idx:nested",
+        &format!("localhost:{port}/scratchsmith/idx:nested"),
         &[target.to_string()],
     )
     .expect_err("an index passed as a source must be rejected");
@@ -2275,497 +2139,14 @@ fn index_assembles_a_pushed_image_into_an_index() {
     );
 }
 
-// Copy `path` from the host into `root` at the same path, recreating every link on the way
-// with its own value, so the copy resolves the way the host does. An absolute link value is
-// kept as it is: `--sysroot` must resolve it inside the root.
-fn mirror(path: &Path, root: &Path) {
-    use std::path::{Component, PathBuf};
-    let mut at = PathBuf::from("/");
-    for part in path.components() {
-        match part {
-            Component::Normal(name) => at.push(name),
-            // `at` is a real directory here, so `..` is its parent.
-            Component::ParentDir => {
-                at.pop();
-                continue;
-            }
-            _ => continue,
-        }
-        let copy = root.join(at.strip_prefix("/").unwrap());
-        let md = std::fs::symlink_metadata(&at).unwrap();
-        if md.file_type().is_symlink() {
-            let value = std::fs::read_link(&at).unwrap();
-            if std::fs::symlink_metadata(&copy).is_err() {
-                std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-                std::os::unix::fs::symlink(&value, &copy).unwrap();
-            }
-            mirror(&at.parent().unwrap().join(&value), root);
-            // The rest of the walk goes on through the link's target.
-            at = std::fs::canonicalize(&at).unwrap();
-        } else if md.is_dir() {
-            std::fs::create_dir_all(&copy).unwrap();
-        } else if std::fs::symlink_metadata(&copy).is_err() {
-            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-            std::fs::copy(&at, &copy).unwrap();
-        }
-    }
-}
+// The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
+// multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
+const DEBIAN: &str =
+    "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
 
-// Every entry under `dir`: its path, and a link's value or a file's bytes.
-fn tree(dir: &Path) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut todo = vec![dir.to_path_buf()];
-    while let Some(at) = todo.pop() {
-        for entry in std::fs::read_dir(&at).unwrap() {
-            let path = entry.unwrap().path();
-            let md = std::fs::symlink_metadata(&path).unwrap();
-            let what = if md.file_type().is_symlink() {
-                format!("-> {}", std::fs::read_link(&path).unwrap().display())
-            } else if md.is_dir() {
-                todo.push(path.clone());
-                "dir".to_string()
-            } else {
-                let bytes = std::fs::read(&path).unwrap();
-                format!(
-                    "{} bytes, sum {}",
-                    bytes.len(),
-                    bytes.iter().map(|&b| b as u64).sum::<u64>()
-                )
-            };
-            out.push((path.strip_prefix(dir).unwrap().display().to_string(), what));
-        }
-    }
-    out.sort();
-    out
-}
-
-// Mirror into `root` the loader, the libraries and the NSS modules that `bin` loads on the
-// host, and return the host's resolution.
-fn mirror_libraries(bin: &Path, root: &Path) -> scratchsmith::resolver::Resolution {
-    let resolution = resolve(bin, &Sysroot::new("/")).unwrap();
-    let interp = resolution.interpreter.as_ref().expect("a dynamic fixture");
-    mirror(Path::new(&interp.image_path), root);
-    for lib in &resolution.libs {
-        mirror(&lib.path, root);
-        // The name the loader searches for, a link to the versioned file.
-        let soname = lib.path.parent().unwrap().join(&lib.soname);
-        if soname.exists() {
-            mirror(&soname, root);
-        }
-    }
-    for module in NSS_MODULES {
-        let path = libc_dir(&resolution).join(module);
-        if path.exists() {
-            mirror(&path, root);
-        }
-    }
-    resolution
-}
-
-const NSS_MODULES: [&str; 3] = ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"];
-
-fn libc_dir(resolution: &scratchsmith::resolver::Resolution) -> std::path::PathBuf {
-    let libc = resolution
-        .libs
-        .iter()
-        .find(|l| l.soname.starts_with("libc.so"));
-    libc.unwrap().path.parent().unwrap().to_path_buf()
-}
-
-// An absolute link under `--sysroot` whose target the root lacks is missing, even when the
-// host has a file there: the host's copy would ship without a word, and for an NSS module it
-// would not match the staged libc.
-#[test]
-fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
-    let resolution = mirror_libraries(bin, &root);
-    // Each file moves out of the root to a host directory, and its place in the root becomes
-    // an absolute link to the new host path, which the root does not have.
-    let host_only = tmp.path().join("host-only");
-    std::fs::create_dir_all(&host_only).unwrap();
-    let relink = |host: &Path| {
-        let name = host.file_name().unwrap();
-        let in_root = root.join(host.strip_prefix("/").unwrap());
-        std::fs::rename(&in_root, host_only.join(name)).unwrap();
-        let target = std::fs::canonicalize(host_only.join(name)).unwrap();
-        std::os::unix::fs::symlink(&target, &in_root).unwrap();
-        assert!(in_root.exists(), "the host follows {}", in_root.display());
-    };
-    let opts = PackOptions {
-        sysroot: Root::new(root.clone()),
-        ..Default::default()
-    };
-    let module = libc_dir(&resolution).join("libnss_files.so.2");
-    if module.exists() {
-        relink(&std::fs::canonicalize(&module).unwrap());
-        let report = scratchsmith::pack::stage_only(bin, &tmp.path().join("nss"), &opts).unwrap();
-        assert!(
-            report
-                .warnings
-                .iter()
-                .any(|w| w == "NSS module not found: libnss_files.so.2"),
-            "{:?}",
-            report.warnings
-        );
-    } else {
-        skip_required("no libnss_files.so.2 beside libc, so the NSS module half does not run");
-    }
-    let lib = resolution
-        .libs
-        .iter()
-        .find(|l| !l.soname.starts_with("libc.so"))
-        .unwrap_or(&resolution.libs[0]);
-    relink(&lib.path);
-    let err = scratchsmith::pack::stage_only(bin, &tmp.path().join("lib"), &opts).unwrap_err();
-    assert!(format!("{err:#}").contains(&lib.soname), "{err:#}");
-}
-
-// TASK-310 (F1): under `--sysroot`, an NSS module that is a link to a file in the root that
-// glibc cannot load, here a registry credential, refuses the pack and does not ship.
-#[test]
-fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
-    let resolution = mirror_libraries(bin, &root);
-    let module = root.join(
-        libc_dir(&resolution)
-            .join("libnss_dns.so.2")
-            .strip_prefix("/")
-            .unwrap(),
-    );
-    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
-    let secret: &[u8] = b"{\"auths\":{\"registry\":\"secret-token-nss\"}}";
-    std::fs::write(root.join("root/.docker/config.json"), secret).unwrap();
-    let _ = std::fs::remove_file(&module);
-    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink("/root/.docker/config.json", &module).unwrap();
-    let opts = PackOptions {
-        sysroot: Root::new(root.clone()),
-        ..Default::default()
-    };
-    let out = tmp.path().join("out");
-    let err = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap_err();
-    let err = format!("{err:#}");
-    assert!(
-        err.contains("`libnss_dns.so.2`") && err.contains("not an ELF"),
-        "{err}"
-    );
-    assert!(
-        !walkdir::WalkDir::new(&out)
-            .into_iter()
-            .flatten()
-            .filter(|e| e.file_type().is_file())
-            .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == secret)),
-        "the secret shipped"
-    );
-}
-
-// TASK-370 (F74), TASK-405: a library swapped for a link to a secret after its dependencies
-// were resolved, and before the stager copies it, does not ship. The resolver holds each file
-// it read open, so the copy is the library it read.
-#[test]
-fn a_library_swapped_for_a_secret_after_resolution_does_not_ship() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
-    mirror_libraries(bin, &root);
-    let resolution = resolve(bin, &Sysroot::new(&root)).unwrap();
-    for lib in &resolution.libs {
-        assert!(
-            resolution.pins.get(&lib.path).is_some(),
-            "{lib:?} is not held"
-        );
-    }
-    if let Some(interp) = &resolution.interpreter {
-        assert!(
-            resolution.pins.get(&interp.source).is_some(),
-            "the loader is not held"
-        );
-    }
-    let lib = &resolution.libs[0];
-    let original = std::fs::read(&lib.path).unwrap();
-    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
-    let secret = root.join("root/.docker/config.json");
-    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
-    std::fs::remove_file(&lib.path).unwrap();
-    std::os::unix::fs::symlink(&secret, &lib.path).unwrap();
-    let out = tmp.path().join("out");
-    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
-    let shipped = walkdir::WalkDir::new(&out)
-        .into_iter()
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == b"{\"auths\":{}}"));
-    assert!(!shipped, "the secret shipped");
-    let staged = walkdir::WalkDir::new(&out)
-        .into_iter()
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == original));
-    assert!(staged, "the library the resolver read was not staged");
-}
-
-// TASK-409: an `--include`d file, an ELF or a data file, swapped for a link to a secret after
-// the resolution and before the copy does not ship. The resolver holds it open like a library.
-#[test]
-fn an_include_swapped_for_a_secret_after_resolution_does_not_ship() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let libc = resolve(bin, &Sysroot::new(Path::new("/")))
-        .unwrap()
-        .libs
-        .into_iter()
-        .find(|l| l.soname == "libc.so.6")
-        .expect("id links libc");
-    let elf = base.join("plugins/libplugin.so");
-    let data = base.join("plugins/plugin.conf");
-    std::fs::create_dir_all(elf.parent().unwrap()).unwrap();
-    std::fs::copy(&libc.path, &elf).unwrap();
-    std::fs::write(&data, b"plugin = on\n").unwrap();
-    let includes = [elf.display().to_string(), data.display().to_string()];
-    let resolution = scratchsmith::resolver::resolve_with_includes(
-        bin,
-        &Sysroot::new(Path::new("/")),
-        &includes,
-    )
-    .unwrap();
-    for path in [&elf, &data] {
-        assert!(resolution.pins.get(path).is_some(), "{path:?} is not held");
-    }
-    let originals = [std::fs::read(&elf).unwrap(), std::fs::read(&data).unwrap()];
-    let secret = base.join("secret.json");
-    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
-    for path in [&elf, &data] {
-        std::fs::remove_file(path).unwrap();
-        std::os::unix::fs::symlink(&secret, path).unwrap();
-    }
-    let out = base.join("out");
-    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
-    let files: Vec<Vec<u8>> = walkdir::WalkDir::new(&out)
-        .into_iter()
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .collect();
-    assert!(
-        !files.iter().any(|b| b == b"{\"auths\":{}}"),
-        "the secret shipped"
-    );
-    // Each at its own image path: the ELF include is a copy of libc, which stages anyway.
-    for (path, original) in [&elf, &data].into_iter().zip(&originals) {
-        let staged = out.join(resolution.image_path(path).strip_prefix("/").unwrap());
-        assert_eq!(
-            &std::fs::read(&staged).unwrap(),
-            original,
-            "{path:?} was not staged from what the resolver read"
-        );
-    }
-}
-
-// TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside
-// `--sysroot` is found as the root sees it. A link in the root that leads to a host file
-// refuses the pack, and the host file does not ship.
-#[test]
-fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let root = base.join("root");
-    mirror_libraries(bin, &root);
-    // A host ELF and a host secret outside the root, and links in the root that name them by
-    // their host paths, absolute and through `..`.
-    let host_elf = base.join("host/app");
-    std::fs::create_dir_all(host_elf.parent().unwrap()).unwrap();
-    std::fs::copy(bin, &host_elf).unwrap();
-    std::fs::write(base.join("host/secret"), b"secret").unwrap();
-    std::fs::create_dir_all(root.join("opt")).unwrap();
-    std::os::unix::fs::symlink(&host_elf, root.join("opt/abs")).unwrap();
-    std::os::unix::fs::symlink("../../host/app", root.join("opt/up")).unwrap();
-    std::os::unix::fs::symlink(base.join("host/secret"), root.join("opt/secret")).unwrap();
-    let packs = |binary: &Path, opts: PackOptions| {
-        let out = tmp.path().join("out");
-        let _ = std::fs::remove_dir_all(&out);
-        let got = scratchsmith::pack::stage_only(binary, &out, &opts);
-        let shipped = walkdir::WalkDir::new(&out)
-            .into_iter()
-            .flatten()
-            .any(|e| e.file_name() == "secret" || e.path().ends_with("host/app"));
-        (got.map(|_| ()), shipped)
-    };
-    let sysroot = || PackOptions {
-        sysroot: Root::new(root.clone()),
-        ..Default::default()
-    };
-    // The root spelled through a host link to it takes the root's walk too.
-    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
-    for link in ["opt/abs", "opt/up"] {
-        let (got, shipped) = packs(&base.join("alias").join(link), sysroot());
-        let err = format!("{:#}", got.expect_err(link));
-        assert!(
-            err.contains("not in the --sysroot root"),
-            "alias/{link}: {err}"
-        );
-        assert!(!shipped, "alias/{link}");
-        let (got, shipped) = packs(&root.join(link), sysroot());
-        let err = format!("{:#}", got.expect_err(link));
-        assert!(err.contains("not in the --sysroot root"), "{link}: {err}");
-        assert!(!shipped, "{link}");
-        let (got, shipped) = packs(
-            bin,
-            PackOptions {
-                add_binaries: vec![scratchsmith::stager::AddFile {
-                    src: root.join(link),
-                    dst: "/usr/local/bin/extra".into(),
-                }],
-                ..sysroot()
-            },
-        );
-        let err = format!("{:#}", got.expect_err(link));
-        assert!(err.contains("--add-binary"), "{link}: {err}");
-        assert!(!shipped, "{link}");
-    }
-    let (got, shipped) = packs(
-        bin,
-        PackOptions {
-            add_files: vec![scratchsmith::stager::AddFile {
-                src: root.join("opt/secret"),
-                dst: "/etc/secret".into(),
-            }],
-            symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
-            ..sysroot()
-        },
-    );
-    let err = format!("{:#}", got.expect_err("an --add-file link to a host file"));
-    assert!(err.contains("--add-file"), "{err}");
-    assert!(!shipped);
-    // A link that stays in the root still packs, from the root's own file.
-    std::fs::create_dir_all(root.join("srv")).unwrap();
-    std::fs::copy(bin, root.join("srv/app")).unwrap();
-    std::os::unix::fs::symlink("/srv/app", root.join("opt/inside")).unwrap();
-    let (got, _) = packs(&root.join("opt/inside"), sysroot());
-    got.expect("a link inside the root packs");
-    // With links kept, the name the user typed links back to the binary, also when the root
-    // is spelled another way.
-    for named in [root.join("opt/inside"), base.join("alias/opt/inside")] {
-        let (got, _) = packs(
-            &named,
-            PackOptions {
-                symlinks: scratchsmith::stager::SymlinkMode::Preserve,
-                ..sysroot()
-            },
-        );
-        got.expect("a link inside the root packs");
-        let out = tmp.path().join("out");
-        let link = std::fs::read_link(out.join("opt/inside"))
-            .unwrap_or_else(|e| panic!("{}: no link back: {e}", named.display()));
-        assert_eq!(link, Path::new("../srv/app"), "{}", named.display());
-    }
-}
-
-// TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
-// the host itself, so every file read under the root lands at its path without the prefix.
-#[test]
-fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("root");
-    mirror_libraries(bin, &root);
-
-    let host = tmp.path().join("host");
-    let report = scratchsmith::pack::stage_only(bin, &host, &PackOptions::default()).unwrap();
-    assert_eq!(report.sysroot, "/");
-    let under = tmp.path().join("under");
-    let opts = PackOptions {
-        sysroot: Root::new(std::fs::canonicalize(&root).unwrap()),
-        ..Default::default()
-    };
-    let report = scratchsmith::pack::stage_only(bin, &under, &opts).unwrap();
-    assert_eq!(
-        report.sysroot,
-        std::fs::canonicalize(&root).unwrap().display().to_string()
-    );
-    assert_eq!(tree(&under), tree(&host));
-}
-
-// TASK-286: the recipe in docs/usage.md ("A root from a distro image") without the network.
-// An image stands in for the distro image: `pack --oci-archive` writes one that holds this
-// host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
-// as a pack against the host.
-#[test]
-fn a_root_unpacked_from_an_image_packs_like_the_host() {
-    let Some(fixture) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let bin = env!("CARGO_BIN_EXE_scratchsmith");
-    let tmp = tempfile::tempdir().unwrap();
-    let run = |args: &[&std::ffi::OsStr]| {
-        let out = Command::new(bin).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    let archive = tmp.path().join("distro.oci.tar");
-    let root = tmp.path().join("root");
-    let host = tmp.path().join("host");
-    let under = tmp.path().join("under");
-    run(&[
-        "pack".as_ref(),
-        "--oci-archive".as_ref(),
-        archive.as_os_str(),
-        fixture.as_os_str(),
-    ]);
-    run(&["unpack".as_ref(), archive.as_os_str(), root.as_os_str()]);
-    run(&[
-        "pack".as_ref(),
-        "-n".as_ref(),
-        "-o".as_ref(),
-        host.as_os_str(),
-        fixture.as_os_str(),
-    ]);
-    run(&[
-        "pack".as_ref(),
-        "--sysroot".as_ref(),
-        root.as_os_str(),
-        "-n".as_ref(),
-        "-o".as_ref(),
-        under.as_os_str(),
-        fixture.as_os_str(),
-    ]);
-    // The image root holds only what the first pack staged, so the host's alias of the
-    // loader under the library directory is not in it, and ld.so.cache lists one entry
-    // less. Every other file and soname link comes out the same.
-    let staged = |dir: &Path| {
-        tree(dir)
-            .into_iter()
-            .filter(|(path, kind)| {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                path != "etc/ld.so.cache" && !(kind.starts_with("->") && name.starts_with("ld-"))
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(staged(&under), staged(&host));
-}
-
-// The same recipe against a real distro image: needs skopeo and the network, so it runs weekly
-// in distro-image.yml, or by hand with
+// TASK-286: the recipe in docs/usage.md ("A root from a distro image") against a real distro
+// image. tests/pack_sysroot.rs has it without the network. This one needs skopeo and the
+// network, so it runs weekly in distro-image.yml, or by hand with
 // `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 #[test]
 #[ignore = "pulls a distro image with skopeo"]
@@ -2779,10 +2160,13 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
     let root = tmp.path().join("debian");
     let out = tmp.path().join("out");
     let id = root.join("usr/bin/id");
+    // skopeo refuses a reference with both a tag and a digest, and Renovate needs the tag.
+    let (tagged, digest) = DEBIAN.split_once('@').unwrap();
+    let repo = tagged.rsplit_once(':').unwrap().0;
     let copy = Command::new("skopeo")
         // The image is public. A stale stored login would only make the pull fail.
         .args(["copy", "--src-no-creds"])
-        .arg("docker://docker.io/library/debian:bookworm-slim")
+        .arg(format!("docker://{repo}@{digest}"))
         .arg(format!("oci-archive:{}", archive.display()))
         .output()
         .unwrap();
@@ -2819,129 +2203,4 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
         .or_else(|_| std::fs::read(root.join("usr/lib/aarch64-linux-gnu/libc.so.6")))
         .unwrap();
     assert_eq!(libc, root_libc);
-}
-
-// `--sysroot` takes a directory, and anything else is a usage error before any pack.
-#[test]
-fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
-    let bin = env!("CARGO_BIN_EXE_scratchsmith");
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("file");
-    std::fs::write(&file, b"x").unwrap();
-    for root in [file.clone(), tmp.path().join("missing")] {
-        for cmd in ["pack", "graph"] {
-            let mut args = vec![cmd, "--sysroot", root.to_str().unwrap()];
-            if cmd == "pack" {
-                args.extend(["-n", "-o", "/nonexistent/out"]);
-            }
-            args.push(bin);
-            let out = Command::new(bin).args(&args).output().unwrap();
-            assert_eq!(out.status.code(), Some(2), "{cmd} {}", root.display());
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(err.contains("is not a directory"), "{err}");
-        }
-    }
-}
-
-// TASK-426 (TASK-331): an `--add-binary` named by a link inside `--sysroot` is read where the
-// root's link leads, never where the host would follow it: to a path the host lacks, or to a
-// host file at the same path with other content.
-#[test]
-fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(tmp.path()).unwrap();
-    let root = base.join("root");
-    mirror_libraries(bin, &root);
-    let program = std::fs::read(bin).unwrap();
-    // `/etc/passwd` is a text file on the host, and an ELF in the root.
-    for target in ["/srv/scratchsmith-task-426/app", "/etc/passwd"] {
-        assert!(
-            !Path::new(target).exists() || std::fs::read(target).unwrap() != program,
-            "{target} on the host is the program"
-        );
-        let inside = root.join(target.trim_start_matches('/'));
-        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
-        std::fs::copy(bin, &inside).unwrap();
-        let link = root.join("opt/tool");
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        let out = base.join("out");
-        let _ = std::fs::remove_dir_all(&out);
-        let opts = PackOptions {
-            sysroot: Root::new(root.clone()),
-            add_binaries: vec![AddFile {
-                src: link,
-                dst: "/usr/local/bin/tool".into(),
-            }],
-            ..Default::default()
-        };
-        scratchsmith::pack::stage_only(bin, &out, &opts)
-            .unwrap_or_else(|e| panic!("{target}: {e:#}"));
-        assert_eq!(
-            std::fs::read(out.join("usr/local/bin/tool")).unwrap(),
-            program,
-            "{target}"
-        );
-    }
-}
-
-// TASK-426 (TASK-278): a library added to a glibc program resolves by glibc's rules. musl's
-// walk is only for a library beside a musl program, and it does not search the host's
-// multiarch directory, so the added library's own dependency would go missing.
-#[test]
-fn a_library_added_to_a_glibc_program_resolves_by_glibc_rules() {
-    let Some(bin) = small_fixture() else {
-        return skip_required("no /usr/bin/id to pack");
-    };
-    let ours = resolve(bin, &Sysroot::new("/")).unwrap();
-    let dir = libc_dir(&ours);
-    let theirs_only = |lib: &Path| {
-        let res = resolve(lib, &Sysroot::new("/")).ok()?;
-        let dep = res
-            .libs
-            .into_iter()
-            .find(|l| !l.soname.starts_with("libc.so") && !ours.libs.contains(l))?;
-        Some(dep.path)
-    };
-    // A host library that needs one the program does not, such as libssl's libcrypto.
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().contains(".so."))
-                && !p.is_symlink()
-                && p.is_file()
-        })
-        .collect();
-    names.sort();
-    let Some((lib, dep)) = names
-        .iter()
-        .take(200)
-        .find_map(|p| theirs_only(p).map(|dep| (p.clone(), dep)))
-    else {
-        return skip_optional("no host library with a dependency the program lacks");
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let out = tmp.path().join("out");
-    let opts = PackOptions {
-        add_binaries: vec![AddFile {
-            src: lib.clone(),
-            dst: "/usr/lib/extra/libextra.so".into(),
-        }],
-        ..Default::default()
-    };
-    scratchsmith::pack::stage_only(bin, &out, &opts)
-        .unwrap_or_else(|e| panic!("{}: {e:#}", lib.display()));
-    assert!(
-        out.join(dep.strip_prefix("/").unwrap()).is_file(),
-        "{} needs {}, which was not staged",
-        lib.display(),
-        dep.display()
-    );
 }

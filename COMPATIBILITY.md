@@ -37,18 +37,20 @@ A breaking change to any of these requires a new **major** version. This page is
       error from clap, or a refusal made after the parse. Examples are `--watch --format json`,
       `pack` with no binary, and a config value that conflicts with a flag.
     - `1` on any other failure, such as a failed pack. A failed write of a command's output to
-      standard output is a failure too, under GitHub Actions or not. scratchsmith then
-      prints `error: writing stdout failed: <reason>` on standard error and exits `1`. Both come at
-      the end of the command. So a push still completes, and `pack --watch` does not print the line
-      while it watches. An archive written to standard output (`pack --oci-archive /dev/stdout`) is
-      the exception. A failed write of it fails the pack at once with `error: writing the OCI
-      archive ...`, and the exit is still `1`. A watch ended by Ctrl-C ends by that signal (or, as
-      PID 1, its `128`+n exit), so it never prints the line. A run that already exits `2` for a
-      usage error still exits `2`. A write to a closed pipe counts too: after `head` exits, the next
-      write into `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not
-      covered and keeps its own exit code. Up to 2.6.4, outside Actions, such a write ended the run
-      with a panic, which in a release binary aborts the process (SIGABRT, which a shell reports as
-      `134`). That abort was a crash, not an exit code the contract promises.
+      standard output is a failure too, under GitHub Actions or not. scratchsmith then prints
+      `error: writing stdout failed: <reason>` on standard error and exits `1`. Both come at the end
+      of the command, so a push still completes. Outside Actions, `pack --watch` prints the line
+      after each round whose report it could not write, and goes on. Under Actions, it does not
+      print the line while it watches. An archive written to standard output (`pack --oci-archive
+      /dev/stdout`) is the exception. A failed write of it fails the pack at once with `error:
+      writing the OCI archive ...`, and the exit is still `1`. A watch ended by Ctrl-C ends by that
+      signal (or, as PID 1, its `128`+n exit). A run that already exits `2` for a usage error still
+      exits `2`. A write to a closed pipe counts too: after `head` exits, the next write into
+      `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not covered and
+      keeps its own exit code. Up to 2.6.4, outside Actions, such a write ended the run with a
+      panic, which in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
+      That abort was a crash, not an exit code the contract promises. A failed write of a message to
+      standard error does not change the exit code, under GitHub Actions or not.
 
   The exceptions and history:
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
@@ -80,6 +82,13 @@ A breaking change to any of these requires a new **major** version. This page is
       it exited `0`. When the wait ends on the other process's text, the run reports nothing,
       because the filter cannot tell whose text the held line is. This shipped as a fix under the
       wrong-exit-`0` rule. The same loss on standard error gets a warning and keeps the exit code.
+      For a hook's output, that holds also when the wait ended on the other process's text.
+    - History: up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for
+      reading (`1< file`) lost its output and still exited `0`. From 2.6.5, such a run exits `1`
+      with `error: writing stdout failed:`. That covers `pack --oci-archive /dev/stdout 1< file`
+      too. It still writes the whole archive to the file, but its report is lost, so it exits `1`
+      where it exited `0`. This shipped as a fix under the wrong-exit-`0` rule. A closed standard
+      output (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested

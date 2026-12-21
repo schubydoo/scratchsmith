@@ -2,6 +2,7 @@
 //! toolchain, then hand the binary to the pack pipeline. The source spec is user input that
 //! decides what code is fetched, so it is parsed strictly here and fuzzed.
 
+use crate::display::{quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -79,8 +80,10 @@ pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> 
     // control character or line break out of every message below, which quote the spec.
     if let Some(c) = spec.chars().find(|c| !c.is_ascii_graphic()) {
         return Err(format!(
-            "pack go: {spec:?} is not a Go source: it has the character {c:?}. Pass \
-             <package>@<version>, such as github.com/owner/repo/cmd/tool@v1.2.3"
+            "pack go: {} is not a Go source: it has the character {}. Pass \
+             <package>@<version>, such as github.com/owner/repo/cmd/tool@v1.2.3",
+            quoted(spec),
+            quoted_char(c)
         ));
     }
     let Some((package, version)) = spec.split_once('@') else {
@@ -96,8 +99,8 @@ pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> 
     // A package path element is already a safe file name; this guards the rule itself.
     if !is_safe_name(name) {
         return Err(format!(
-            "pack go cannot name the program {name:?}: its file name must be one plain path \
-             element"
+            "pack go cannot name the program {}: its file name must be one plain path element",
+            quoted(name)
         ));
     }
     Ok(SourceSpec {
@@ -122,8 +125,9 @@ fn is_safe_name(name: &str) -> bool {
 fn check_package(package: &str) -> std::result::Result<(), String> {
     let bad = |why: &str| {
         Err(format!(
-            "pack go: {package:?} is not a Go package path ({why}). Name the package as \
-             `go install` does, such as github.com/owner/repo/cmd/tool"
+            "pack go: {} is not a Go package path ({why}). Name the package as \
+             `go install` does, such as github.com/owner/repo/cmd/tool",
+            quoted(package)
         ))
     };
     if package.is_empty() {
@@ -144,7 +148,7 @@ fn check_package(package: &str) -> std::result::Result<(), String> {
             return bad("a path element starts with - or .");
         }
         if let Some(c) = element.chars().find(|c| !path_char(*c)) {
-            return bad(&format!("it has the character {c:?}"));
+            return bad(&format!("it has the character {}", quoted_char(c)));
         }
     }
     if !elements[0].contains('.') {
@@ -165,15 +169,15 @@ fn check_version(package: &str, version: &str) -> std::result::Result<(), String
             version
         }
     );
-    let source = format!("{package}@{version}");
+    let source = quoted(&format!("{package}@{version}"));
     if version.len() >= 7 && version.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!(
-            "pack go: {source:?} names a commit hash. Pass the commit's pseudo-version instead, \
+            "pack go: {source} names a commit hash. Pass the commit's pseudo-version instead, \
              such as v0.0.0-20250915201037-7f05d217867b: {hint}"
         ));
     }
     Err(format!(
-        "pack go: {source:?} is not an exact version, so the build could change from one run \
+        "pack go: {source} is not an exact version, so the build could change from one run \
          to the next. Pass a full semver tag such as v1.2.3, or a pseudo-version: {hint}"
     ))
 }
@@ -391,7 +395,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     std::fs::create_dir(&bin)
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
-    eprintln!("building {target} with go install");
+    crate::stderr::line(format_args!("building {target} with go install"));
     let mut command = go_command();
     command
         .args(["install", &target])
@@ -417,8 +421,9 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         .collect();
     if built.len() != 1 || !binary.is_file() {
         bail!(
-            "go install {target} did not build one program named {}: it wrote {built:?}",
-            spec.name
+            "go install {target} did not build one program named {}: it wrote {}",
+            spec.name,
+            quoted_list(built.iter().map(|name| name.to_string_lossy()))
         );
     }
     let info = build_info(&binary)?;

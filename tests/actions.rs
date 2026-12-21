@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{fake_tools, skip_optional, skip_required, small_fixture};
+use common::{fake_tools, one_page_pipe, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -102,6 +102,36 @@ fn hook_output_is_written_before_the_step_after_the_hook() {
         .find("/nonexistent/x")
         .unwrap_or_else(|| panic!("{stderr}"));
     assert!(hook < error, "{stderr}");
+}
+
+#[test]
+fn a_hook_outlives_a_failed_write_to_stderr() {
+    // TASK-667: the hook filter stopped at a failed write and closed its pipe, so SIGPIPE ended
+    // the hook at a later line, and the pack failed. Now the filter reads on. The hook waits
+    // between its lines, so the filter meets the error before the next one.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"for i in 1 2 3; do echo $i; sleep 0.2; done; : > ended\"]]\n",
+    )
+    .unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(tmp.path().join("ended").exists(), "the hook was cut short");
 }
 
 #[test]
@@ -295,7 +325,10 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
         assert_eq!(out.status.code(), Some(1), "{path}: {stderr}");
         let error = format!("error: writing the OCI archive {path}: ");
         assert!(stderr.contains(&error), "{path}: {stderr}");
-        assert!(stderr.contains("Name a file path"), "{path}: {stderr}");
+        assert!(
+            stderr.contains("Name a file path for --oci-archive"),
+            "{path}: {stderr}"
+        );
         let got = stream_of(i, &out);
         let command = got.windows(10).any(|w| w == b"##[error]x");
         assert!(!command, "{path}: the command reached the stream");
@@ -337,6 +370,17 @@ fn wait_channels_show() -> bool {
 
 #[test]
 fn text_before_an_archive_on_stderr_is_written_out_first() {
+    verbose_text_comes_before_the_archive("/dev/stderr");
+}
+
+#[test]
+fn with_2_1_text_on_stderr_before_an_archive_on_stdout_is_written_out_first() {
+    // TASK-663: both filters write to the one stream, so the archive waits for both.
+    verbose_text_comes_before_the_archive("/dev/stdout");
+}
+
+// Pack to `path`, with both streams on one pipe.
+fn verbose_text_comes_before_the_archive(path: &str) {
     // The verbose lines wait in the stderr filter, which waits for room on a full pipe, when
     // the archive starts. The archive must wait for the filter to write them out first. The
     // archive may hold a command by chance and be refused, so the check is on its first
@@ -347,7 +391,7 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
         return skip_required("no /usr/bin/id to pack");
     };
     if !wait_channels_show() {
-        return skip_optional("/proc/<pid>/wchan names no wait on this host");
+        return skip_required("/proc/<pid>/wchan names no wait on this host");
     }
     let tmp = tempfile::tempdir().unwrap();
     // Verbose lines name the binary's path, so a long one gives many KiB of text that the
@@ -382,10 +426,10 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     writer.write_all(&filler).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
-        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .args(["--verbose", "pack", "--oci-archive", path])
         .arg(&binary)
         .env("GITHUB_ACTIONS", "true")
-        .stdout(std::process::Stdio::null())
+        .stdout(writer.try_clone().unwrap())
         .stderr(writer)
         .spawn()
         .unwrap();
@@ -418,7 +462,7 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     let at = got
         .windows(header.len())
         .position(|w| w == header)
-        .expect("the archive's first block is not on stderr whole");
+        .expect("the archive's first block is not on the stream whole");
     let before = String::from_utf8_lossy(&got[..at]);
     assert!(before.contains("verbose: "), "{before}");
     // About 20 KB here. Over the 64 KiB of the filter's pipe, the main thread waits on that full
@@ -447,11 +491,12 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     // once, and only the filter waits for this reader. Before, the filter's end waited 5 s for
     // it, then the run exited 0, and the rest of the output was lost.
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("a")).unwrap();
     std::fs::create_dir(tmp.path().join("b")).unwrap();
-    for i in 0..400 {
+    let (mut reader, writer, size) = one_page_pipe();
+    // About 8 pages of names.
+    for i in 0..size / 11 {
         let name = format!("file-{i}-{}", "x".repeat(80));
         std::fs::write(tmp.path().join("b").join(name), b"").unwrap();
     }
@@ -459,13 +504,10 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     assert!(plain.status.success(), "{plain:?}");
     // More than the pipe below holds, and less than the filter's own pipe.
     assert!(
-        (16 << 10..48 << 10).contains(&plain.stdout.len()),
+        (4 * size..12 * size).contains(&plain.stdout.len()),
         "{}",
         plain.stdout.len()
     );
-    let (mut reader, writer) = std::io::pipe().unwrap();
-    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
-    unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
     let child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["diff", "a", "b"])
@@ -491,17 +533,106 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     };
     let out = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
-        assert!(
-            got == plain.stdout,
-            "{} of {} bytes",
-            got.len(),
-            plain.stdout.len()
-        );
-    } else {
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("error: "), "{stderr}");
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        got == plain.stdout,
+        "{} of {} bytes",
+        got.len(),
+        plain.stdout.len()
+    );
+}
+
+#[test]
+fn a_reader_slower_than_the_filters_wait_still_gets_all_of_a_hooks_output() {
+    // TASK-664: the hook's pipe takes its whole output, so the hook ends at once, and only the
+    // hook filter waits for this reader. Before, that wait ended after 5 s, the run exited 0,
+    // and the rest of the hook's output was lost with no word. The hook runs last, so nothing
+    // else on standard error keeps the run waiting.
+    use std::io::Read;
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut reader, writer, size) = one_page_pipe();
+    let text = "a line of text\n".repeat(8 * size / 15);
+    std::fs::write(tmp.path().join("text"), &text).unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npost-pack = [[\"cat\", \"text\"]]\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    // Nothing is read for longer than a 5 s wait, or until a run that did not wait ends.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < until && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let mut got = String::new();
+    reader.read_to_string(&mut got).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{got}");
+    assert!(
+        got.ends_with(&text),
+        "{} bytes of the hook's {}",
+        got.len(),
+        text.len()
+    );
+}
+
+#[test]
+fn a_hooks_last_line_that_a_process_it_left_keeps_from_ending_gets_a_warning() {
+    // TASK-664: the filter holds `no end` until its line ends, which the silent process prevents
+    // for longer than the run waits.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // In a file, as scratchsmith prints a hook's command.
+    std::fs::write(
+        tmp.path().join("hook.sh"),
+        "echo whole; printf 'no end'; sleep 60 & echo $! > holder\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"hook.sh\"]]\n",
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    // Standard error goes to a file, which has no end to wait for.
+    let file = tmp.path().join("stderr");
+    let status = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&file).unwrap())
+        .status()
+        .unwrap();
+    let took = start.elapsed();
+    let holder = std::fs::read_to_string(tmp.path().join("holder")).unwrap();
+    let killed = Command::new("kill").arg(holder.trim()).status().unwrap();
+    assert!(killed.success(), "the process ended before the run");
+    let stderr = std::fs::read_to_string(&file).unwrap();
+    assert!(status.success(), "{stderr}");
+    assert!(took.as_secs() < 40, "{took:?}");
+    assert!(stderr.contains("\nwhole\n"), "{stderr}");
+    assert!(!stderr.contains("no end"), "{stderr}");
+    assert!(
+        stderr.contains("warning: the output filter could not write the end of stderr"),
+        "{stderr}"
+    );
 }
 
 #[test]

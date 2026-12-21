@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::required;
+use crate::test_support::{required, rerun};
 use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
@@ -360,29 +360,18 @@ fn an_entry_reached_through_a_lower_link_by_way_of_the_layers_own_link_is_refuse
 // Run the calling test again in a child that may hold only `limit` file descriptors, and
 // return true there. The limit is per process, so lowering it here would starve the
 // tests that run alongside.
-fn in_child_with_fd_limit(test: &str, limit: u32) -> bool {
+fn in_child_with_fd_limit(test: &str, limit: u64) -> bool {
     const CHILD: &str = "SCRATCHSMITH_FD_LIMIT_CHILD";
     if std::env::var_os(CHILD).is_some() {
+        let limit = Some(limit);
+        let limit = rustix::process::Rlimit {
+            current: limit,
+            maximum: limit,
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).unwrap();
         return true;
     }
-    let out = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("ulimit -n {limit} && exec \"$0\" \"$@\""))
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            &format!("unpack::walk::tests::{test}"),
-            "--exact",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let output = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{output}");
-    assert!(
-        output.contains("1 passed"),
-        "the child must run the test: {output}"
-    );
+    rerun(&format!("unpack::walk::tests::{test}"), [(CHILD, "1")]).unwrap();
     false
 }
 
