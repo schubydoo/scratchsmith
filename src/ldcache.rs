@@ -1185,6 +1185,7 @@ pub(crate) mod tests {
                 });
                 let found = climbing_soname_in(&bytes, STARTS_HELD).unwrap();
                 assert_eq!(found.is_some(), strings.ends_with(b"/.."));
+                assert!(bytes.error.borrow().is_none(), "a read past the file");
                 let blocks = file.len().div_ceil(block);
                 assert!(blocks > 4 * BLOCKS_HELD, "{blocks} blocks");
                 let held = bytes.blocks.borrow().len();

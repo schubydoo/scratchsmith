@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 ///
 /// # Errors
 ///
-/// Fails if `s` does not start with a number, or if its unit is unknown.
+/// Fails if the part before the unit is not a number, or if the unit is unknown.
 pub fn parse_size(s: &str) -> Result<u64> {
     let s = s.trim();
     let split = s
