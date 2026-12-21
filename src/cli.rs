@@ -1488,7 +1488,7 @@ mod tests {
             PushedDigest::Unreported("r@sha256:x".into()),
         ] {
             let report = index_report("r:1".into(), outcome(quiet), false).unwrap();
-            assert!(report.warnings.is_empty());
+            assert_eq!(report.warnings, [] as [String; 0]);
         }
         // With --sign the mismatch is a refusal, before cosign is ever run.
         let err = index_report("r:1".into(), outcome(mismatch()), true).unwrap_err();
