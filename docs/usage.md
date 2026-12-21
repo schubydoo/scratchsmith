@@ -1937,8 +1937,8 @@ scratchsmith graph --verbose ./app
 If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
 `graph` also gives the path that scratchsmith read. That path starts at the directory of the file
 that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. For a path in a `--sysroot` root, absolute names included, the error gives
-the path as that root sees it, and names the root.
+that file is the binary. For a library path in a `--sysroot` root, absolute names included, the
+error gives the path as that root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working

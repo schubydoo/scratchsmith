@@ -91,6 +91,7 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
         libc: resolution.libc(),
         sysroot: resolution.sysroot.path().display().to_string(),
         nodes,
+        missing_shown: resolution.missing_for_display(),
         missing: resolution.missing,
     }
 }
@@ -106,19 +107,7 @@ pub fn check_complete(report: &DepGraphReport) -> Result<()> {
     if report.missing.is_empty() {
         Ok(())
     } else {
-        let needs: Vec<_> = report
-            .nodes
-            .iter()
-            .flat_map(|n| {
-                n.missing
-                    .iter()
-                    .map(|name| (Path::new(&n.id), name.as_str()))
-            })
-            .collect();
-        bail!(
-            "unresolved dependencies: {}",
-            resolver::missing_for_display(&report.missing, &needs, Path::new(&report.sysroot))
-        );
+        bail!("unresolved dependencies: {}", report.missing_shown);
     }
 }
 
@@ -246,10 +235,45 @@ mod tests {
             libc: None,
             nodes: vec![],
             missing: vec![],
+            missing_shown: String::new(),
         };
         assert!(check_complete(&report).is_ok());
         report.missing = vec!["libx.so".into()];
+        report.missing_shown = "\"libx.so\"".into();
         let err = check_complete(&report).unwrap_err();
         assert!(err.to_string().contains("libx.so"), "{err}");
+    }
+
+    // `pack` prints the resolution's text, and `graph` the report's.
+    #[test]
+    fn graph_and_pack_give_one_text_for_the_missing_names() {
+        use crate::resolver::{DepEdge, MuslSearch};
+        let (app, lib) = ("/srv/root/app/exe", "/srv/root/lib/liba.so");
+        let loader = "lib2/ld-musl-x86_64.so.1";
+        let needs = [
+            (app, loader),
+            (app, "libbare.so"),
+            (app, "../x.so"),
+            (lib, "../x.so"),
+            (app, "/opt/y.so"),
+        ];
+        let edges = needs.map(|(from, name)| DepEdge {
+            from: from.into(),
+            soname: name.into(),
+            ..DepEdge::default()
+        });
+        let resolution = Resolution {
+            missing: [loader, "libbare.so", "../x.so", "/opt/y.so"]
+                .map(String::from)
+                .into(),
+            edges: edges.into(),
+            musl: Some(MuslSearch::default()),
+            sysroot: Root::new("/srv/root"),
+            ..Resolution::default()
+        };
+        let shown = resolution.missing_for_display();
+        assert_eq!(shown.matches("read as").count(), 3, "{shown}");
+        let err = check_complete(&report(Path::new(app), resolution)).unwrap_err();
+        assert_eq!(err.to_string(), format!("unresolved dependencies: {shown}"));
     }
 }
