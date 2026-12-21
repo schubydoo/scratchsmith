@@ -713,12 +713,13 @@ risk, and a big one more often. A label that holds `##[` is one more example. Th
 was then broken, and the pack still exited `0`.
 
 Now the archive does not go through the filter. A stream that the step sends to a file or to
-`/dev/null` gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
-command in the archive acts on the job. So scratchsmith checks the archive as it writes it. At the
-first text that the filter changes, the write stops, and the pack fails with exit `1`. No working
-image depends on this case, because the archive was always broken. In GitHub Actions, the
-dependable choice is a file path for `--oci-archive`, or a stream sent to a file, as with
-`> image.tar`.
+`/dev/null` gets the exact archive. Any other stream, such as a pipe, can be the runner's log,
+where a workflow command in the archive acts on the job. So scratchsmith checks the archive as it
+writes it. At the first text that the filter changes, the write stops, and the pack fails with
+exit `1`. No working image depends on this case, because the archive was always broken. If a
+process that scratchsmith started still holds the stream open 5 seconds after its last text
+before the archive, the pack also fails. In GitHub Actions, the dependable choice is a file path
+for `--oci-archive`.
 
 ## Tolerances ending in 2.0
 

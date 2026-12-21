@@ -94,12 +94,15 @@ error `error: writing the OCI archive /dev/stdout:`, and the archive on that str
 The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::`
 by chance. So in GitHub Actions, an archive on a pipe can fail for any image, and a big image
 fails more often. A label that holds `##[` is one more cause. The dependable choice is a file
-path for `--oci-archive`, or a stream sent to a file. Both always get the exact archive.
+path for `--oci-archive`. A stream sent to a file also gets the exact archive, but the wait
+below still applies to it.
 
 Before the archive, scratchsmith waits for the filter to write out the text that came before
-it. When the filter does not finish within 5 seconds, the pack fails with
-`the output filter did not finish within 5 seconds`. A process that still writes to the stream
-causes this.
+it. While the reader of the stream does not take that text, the pack waits, as any write to the
+stream does. When the filter gets no more text for 5 seconds and the text has no end, the pack
+fails with `the output filter waited 5 seconds for the end of the text before the archive`. A
+process that scratchsmith started and that still holds the stream open causes this. A redirect
+of the stream does not avoid it, so name a file path for `--oci-archive`.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
