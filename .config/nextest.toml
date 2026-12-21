@@ -3,12 +3,13 @@
 [profile.ci.junit]
 path = "junit.xml"
 
-# The pack integration tests build/run Docker images and touch global Docker state.
+# The tests in tests/pack.rs and tests/cross_arch.rs that use Docker touch global daemon state.
+# A test that uses the daemon belongs in one of these two files, or its file is added here.
 # nextest runs each test in its own process, so the in-test Mutex can't serialize
 # them — a max-1 test group does (applies to every profile).
 [test-groups]
 serial = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(pack)'
+filter = 'binary(pack) | binary(cross_arch)'
 test-group = 'serial'
