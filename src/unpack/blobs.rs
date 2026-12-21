@@ -1,5 +1,6 @@
-//! The verified blobs of an archive, the reader that hashes one again as it is used, the spool
-//! files that hold a piped archive's blobs and the layer being applied, and the capped gunzip.
+//! The verified blobs of an archive, the capped read of a JSON blob, the writer and the reader
+//! that hash a blob as it passes, the spool files that hold a piped archive's blobs and the layer
+//! being applied, and the copy or capped gunzip that fills the layer's.
 
 use super::limits::{shown, Source, MAX_JSON_BYTES, MAX_LAYER_BYTES, SHOWN_MAX};
 use crate::display::printable;
@@ -268,6 +269,8 @@ impl<R: Read> Read for Rehash<R> {
 }
 
 // A sink never fails, so a write error is the spool's.
+// By value, as `map_err` passes it.
+#[allow(clippy::needless_pass_by_value)]
 fn spool_err(err: std::io::Error) -> std::io::Error {
     std::io::Error::new(err.kind(), format!("writing the spool file: {err}"))
 }

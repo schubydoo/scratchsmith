@@ -51,8 +51,13 @@ fn target(machine: u16) -> Option<(i32, &'static str, bool)> {
 /// The cache that `ldconfig -r root` would write on a `machine` host for an `ld.so.conf`
 /// that lists `conf_dirs`, in its file format. Like `ldconfig`, it creates a missing soname
 /// link, or replaces a wrong one, next to a library whose file name is not its soname.
+///
+/// # Errors
+///
+/// Fails if `machine` is not `x86_64` or `aarch64`, if a soname link cannot be made,
+/// or if the cache would pass 4 GiB.
 pub fn build(root: &Path, conf_dirs: &[PathBuf], machine: u16) -> Result<Vec<u8>> {
-    Ok(encode(&scan(root, conf_dirs, machine)?))
+    encode(&scan(root, conf_dirs, machine)?)
 }
 
 /// The entries of `build`, in cache order. Like `build`, it creates a missing soname link or
@@ -122,10 +127,13 @@ struct Dlib {
 
 // The sonames that ldconfig caches for one directory, creating the soname links it would.
 fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec<Vec<u8>>> {
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let Ok(listing) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
-    let mut names: Vec<_> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+    let mut names: Vec<_> = listing
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
     names.sort();
 
     let mut dlibs: Vec<Dlib> = Vec::new();
@@ -139,23 +147,23 @@ fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec
             continue;
         };
         let mut is_link = lmeta.file_type().is_symlink();
-        let real = match is_link {
-            true => match canonical_in(root, &file) {
-                Some(real) => real,
-                None => continue,
-            },
-            false => file.clone(),
+        let real = if is_link {
+            let Some(real) = canonical_in(root, &file) else {
+                continue;
+            };
+            real
+        } else {
+            file.clone()
         };
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let Some(elf_soname) = std::fs::read(&real)
+        let Some(mut soname) = std::fs::read(&real)
             .ok()
-            .and_then(|b| dso_soname(&b, machine))
+            .and_then(|b| dso_soname(&b, machine, n))
         else {
             continue;
         };
-        let mut soname = elf_soname.unwrap_or_else(|| n.to_vec());
         // DT_SONAME is read out of the file and names the link made next to it, so a name
         // that is not one plain file name would place that link outside the directory.
         if soname.is_empty() || soname.contains(&b'/') || soname == b"." || soname == b".." {
@@ -204,7 +212,7 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
         Ok(m) if !m.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(&at).is_ok_and(|t| t == name) => return Ok(()),
         Ok(_) => {
-            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?
+            std::fs::remove_file(&at).with_context(|| format!("removing {}", printable(&at)))?;
         }
         Err(_) => {}
     }
@@ -224,16 +232,18 @@ fn link_soname(dir: &Path, name: &[u8], soname: &[u8]) -> Result<()> {
 /// [`climbing_soname_read`], whose cost is linear in the file size and whose memory is fixed.
 /// This list is for tests and fuzzing.
 #[doc(hidden)]
+#[must_use]
 pub fn raw_sonames(bytes: &[u8]) -> Vec<Vec<u8>> {
     raw_sonames_in(bytes)
 }
 
 /// The first of the names [`raw_sonames`] finds, by offset in the file, that has a `..` part
 /// between its `/`s, or `None`. Its cost is linear in the file size, besides a sort of the
-/// names' start offsets, however many DT_SONAME entries point into one string: each byte is
+/// names' start offsets, however many `DT_SONAME` entries point into one string: each byte is
 /// read a small, fixed number of times, and only the name it returns is copied (TASK-579). It
 /// holds every start and copies the whole name; [`climbing_soname_read`] holds at most 65536
 /// starts, refuses a file with more, and copies the name's first `NAME_KEPT_MAX` bytes.
+#[must_use]
 pub fn climbing_soname(bytes: &[u8]) -> Option<Vec<u8>> {
     match climbing_soname_in(bytes, usize::MAX) {
         Ok(found) => found.map(|(start, _)| name_at(bytes, start)),
@@ -272,11 +282,16 @@ impl std::error::Error for TooManySonames {}
 /// time, so a block can be read again. A failed read fails the call: no name is judged with a
 /// block missing. A `block` of 0 counts as 1.
 ///
-/// The DT_SONAME entries are read as they come, so none is held. Their name starts are held, at
+/// The `DT_SONAME` entries are read as they come, so none is held. Their name starts are held, at
 /// most `STARTS_HELD` (65536) of them, counted over every way the file is read. A file with more
 /// fails the call with an `InvalidData` error that holds [`TooManySonames`]. Only the first
 /// `NAME_KEPT_MAX` bytes of the name found are copied. So the memory it holds is fixed, and the
-/// cost is linear in the file size (TASK-605). A library has one DT_SONAME entry.
+/// cost is linear in the file size (TASK-605). A library has one `DT_SONAME` entry.
+///
+/// # Errors
+///
+/// Returns the error of a `read` that fails, or an `InvalidData` error that holds
+/// [`TooManySonames`].
 pub fn climbing_soname_read(
     size: u64,
     block: usize,
@@ -332,7 +347,7 @@ const STARTS_HELD: usize = 1 << 16;
 struct BlockBytes<F> {
     read: F,
     size: u64,
-    block: u64,
+    block: usize,
     // Newest first, at most `BLOCKS_HELD`. A hit keeps the order: each pass reads forward, so
     // the oldest block read is the one least needed, and FIFO eviction is enough.
     // `the_oldest_block_makes_room_for_a_new_one` pins the order, and
@@ -346,9 +361,9 @@ impl<F> BlockBytes<F> {
         BlockBytes {
             read,
             size,
-            block: block.max(1) as u64,
-            blocks: Default::default(),
-            error: Default::default(),
+            block: block.max(1),
+            blocks: std::cell::RefCell::default(),
+            error: std::cell::RefCell::default(),
         }
     }
 }
@@ -361,12 +376,16 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
         if at >= self.size || self.error.borrow().is_some() {
             return None;
         }
-        let (index, offset) = (at / self.block, at % self.block);
+        let block = self.block as u64;
+        let index = at / block;
+        // Less than `block`, which came from a `usize`.
+        #[allow(clippy::cast_possible_truncation)]
+        let offset = (at % block) as usize;
         let mut blocks = self.blocks.borrow_mut();
         if let Some(i) = blocks.iter().position(|(held, _)| *held == index) {
-            return blocks[i].1.get(offset as usize).copied();
+            return blocks[i].1.get(offset).copied();
         }
-        let start = at - offset;
+        let start = at - offset as u64;
         // With every slot taken, the oldest block's buffer is reused: `read` fills all of it.
         let mut buf = if blocks.len() >= BLOCKS_HELD {
             blocks.pop_back().map(|(_, buf)| buf)
@@ -374,13 +393,15 @@ impl<F: Fn(&mut [u8], u64) -> std::io::Result<()>> SonameBytes for BlockBytes<F>
             None
         }
         .unwrap_or_default();
-        // At most `block`, which came from a `usize`.
-        buf.resize(self.block.min(self.size - start) as usize, 0);
+        // The last block can be shorter. A rest that does not fit a `usize` is longer than a block.
+        let len =
+            usize::try_from(self.size - start).map_or(self.block, |rest| rest.min(self.block));
+        buf.resize(len, 0);
         if let Err(err) = (self.read)(&mut buf, start) {
             *self.error.borrow_mut() = Some(err);
             return None;
         }
-        let byte = buf.get(offset as usize).copied();
+        let byte = buf.get(offset).copied();
         blocks.push_front((index, buf));
         byte
     }
@@ -393,7 +414,8 @@ fn name_starts<B: SonameBytes + ?Sized>(
     bytes: &B,
     found: &mut impl FnMut(u64) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    if bytes.size() < 16 || (0..4).any(|i| bytes.at(i) != Some(b"\x7fELF"[i as usize])) {
+    let is_elf = || (0..).zip(b"\x7fELF").all(|(i, &b)| bytes.at(i) == Some(b));
+    if bytes.size() < 16 || !is_elf() {
         return ControlFlow::Continue(());
     }
     // glibc's x86 ldconfig reads any class but ELFCLASS32 as ELF64, so an unknown class is
@@ -528,13 +550,13 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         if at >= len {
             return 0;
         }
-        let mut v = [0u8; 8];
+        let mut value = 0;
         for i in 0..size {
             let b = at.checked_add(i).and_then(|at| bytes.at(at)).unwrap_or(0);
-            let i = i as usize;
-            v[if le { i } else { size as usize - 1 - i }] = b;
+            let place = if le { i } else { size - 1 - i };
+            value |= u64::from(b) << (8 * place);
         }
-        u64::from_le_bytes(v)
+        value
     };
     // ELF32 addresses wrap at 32 bits in ldconfig's arithmetic.
     let (addr, mask) = if wide {
@@ -556,7 +578,7 @@ fn soname_starts<B: SonameBytes + ?Sized>(
         };
         match u32::try_from(field(ph, 4)) {
             Ok(PT_LOAD) if loadaddr == mask => {
-                loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask
+                loadaddr = field(ph + vaddr_at, addr).wrapping_sub(field(ph + off_at, addr)) & mask;
             }
             // glibc keeps this offset in an `unsigned int`, so a 64-bit one loses its high half.
             Ok(PT_DYNAMIC) => {
@@ -618,8 +640,8 @@ fn soname_starts<B: SonameBytes + ?Sized>(
 }
 
 // `process_elf_file`: a 64-bit shared object of the target machine with a dynamic string
-// table. Its soname, which may be absent; `None` when ldconfig would skip the file.
-fn dso_soname(bytes: &[u8], machine: u16) -> Option<Option<Vec<u8>>> {
+// table. Its soname, or `file_name` when it has none; `None` when ldconfig would skip the file.
+fn dso_soname(bytes: &[u8], machine: u16, file_name: &[u8]) -> Option<Vec<u8>> {
     let elf = goblin::elf::Elf::parse(bytes).ok()?;
     if !elf.is_64 || elf.header.e_machine != machine || elf.header.e_type != ET_DYN {
         return None;
@@ -627,7 +649,7 @@ fn dso_soname(bytes: &[u8], machine: u16) -> Option<Option<Vec<u8>>> {
     if elf.dynamic.as_ref()?.info.strtab == 0 {
         return None;
     }
-    Some(elf.soname.map(|s| s.as_bytes().to_vec()))
+    Some(elf.soname.map_or(file_name, str::as_bytes).to_vec())
 }
 
 // `skip_dso_based_on_name`: prelink, rpm and dpkg temporary files.
@@ -644,15 +666,15 @@ fn skipped(name: &[u8]) -> bool {
 /// `_dl_cache_libcmp`: runs of digits compare as numbers and sort after other characters.
 /// `signed` is the target's C `char`, which decides how bytes above 0x7f compare.
 pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
-    let at = |s: &[u8], i: usize| -> i32 {
-        let c = s.get(i).copied().unwrap_or(0);
+    let at = |name: &[u8], pos: usize| -> i32 {
+        let byte = name.get(pos).copied().unwrap_or(0);
         if signed {
-            i32::from(c as i8)
+            i32::from(byte.cast_signed())
         } else {
-            i32::from(c)
+            i32::from(byte)
         }
     };
-    let digit = |c: i32| (i32::from(b'0')..=i32::from(b'9')).contains(&c);
+    let digit = |ch: i32| (i32::from(b'0')..=i32::from(b'9')).contains(&ch);
     let (mut i, mut j) = (0, 0);
     while at(a, i) != 0 {
         let (c1, c2) = (at(a, i), at(b, j));
@@ -661,13 +683,15 @@ pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
                 return Ordering::Greater;
             }
             // C `int` arithmetic, wrapping as the compiled loader does.
-            let run = |s: &[u8], k: &mut usize| {
-                let mut v = 0i32;
-                while digit(at(s, *k)) {
-                    v = v.wrapping_mul(10).wrapping_add(at(s, *k) - i32::from(b'0'));
-                    *k += 1;
+            let run = |name: &[u8], pos: &mut usize| {
+                let mut value = 0i32;
+                while digit(at(name, *pos)) {
+                    value = value
+                        .wrapping_mul(10)
+                        .wrapping_add(at(name, *pos) - i32::from(b'0'));
+                    *pos += 1;
                 }
-                v
+                value
             };
             let (v1, v2) = (run(a, &mut i), run(b, &mut j));
             if v1 != v2 {
@@ -687,19 +711,21 @@ pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
 
 /// The cache file: header, entries, then the string table they point into. String offsets
 /// count from the start of the file. No extension directory (offset 0), which ld.so allows.
-pub(crate) fn encode(entries: &[Entry]) -> Vec<u8> {
+pub(crate) fn encode(entries: &[Entry]) -> Result<Vec<u8>> {
+    // The format holds each offset and count in 32 bits.
+    let word = |n: usize| u32::try_from(n).context("the loader cache is larger than 4 GiB");
     let str_offset = HEADER + entries.len() * ENTRY;
     let mut strings: Vec<u8> = Vec::new();
-    let mut intern = |s: &[u8]| -> u32 {
-        let at = str_offset + strings.len();
+    let mut intern = |s: &[u8]| -> Result<u32> {
+        let at = word(str_offset + strings.len())?;
         strings.extend_from_slice(s);
         strings.push(0);
-        at as u32
+        Ok(at)
     };
     let mut table = Vec::with_capacity(entries.len() * ENTRY);
     for e in entries {
-        let key = intern(&e.soname);
-        let value = intern(&e.path);
+        let key = intern(&e.soname)?;
+        let value = intern(&e.path)?;
         table.extend_from_slice(&e.flags.to_le_bytes());
         table.extend_from_slice(&key.to_le_bytes());
         table.extend_from_slice(&value.to_le_bytes());
@@ -709,8 +735,8 @@ pub(crate) fn encode(entries: &[Entry]) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(str_offset + strings.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+    out.extend_from_slice(&word(entries.len())?.to_le_bytes());
+    out.extend_from_slice(&word(strings.len())?.to_le_bytes());
     out.push(ENDIAN_LITTLE);
     out.extend_from_slice(&[0; 3]);
     out.extend_from_slice(&0u32.to_le_bytes()); // extension_offset
@@ -718,11 +744,15 @@ pub(crate) fn encode(entries: &[Entry]) -> Vec<u8> {
     debug_assert_eq!(out.len(), HEADER);
     out.extend_from_slice(&table);
     out.extend_from_slice(&strings);
-    out
+    Ok(out)
 }
 
 /// Read back a new-format cache's entries. The tests compare a cache the host's `ldconfig`
 /// wrote with ours, and the fuzz target reads back what `build` wrote.
+///
+/// # Errors
+///
+/// Fails if `bytes` is not a new-format cache, or if an entry or its strings run past the end.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
     use anyhow::bail;
     let u32_at = |o: usize| -> Result<u32> {
@@ -743,7 +773,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         .map(|i| {
             let o = HEADER + i * ENTRY;
             Ok(Entry {
-                flags: u32_at(o)? as i32,
+                flags: u32_at(o)?.cast_signed(),
                 soname: cstr(u32_at(o + 4)? as usize)?,
                 path: cstr(u32_at(o + 8)? as usize)?,
             })
@@ -994,7 +1024,7 @@ pub(crate) mod tests {
         assert_eq!(read(Some(b"libx.so.1")), vec![b"libx.so.1".to_vec()]);
         assert_eq!(read(Some(b"../\xff/x.so")), vec![b"../\xff/x.so".to_vec()]);
         assert!(goblin::elf::Elf::parse(&tiny_dso_bytes(EM_X86_64, Some(b"\xff"))).is_err());
-        assert!(read(None).is_empty());
+        assert_eq!(read(None), [] as [Vec<u8>; 0]);
         // A DT_SONAME offset past the file, a file cut before its names, and no ELF at all.
         let mut far = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
         let at = far
@@ -1002,12 +1032,12 @@ pub(crate) mod tests {
             .position(|w| w[..8] == 14u64.to_le_bytes())
             .unwrap();
         far[at + 8..at + 16].copy_from_slice(&(1u64 << 40).to_le_bytes());
-        assert!(raw_sonames(&far).is_empty());
+        assert_eq!(raw_sonames(&far), [] as [Vec<u8>; 0]);
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
         for cut in [0, 16, 64, 120] {
             assert!(raw_sonames(&whole[..cut]).is_empty(), "cut at {cut}");
         }
-        assert!(raw_sonames(b"not an ELF").is_empty());
+        assert_eq!(raw_sonames(b"not an ELF"), [] as [Vec<u8>; 0]);
     }
 
     // The review of F4: ldconfig reads a name with no NUL to the end of the file, takes the
@@ -1051,7 +1081,7 @@ pub(crate) mod tests {
         wrapped[strtab + 8..strtab + 16].copy_from_slice(&(table + 5).to_le_bytes());
         let soname = strtab + 32;
         assert_eq!(wrapped[soname..soname + 8], 14u64.to_le_bytes());
-        wrapped[soname + 8..soname + 16].copy_from_slice(&(-4i64 as u64).to_le_bytes());
+        wrapped[soname + 8..soname + 16].copy_from_slice(&(-4i64).cast_unsigned().to_le_bytes());
         assert_eq!(raw_sonames(&wrapped), vec![b"../w.so".to_vec()]);
         // The string table at the end of the file, which `check_ptr` accepts, and a name that
         // wraps back to the real one.
@@ -1088,6 +1118,11 @@ pub(crate) mod tests {
         })
     }
 
+    // Reads `file` as `FileExt::read_exact_at` does, for `climbing_soname_read`.
+    fn read_at(file: &[u8], buf: &mut [u8], at: u64) -> std::io::Result<()> {
+        std::io::Read::read_exact(&mut &file[usize::try_from(at).unwrap()..], buf)
+    }
+
     fn climbs(name: &[u8]) -> bool {
         name.split(|&b| b == b'/').any(|part| part == b"..")
     }
@@ -1120,7 +1155,7 @@ pub(crate) mod tests {
             let file = sonames_into(&strings, 0..4096);
             let counted = Counted {
                 bytes: &file,
-                reads: Default::default(),
+                reads: std::cell::Cell::default(),
             };
             let found = climbing_soname_in(&counted, STARTS_HELD).unwrap();
             assert_eq!(found.is_some(), strings.ends_with(b"/.."));
@@ -1146,11 +1181,11 @@ pub(crate) mod tests {
                 let reads = std::cell::Cell::new(0);
                 let bytes = BlockBytes::new(file.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
-                    buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-                    Ok(())
+                    read_at(&file, buf, at)
                 });
                 let found = climbing_soname_in(&bytes, STARTS_HELD).unwrap();
                 assert_eq!(found.is_some(), strings.ends_with(b"/.."));
+                assert!(bytes.error.borrow().is_none(), "a read past the file");
                 let blocks = file.len().div_ceil(block);
                 assert!(blocks > 4 * BLOCKS_HELD, "{blocks} blocks");
                 let held = bytes.blocks.borrow().len();
@@ -1180,7 +1215,7 @@ pub(crate) mod tests {
         }
         assert_eq!(strings.len(), 1 + 4 + 16 + 64 + 256 + 1024 + 4096);
         for s in &strings {
-            let file = sonames_into(s, 0..s.len() as u64 + 1);
+            let file = sonames_into(s, 0..=s.len() as u64);
             let expected = raw_sonames(&file).into_iter().find(|n| climbs(n));
             assert_eq!(climbing_soname(&file), expected, "{s:?}");
         }
@@ -1199,10 +1234,8 @@ pub(crate) mod tests {
         // The names read in blocks are those of the whole file.
         let file = sonames_into(b"lib\0x/..\0", 0..10);
         for block in [1, 3, 4096] {
-            let read = climbing_soname_read(file.len() as u64, block, |buf, at| {
-                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-                Ok(())
-            });
+            let read =
+                climbing_soname_read(file.len() as u64, block, |buf, at| read_at(&file, buf, at));
             assert_eq!(read.unwrap(), kept(climbing_soname(&file)), "block {block}");
         }
     }
@@ -1217,8 +1250,7 @@ pub(crate) mod tests {
             let read = std::cell::Cell::new(0u64);
             let got = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
                 read.set(read.get() + buf.len() as u64);
-                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-                Ok(())
+                read_at(file, buf, at)
             });
             (got, read.get())
         };
@@ -1243,7 +1275,7 @@ pub(crate) mod tests {
         let file = sonames_into(b"x/..", std::iter::repeat_n(0, STARTS_HELD));
         assert_eq!(read_all(&file).0.unwrap(), kept(Some(b"x/..".to_vec())));
         // A name that runs to the end of the file keeps only its first bytes, and its length.
-        let file = sonames_into(&[&b"../"[..], &[b'a'; 1 << 16]].concat(), [0]);
+        let file = sonames_into(&[b"../".to_vec(), vec![b'a'; 1 << 16]].concat(), [0]);
         let found = read_all(&file).0.unwrap().unwrap();
         assert_eq!(
             found.kept,
@@ -1265,10 +1297,7 @@ pub(crate) mod tests {
         let layouts = [layout(false, 0x100), layout(true, 1 << 20)];
         let read = |class: u8| {
             let file = elf(class, 1, &layouts);
-            climbing_soname_read(file.len() as u64, 4096, |buf, at| {
-                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-                Ok(())
-            })
+            climbing_soname_read(file.len() as u64, 4096, |buf, at| read_at(&file, buf, at))
         };
         let starts = |class: u8| {
             let mut n = 0;
@@ -1373,7 +1402,7 @@ pub(crate) mod tests {
         b
     }
 
-    fn plain<'a>(wide: bool, at: usize, name: &'a [u8]) -> Layout<'a> {
+    fn plain(wide: bool, at: usize, name: &[u8]) -> Layout<'_> {
         Layout {
             wide,
             at,
@@ -1437,10 +1466,8 @@ pub(crate) mod tests {
                 Some(b"../x.so".to_vec()),
                 "wide {wide}"
             );
-            let read = climbing_soname_read(file.len() as u64, 16, |buf, at| {
-                buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-                Ok(())
-            });
+            let read =
+                climbing_soname_read(file.len() as u64, 16, |buf, at| read_at(&file, buf, at));
             assert_eq!(
                 read.unwrap(),
                 kept(Some(b"../x.so".to_vec())),
@@ -1502,8 +1529,7 @@ pub(crate) mod tests {
                 let reads = std::cell::Cell::new(0);
                 let got = climbing_soname_read(bytes.len() as u64, block, |buf: &mut [u8], at| {
                     reads.set(reads.get() + 1);
-                    buf.copy_from_slice(&bytes[at as usize..][..buf.len()]);
-                    Ok(())
+                    read_at(bytes, buf, at)
                 });
                 assert_eq!(got.unwrap(), kept(want.clone()), "block {block}");
                 // However often a field in it is read, the reads come to twice the blocks at
@@ -1535,12 +1561,12 @@ pub(crate) mod tests {
         let reads = std::cell::RefCell::new(Vec::new());
         let bytes = BlockBytes::new(64, 1, |buf: &mut [u8], at| {
             reads.borrow_mut().push(at);
-            buf.fill(at as u8);
+            buf.fill(u8::try_from(at).unwrap());
             Ok(())
         });
         let held = BLOCKS_HELD as u64;
         for at in (0..=held).chain(1..=held) {
-            assert_eq!(bytes.at(at), Some(at as u8));
+            assert_eq!(bytes.at(at), Some(u8::try_from(at).unwrap()));
         }
         assert_eq!(*reads.borrow(), Vec::from_iter(0..=held));
         assert_eq!(bytes.at(0), Some(0));
@@ -1562,8 +1588,7 @@ pub(crate) mod tests {
         let read = std::cell::Cell::new(0u64);
         let got = climbing_soname_read(file.len() as u64, 4096, |buf, at| {
             read.set(read.get() + buf.len() as u64);
-            buf.copy_from_slice(&file[at as usize..][..buf.len()]);
-            Ok(())
+            read_at(&file, buf, at)
         });
         assert_eq!(got.unwrap(), None);
         // Both names were read, and no more than the bound.
@@ -1639,7 +1664,7 @@ pub(crate) mod tests {
         point(&mut at_end, len);
         assert_eq!(raw_sonames(&at_end), vec![Vec::<u8>::new()]);
         point(&mut at_end, len + 1);
-        assert!(raw_sonames(&at_end).is_empty());
+        assert_eq!(raw_sonames(&at_end), [] as [Vec<u8>; 0]);
     }
 
     // `link_soname` keeps a link that already names the library, and replaces one that names
@@ -1720,7 +1745,7 @@ pub(crate) mod tests {
                 flags: 0x0a03,
             },
         ];
-        let bytes = encode(&entries);
+        let bytes = encode(&entries).unwrap();
         assert_eq!(&bytes[..20], MAGIC);
         assert_eq!(bytes[28], ENDIAN_LITTLE);
         // The first key sits right after the header and both entries.

@@ -24,7 +24,7 @@ pub struct LintReport {
 impl TextReport for LintReport {
     /// Human-readable rendering (the `--format text` output): one row per check.
     fn to_text(&self) -> String {
-        crate::lint::text(&self.hardening, self.fortify_detectable)
+        crate::lint::text(self.hardening, self.fortify_detectable)
     }
 }
 

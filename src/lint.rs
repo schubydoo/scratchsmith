@@ -21,7 +21,7 @@ pub enum Gate {
 }
 
 /// RELRO protects the GOT: `Partial` marks the relocations read-only after load,
-/// `Full` also resolves them eagerly (BIND_NOW) so the GOT itself is read-only.
+/// `Full` also resolves them eagerly (`BIND_NOW`) so the GOT itself is read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")] // as the text report and the `--fail-on` values spell it
@@ -33,6 +33,7 @@ pub enum Relro {
 
 impl Relro {
     /// The name the text report prints; the JSON value matches it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Relro::Full => "full",
@@ -45,6 +46,7 @@ impl Relro {
 /// A binary's exploit-mitigation posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[allow(clippy::struct_excessive_bools)] // each field is part of the `--format json` contract
 pub struct Hardening {
     /// Position-independent executable (ASLR for the main image).
     pub pie: bool,
@@ -58,6 +60,10 @@ pub struct Hardening {
 }
 
 /// Analyze the hardening posture of the ELF at `path`.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read or is not an ELF.
 pub fn analyze(path: &Path) -> Result<Hardening> {
     analyze_read(path, &read(path)?)
 }
@@ -75,13 +81,14 @@ fn analyze_read(path: &Path, bytes: &[u8]) -> Result<Hardening> {
 
 /// Analyze hardening from in-memory ELF bytes; `None` if the bytes are not a parseable ELF.
 /// A byte-level entry point for fuzzing.
+#[must_use]
 pub fn hardening_from_bytes(bytes: &[u8]) -> Option<Hardening> {
     Elf::parse(bytes).ok().map(|elf| analyze_elf(&elf))
 }
 
 fn analyze_elf(elf: &Elf) -> Hardening {
-    let flags = elf.dynamic.as_ref().map(|d| d.info.flags).unwrap_or(0);
-    let flags_1 = elf.dynamic.as_ref().map(|d| d.info.flags_1).unwrap_or(0);
+    let flags = elf.dynamic.as_ref().map_or(0, |d| d.info.flags);
+    let flags_1 = elf.dynamic.as_ref().map_or(0, |d| d.info.flags_1);
 
     // PIE: an ET_DYN executable that declares DF_1_PIE. ET_DYN alone is ambiguous
     // (a shared library is also ET_DYN), so the flag is what distinguishes a PIE.
@@ -127,6 +134,7 @@ fn analyze_elf(elf: &Elf) -> Hardening {
 
 impl Hardening {
     /// Which of the requested gates this binary violates.
+    #[must_use]
     pub fn violations(&self, gates: &[Gate]) -> Vec<Gate> {
         gates
             .iter()
@@ -135,7 +143,7 @@ impl Hardening {
             .collect()
     }
 
-    fn violates(&self, gate: Gate) -> bool {
+    fn violates(self, gate: Gate) -> bool {
         match gate {
             Gate::NoPie => !self.pie,
             Gate::NoRelro => self.relro == Relro::None,
@@ -167,14 +175,14 @@ fn has_dynsym(elf: &Elf, pred: impl Fn(&str) -> bool) -> bool {
 
 impl std::fmt::Display for Hardening {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write_rows(self, true, f)
+        write_rows(*self, true, f)
     }
 }
 
 // The text report. musl's fortify-headers check in inline code and leave no `*_chk` symbol,
 // so for a musl binary the fortify row says it cannot tell, not "no".
 fn write_rows(
-    h: &Hardening,
+    h: Hardening,
     fortify_detectable: bool,
     f: &mut impl std::fmt::Write,
 ) -> std::fmt::Result {
@@ -195,6 +203,10 @@ fn write_rows(
 /// it, then calls [`check_gates`], so a failing gate still leaves the whole report on stdout.
 /// `no-fortify` cannot be checked on a musl binary, so the report counts it as a violation
 /// there, as in 2.2.0, and `check_gates` fails on it. This prints a warning that says why.
+///
+/// # Errors
+///
+/// Fails if the binary cannot be read or is not an ELF. A failing gate is not an error here.
 pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
     // One read feeds both verdicts, so a file swapped mid-run cannot mix them.
     let bytes = read(binary)?;
@@ -221,6 +233,10 @@ pub fn run(binary: &Path, gates: &[Gate]) -> Result<crate::report::LintReport> {
 
 /// Fail (non-zero) if the report violates any `--fail-on` gate, naming the offending checks.
 /// Without a gate, this always succeeds: lint only reports.
+///
+/// # Errors
+///
+/// Fails if the report lists a violation.
 pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     if !report.violations.is_empty() {
         bail!("hardening gate failed: {}", report.violations.join(", "));
@@ -228,7 +244,7 @@ pub fn check_gates(report: &crate::report::LintReport) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn text(hardening: &Hardening, fortify_detectable: bool) -> String {
+pub(crate) fn text(hardening: Hardening, fortify_detectable: bool) -> String {
     let mut out = String::new();
     write_rows(hardening, fortify_detectable, &mut out).expect("writing to a String cannot fail");
     out
@@ -331,7 +347,7 @@ mod tests {
         ];
         assert_eq!(weak.violations(&gates), gates.to_vec());
         // A strong binary violates none of them.
-        assert!(strong().violations(&gates).is_empty());
+        assert_eq!(strong().violations(&gates), [] as [Gate; 0]);
     }
 
     #[test]
@@ -341,7 +357,7 @@ mod tests {
             ..strong()
         };
         assert_eq!(no_pie.violations(&[Gate::NoPie]), vec![Gate::NoPie]);
-        assert!(strong().violations(&[Gate::NoPie]).is_empty());
+        assert_eq!(strong().violations(&[Gate::NoPie]), [] as [Gate; 0]);
     }
 
     #[test]
@@ -371,7 +387,7 @@ mod tests {
             fortify: true,
         };
         assert_eq!(
-            text(&glibc, true),
+            text(glibc, true),
             "  PIE:     no\n  RELRO:   partial\n  NX:      yes\n  Canary:  no\n  Fortify: yes"
         );
         let musl = Hardening {
@@ -380,7 +396,7 @@ mod tests {
             ..strong()
         };
         assert_eq!(
-            text(&musl, false),
+            text(musl, false),
             "  PIE:     yes\n  RELRO:   none\n  NX:      yes\n  Canary:  yes\n  \
              Fortify: unknown (musl's fortify-headers leave no symbol)"
         );
@@ -397,7 +413,8 @@ mod tests {
             "/usr/bin/id has NX"
         );
         let elf = Elf::parse(&bytes).unwrap();
-        let (phoff, phentsize) = (elf.header.e_phoff as usize, elf.header.e_phentsize as usize);
+        let phoff = usize::try_from(elf.header.e_phoff).unwrap();
+        let phentsize = usize::from(elf.header.e_phentsize);
         let types: Vec<u32> = elf.program_headers.iter().map(|ph| ph.p_type).collect();
         let stack = types
             .iter()
@@ -448,9 +465,10 @@ mod tests {
             fortify: false,
         };
         assert_eq!(weak.violations(&[Gate::NoRelro]), vec![Gate::NoRelro]);
-        assert!(strong()
-            .violations(&[Gate::NoRelro, Gate::NoPie])
-            .is_empty());
+        assert_eq!(
+            strong().violations(&[Gate::NoRelro, Gate::NoPie]),
+            [] as [Gate; 0]
+        );
     }
 
     #[test]
@@ -463,7 +481,7 @@ mod tests {
             partial.violations(&[Gate::PartialRelro]),
             vec![Gate::PartialRelro]
         );
-        assert!(strong().violations(&[Gate::PartialRelro]).is_empty());
+        assert_eq!(strong().violations(&[Gate::PartialRelro]), [] as [Gate; 0]);
     }
 
     #[test]
@@ -495,7 +513,7 @@ mod tests {
             serde_json::to_value(&st).unwrap()["libc"],
             serde_json::Value::Null
         );
-        assert_eq!(text(&st.hardening, true), st.hardening.to_string());
+        assert_eq!(text(st.hardening, true), st.hardening.to_string());
     }
 
     #[test]

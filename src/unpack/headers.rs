@@ -126,11 +126,8 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
             }
             x = x << 8 | u64::from(c);
         }
-        if x >> 63 != 0 {
-            return None;
-        }
+        let x = i64::try_from(x).ok()?;
         // Go returns `^int64(x)` for a negative field, so eight 0xff bytes are -1, not 0.
-        let x = x as i64;
         return Some(if inv == 0xff { !x } else { x });
     }
     let pad = |c: &u8| *c == b' ' || *c == 0;
@@ -151,7 +148,7 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
     std::str::from_utf8(digits)
         .ok()
         .and_then(|d| u64::from_str_radix(d, 8).ok())
-        .map(|v| v as i64)
+        .map(u64::cast_signed)
 }
 
 // PAX records and GNU long names that tar and Go resolve differently (TASK-314): tar takes the

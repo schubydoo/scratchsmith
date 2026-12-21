@@ -1,5 +1,5 @@
-//! The limits `unpack` holds a hostile archive to, and the bounded, escaped form in which an
-//! error shows archive text.
+//! The limits `unpack` holds a hostile archive to, the budget for what the archive may still
+//! hold, and the bounded, escaped form in which an error shows archive text.
 
 use crate::display::escape_for_display;
 use std::fmt::Write as _;

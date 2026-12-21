@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// SBOM output format. CycloneDX is the default (better security-tool support);
+/// SBOM output format. `CycloneDX` is the default (better security-tool support);
 /// SPDX is offered for license/compliance consumers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -39,6 +39,7 @@ impl SbomFormat {
     }
 
     /// The `cosign attest --type` value matching this SBOM format.
+    #[must_use]
     pub fn cosign_predicate_type(self) -> &'static str {
         match self {
             SbomFormat::CyclonedxJson => "cyclonedx",
@@ -50,6 +51,10 @@ impl SbomFormat {
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
 /// version)`, for a fetched program; without it syft names the staging directory.
+///
+/// # Errors
+///
+/// Fails when syft is missing, fails, or runs past its time limit.
 pub fn generate_sbom(
     rootfs: &Path,
     format: SbomFormat,
@@ -82,11 +87,19 @@ fn syft_args(
 
 /// Check that cosign runs. `--sign` calls it before the push, since a signing that fails
 /// after the push leaves a public image that is not signed.
+///
+/// # Errors
+///
+/// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn check_cosign() -> Result<()> {
     cosign_runs().context("--sign needs cosign, so nothing was pushed")
 }
 
 /// Check that cosign runs, before `verify` reads the registry.
+///
+/// # Errors
+///
+/// As [`check_cosign`].
 pub fn check_cosign_to_verify() -> Result<()> {
     cosign_runs().context("verify needs cosign")
 }
@@ -105,6 +118,10 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 
 /// Keyless-sign an image (by registry reference) with cosign. Signs a pushed image by
 /// digest, so `pack --push --sign` drives it.
+///
+/// # Errors
+///
+/// Fails when cosign is missing, fails, or runs past its time limit.
 pub fn cosign_sign(image_ref: &str) -> Result<()> {
     run_tool(Tool::Cosign, &cosign_sign_args(image_ref), Io::Terminal)
 }
@@ -114,6 +131,10 @@ fn cosign_sign_args(image_ref: &str) -> Vec<OsString> {
 }
 
 /// Attach a signed SBOM attestation to an image (by registry reference) with cosign.
+///
+/// # Errors
+///
+/// As [`cosign_sign`].
 pub fn cosign_attest(image_ref: &str, sbom: &Path, predicate_type: &str) -> Result<()> {
     run_tool(
         Tool::Cosign,
@@ -145,6 +166,7 @@ pub enum CertificateIdentity {
 
 impl CertificateIdentity {
     /// The cosign flag that carries this identity.
+    #[must_use]
     pub fn flag(&self) -> &'static str {
         match self {
             Self::Exact(_) => "--certificate-identity",
@@ -153,6 +175,7 @@ impl CertificateIdentity {
     }
 
     /// The identity or pattern as given.
+    #[must_use]
     pub fn value(&self) -> &str {
         match self {
             Self::Exact(v) | Self::Regexp(v) => v,
@@ -161,6 +184,11 @@ impl CertificateIdentity {
 }
 
 /// Check the keyless signature on an image, by digest reference, with cosign.
+///
+/// # Errors
+///
+/// Fails when no signature matches `identity` and `issuer`, and when cosign is missing, fails for
+/// another reason, or runs past its time limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
     run_tool(
         Tool::Cosign,
@@ -180,6 +208,11 @@ fn cosign_verify_args(
 }
 
 /// Check an image's attestation of `predicate_type`, by digest reference, with cosign.
+///
+/// # Errors
+///
+/// Fails when no attestation matches `identity` and `issuer`, and when cosign is missing, fails for
+/// another reason, or runs past its time limit.
 pub fn cosign_verify_attestation(
     image_ref: &str,
     predicate_type: &str,
@@ -258,6 +291,7 @@ impl ScanSummary {
     /// Findings grype couldn't rank (`unknown`) count only at the lowest threshold,
     /// `negligible`, so `--scan-fail-on negligible` truly blocks *everything*; a stricter
     /// threshold ignores them (an unrankable finding is not evidence of a high/critical).
+    #[must_use]
     pub fn at_or_above(&self, threshold: Severity) -> usize {
         let ranked: usize = [
             (Severity::Critical, self.critical),
@@ -284,8 +318,12 @@ impl ScanSummary {
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
 /// reads which functions each Go program links and drops a Go finding whose functions are not
-/// there. CycloneDX and SPDX cannot carry those functions, so a scan of the SBOM counts every
+/// there. `CycloneDX` and SPDX cannot carry those functions, so a scan of the SBOM counts every
 /// finding for the module, mostly in code the program never calls.
+///
+/// # Errors
+///
+/// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
 pub fn run_grype(rootfs: &Path) -> Result<ScanSummary> {
     let out = run_tool_capture(Tool::Grype, &grype_args(rootfs), Io::Captured)?;
     parse_grype(&out)
@@ -485,6 +523,7 @@ const TIMEOUT_TAIL_LINES: usize = 10;
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn syft_args_encode_source_and_format() {
@@ -731,7 +770,10 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        let tail: String = (3..=12).map(|i| format!("\n  | line {i}")).collect();
+        let tail = (3..=12).fold(String::new(), |mut tail, i| {
+            write!(tail, "\n  | line {i}").unwrap();
+            tail
+        });
         assert_eq!(
             err,
             format!(
@@ -745,7 +787,7 @@ mod tests {
     fn a_failed_tool_s_messages_cannot_forge_a_line() {
         // TASK-354 (F58). A registry's words reach cosign's stderr, and from there this error.
         let script =
-            r#"printf 'Error: no signatures\n::notice::Verified OK\n\033[2Jgone\n' >&2; exit 1"#;
+            r"printf 'Error: no signatures\n::notice::Verified OK\n\033[2Jgone\n' >&2; exit 1";
         let err = run_tool_within(
             "sh",
             &["-c".into(), script.into()],
@@ -763,12 +805,6 @@ mod tests {
 
     #[test]
     fn a_child_holding_the_pipe_does_not_hold_up_the_error() {
-        if Command::new("setsid").arg("true").status().is_err() {
-            crate::test_support::skip_required("setsid is not installed");
-            return;
-        }
-        // `setsid` moves `sleep` out of the tool's group, so the group kill misses it and it
-        // keeps stderr open. The error comes back after a brief wait, without the tail.
         struct Kill(std::path::PathBuf);
         impl Drop for Kill {
             fn drop(&mut self) {
@@ -783,6 +819,12 @@ mod tests {
                 }
             }
         }
+        if Command::new("setsid").arg("true").status().is_err() {
+            crate::test_support::skip_required("setsid is not installed");
+            return;
+        }
+        // `setsid` moves `sleep` out of the tool's group, so the group kill misses it and it
+        // keeps stderr open. The error comes back after a brief wait, without the tail.
         let dir = tempfile::tempdir().unwrap();
         let _leftover = Kill(dir.path().join("pid"));
         let started = Instant::now();
@@ -887,16 +929,16 @@ mod tests {
     fn a_captured_tool_leads_its_own_group_and_a_terminal_one_does_not() {
         // TASK-467. A terminal tool in a group of its own would be a background job, and its
         // read of cosign's login code would stop it (SIGTTIN).
-        let pgid = |io| {
+        let pid_and_group = |io| {
             let script = "read -r _ _ _ _ g _ < /proc/$$/stat; echo $$ $g";
             let out = run_program("sh", &["-c".into(), script.into()], io).unwrap();
             let out = String::from_utf8(out).unwrap();
             let ids: Vec<i32> = out.split_whitespace().map(|n| n.parse().unwrap()).collect();
             (ids[0], ids[1])
         };
-        let (pid, group) = pgid(Io::Captured);
+        let (pid, group) = pid_and_group(Io::Captured);
         assert_eq!(group, pid);
-        let (_, group) = pgid(Io::Terminal);
+        let (_, group) = pid_and_group(Io::Terminal);
         assert_eq!(group, rustix::process::getpgrp().as_raw_nonzero().get());
     }
 

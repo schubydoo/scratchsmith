@@ -25,7 +25,7 @@ fn a_layer_rewritten_between_the_passes_is_refused() {
         let archive = one_layer_archive(tmp.path(), media, &old);
         let digest = hex_of(&old);
         BETWEEN_PASSES.set(Some(Box::new(move |archive: &Path| {
-            rewrite_in_place(archive, &old, &new)
+            rewrite_in_place(archive, &old, &new);
         })));
         let dest = tmp.path().join("out");
         let err = format!("{:#}", run(&archive, &dest).unwrap_err());

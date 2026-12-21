@@ -20,8 +20,8 @@ pub(super) struct TarGuard<R> {
     block: Vec<u8>,
     // The body of a PAX header that tar is reading, and where its data ends.
     pax: Option<(Vec<u8>, u64)>,
-    // A read PAX header that applies to the next entry: the `size` it sets, if any.
-    pending: Option<Option<u64>>,
+    // The `size` that a read PAX header sets for the next entry, if any.
+    pending: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,10 +114,10 @@ impl<R: Read> TarGuard<R> {
             || kind.is_pax_local_extensions()
             || kind.is_pax_global_extensions();
         if let Some((body, _)) = self.pax.take() {
-            self.pending = Some(pax_size(&body));
+            self.pending = pax_size(&body);
         }
         if !extension {
-            if let Some(Some(pax)) = self.pending {
+            if let Some(pax) = self.pending {
                 size = pax;
             }
         }

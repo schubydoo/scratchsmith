@@ -102,6 +102,30 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
     }
 }
 
+// TASK-685: a PAX global header is no entry to the scan, so a marker for the path it names is no
+// conflict and deletes the lower file.
+#[test]
+fn a_whiteout_of_the_path_a_pax_global_header_names_applies() {
+    let body = b"20 comment=a commit\n";
+    let mut layer = raw_entry(
+        tar::EntryType::XGlobalHeader,
+        "d/x",
+        body.len() as u64,
+        body,
+    );
+    layer.extend_from_slice(&raw_entry(tar::EntryType::Regular, "d/.wh.x", 0, &[]));
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("d")).unwrap();
+    std::fs::write(tmp.path().join("d/x"), b"lower").unwrap();
+    apply_layer(
+        Cursor::new(&ended(layer)),
+        tmp.path(),
+        &mut Applied::default(),
+    )
+    .unwrap();
+    assert!(!tmp.path().join("d/x").exists());
+}
+
 // A target where a lower layer made `var/run -> /run`, which holds `old.pid`.
 //
 // TASK-315 (F6). unpack followed `var/run -> /run`; a runtime that extracts each layer
@@ -377,7 +401,7 @@ fn a_hard_link_above_the_root_is_refused() {
     h.set_size(0);
     h.set_mode(0o644);
     let layer = tar_raw(vec![(h, Vec::new())]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
     assert!(format!("{err:#}").contains("outside the target"), "{err:#}");
     assert!(!dest.join("b").exists());
 }
@@ -422,7 +446,7 @@ fn a_truncated_layer_fails_before_changing_anything() {
     // Each cut ends inside `big`: in its header, its data, and its padding.
     for cut in [512 + 300, 1024 + 1000, 1024 + 2000 + 10] {
         let err =
-            apply_layer(Cursor::new(&tar[..cut]), &dest, &mut Default::default()).unwrap_err();
+            apply_layer(Cursor::new(&tar[..cut]), &dest, &mut Applied::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("reading layer"),
             "{cut}: {err:#}"
@@ -437,7 +461,7 @@ fn a_truncated_layer_fails_before_changing_anything() {
     let n = apply_layer(
         Cursor::new(&tar[..1024 + 2048]),
         &dest,
-        &mut Default::default(),
+        &mut Applied::default(),
     )
     .unwrap();
     assert_eq!(n, 1);
@@ -454,7 +478,7 @@ fn a_layer_with_data_after_its_end_marker_fails() {
     let mut padded = tar.clone();
     padded.resize(tar.len() + 10240, 0);
     assert_eq!(
-        apply_layer(Cursor::new(&padded), &dest, &mut Default::default()).unwrap(),
+        apply_layer(Cursor::new(&padded), &dest, &mut Applied::default()).unwrap(),
         1
     );
 
@@ -464,7 +488,7 @@ fn a_layer_with_data_after_its_end_marker_fails() {
     let mut garbage = tar;
     garbage.push(1);
     for layer in [hidden, garbage] {
-        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
         assert!(err.to_string().contains("after the end"), "{err:#}");
     }
     assert!(!dest.join("hidden").exists());
