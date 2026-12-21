@@ -19,44 +19,63 @@ use common::{
     tool_available, walk_contains,
 };
 
-// Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
-// that needs it, linked with the given dtag flag so RPATH or RUNPATH is emitted.
-// Returns the app path.
-fn build_fixture(dir: &Path, app_name: &str, dtag_flag: &str) -> PathBuf {
+// Build `dir/<lib>` with `foo()`, and `dir/<app>`, which needs it and exits 0 when `foo()` returns
+// 42. `dtags` makes `rpath` an RPATH or a RUNPATH. Returns the app path.
+fn foo_app(
+    dir: &Path,
+    lib: &str,
+    soname: Option<&str>,
+    app: &str,
+    dtags: &str,
+    rpath: &str,
+) -> PathBuf {
     std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
     std::fs::write(
         dir.join("main.c"),
         "extern int foo(void); int main(void){return foo()==42?0:1;}",
     )
     .unwrap();
+    let p = |path: &Path| path.to_str().unwrap().to_string();
+    let (lib, app) = (dir.join(lib), dir.join(app));
+    let (lib_dir, lib_name) = (lib.parent().unwrap(), lib.file_name().unwrap());
+    std::fs::create_dir_all(lib_dir).unwrap();
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
 
-    let real = dir.join("libfoo.so.1.2.3");
+    let mut args = vec!["-shared".to_string(), "-fPIC".to_string()];
+    args.extend(soname.map(|name| format!("-Wl,-soname,{name}")));
+    args.extend(["-o".to_string(), p(&lib), p(&dir.join("foo.c"))]);
+    cc(&args);
+    // The source must precede the library on the command line. Without a soname, `-l:` makes the
+    // linker record the bare file name as NEEDED, where a path would be recorded whole.
     cc(&[
-        "-shared",
-        "-fPIC",
-        "-Wl,-soname,libfoo.so.1",
+        dtags,
+        &format!("-Wl,-rpath,{rpath}"),
         "-o",
-        real.to_str().unwrap(),
-        dir.join("foo.c").to_str().unwrap(),
+        &p(&app),
+        &p(&dir.join("main.c")),
+        &format!("-L{}", lib_dir.display()),
+        &format!("-l:{}", lib_name.to_str().unwrap()),
     ]);
-    let soname_link = dir.join("libfoo.so.1");
+    app
+}
+
+// Build libfoo (real file libfoo.so.1.2.3 + soname symlink libfoo.so.1) and an app
+// that needs it, linked with the given dtag flag so RPATH or RUNPATH is emitted.
+// RPATH is $ORIGIN, so the app finds libfoo beside itself at runtime. Returns the app path.
+fn build_fixture(dir: &Path, app_name: &str, dtag_flag: &str) -> PathBuf {
+    let soname = "libfoo.so.1";
+    let app = foo_app(
+        dir,
+        "libfoo.so.1.2.3",
+        Some(soname),
+        app_name,
+        dtag_flag,
+        "$ORIGIN",
+    );
+    let soname_link = dir.join(soname);
     if soname_link.symlink_metadata().is_err() {
         std::os::unix::fs::symlink("libfoo.so.1.2.3", &soname_link).unwrap();
     }
-
-    // The source object must precede the library on the command line, and RPATH is
-    // $ORIGIN so the app finds libfoo beside itself at runtime.
-    let app = dir.join(app_name);
-    cc(&[
-        dtag_flag,
-        "-Wl,-rpath,$ORIGIN",
-        dir.join("main.c").to_str().unwrap(),
-        "-L",
-        dir.to_str().unwrap(),
-        "-l:libfoo.so.1",
-        "-o",
-        app.to_str().unwrap(),
-    ]);
     app
 }
 
@@ -524,23 +543,15 @@ fn a_platform_search_path_on_an_unnamed_arch_fails_both_graph_and_pack() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&["-shared", "-fPIC", "-o", &p("libfoo.so"), &p("foo.c")]);
-    cc(&[
+    foo_app(
+        dir,
+        "libfoo.so",
+        None,
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/$PLATFORM",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", dir.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/$PLATFORM",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
     // e_machine is the little-endian u16 at offset 18 of the ELF header.
     let mut bytes = std::fs::read(dir.join("app")).unwrap();
     bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
@@ -596,23 +607,8 @@ fn a_colon_separated_search_path_resolves_like_the_loader() {
         for list in ["/opt/none:$ORIGIN", "$ORIGIN:/opt/none"] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path();
-            std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-            std::fs::write(
-                dir.join("main.c"),
-                "extern int foo(void); int main(void){return foo()==42?0:1;}",
-            )
-            .unwrap();
+            foo_app(dir, "libfoo.so", None, "app", dtags, list);
             let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-            cc(&["-shared", "-fPIC", "-o", &p("libfoo.so"), &p("foo.c")]);
-            cc(&[
-                dtags,
-                &format!("-Wl,-rpath,{list}"),
-                "-o",
-                &p("app"),
-                &p("main.c"),
-                &format!("-L{}", dir.display()),
-                "-lfoo",
-            ]);
             // The real loader is the reference: the program starts, from another directory.
             let run = Command::new(p("app"))
                 .current_dir("/")
@@ -674,28 +670,16 @@ fn lib_token_in_a_search_path_resolves_like_the_loader() {
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let libs = dir.join("app").join(lib_dir);
-    std::fs::create_dir_all(&libs).unwrap();
-    std::fs::create_dir_all(dir.join("app/bin")).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |path: &Path| path.to_str().unwrap().to_string();
-    let lib = libs.join("libfoo.so");
-    cc(&["-shared", "-fPIC", "-o", &p(&lib), &p(&dir.join("foo.c"))]);
-    let app = dir.join("app/bin/app");
-    cc(&[
+    let lib = format!("app/{}/libfoo.so", lib_dir.display());
+    let app = foo_app(
+        dir,
+        &lib,
+        None,
+        "app/bin/app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/../$LIB",
-        "-o",
-        &p(&app),
-        &p(&dir.join("main.c")),
-        &format!("-L{}", libs.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/../$LIB",
+    );
+    let p = |path: &Path| path.to_str().unwrap().to_string();
     // The real loader is the reference: if this fails, the rule read the wrong `$LIB`.
     let run = Command::new(&app)
         .current_dir("/")
@@ -737,24 +721,15 @@ fn a_library_in_a_directory_named_with_a_colon_still_packs() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let libdir = dir.join("x:y");
-    std::fs::create_dir(&libdir).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&["-shared", "-fPIC", "-o", &p("x:y/libfoo.so"), &p("foo.c")]);
-    cc(&[
+    foo_app(
+        dir,
+        "x:y/libfoo.so",
+        None,
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/x:y",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", libdir.display()),
-        "-lfoo",
-    ]);
+        "$ORIGIN/x:y",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
 
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let rootfs = dir.join("rootfs");
@@ -780,31 +755,15 @@ fn a_library_that_ldconfig_does_not_cache_in_a_colon_directory_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let libdir = dir.join("x:y");
-    std::fs::create_dir(&libdir).unwrap();
-    std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-    std::fs::write(
-        dir.join("main.c"),
-        "extern int foo(void); int main(void){return foo()==42?0:1;}",
-    )
-    .unwrap();
-    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    cc(&[
-        "-shared",
-        "-fPIC",
-        "-Wl,-soname,foo.so",
-        "-o",
-        &p("x:y/foo.so"),
-        &p("foo.c"),
-    ]);
-    cc(&[
+    foo_app(
+        dir,
+        "x:y/foo.so",
+        Some("foo.so"),
+        "app",
         "-Wl,--enable-new-dtags",
-        "-Wl,-rpath,$ORIGIN/x:y",
-        "-o",
-        &p("app"),
-        &p("main.c"),
-        &format!("-L{}", libdir.display()),
-        "-l:foo.so",
-    ]);
+        "$ORIGIN/x:y",
+    );
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
 
     let bin = env!("CARGO_BIN_EXE_scratchsmith");
     let rootfs = dir.join("rootfs");
@@ -1083,26 +1042,10 @@ fn a_search_path_entry_that_ld_so_skips_packs_as_before_with_one_note() {
     for (dtags, entry, lib_dir, note) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        std::fs::create_dir_all(dir.join(lib_dir)).unwrap();
-        std::fs::create_dir_all(dir.join("app")).unwrap();
-        std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-        std::fs::write(
-            dir.join("main.c"),
-            "extern int foo(void); int main(void){return foo()==42?0:1;}",
-        )
-        .unwrap();
+        let lib = format!("{lib_dir}/libfoo.so");
+        foo_app(&dir, &lib, None, "app/app", dtags, entry);
+        let lib = dir.join(lib);
         let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
-        let lib = dir.join(lib_dir).join("libfoo.so");
-        cc(&["-shared", "-fPIC", "-o", lib.to_str().unwrap(), &p("foo.c")]);
-        cc(&[
-            dtags,
-            &format!("-Wl,-rpath,{entry}"),
-            "-o",
-            &p("app/app"),
-            &p("main.c"),
-            &format!("-L{}", dir.join(lib_dir).display()),
-            "-lfoo",
-        ]);
         // The real loader is the reference: from `/`, it finds the library only where it
         // searches the entry.
         let run = Command::new(p("app/app"))
@@ -1171,27 +1114,18 @@ fn a_cpu_platform_copy_gets_a_note_or_a_hint_and_packs_as_before() {
     for (copies, code, start) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
-        std::fs::write(dir.join("foo.c"), "int foo(void){return 42;}").unwrap();
-        std::fs::write(
-            dir.join("main.c"),
-            "extern int foo(void); int main(void){return foo()==42?0:1;}",
-        )
-        .unwrap();
         let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
         for copy in copies {
-            std::fs::create_dir_all(dir.join("app").join(copy)).unwrap();
-            let lib = p(&format!("app/{copy}/libfoo.so"));
-            cc(&["-shared", "-fPIC", "-o", &lib, &p("foo.c")]);
+            let lib = format!("app/{copy}/libfoo.so");
+            foo_app(
+                &dir,
+                &lib,
+                None,
+                "app/app",
+                "-Wl,--enable-new-dtags",
+                "$ORIGIN/$PLATFORM",
+            );
         }
-        cc(&[
-            "-Wl,--enable-new-dtags",
-            "-Wl,-rpath,$ORIGIN/$PLATFORM",
-            "-o",
-            &p("app/app"),
-            &p("main.c"),
-            &format!("-L{}", p(&format!("app/{}", copies[0]))),
-            "-lfoo",
-        ]);
 
         let rootfs = dir.join("rootfs");
         let pack = Command::new(bin)
