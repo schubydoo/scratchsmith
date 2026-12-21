@@ -387,21 +387,7 @@ fn go_env() -> Result<GoEnv> {
 pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
-    if env.gohostos != "linux" {
-        bail!(
-            "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
-             host",
-            env.gohostos
-        );
-    }
-    if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
-        bail!(
-            "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
-             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
-             on a glibc host",
-            env.gohostarch
-        );
-    }
+    check_go_host(&env, cgo)?;
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
     let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
@@ -409,37 +395,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     std::fs::create_dir(&bin)
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
-    crate::stderr::line(format_args!("building {target} with go install"));
-    let mut command = go_command();
-    command
-        .args(["install", &target])
-        .env("GOBIN", &bin)
-        .env("GOOS", "linux")
-        .env("GOARCH", &env.gohostarch)
-        .env("CGO_ENABLED", if cgo { "1" } else { "0" })
-        .env("GOFLAGS", GO_FLAGS);
-    let status = crate::proc::run_streaming(
-        &mut command,
-        "go install",
-        &go_hint(),
-        GO_INSTALL_LIMIT,
-        crate::proc::Output::Step,
-    )?;
-    if !status.success() {
-        bail!("go install {target} failed ({status}); its messages are above");
-    }
-    let binary = bin.join(&spec.name);
-    let built: Vec<_> = std::fs::read_dir(&bin)
-        .with_context(|| format!("reading {}", crate::display::printable(&bin)))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .collect();
-    if built.len() != 1 || !binary.is_file() {
-        bail!(
-            "go install {target} did not build one program named {}: it wrote {}",
-            spec.name,
-            quoted_list(built.iter().map(|name| name.to_string_lossy()))
-        );
-    }
+    let binary = go_install(&target, &spec.name, &env, cgo, &bin)?;
     let info = build_info(&binary)?;
     if info.path != spec.package {
         bail!(
@@ -489,6 +445,61 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         labels,
         _dir: dir,
     })
+}
+
+// Refuse a host whose Go toolchain cannot build a program that scratchsmith packs.
+fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
+    if env.gohostos != "linux" {
+        bail!(
+            "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
+             host",
+            env.gohostos
+        );
+    }
+    if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
+        bail!(
+            "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
+             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
+             on a glibc host",
+            env.gohostarch
+        );
+    }
+    Ok(())
+}
+
+// Run `go install <target>` into `bin`, and return the path of the one program it must build.
+fn go_install(target: &str, name: &str, env: &GoEnv, cgo: bool, bin: &Path) -> Result<PathBuf> {
+    crate::stderr::line(format_args!("building {target} with go install"));
+    let mut command = go_command();
+    command
+        .args(["install", target])
+        .env("GOBIN", bin)
+        .env("GOOS", "linux")
+        .env("GOARCH", &env.gohostarch)
+        .env("CGO_ENABLED", if cgo { "1" } else { "0" })
+        .env("GOFLAGS", GO_FLAGS);
+    let status = crate::proc::run_streaming(
+        &mut command,
+        "go install",
+        &go_hint(),
+        GO_INSTALL_LIMIT,
+        crate::proc::Output::Step,
+    )?;
+    if !status.success() {
+        bail!("go install {target} failed ({status}); its messages are above");
+    }
+    let binary = bin.join(name);
+    let built: Vec<_> = std::fs::read_dir(bin)
+        .with_context(|| format!("reading {}", crate::display::printable(bin)))?
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    if built.len() != 1 || !binary.is_file() {
+        bail!(
+            "go install {target} did not build one program named {name}: it wrote {}",
+            quoted_list(built.iter().map(|name| name.to_string_lossy()))
+        );
+    }
+    Ok(binary)
 }
 
 // The settings a build ignores, each with a warning. `GOOS`, `GOARCH` and `GOFLAGS` are read

@@ -2181,7 +2181,10 @@ mod tests {
             !refused.shown.contains("for url") && !refused.shown.contains("127.0.0.1"),
             "{refused:?}"
         );
-        // oci-client's own errors that carry a URL lose it too.
+    }
+
+    #[test]
+    fn an_oci_client_error_in_a_blob_check_shows_no_url_or_token() {
         use oci_client::errors::{OciDistributionError as E, OciEnvelope};
         const UNSHOWN: &str = "a registry client error that scratchsmith does not show; report \
                                it with the scratchsmith version";
