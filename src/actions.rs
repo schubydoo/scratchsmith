@@ -1005,24 +1005,23 @@ fn record(failed: &Mutex<Option<std::io::Error>>, err: std::io::Error) {
         .get_or_insert(err);
 }
 
-// A failed write to standard output is a failure (1), but a usage error (2) stays.
-fn failed_code(code: u8) -> u8 {
-    code.max(1)
-}
-
 impl Routed {
     /// Put the real streams back and wait for the filters to write the rest. After a failed
     /// write to the real standard output, or when its filter could not write the end of it,
     /// say so on standard error and return the exit code for a failure: 1, unless `code` is
     /// already 2. A lost end of standard error only gets a warning and keeps `code`.
     pub fn finish(mut self, code: u8) -> u8 {
+        // scratchsmith's own failed write to the pipe, kept by crate::stdout. Taken first, as its
+        // flush must reach the pipe before the swap. One line reports either failure.
+        let own = crate::stdout::take_failed();
         let lost = self.restore();
         // Read after the wait, which a child that outlived the pack can cut short.
         let failed = self
             .stdout_failed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .take()
+            .or(own);
         let Some((line, code)) = verdict(failed, lost, code) else {
             return code;
         };
@@ -1060,12 +1059,12 @@ impl Routed {
 fn verdict(failed: Option<std::io::Error>, lost: [bool; 2], code: u8) -> Option<(String, u8)> {
     Some(match failed {
         Some(err) => (
-            format!("error: writing stdout failed: {err}\n"),
-            failed_code(code),
+            crate::stdout::failed_line(&err),
+            crate::stdout::failed_code(code),
         ),
         None if lost[0] => (
             format!("error: {}\n", lost_end("stdout")),
-            failed_code(code),
+            crate::stdout::failed_code(code),
         ),
         None if lost[1] => (format!("warning: {}\n", lost_end("stderr")), code),
         None => return None,
@@ -1106,9 +1105,10 @@ impl Drop for Routed {
 #[cfg(test)]
 mod tests {
     use super::{
-        failed_code, neutralise, neutralise_hook, pump, start_pump, write_locked, written, Checked,
-        Late, Lines, Neutraliser, Raw, RawOutput, StreamKey, LONGEST_LINE, NO_STREAM, WRITE,
+        neutralise, neutralise_hook, pump, start_pump, write_locked, written, Checked, Late, Lines,
+        Neutraliser, Raw, RawOutput, StreamKey, LONGEST_LINE, NO_STREAM, WRITE,
     };
+    use crate::stdout::failed_code;
     use std::io::{Read, Seek, Write};
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
@@ -1726,6 +1726,30 @@ mod tests {
             .join()
             .unwrap()
             .expect("the pipe stayed open to its end");
+    }
+
+    #[test]
+    fn the_pump_keeps_a_broken_pipe() {
+        let _serial = serial();
+        use std::io::Write as _;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        // `| head` after head has exited. Rust ignores SIGPIPE, so the write returns the error.
+        let (closed, sink) = std::io::pipe().unwrap();
+        drop(closed);
+        writer.write_all(b"a line\n").unwrap();
+        drop(writer);
+        let failed = std::sync::Mutex::new(None);
+        pump(
+            reader,
+            std::fs::File::from(std::os::fd::OwnedFd::from(sink)),
+            Neutraliser::default(),
+            Some(&failed),
+            &std::sync::Arc::default(),
+        );
+        assert_eq!(
+            failed.into_inner().unwrap().map(|e| e.kind()),
+            Some(std::io::ErrorKind::BrokenPipe)
+        );
     }
 
     #[test]

@@ -508,23 +508,70 @@ fn doctor_exits_zero_and_reports_tools() {
 }
 
 #[test]
-fn doctor_panics_on_a_full_stdout_as_println_did() {
+fn doctor_exits_1_on_a_full_stdout() {
     let full = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .expect("open /dev/full");
-    // Under Actions the write error is reported as exit 1 (see the next test), not as println!'s
-    // panic.
+    // Outside Actions, as under it: println! panicked here (101 in dev, 134 in release).
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
         .env_remove("GITHUB_ACTIONS")
         .stdout(full)
         .output()
         .expect("failed to run scratchsmith binary");
-    // The old println! panicked here: exit 101 in the dev profile (release aborts instead).
-    assert_eq!(out.status.code(), Some(101));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("failed printing to stdout"), "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "error: writing stdout failed: No space left on device (os error 28)\n"
+    );
+}
+
+#[test]
+fn doctor_exits_1_on_a_closed_stdout_pipe() {
+    // The read end is closed before the run, so the first write fails, as `| head` after head
+    // has exited. Rust ignores SIGPIPE, so the write returns the error.
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("doctor")
+        .env_remove("GITHUB_ACTIONS")
+        .stdout(writer)
+        .output()
+        .expect("failed to run scratchsmith binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "error: writing stdout failed: Broken pipe (os error 32)\n"
+    );
+}
+
+#[test]
+fn completions_and_a_report_exit_1_on_a_full_stdout() {
+    // clap_complete's generate panicked on a failed write, as println! did in a report.
+    for args in [
+        &["--completions", "bash"][..],
+        &["lint", "/usr/bin/id", "--format", "json"],
+    ] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(full)
+            .output()
+            .expect("failed to run scratchsmith binary");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr, "error: writing stdout failed: No space left on device (os error 28)\n",
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
@@ -534,7 +581,7 @@ fn doctor_exits_1_on_a_full_stdout_under_actions() {
         .open("/dev/full")
         .expect("open /dev/full");
     // Under Actions, stdout goes through the filter's pipe, so the write error shows when the
-    // filter is done, not as println!'s panic. TASK-602: it exited 0 with the output lost.
+    // filter is done. TASK-602: it exited 0 with the output lost.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
         .env("GITHUB_ACTIONS", "true")
@@ -578,7 +625,8 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
             .expect("open /dev/full")
     };
     // The error line cannot be written either, and must not panic: the exit code still tells.
-    // Exit 1 here is told apart from the panic's 101.
+    // Exit 1 here is told apart from the panic's 101. This assumes doctor writes nothing else
+    // to stderr, which would fail on its own.
     // doctor_exits_1_on_a_full_stdout_under_actions pins the stderr line.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")

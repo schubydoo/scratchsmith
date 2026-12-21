@@ -27,6 +27,10 @@ fn main() -> ExitCode {
             }
         }
     };
-    // Through the filter, a failed write to stdout shows only once the filter is done.
-    ExitCode::from(routed.map_or(code, |routed| routed.finish(code)))
+    // A failed write to stdout shows after that error line, and through the filter only once
+    // the filter is done.
+    ExitCode::from(match routed {
+        Some(routed) => routed.finish(code),
+        None => scratchsmith::stdout::finish(code),
+    })
 }

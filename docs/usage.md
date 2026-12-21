@@ -1722,9 +1722,9 @@ longer than 64 KiB is ended there.
 File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_ENV` and
 `$GITHUB_STEP_SUMMARY`.
 
-Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
-prints `error: writing stdout failed:` with the reason on standard error and exits 1. The line and
-the exit code come at the end of the command. So a `--push` still completes, and `pack --watch` does
+Under GitHub Actions, as elsewhere, when a command fails to write its output to standard output,
+scratchsmith prints `error: writing stdout failed:` with the reason on standard error and exits 1.
+The line and the exit code come at the end of the command. So a `--push` still completes, and `pack --watch` does
 not print the line while it watches. An archive on standard output (`pack --oci-archive
 /dev/stdout`) is different. It does not go through the filter, so a failed write of the archive
 fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason. Under

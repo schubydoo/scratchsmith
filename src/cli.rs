@@ -497,7 +497,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                 "--completions cannot be combined with a subcommand".into()
             ));
         }
-        write_completions(shell, &mut std::io::stdout());
+        write_completions(shell, &mut crate::stdout::Stdout);
         return Ok(());
     }
     // `arg_required_else_help` prints help for an empty invocation before we get
@@ -1238,9 +1238,15 @@ fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
 // The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
 // newline.
 fn emit(report: &(impl TextReport + serde::Serialize), format: Format) -> Result<()> {
+    use std::io::Write as _;
+    // A failed write is kept for main, which reports it.
     match format {
-        Format::Text => println!("{}", report.to_text()),
-        Format::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        Format::Text => writeln!(crate::stdout::Stdout, "{}", report.to_text())?,
+        Format::Json => writeln!(
+            crate::stdout::Stdout,
+            "{}",
+            serde_json::to_string_pretty(report)?
+        )?,
     }
     Ok(())
 }

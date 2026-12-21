@@ -184,12 +184,8 @@ fn probe_with(run: Runner) -> Vec<ToolStatus> {
 
 /// Print the report. `doctor` exits 0 whatever tools are missing; they are informational.
 pub fn run() -> Result<()> {
-    // Outside GitHub Actions this panics like the old println! did, so a full or broken stdout
-    // keeps its old exit code. Under Actions stdout is normally the filter's pipe, which never
-    // fails here.
-    render(&probe(), &mut std::io::stdout().lock())
-        .unwrap_or_else(|e| panic!("failed printing to stdout: {e}"));
-    Ok(())
+    // A failed write is kept for main, which reports it.
+    Ok(render(&probe(), &mut crate::stdout::Stdout)?)
 }
 
 fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> {
