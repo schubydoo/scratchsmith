@@ -1862,3 +1862,37 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/w" -w /w 
 
 Tags: `:toolbox` (the latest `vX.Y.Z` release), `:X.Y.Z-toolbox`, `:X.Y-toolbox`. Verify its
 signature as the [verifying docs](verifying.md#the-toolbox-image) show for the toolbox tags.
+
+## Troubleshooting
+
+**The container fails with ``version `GLIBC_2.38' not found``.** The binary was built against a
+newer glibc than the one in the image. The pack report warned about it and named the version. Pack
+on a host whose glibc is as new as the one the binary was built against. See
+[Quick start](#quick-start).
+
+**The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
+library that the binary needs. `graph` prints the whole tree and marks each such library
+`(missing)`. With `--verbose` it also names the directories that each object searches. See
+[Inspect the dependency graph](#inspect-the-dependency-graph) and
+[See each decision with `--verbose`](#see-each-decision-with-verbose).
+
+```sh
+scratchsmith graph --verbose ./app
+```
+
+**The container fails with `cannot open shared object file`, but the pack succeeded.** The program
+probably opens that library with `dlopen`. See
+[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+
+**You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
+and the pack fails if the binary cannot start. See
+[which results fail it](#supply-chain-output-smoke-run-and-size-gates).
+
+```sh
+scratchsmith pack --smoke ./app
+```
+
+**A script needs the exit code.** `0` is success, `2` is a usage error (scratchsmith refused the
+command line), and `1` is any other failure.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
+full rule and its exceptions.
