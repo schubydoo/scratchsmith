@@ -19,6 +19,7 @@
 
 use clap::{ArgAction, CommandFactory};
 use scratchsmith::cli::Cli;
+use std::fmt::Write as _;
 
 // By path and not through `tests/common`: this crate needs only `blessing` and `rerun`.
 #[path = "../src/test_support.rs"]
@@ -64,14 +65,16 @@ fn render(cmd: &clap::Command, out: &mut String) {
             Vec::new()
         };
 
-        out.push_str(&format!(
+        write!(
+            out,
             "  {name}{short}  value={takes_value}  multiple={multiple}  required={required}"
-        ));
+        )
+        .unwrap();
         if !defaults.is_empty() {
-            out.push_str(&format!("  default={}", defaults.join(",")));
+            write!(out, "  default={}", defaults.join(",")).unwrap();
         }
         if !values.is_empty() {
-            out.push_str(&format!("  values=[{}]", values.join(",")));
+            write!(out, "  values=[{}]", values.join(",")).unwrap();
         }
         out.push('\n');
     }
@@ -85,14 +88,14 @@ fn dump() -> String {
     let mut subs: Vec<_> = cmd.get_subcommands().collect();
     subs.sort_by_key(|c| c.get_name().to_string());
     for sub in subs {
-        out.push_str(&format!("\n[{}]\n", sub.get_name()));
+        writeln!(out, "\n[{}]", sub.get_name()).unwrap();
         render(sub, &mut out);
     }
     // The ecosystem word of `pack <ecosystem> <source>` and `[fetch] ecosystem`. A free
     // positional has no clap values, so the words are listed here.
     out.push_str("\n[pack ecosystems]\n");
     for ecosystem in scratchsmith::fetch::Ecosystem::ALL {
-        out.push_str(&format!("  {}\n", ecosystem.word()));
+        writeln!(out, "  {}", ecosystem.word()).unwrap();
     }
     out
 }

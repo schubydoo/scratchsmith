@@ -17,7 +17,12 @@ const BIG: u64 = 256 << 20;
 const RSS_BOUND_KIB: i64 = 64 << 10;
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for b in bytes {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    hex
 }
 
 fn digest_of(mut r: impl Read) -> String {

@@ -294,10 +294,12 @@ fn compiled<S: Debug>(compiler: &str, args: &[S], out: &Output) {
 /// The lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for b in sha2::Sha256::digest(bytes) {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    hex
 }
 
 /// An OCI archive's files by path, and the manifest of its first image.
