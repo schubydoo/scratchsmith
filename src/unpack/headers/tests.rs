@@ -1,0 +1,326 @@
+use crate::unpack::fixtures::{
+    append_sparse, assert_escaped, file, layer_with, pax, raw_layer, tar_of,
+};
+use crate::unpack::layer::{apply_layer, Applied};
+use std::io::Cursor;
+
+fn refused(layer: &[u8]) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("keep"), b"k").unwrap();
+    let err = apply_layer(Cursor::new(layer), tmp.path(), &mut Applied::default()).unwrap_err();
+    // Refused before anything is written.
+    assert!(tmp.path().join("keep").is_file());
+    assert!(!tmp.path().join("after").exists());
+    format!("{err:#}")
+}
+
+#[test]
+fn pax_records_that_runtimes_resolve_another_way_refuse_the_layer() {
+    // TASK-314 (F5). tar took the first of a repeated key and used an empty value; Go takes
+    // the last and keeps the header's, so the file landed under another name.
+    for (records, header_size, want) in [
+        (vec![("path", "a"), ("path", "b")], 1, "`path` twice"),
+        (
+            vec![("linkpath", "a"), ("linkpath", "b")],
+            1,
+            "`linkpath` twice",
+        ),
+        (vec![("size", "1"), ("size", "1")], 1, "`size` twice"),
+        (vec![("path", "")], 1, "an empty `path`"),
+        (vec![("size", "x1")], 1, "not a number"),
+        (
+            vec![("size", "1")],
+            2,
+            "a `size` of 1, but its tar header says 2",
+        ),
+    ] {
+        let (mut h, body) = file("f", b"x");
+        h.set_size(header_size);
+        let body = if header_size == 2 {
+            b"xx".to_vec()
+        } else {
+            body
+        };
+        let err = refused(&raw_layer(vec![pax(&records), (h, body)]));
+        assert!(err.contains(want), "{records:?}: {err}");
+    }
+    // One record of each, agreeing with the header, still unpacks.
+    let (h, body) = file("f", b"x");
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = raw_layer(vec![pax(&[("path", "named"), ("size", "1")]), (h, body)]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(std::fs::read(tmp.path().join("named")).unwrap(), b"x");
+}
+
+#[test]
+fn an_empty_gnu_long_name_or_link_refuses_the_layer() {
+    // TASK-314 (F5). tar read an empty name and link; Go keeps the header's.
+    for kind in [tar::EntryType::GNULongName, tar::EntryType::GNULongLink] {
+        let mut long = tar::Header::new_gnu();
+        long.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+        long.set_entry_type(kind);
+        long.set_size(1);
+        let mut h = tar::Header::new_gnu();
+        h.set_path("x").unwrap();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_link_name("t").unwrap();
+        h.set_mode(0o777);
+        h.set_size(0);
+        let err = refused(&raw_layer(vec![(long, b"\0".to_vec()), (h, Vec::new())]));
+        assert!(
+            err.contains("is empty, where container runtimes"),
+            "{kind:?}: {err}"
+        );
+    }
+    // An empty long name before a file named `.`: tar took it as the image root and wrote
+    // nothing, where Go reads the PAX `path`, or the ustar prefix with the name.
+    let long = || {
+        let mut long = tar::Header::new_gnu();
+        long.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+        long.set_entry_type(tar::EntryType::GNULongName);
+        long.set_size(1);
+        (long, b"\0".to_vec())
+    };
+    let mut dot = tar::Header::new_gnu();
+    dot.as_old_mut().name[..1].copy_from_slice(b".");
+    dot.set_size(1);
+    dot.set_mode(0o644);
+    let err = refused(&raw_layer(vec![
+        long(),
+        pax(&[("path", "evil")]),
+        (dot, b"x".to_vec()),
+    ]));
+    assert!(err.contains("is empty, where container runtimes"), "{err}");
+    let (mut prefixed, body) = file(".", b"x");
+    prefixed.as_mut_bytes()[345..346].copy_from_slice(b"x");
+    prefixed.set_cksum();
+    let err = refused(&raw_layer(vec![long(), (prefixed, body)]));
+    assert!(err.contains("is empty, where container runtimes"), "{err}");
+}
+
+#[test]
+fn a_name_prefix_that_runtimes_read_another_way_refuses_the_layer() {
+    // TASK-318 (F9). A star header: Go reads a 131-byte prefix, tar 155 bytes.
+    let (mut star, body) = file("f", b"x");
+    star.as_mut_bytes()[345..476].fill(b'a');
+    star.as_mut_bytes()[476..480].copy_from_slice(b"evil");
+    star.as_mut_bytes()[508..512].copy_from_slice(b"tar\0");
+    let err = refused(&raw_layer(vec![(star, body)]));
+    assert!(err.contains("read its name prefix as"), "{err}");
+    // An old GNU header whose atime does not parse: Go reads the ustar prefix, tar none.
+    let mut gnu = tar::Header::new_gnu();
+    gnu.set_path("f").unwrap();
+    gnu.set_size(1);
+    gnu.set_mode(0o644);
+    gnu.as_mut_bytes()[345..349].copy_from_slice(b"evil");
+    let err = refused(&raw_layer(vec![(gnu.clone(), b"x".to_vec())]));
+    assert!(err.contains("as \"evil\", not \"\""), "{err}");
+    // An atime that parses means no prefix to Go either, so the entry unpacks.
+    gnu.as_mut_bytes()[345..369].fill(0);
+    gnu.as_mut_bytes()[345..356].copy_from_slice(b"00000000001");
+    let tmp = tempfile::tempdir().unwrap();
+    apply_layer(
+        Cursor::new(&raw_layer(vec![(gnu, b"x".to_vec())])),
+        tmp.path(),
+        &mut Applied::default(),
+    )
+    .unwrap();
+    assert!(tmp.path().join("f").is_file());
+}
+
+#[test]
+fn a_mode_that_runtimes_read_another_way_refuses_the_layer() {
+    // TASK-342 (F49). A leading NUL or base-256 mode is setuid to Go; tar could not parse
+    // it, so the setuid record missed it.
+    let mut base256 = [0u8; 8];
+    base256[0] = 0x80;
+    base256[6..].copy_from_slice(&0o4755u16.to_be_bytes());
+    // Eight 0xff bytes are -1 to Go: every mode bit, setuid and setgid included.
+    for mode in [*b"\x000004755", base256, [0xff; 8]] {
+        let (mut h, body) = file("f", b"x");
+        h.as_old_mut().mode = mode;
+        let err = refused(&raw_layer(vec![(h, body)]));
+        assert!(err.contains("not a plain octal number"), "{err}");
+    }
+    // TASK-350 (F54): a malformed directory mode never reaches the terminal raw.
+    let (mut h, _) = file("d", b"");
+    h.set_entry_type(tar::EntryType::Directory);
+    h.as_old_mut().mode = *b"\x1b[31m\n\0\0";
+    let err = refused(&raw_layer(vec![(h, Vec::new())]));
+    assert!(!err.chars().any(char::is_control), "{err:?}");
+    // A blank directory mode is 0 to Go, but tar cannot read it for the directory's held
+    // mode, so the layer is refused before its first entry is written. A blank file mode
+    // still unpacks.
+    let tmp = tempfile::tempdir().unwrap();
+    for blank in [[0u8; 8], [b' '; 8]] {
+        let (mut d, _) = file("d\x1b", b"");
+        d.set_entry_type(tar::EntryType::Directory);
+        d.as_old_mut().mode = blank;
+        let layer = raw_layer(vec![file("first", b"x"), (d, Vec::new())]);
+        let err = format!(
+            "{:#}",
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err()
+        );
+        assert!(err.contains("not a plain octal number"), "{err}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+        assert!(!tmp.path().join("first").exists(), "wrote an entry first");
+    }
+    let (mut f, body) = file("f", b"x");
+    f.as_old_mut().mode = [0u8; 8];
+    apply_layer(
+        Cursor::new(&raw_layer(vec![(f, body)])),
+        tmp.path(),
+        &mut Applied::default(),
+    )
+    .unwrap();
+    assert!(tmp.path().join("f").is_file());
+}
+
+#[test]
+fn a_header_only_entry_with_a_size_refuses_the_layer() {
+    // TASK-317, TASK-329, TASK-332 (F8, F16, F19). tar skipped the size as data, so the
+    // entry hidden in it never landed, while Go reads it as the next entry.
+    let mut hidden = tar::Header::new_gnu();
+    hidden.set_path("hidden").unwrap();
+    hidden.set_size(0);
+    hidden.set_mode(0o644);
+    hidden.set_cksum();
+    for kind in [
+        tar::EntryType::Directory,
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Char,
+        tar::EntryType::Block,
+        tar::EntryType::Fifo,
+    ] {
+        let mut h = tar::Header::new_gnu();
+        h.set_path("d").unwrap();
+        h.set_entry_type(kind);
+        h.set_mode(0o755);
+        h.set_link_name("after").ok();
+        h.set_size(512);
+        let err = refused(&layer_with(h, hidden.as_bytes()));
+        assert!(err.contains("size that is not 0"), "{kind:?}: {err}");
+    }
+}
+
+#[test]
+fn a_file_entry_whose_name_ends_in_a_slash_refuses_the_layer() {
+    // TASK-312, TASK-324 (F3, F40). tar made it an empty directory; Go writes the file.
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..2].copy_from_slice(b"f/");
+    h.set_entry_type(tar::EntryType::Regular);
+    h.set_mode(0o644);
+    h.set_size(1);
+    let err = refused(&layer_with(h.clone(), b"x"));
+    assert!(
+        err.contains("ends in `/` but it is not a directory"),
+        "{err}"
+    );
+    // A legacy `\0` entry with data: Go makes it a directory and reads the data as entries.
+    h.as_old_mut().linkflag = [0];
+    let err = refused(&layer_with(h.clone(), b"x"));
+    assert!(err.contains("ends in `/`"), "{err}");
+    // With no data too: extraction here would replace a lower layer's directory there,
+    // which a runtime keeps.
+    h.set_size(0);
+    let err = refused(&layer_with(h, b""));
+    assert!(err.contains("ends in `/`"), "{err}");
+}
+
+#[test]
+fn a_header_that_is_neither_ustar_nor_gnu_refuses_the_layer() {
+    // TASK-328 (F15). Under an old v7 header, tar does not fold an `L` long name into the next
+    // entry, so the name entry itself was extracted as a file.
+    for kind in [tar::EntryType::Regular, tar::EntryType::GNULongName] {
+        let mut h = tar::Header::new_old();
+        h.as_old_mut().name[..4].copy_from_slice(b"name");
+        h.set_entry_type(kind);
+        h.set_mode(0o644);
+        h.set_size(1);
+        let err = refused(&layer_with(h, b"x"));
+        assert!(err.contains("neither ustar nor GNU"), "{kind:?}: {err}");
+    }
+}
+
+#[test]
+fn a_pax_global_header_is_skipped_as_runtimes_skip_it() {
+    // TASK-312 (F3). The global header was handed to replace_existing, which deleted the
+    // existing path it names, though Docker and containerd ignore the entry.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("keep"), b"k").unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_path("keep").unwrap();
+    h.set_entry_type(tar::EntryType::XGlobalHeader);
+    let body = b"20 comment=a commit\n";
+    h.set_size(body.len() as u64);
+    h.set_mode(0o644);
+    let mut applied = Applied::default();
+    let count = apply_layer(Cursor::new(&layer_with(h, body)), tmp.path(), &mut applied).unwrap();
+    assert_eq!(count, 1, "only `after` counts");
+    assert_eq!(std::fs::read(tmp.path().join("keep")).unwrap(), b"k");
+    assert!(tmp.path().join("after").is_file());
+}
+
+#[test]
+fn a_sparse_layer_entry_fails_before_any_file_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+
+    // GNU sparse, after a plain file that must not be written either.
+    let mut gnu = tar::Builder::new(Vec::new());
+    let mut plain = tar_of(&[("first", b"x")]);
+    plain.truncate(plain.len() - 1024); // drop the end marker
+    gnu.get_mut().append(&mut plain);
+    append_sparse(&mut gnu, "big\x1b[2J", 64 << 30);
+
+    // PAX sparse: a regular entry marked by a `GNU.sparse.*` record.
+    let record = b"22 GNU.sparse.major=1\n";
+    let mut x = tar::Header::new_ustar();
+    x.set_entry_type(tar::EntryType::XHeader);
+    x.set_path("pax").unwrap();
+    x.set_size(record.len() as u64);
+    x.set_cksum();
+    let mut pax = tar::Builder::new(Vec::new());
+    pax.append(&x, &record[..]).unwrap();
+    let mut entry = tar_of(&[("big\x1b[2J", b"map")]);
+    pax.get_mut().append(&mut entry);
+
+    for layer in [gnu.into_inner().unwrap(), pax.into_inner().unwrap()] {
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+        assert!(err.to_string().contains("refusing sparse entry"), "{err:#}");
+        assert_escaped(&err);
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "{err:#}");
+    }
+}
+
+#[test]
+fn a_malformed_pax_record_fails_the_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    // The length says 99, but the record holds 7 bytes.
+    let record = b"99 a=b\n";
+    let mut x = tar::Header::new_ustar();
+    x.set_entry_type(tar::EntryType::XHeader);
+    x.set_path("pax").unwrap();
+    x.set_size(record.len() as u64);
+    x.set_cksum();
+    let mut ar = tar::Builder::new(Vec::new());
+    ar.append(&x, &record[..]).unwrap();
+    let mut entry = tar_of(&[("f\x1b[2J", b"x")]);
+    ar.get_mut().append(&mut entry);
+    let err = apply_layer(
+        Cursor::new(&ar.into_inner().unwrap()),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("malformed PAX record on entry"),
+        "{err:#}"
+    );
+    assert_escaped(&err);
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+}

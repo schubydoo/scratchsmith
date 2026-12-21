@@ -1,0 +1,130 @@
+//! The limits `unpack` holds a hostile archive to, and the bounded, escaped form in which an
+//! error shows archive text.
+
+use crate::display::escape_for_display;
+use std::fmt::Write as _;
+
+// Refuse a layer that decompresses beyond this, so a tiny hostile archive with a highly
+// compressible layer cannot fill the disk it is spooled to (a "decompression bomb"). Only the
+// layer being applied is spooled, so for an archive file the spool holds at most this for a
+// gzip layer, and MAX_ENTRY_BYTES for an uncompressed one, which is copied as it is.
+pub(super) const MAX_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+// The most one archive entry may hold. A gzip layer can be a little larger than the layer it
+// decompresses to (stored deflate blocks add 5 bytes per 64 KiB), so leave 2 MiB of room. It
+// also bounds the spool copy of an uncompressed layer.
+pub(super) const MAX_ENTRY_BYTES: u64 = MAX_LAYER_BYTES + (MAX_LAYER_BYTES >> 10);
+
+// The most index.json, manifest.json, or an index, manifest or config blob may hold, as `unpack`
+// reads each whole into memory. The distribution registry refuses a manifest or index over 4 MiB,
+// and a config is far smaller.
+pub(super) const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
+// The most all of an image's layers may hold together once decompressed. Each layer stops at
+// MAX_LAYER_BYTES, but a manifest can list one small gzip bomb many times, and each listing
+// inflates again and is written to the target.
+pub(super) const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+// The most layers one image manifest may list. Overlay mounts stop near 500 layers, so no
+// runtime runs an image with more.
+pub(super) const MAX_LAYERS: usize = 500;
+
+// The longest path an entry may have, and the longest path in the image a walk may resolve
+// it to through symlinks. No image holds a path near this, and each record `unpack` keeps
+// across layers holds one (TASK-351, 352).
+pub(super) const MAX_IMAGE_PATH: usize = 64 * 1024;
+
+// The most directories that extracting one entry may make for the parents its path names.
+pub(super) const MAX_DIRS_PER_ENTRY: usize = 1024;
+
+// The most files, directories and links all of an image's layers may make together, counting
+// the parent directories that an entry's path makes, so a small archive cannot fill a
+// filesystem's inodes or directory blocks (TASK-352).
+pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
+
+// The most bytes of image paths that the setuid/setgid and held directory-mode records may
+// take in all (TASK-351).
+pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
+
+// The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every
+// blob is spooled to disk.
+pub(super) const MAX_PIPE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+// The most archive text one error quotes. An honest path is at most PATH_MAX (4096) bytes,
+// so only a hostile string (a tar long name, or a JSON string, can run to the layer cap) is
+// ever cut. tar's own error chain can quote three paths (entry, `--output`, link target).
+pub(super) const SHOWN_MAX: usize = 8 * 1024;
+const TAR_ERR_MAX: usize = 64 * 1024;
+
+// The most one tar meta entry in the OCI archive may hold: a GNU long name or long link, a PAX
+// header, or a GNU sparse entry's extension blocks. tar reads each whole into memory before
+// `read_archive` sees the entry it describes, so no budget there charges it (TASK-363). An OCI
+// layout's names are a few hundred bytes.
+pub(super) const META_MAX: u64 = 1024 * 1024;
+
+// tar quotes archive bytes (entry paths, link names, raw header fields) in its own errors, so
+// escape the whole cause chain before it joins ours. It is a whole message, so no quotes.
+pub(super) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
+    let err = anyhow::Error::from(err);
+    let (text, cut) = bounded(format_args!("{err:#}"), TAR_ERR_MAX);
+    anyhow::Error::msg(text + &cut)
+}
+
+// Archive text for an error line: escaped, bounded, and quoted. Escaping stops a forged line;
+// the quotes show where the archive's words end, so a name cannot forge words of ours inside
+// the line, nor fake the cut marker, which stays outside them.
+pub(super) fn shown(text: impl std::fmt::Display, max: usize) -> String {
+    let (text, cut) = bounded(text, max);
+    format!("\"{text}\"{cut}")
+}
+
+// Escaped by `escape_for_display`, plus the marker for what was cut. Escaping grows a control
+// byte sixfold, so only the first `max` bytes are kept and escaped, and the rest is counted.
+fn bounded(text: impl std::fmt::Display, max: usize) -> (String, String) {
+    let mut head = Head {
+        kept: String::new(),
+        max,
+        cut: 0,
+    };
+    let _ = write!(head, "{text}");
+    let cut = match head.cut {
+        0 => String::new(),
+        n => format!("…(+{n} bytes)"),
+    };
+    (escape_for_display(&head.kept), cut)
+}
+
+// Keeps the first `max` bytes written (cut on a char boundary) and counts the rest, so a
+// huge `Display` is never copied whole.
+struct Head {
+    kept: String,
+    max: usize,
+    cut: usize,
+}
+
+impl std::fmt::Write for Head {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let mut room = if self.cut == 0 {
+            s.len().min(self.max - self.kept.len())
+        } else {
+            0
+        };
+        while !s.is_char_boundary(room) {
+            room -= 1;
+        }
+        self.kept.push_str(&s[..room]);
+        self.cut += s.len() - room;
+        Ok(())
+    }
+}
+
+// A byte count as GiB, for an error that names a limit.
+pub(super) fn gib(bytes: u64) -> String {
+    format!("{} GiB", bytes >> 30)
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;
