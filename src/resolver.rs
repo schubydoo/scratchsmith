@@ -14,6 +14,7 @@
 use crate::display::{escape_for_display, printable, quoted};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::path::{Path, PathBuf};
 
 /// How a binary is linked — decides whether it needs dependency staging at all.
@@ -3700,18 +3701,20 @@ impl Gap {
         };
         let mut note = format!("{entry}: ld.so does not search this entry, because {why}");
         if !cached.is_empty() {
-            note.push_str(&format!(
+            let _ = write!(
+                note,
                 ", so {} {loads} only through the image's ld.so.cache",
                 cached.join(", ")
-            ));
+            );
         }
         for (soname, miss) in libs {
             if let Some(miss) = miss {
-                note.push_str(&format!(
+                let _ = write!(
+                    note,
                     ". The image's ld.so cannot find `{}` either, because ldconfig does not \
                      cache it under that name: {miss}",
                     escape_for_display(soname)
-                ));
+                );
             }
         }
         note
@@ -3955,21 +3958,25 @@ fn cpu_copy_note(
     let s = escape_for_display(soname);
     let mut note = format!("`{s}` ships from {}", printable(found));
     for (entry, name, copy) in &copies {
-        note.push_str(&format!(
+        let _ = write!(
+            note,
             ". On an Intel CPU that glibc names `{name}`, ld.so reads `$PLATFORM` in {} as \
              `{name}` and loads the copy in {} instead, which the image leaves out",
             entry.describe(),
             printable(copy.parent().unwrap_or(Path::new("/")))
-        ));
+        );
     }
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
     let direct = searched().any(|(dir, cpu)| cpu.is_none() && dir == shipped_dir)
         || reach.default_dirs.iter().any(|d| d == shipped_dir);
     match cache_miss(soname, found, source, reach.root).filter(|_| !direct) {
-        Some(miss) => note.push_str(&format!(
-            ". On such a CPU the image's ld.so cannot find `{s}` at all, because ldconfig does \
-             not cache the shipped copy under that name: {miss}"
-        )),
+        Some(miss) => {
+            let _ = write!(
+                note,
+                ". On such a CPU the image's ld.so cannot find `{s}` at all, because ldconfig does \
+                 not cache the shipped copy under that name: {miss}"
+            );
+        }
         None => note.push_str(". The image loads the shipped copy on every CPU"),
     }
     Some(note)
@@ -4704,7 +4711,7 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
         None => format!("read as {}", show(&at)),
     };
     if name.is_relative() {
-        read.push_str(&format!(", from the directory of {}", show(&edge.from)));
+        let _ = write!(read, ", from the directory of {}", show(&edge.from));
     }
     Some(read)
 }
@@ -10523,7 +10530,7 @@ pub(crate) mod tests {
         infos.insert(canonical(&bar), elf(&["libplug.so"], &[], &[], None));
         let includes = ["libplug.so".to_string()];
         let res = resolve_with(&exe, &Sysroot::new(root), &includes, &MapSource { infos }).unwrap();
-        assert!(res.missing.contains(&"libplug.so".to_string()), "{:?}", res);
+        assert!(res.missing.contains(&"libplug.so".to_string()), "{res:?}");
     }
 
     #[test]
