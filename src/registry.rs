@@ -1164,16 +1164,15 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn ows(s: &str) -> &str {
         s.trim_start_matches([' ', '\t'])
     }
-    // A quoted string's value with its escapes undone, and the text after its closing quote.
-    // `s` starts after the opening quote.
-    fn quoted(s: &str) -> Option<(String, &str)> {
-        let mut value = String::new();
+    // Passes `each` the characters of a quoted string with its escapes undone, and returns the
+    // text after its closing quote. `s` starts after the opening quote.
+    fn quoted(s: &str, mut each: impl FnMut(char)) -> Option<&str> {
         let mut chars = s.char_indices();
         loop {
             match chars.next()? {
-                (i, '"') => return Some((value, &s[i + 1..])),
-                (_, '\\') => value.push(chars.next()?.1),
-                (_, c) => value.push(c),
+                (i, '"') => return Some(&s[i + 1..]),
+                (_, '\\') => each(chars.next()?.1),
+                (_, c) => each(c),
             }
         }
     }
@@ -1183,7 +1182,11 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
         let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
         let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
         let (value, tail) = match after.strip_prefix('"') {
-            Some(q) => quoted(q)?,
+            Some(q) => {
+                let mut value = String::new();
+                let tail = quoted(q, |c| value.push(c))?;
+                (value, tail)
+            }
             None => {
                 let (value, tail) =
                     after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
@@ -1219,7 +1222,7 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
         rest = if !tchar(first) {
             // Not a key: step over the character, or over the whole quoted string it opens.
             match rest.strip_prefix('"') {
-                Some(q) => quoted(q).map_or("", |(_, tail)| tail),
+                Some(q) => quoted(q, |_| {}).unwrap_or(""),
                 None => &rest[first.len_utf8()..],
             }
         } else if let Some((name, value, tail)) = param(rest) {
@@ -2496,8 +2499,8 @@ mod tests {
     }
 
     // TASK-560: the auth-param grammar http-auth reads for oci-client, so both see one realm.
-    // The first rows differ from 2.6.2 in at least one key, on purpose: new forms, escapes, a `realm=` inside another
-    // key or value, and a repeated key.
+    // The first rows differ from 2.6.2 in at least one key, on purpose: new forms, escapes, a
+    // `realm=` inside another key or value, and a repeated key.
     #[test]
     fn extract_challenge_param_reads_params_as_http_auth_does() {
         for (challenge, realm, service) in [
@@ -3072,14 +3075,19 @@ mod tests {
     }
 
     // The read is linear: a resync stops at the nearest comma, space or tab, so no character is
-    // scanned again for each bad parameter. A quadratic read of this 1 MB challenge takes minutes.
+    // scanned again for each bad parameter. A quadratic read of this 1 MB challenge takes
+    // minutes, and the linear one well under a second, so the limit tells them apart on any host.
     #[test]
     fn a_long_run_of_bad_parameters_is_read_in_one_pass() {
-        let challenge = format!("Bearer {}realm=\"r\"", "a:b ".repeat(250_000));
-        assert_eq!(
-            extract_challenge_param(&challenge, "realm").as_deref(),
-            Some("r")
-        );
+        let (done, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let challenge = format!("Bearer {}realm=\"r\"", "a:b ".repeat(250_000));
+            let _ = done.send(extract_challenge_param(&challenge, "realm"));
+        });
+        let realm = read
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the read is not linear");
+        assert_eq!(realm.as_deref(), Some("r"));
     }
 
     #[test]

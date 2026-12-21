@@ -32,3 +32,9 @@
 ".."
 "/.."
 "/../"
+# TASK-657: the dynamic symbol names libc_kind (a libc defines both of the first two) and
+# references_dlopen compare.
+"__libc_start_main"
+"stdin"
+"dlopen"
+"dlmopen"
