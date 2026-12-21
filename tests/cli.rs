@@ -1835,8 +1835,7 @@ fn the_cli_image_and_add_lists_replace_the_config_files() {
     );
 }
 
-// `locale` and `include` show in their refusals, which name the merged list's entry. The fixture
-// is a glibc program, because a musl one refuses `--locale` for another reason.
+// `locale` and `include` show in their refusals, which name the merged list's entry.
 #[test]
 fn the_cli_locale_and_include_lists_replace_the_config_files() {
     let Some((bin, _)) = common::glibc_fixture() else {
