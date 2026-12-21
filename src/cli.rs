@@ -129,7 +129,7 @@ pub enum Format {
 
 /// Shells Scratchsmith generates completion scripts for. Deliberately just the
 /// three we document and exercise in CI, so `--help` lists exactly what is
-/// supported rather than clap_complete's wider (untested) set.
+/// supported rather than `clap_complete`'s wider (untested) set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[non_exhaustive] // may gain shells in a minor; not a stable exhaustive library API
 pub enum Shell {
@@ -167,6 +167,7 @@ pub struct Cli {
 
 /// The flags and positionals of `pack`.
 #[derive(clap::Args, Debug)]
+#[allow(clippy::struct_excessive_bools)] // each bool is a flag of `pack`, so contract
 pub struct PackArgs {
     /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
     /// ecosystem to build SOURCE with instead: `go`.
@@ -476,6 +477,10 @@ pub enum Command {
 
 /// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
 /// or a parse error, happens before the output is routed through a filter it would bypass.
+///
+/// # Errors
+///
+/// Fails when the command line is refused, which [`is_usage`] tells, or when the command fails.
 pub fn run_parsed(cli: Cli) -> Result<()> {
     dispatch(cli)
 }
@@ -638,6 +643,7 @@ struct Trace {
 }
 
 // The delivery flags: the CLI sinks, the config's `push`, and the flags the sink refusals name.
+#[allow(clippy::struct_excessive_bools)] // each bool is a flag or a config key of its own
 struct SinkFlags {
     push: Option<String>,
     oci_archive: Option<PathBuf>,
@@ -678,8 +684,8 @@ fn run_pack(mut args: PackArgs) -> Result<()> {
         format,
     };
     validate_pack_request(&request)?;
-    let sink = select_sink(flags, &request)?;
-    deliver(request, sink)
+    let sink = select_sink(&flags, &request)?;
+    deliver(request, &sink)
 }
 
 // Load the config file (if any), trace where its values are set, then apply a selected profile.
@@ -1096,7 +1102,7 @@ fn validate_pack_request(request: &PackRequest) -> Result<()> {
 // wins; `push` from the config/profile is only the default when no CLI sink flag was given —
 // otherwise a `[profile.ci]` `push` would silently override `--oci-archive`/`--no-build` and
 // turn a local pack into a registry publish.
-fn select_sink(flags: SinkFlags, request: &PackRequest) -> Result<crate::pack::Sink> {
+fn select_sink(flags: &SinkFlags, request: &PackRequest) -> Result<crate::pack::Sink> {
     let sink = if let Some(reference) = flags.push.clone() {
         crate::pack::Sink::Push(reference)
     } else if let Some(archive) = flags.oci_archive.clone() {
@@ -1132,7 +1138,7 @@ fn select_sink(flags: SinkFlags, request: &PackRequest) -> Result<crate::pack::S
         bail!(UsageError(conflict_message(
             conflict,
             &sink,
-            &flags,
+            flags,
             &request.trace
         )));
     }
@@ -1197,7 +1203,7 @@ fn conflict_message(
 
 // Build last, after every flag and config refusal: a build can take minutes. Then the pre-pack
 // hook, the pack, the report and the post-pack hook, once or on each change with --watch.
-fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
+fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     let PackRequest {
         target,
         hooks,
@@ -1380,11 +1386,10 @@ fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<Strin
                 .map_or(true, |r| r.digest().is_none())
         })
         .map(|e| {
-            let repo = e
-                .source
-                .parse::<oci_client::Reference>()
-                .map(|r| format!("{}/{}", r.registry(), r.repository()))
-                .unwrap_or_else(|_| e.source.clone());
+            let repo = e.source.parse::<oci_client::Reference>().map_or_else(
+                |_| e.source.clone(),
+                |r| format!("{}/{}", r.registry(), r.repository()),
+            );
             format!(
                 "index --sign source {} is a tag, which the registry resolved to {}. A tag \
                  can move, so the signature vouches for whatever image it named. A tag source \
@@ -1484,7 +1489,7 @@ mod tests {
             PushedDigest::Unreported("r@sha256:x".into()),
         ] {
             let report = index_report("r:1".into(), outcome(quiet), false).unwrap();
-            assert!(report.warnings.is_empty());
+            assert_eq!(report.warnings, [] as [String; 0]);
         }
         // With --sign the mismatch is a refusal, before cosign is ever run.
         let err = index_report("r:1".into(), outcome(mismatch()), true).unwrap_err();

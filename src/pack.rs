@@ -568,8 +568,8 @@ pub struct PackOptions {
     /// `--ca-certs` / `--tz` stage.
     pub add_files: Vec<AddFile>,
     /// ELF files to copy into the image with their shared libraries (`--add-binary
-    /// SRC[:DST]`). Each is read once and resolved like the packed binary, then copied from
-    /// that read.
+    /// SRC[:DST]`). Each is resolved like the packed binary, and its copy is of the read that
+    /// its libraries were resolved from.
     pub add_binaries: Vec<AddFile>,
     /// What a symlink the user named becomes in the image: the packed binary's own path,
     /// and each `--add-file` source (`--symlinks`). Defaults to the historical flattening.
@@ -2901,6 +2901,63 @@ mod tests {
             }
             let newer = report.warnings.iter().find(|w| w.contains("GLIBC_2.99"));
             assert_eq!(newer, None, "the versions of another file were judged");
+        }
+    }
+
+    fn remove(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // TASK-614. With nothing left at either path, the walk of each file's libraries, the checks
+    // and the copy have only the one read to go by.
+    #[test]
+    fn a_binary_removed_after_its_read_ships_as_read() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (result, out) =
+            packed_with_change_after_read(id, &base, PackOptions::default(), remove);
+        result.unwrap();
+        let original = std::fs::read(id).unwrap();
+        for image in [base.join("app"), "/usr/local/bin/tool".into()] {
+            let staged = std::fs::read(out.join(image.strip_prefix("/").unwrap())).unwrap();
+            assert!(staged == original, "{image:?}");
+        }
+    }
+
+    // TASK-614. As above for an added library in a musl image, whose walk also takes the program.
+    #[test]
+    fn a_library_added_to_a_musl_image_ships_as_read_when_removed_after() {
+        let musl_gcc = |args: &[&str], out: &Path, src: &Path| {
+            let mut cc = std::process::Command::new("musl-gcc");
+            cc.args(args).arg("-o").arg(out).arg(src).output()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (app, lib) = (base.join("app"), base.join("libadded.so"));
+        let src = base.join("m.c");
+        std::fs::write(&src, "int main(void){return 0;}\n").unwrap();
+        let built = required!(musl_gcc(&[], &app, &src).ok(), "musl-gcc is not installed");
+        assert!(built.status.success(), "{built:?}");
+        let built = musl_gcc(&["-shared", "-fPIC"], &lib, &src).unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let originals = [&app, &lib].map(|path| std::fs::read(path).unwrap());
+        let opts = PackOptions {
+            add_binaries: vec![AddFile {
+                src: lib.clone(),
+                dst: "/opt/libadded.so".into(),
+            }],
+            ..PackOptions::default()
+        };
+        let out = base.join("out");
+        AFTER_READ.with(|hook| hook.set(Some(remove)));
+        let result = pack(&app, &opts, Sink::Rootfs(out.clone()));
+        AFTER_READ.with(|hook| hook.set(None));
+        assert_eq!(result.unwrap().libc, Some(Libc::Musl));
+        let images = [app.strip_prefix("/").unwrap(), Path::new("opt/libadded.so")];
+        for (image, original) in images.into_iter().zip(originals) {
+            let staged = std::fs::read(out.join(image)).unwrap();
+            assert!(staged == original, "{image:?}");
         }
     }
 
