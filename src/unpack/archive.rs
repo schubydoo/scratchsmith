@@ -5,7 +5,8 @@ use super::blobs::{Blobs, Hashing, SPOOL_BUF};
 use super::headers::read_two_ways;
 use super::json::{checked_json, Doc};
 use super::limits::{
-    escape_tar_err, shown, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES, SHOWN_MAX,
+    escape_tar_err, gib, shown, Budget, Source, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES,
+    SHOWN_MAX,
 };
 use super::tar_guard::TarGuard;
 use crate::display::printable;
@@ -39,8 +40,8 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         .metadata()
         .with_context(|| format!("reading {}", printable(archive)))?;
     let mut budget = archive_budget(&meta);
-    let pipe = !meta.is_file();
-    let mut ar = tar::Archive::new(TarGuard::new(&file, budget, pipe));
+    let source = budget.source;
+    let mut ar = tar::Archive::new(TarGuard::new(&file, &budget));
     let mut at = HashMap::new();
     let mut end = 0u64;
     let mut index_bytes = None;
@@ -62,23 +63,9 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
             );
         };
         let kind = e.header().entry_type();
-        let digest = path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty());
-        let file = digest.is_some() || path == "index.json" || path == "manifest.json";
-        // A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or file at
-        // the blob directories, lets them read other bytes than the entry `unpack` verified.
-        // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
-        // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
-        // few header bytes can claim any size: this refuses one before reading it.
-        let dir = path == "blobs" || path == "blobs/sha256";
-        if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
-            bail!(
-                "refusing {} in the OCI archive: image tools read that name as a {}, and the \
-                 entry is not one",
-                shown(&stored, SHOWN_MAX),
-                if file { "file" } else { "directory" }
-            );
-        }
-        if !file {
+        let digest = blob_digest(&path);
+        refuse_misread_kind(kind, &path, &stored)?;
+        if !read_as_file(&path) {
             continue; // unused, so never read
         }
         // Two index.json entries (or `index.json` and `./index.json`) can name two images. Keeping
@@ -100,27 +87,24 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
             let again = at.contains_key(digest);
             let start = e.raw_file_position();
             let mut out = Hashing {
-                out: if again || !pipe {
+                out: if again || source == Source::File {
                     Box::new(std::io::sink()) as Box<dyn std::io::Write>
                 } else {
                     Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &spool))
                 },
                 hash: Sha256::new(),
             };
-            let len = read_bounded(
-                &mut e,
-                &mut budget,
-                MAX_ENTRY_BYTES,
-                pipe,
-                &stored,
-                &mut out,
-            )?;
+            let limit = EntryLimit {
+                name: &stored,
+                cap: MAX_ENTRY_BYTES,
+            };
+            let len = read_bounded(&mut e, &mut budget, limit, &mut out)?;
             out.flush()?;
             let actual = hex(out.hash.finalize());
             if actual != digest {
                 bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
             }
-            if !again && pipe {
+            if !again && source == Source::Pipe {
                 at.insert(digest.to_string(), (end, len));
                 end += len;
             } else if !again {
@@ -130,7 +114,11 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         }
         // Read whole into memory, so held to the JSON limit, not the entry limit.
         let mut buf = Vec::new();
-        read_bounded(&mut e, &mut budget, MAX_JSON_BYTES, pipe, &stored, &mut buf)?;
+        let limit = EntryLimit {
+            name: &stored,
+            cap: MAX_JSON_BYTES,
+        };
+        read_bounded(&mut e, &mut budget, limit, &mut buf)?;
         if path == "index.json" {
             index_bytes = Some(buf);
         } else {
@@ -145,13 +133,45 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
     drop(ar);
     Ok(Layout {
         blobs: Blobs {
-            file: if pipe { spool } else { file },
+            file: match source {
+                Source::File => file,
+                Source::Pipe => spool,
+            },
             at,
-            in_place: !pipe,
+            source,
         },
         index,
         docker_manifest,
     })
+}
+
+// The digest that a cleaned entry name gives, if it is a blob's.
+fn blob_digest(path: &str) -> Option<&str> {
+    path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty())
+}
+
+// Whether `unpack` and the image tools read the entry of this cleaned name as a file.
+fn read_as_file(path: &str) -> bool {
+    blob_digest(path).is_some() || path == "index.json" || path == "manifest.json"
+}
+
+// A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or
+// file at the blob directories, lets them read other bytes than the entry `unpack` verified.
+// The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
+// holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
+// few header bytes can claim any size: this refuses one before reading it.
+fn refuse_misread_kind(kind: tar::EntryType, path: &str, stored: &str) -> Result<()> {
+    let file = read_as_file(path);
+    let dir = path == "blobs" || path == "blobs/sha256";
+    if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
+        bail!(
+            "refusing {} in the OCI archive: image tools read that name as a {}, and the \
+             entry is not one",
+            shown(stored, SHOWN_MAX),
+            if file { "file" } else { "directory" }
+        );
+    }
+    Ok(())
 }
 
 // A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an
@@ -174,28 +194,38 @@ pub(super) fn clean_archive_name(name: &str) -> Option<String> {
 
 // The entries read can never hold more bytes than the archive file itself. A pipe reports no
 // length, so it gets a fixed budget.
-fn archive_budget(meta: &std::fs::Metadata) -> u64 {
+fn archive_budget(meta: &std::fs::Metadata) -> Budget {
     if meta.is_file() {
-        meta.len()
+        Budget {
+            left: meta.len(),
+            source: Source::File,
+        }
     } else {
-        MAX_PIPE_BYTES
+        Budget {
+            left: MAX_PIPE_BYTES,
+            source: Source::Pipe,
+        }
     }
 }
 
-// Copy one archive entry of at most `cap` bytes to `out`, charging it to `budget` (what the
-// archive can still hold), and return its length. Bytes past the budget were never stored in the
-// file, only synthesized by the reader. The cap holds for a large or a sparse file on disk, whose
-// budget is its length. `pipe` says the budget is `MAX_PIPE_BYTES`, so the error names the limit
-// that was hit.
+// The most bytes one archive entry may hold, and its stored name for an error.
+#[derive(Clone, Copy)]
+struct EntryLimit<'a> {
+    name: &'a str,
+    cap: u64,
+}
+
+// Copy one archive entry of at most `limit.cap` bytes to `out`, charging it to `budget`, and
+// return its length. Bytes past the budget were never stored in the file, only synthesized by the
+// reader. The cap holds for a large or a sparse file on disk, whose budget is its length.
 fn read_bounded(
     entry: impl Read,
-    budget: &mut u64,
-    cap: u64,
-    pipe: bool,
-    name: &str,
+    budget: &mut Budget,
+    limit: EntryLimit<'_>,
     out: &mut impl std::io::Write,
 ) -> Result<u64> {
-    let mut entry = entry.take((*budget).min(cap).saturating_add(1));
+    let EntryLimit { name, cap } = limit;
+    let mut entry = entry.take(budget.left.min(cap).saturating_add(1));
     let mut chunk = vec![0u8; SPOOL_BUF];
     let mut len = 0u64;
     loop {
@@ -221,20 +251,21 @@ fn read_bounded(
             shown(name, SHOWN_MAX)
         );
     }
-    if len > *budget && pipe {
+    if len > budget.left && budget.source == Source::Pipe {
         bail!(
-            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes (16 GiB); \
+            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes ({}); \
              refusing",
-            shown(name, SHOWN_MAX)
+            shown(name, SHOWN_MAX),
+            gib(MAX_PIPE_BYTES)
         );
     }
-    if len > *budget {
+    if len > budget.left {
         bail!(
             "OCI archive entry {} holds more bytes than the archive itself; refusing",
             shown(name, SHOWN_MAX)
         );
     }
-    *budget -= len;
+    budget.left -= len;
     Ok(len)
 }
 

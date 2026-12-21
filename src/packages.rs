@@ -42,6 +42,7 @@ pub enum PackagesOutput {
 /// A default output runs only where it has a reader: the text report drops `report`, and a
 /// pack with neither `--sbom` nor `--scan` drops `sbom`. Neither drop warns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // the outputs turn on in any combination
 pub struct PackagesSelection {
     pub report: bool,
     pub sbom: bool,
@@ -65,6 +66,10 @@ impl Default for PackagesSelection {
 impl PackagesSelection {
     /// Build a selection from the `--packages` values. Empty means the default. A `none`
     /// value must stand alone; combining it with an output is a usage error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `none` comes with another output.
     pub fn from_outputs(outputs: &[PackagesOutput]) -> Result<Self> {
         if outputs.is_empty() {
             return Ok(Self::default());
@@ -84,6 +89,7 @@ impl PackagesSelection {
     /// package list, so a pack that did not name `--packages` would run the lookup (most of
     /// the time of a small pack) for a list that no one sees. An explicit selection is kept
     /// as given: its warnings were asked for.
+    #[must_use]
     pub fn for_text_report(mut self) -> Self {
         if !self.explicit {
             self.report = false;
@@ -92,11 +98,13 @@ impl PackagesSelection {
     }
 
     /// True when any output is on, so the lookup is worth running.
+    #[must_use]
     pub fn any(&self) -> bool {
         self.report || self.sbom || self.image
     }
 
     /// True when the SBOM or the image output is on, so the lookup builds records.
+    #[must_use]
     pub fn needs_records(&self) -> bool {
         self.sbom || self.image
     }
@@ -105,12 +113,14 @@ impl PackagesSelection {
     /// selection can, so a pack that cannot write them fails instead of shipping an SBOM or
     /// an image that silently lacks what was asked for. For the default `sbom`, a host that
     /// cannot name the packages or build their records turns the output off instead.
+    #[must_use]
     pub fn requires_records(&self) -> bool {
         self.explicit && self.needs_records()
     }
 
     /// The record outputs that are on, as `--packages` spells them, for a message that names
     /// what to remove. Its value is used only when `needs_records` holds, so `sbom` is the rest.
+    #[must_use]
     pub fn records_label(&self) -> &'static str {
         match (self.sbom, self.image) {
             (true, true) => "sbom,image",
@@ -175,11 +185,13 @@ pub enum Manager {
 
 /// The package manager this host has a database for. dpkg is asked first: a Debian host can
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
+#[must_use]
 pub fn manager() -> Option<Manager> {
     manager_in(Path::new("/"))
 }
 
 /// [`manager`] for the database under `root` (`--sysroot`), read with this host's tools.
+#[must_use]
 pub fn manager_in(root: &Path) -> Option<Manager> {
     if dpkg_available_in(root) {
         Some(Manager::Dpkg)
@@ -229,6 +241,7 @@ fn unread_database(
 }
 
 /// True when this host has a dpkg database to ask.
+#[must_use]
 pub fn dpkg_available() -> bool {
     dpkg_available_in(Path::new("/"))
 }
@@ -257,6 +270,11 @@ fn dpkg_available_in(root: &Path) -> bool {
 ///
 /// `want_records` says whether the SBOM or image output is on. The rpm half reads every
 /// package on the host to build its records, so it skips that for a report-only pack.
+///
+/// # Errors
+///
+/// Fails when the package manager cannot answer. The error is a [`RecordsFailed`], which holds the
+/// owners, when only the rpm records failed.
 pub fn owners(
     manager: Manager,
     files: &[(PathBuf, PathBuf)],
@@ -269,6 +287,10 @@ pub fn owners(
 /// [`owners`] from the database under `root` (`--sysroot`). That database knows a file by its
 /// path inside the root, so each host path is asked without the root prefix, and a file from
 /// outside the root (the user's binary, an `--add-file`) is not asked: it names no package.
+///
+/// # Errors
+///
+/// As [`owners`], and when a link in the database would lead the host's tool out of `root`.
 pub fn owners_in(
     manager: Manager,
     root: &Path,
@@ -329,6 +351,7 @@ impl std::error::Error for RecordsFailed {}
 
 impl RecordsFailed {
     /// Why the records failed.
+    #[must_use]
     pub fn cause(&self) -> &anyhow::Error {
         &self.cause
     }
@@ -720,16 +743,16 @@ fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<
 // keeps the credit, and only if it is an owner too; otherwise nobody does.
 fn parse_search(stdout: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let mut diverted: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut diversions: BTreeMap<String, Option<String>> = BTreeMap::new();
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("diversion by ") {
             if let Some((diverter, path)) = rest.split_once(" from: /") {
-                diverted.insert(format!("/{path}"), Some(diverter.to_string()));
+                diversions.insert(format!("/{path}"), Some(diverter.to_string()));
             }
             continue;
         }
         if let Some(path) = line.strip_prefix("local diversion from: /") {
-            diverted.insert(format!("/{path}"), None);
+            diversions.insert(format!("/{path}"), None);
             continue;
         }
         if line.starts_with("local diversion to: ") {
@@ -744,7 +767,7 @@ fn parse_search(stdout: &str) -> Vec<(String, String)> {
             }
         }
     }
-    found.retain(|(package, path)| match diverted.get(path) {
+    found.retain(|(package, path)| match diversions.get(path) {
         None => true,
         Some(diverter) => {
             let name = package.split(':').next().unwrap_or(package);
@@ -878,6 +901,7 @@ impl StagedRecords {
     /// True when the records are a Berkeley DB rpm database (the backend before rpm 4.16).
     /// rpm gives those files a new identifier on every build, so two packs of the same
     /// input never give the same bytes. `Packages` is that backend's main file.
+    #[must_use]
     pub fn berkeley_db(&self) -> bool {
         self.files
             .iter()
@@ -934,6 +958,11 @@ fn skipped(err: anyhow::Error) -> anyhow::Error {
 /// this pack staged (the binary, a library, an `--add-file`), because the output directory
 /// starts empty. It is never replaced or removed behind the user's back. `protected` are the
 /// `--add-file` destinations, named in the error so the user knows which flag collided.
+///
+/// # Errors
+///
+/// The error is a [`RecordsSkipped`] when the records cannot be built or placed. Any other error is
+/// a failed write to `rootfs`.
 pub fn stage_records(
     rootfs: &Path,
     owners: &Owners,
@@ -944,6 +973,10 @@ pub fn stage_records(
 
 /// [`stage_records`] for owners read from the database under `root` (`--sysroot`): the
 /// os-release is that root's, which names the distribution the packages came from.
+///
+/// # Errors
+///
+/// As [`stage_records`].
 pub fn stage_records_in(
     rootfs: &Path,
     owners: &Owners,
@@ -2018,7 +2051,7 @@ mod tests {
         );
         // An answer for a path that was neither asked nor mapped is dropped.
         let found = [pair("stray", "/etc/other")];
-        assert!(credit(&found, &asked, &shorts).is_empty());
+        assert_eq!(credit(&found, &asked, &shorts), [] as [(String, String); 0]);
     }
 
     #[test]
@@ -2048,11 +2081,11 @@ mod tests {
         std::fs::write(root.join("usr/lib/x"), b"x").unwrap();
         let asked = vec!["/usr/lib/x".to_string(), "/usrlocal/x".to_string()];
         // Not merged: /lib/x is missing, so it is not the same file.
-        assert!(short_spellings(&root, &asked).is_empty());
+        assert_eq!(short_spellings(&root, &asked), [] as [(String, String); 0]);
         std::fs::create_dir_all(root.join("lib")).unwrap();
         std::fs::write(root.join("lib/x"), b"x").unwrap();
         // Same bytes in a separate file is still not merged.
-        assert!(short_spellings(&root, &asked).is_empty());
+        assert_eq!(short_spellings(&root, &asked), [] as [(String, String); 0]);
         std::fs::remove_dir_all(root.join("lib")).unwrap();
         std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
         // Merged: /usr/lib/x gains /lib/x, and /usrlocal/x is not under /usr.

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// How long `go install` may run before it is stopped. A cold module cache on a slow link can
 /// take minutes; a build still running after this has hung.
-const GO_INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
+const GO_INSTALL_LIMIT: Duration = Duration::from_mins(30);
 
 /// `GOFLAGS` for every build: no host paths in the binary, and no change to a `go.mod`.
 const GO_FLAGS: &str = "-trimpath -mod=readonly";
@@ -41,6 +41,7 @@ impl Ecosystem {
     pub const ALL: &'static [Ecosystem] = &[Ecosystem::Go];
 
     /// The word that names it on the command line, in `[fetch] ecosystem` and in the report.
+    #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Go => "go",
@@ -48,6 +49,7 @@ impl Ecosystem {
     }
 
     /// The ecosystem a command-line word names: an exact, lower-case match.
+    #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|e| e.word() == word)
     }
@@ -68,6 +70,7 @@ pub struct SourceSpec {
 
 impl SourceSpec {
     /// Where the program sits in the image.
+    #[must_use]
     pub fn image_path(&self) -> PathBuf {
         Path::new(IMAGE_BIN_DIR).join(&self.name)
     }
@@ -75,6 +78,10 @@ impl SourceSpec {
 
 /// Parse a Go source spec: a package path, `@`, and an exact version. The command line and
 /// the config decide it, so each refusal is a usage error, worded to say what to pass instead.
+///
+/// # Errors
+///
+/// The error is the message to show, when `spec` is not a package path with an exact version.
 pub fn parse_source_spec(spec: &str) -> std::result::Result<SourceSpec, String> {
     // A Go package path and version are printable ASCII. Refusing the rest first also keeps a
     // control character or line break out of every message below, which quote the spec.
@@ -184,6 +191,7 @@ fn check_version(package: &str, version: &str) -> std::result::Result<(), String
 
 /// A canonical semver version with a `v`: `vMAJOR.MINOR.PATCH`, an optional pre-release (which
 /// covers Go pseudo-versions), and `+incompatible` as the only build suffix, as Go writes it.
+#[must_use]
 pub fn is_exact_version(version: &str) -> bool {
     let Some(rest) = version.strip_prefix('v') else {
         return false;
@@ -370,24 +378,16 @@ fn go_env() -> Result<GoEnv> {
 
 /// Build `spec` with the host Go toolchain into a fresh temporary directory: for Linux on this
 /// host's architecture, with the local toolchain only, and with cgo on only when `cgo` is set.
+///
+/// # Errors
+///
+/// Fails when Go is missing or runs on another OS, when `go install` fails or runs past its time
+/// limit, and when it did not build the one program that `spec` names. With `cgo`, a musl host that
+/// is not `x86_64` is refused too.
 pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     let started = Instant::now();
     let env = go_env()?;
-    if env.gohostos != "linux" {
-        bail!(
-            "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
-             host",
-            env.gohostos
-        );
-    }
-    if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
-        bail!(
-            "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
-             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
-             on a glibc host",
-            env.gohostarch
-        );
-    }
+    check_go_host(&env, cgo)?;
     let mut warnings = ignored_settings(&env, |key| std::env::var(key).ok(), cgo);
     let dir = crate::tempdir::private_tempdir("scratchsmith-go-")
         .context("creating a directory for the Go build")?;
@@ -395,37 +395,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     std::fs::create_dir(&bin)
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
-    crate::stderr::line(format_args!("building {target} with go install"));
-    let mut command = go_command();
-    command
-        .args(["install", &target])
-        .env("GOBIN", &bin)
-        .env("GOOS", "linux")
-        .env("GOARCH", &env.gohostarch)
-        .env("CGO_ENABLED", if cgo { "1" } else { "0" })
-        .env("GOFLAGS", GO_FLAGS);
-    let status = crate::proc::run_streaming(
-        &mut command,
-        "go install",
-        &go_hint(),
-        GO_INSTALL_LIMIT,
-        crate::proc::Output::Step,
-    )?;
-    if !status.success() {
-        bail!("go install {target} failed ({status}); its messages are above");
-    }
-    let binary = bin.join(&spec.name);
-    let built: Vec<_> = std::fs::read_dir(&bin)
-        .with_context(|| format!("reading {}", crate::display::printable(&bin)))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .collect();
-    if built.len() != 1 || !binary.is_file() {
-        bail!(
-            "go install {target} did not build one program named {}: it wrote {}",
-            spec.name,
-            quoted_list(built.iter().map(|name| name.to_string_lossy()))
-        );
-    }
+    let binary = go_install(&target, &spec.name, &env, cgo, &bin)?;
     let info = build_info(&binary)?;
     if info.path != spec.package {
         bail!(
@@ -469,12 +439,67 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         source: PackedSource {
             image_path: spec.image_path(),
             report,
-            fetch_ms: started.elapsed().as_millis() as u64,
+            fetch_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         },
         warnings,
         labels,
         _dir: dir,
     })
+}
+
+// Refuse a host whose Go toolchain cannot build a program that scratchsmith packs.
+fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
+    if env.gohostos != "linux" {
+        bail!(
+            "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
+             host",
+            env.gohostos
+        );
+    }
+    if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
+        bail!(
+            "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
+             and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
+             on a glibc host",
+            env.gohostarch
+        );
+    }
+    Ok(())
+}
+
+// Run `go install <target>` into `bin`, and return the path of the one program it must build.
+fn go_install(target: &str, name: &str, env: &GoEnv, cgo: bool, bin: &Path) -> Result<PathBuf> {
+    crate::stderr::line(format_args!("building {target} with go install"));
+    let mut command = go_command();
+    command
+        .args(["install", target])
+        .env("GOBIN", bin)
+        .env("GOOS", "linux")
+        .env("GOARCH", &env.gohostarch)
+        .env("CGO_ENABLED", if cgo { "1" } else { "0" })
+        .env("GOFLAGS", GO_FLAGS);
+    let status = crate::proc::run_streaming(
+        &mut command,
+        "go install",
+        &go_hint(),
+        GO_INSTALL_LIMIT,
+        crate::proc::Output::Step,
+    )?;
+    if !status.success() {
+        bail!("go install {target} failed ({status}); its messages are above");
+    }
+    let binary = bin.join(name);
+    let built: Vec<_> = std::fs::read_dir(bin)
+        .with_context(|| format!("reading {}", crate::display::printable(bin)))?
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    if built.len() != 1 || !binary.is_file() {
+        bail!(
+            "go install {target} did not build one program named {name}: it wrote {}",
+            quoted_list(built.iter().map(|name| name.to_string_lossy()))
+        );
+    }
+    Ok(binary)
 }
 
 // The settings a build ignores, each with a warning. `GOOS`, `GOARCH` and `GOFLAGS` are read
@@ -606,7 +631,6 @@ fn match_prefix_patterns(globs: &str, target: &str) -> bool {
 
 // `path.Match` for `*` and `?`, which never match a `/`.
 fn glob_match(glob: &str, name: &str) -> bool {
-    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
     fn go(g: &[char], n: &[char]) -> bool {
         match g.split_first() {
             None => n.is_empty(),
@@ -617,6 +641,7 @@ fn glob_match(glob: &str, name: &str) -> bool {
             Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
         }
     }
+    let (g, n): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
     go(&g, &n)
 }
 
@@ -667,8 +692,8 @@ fn parse_build_info(text: &str) -> Result<BuildInfo> {
                 module = Some((
                     m.to_string(),
                     v.to_string(),
-                    rest.first().map(|s| s.to_string()),
-                ))
+                    rest.first().map(ToString::to_string),
+                ));
             }
             ["dep", d, ..] => deps.push(d.to_string()),
             _ => {}
@@ -903,7 +928,7 @@ mod tests {
             "github.com/o/r"
         ));
         // The same patterns apply to each dependency.
-        let deps = |list: &[&str]| list.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let deps = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
         let corp = env("", "corp.com", "");
         assert_eq!(
             unchecked_deps(&corp, "ex.com/m", &deps(&["golang.org/x/text"])),
@@ -972,14 +997,14 @@ mod tests {
             "GOTOOLCHAIN" => Some("local".to_string()),
             _ => None,
         };
-        assert!(ignored_settings(&quiet, var, false).is_empty());
+        assert_eq!(ignored_settings(&quiet, var, false), [] as [String; 0]);
         // With --cgo the two CGO_ENABLED values swap roles.
         assert_eq!(
             ignored_settings(&quiet, var, true),
             ["CGO_ENABLED=0 is ignored: --cgo (or `cgo = true` in [fetch]) builds with cgo on"]
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
-        assert!(ignored_settings(&quiet, on, true).is_empty());
+        assert_eq!(ignored_settings(&quiet, on, true), [] as [String; 0]);
     }
 
     #[test]

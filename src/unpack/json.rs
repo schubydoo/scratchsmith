@@ -1,4 +1,4 @@
-//! Image JSON, refused where Go's encoding/json reads a key another way than serde_json does.
+//! Image JSON, refused where Go's encoding/json reads a key another way than `serde_json` does.
 
 use super::limits::{shown, SHOWN_MAX};
 use anyhow::{bail, Result};

@@ -20,7 +20,7 @@
 use clap::{ArgAction, CommandFactory};
 use scratchsmith::cli::Cli;
 
-// By path and not through `tests/common`: this crate needs only `blessing`.
+// By path and not through `tests/common`: this crate needs only `blessing` and `rerun`.
 #[path = "../src/test_support.rs"]
 mod test_support;
 
@@ -145,17 +145,24 @@ fn bless_is_refused_in_ci() {
         assert!(test_support::blessing());
         return;
     }
-    let child = |ci: &str| {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "bless_is_refused_in_ci", "--nocapture"])
-            .envs([(CHILD, "1"), ("BLESS", "1"), ("CI", ci)])
-            .env_remove("SCRATCHSMITH_NO_CI_GATE")
-            .output()
-            .unwrap()
+    let child = |ci| {
+        let envs = [
+            (CHILD, "1"),
+            ("BLESS", "1"),
+            ("CI", ci),
+            // Empty counts as unset.
+            ("SCRATCHSMITH_NO_CI_GATE", ""),
+        ];
+        test_support::rerun("bless_is_refused_in_ci", envs)
     };
-    assert!(child("false").status.success());
-    let refused = child("true");
+    child("false").unwrap();
+    let refused = child("true").unwrap_err();
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success(), "{stderr}");
     assert!(stderr.contains("BLESS and CI are both set"), "{stderr}");
+}
+
+#[test]
+#[should_panic(expected = "the child did not run the test no_such_test to its end")]
+fn a_rerun_that_runs_no_test_panics() {
+    let _ = test_support::rerun("no_such_test", [("SCRATCHSMITH_TEST_NO_CHILD", "1")]);
 }

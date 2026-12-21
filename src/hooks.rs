@@ -43,6 +43,11 @@ pub struct Plan {
 impl Plan {
     /// Check the table's values and keep what will run. The refusals are parses that a value
     /// makes meaningless, so the caller reports them as usage errors. `from` names the file.
+    ///
+    /// # Errors
+    ///
+    /// The error is the message to show, when `timeout-secs` is 0 or a command is empty. Both are
+    /// checked even when the hooks are off.
     pub fn new(hooks: Hooks, no_hooks: bool, from: &str) -> std::result::Result<Plan, String> {
         if hooks.timeout_secs == Some(0) {
             return Err(format!(
@@ -73,10 +78,12 @@ impl Plan {
     }
 
     /// Whether any command will run.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pre_pack.is_empty() && self.post_pack.is_empty()
     }
 
+    #[must_use]
     pub fn has(&self, stage: Stage) -> bool {
         !self.commands(stage).is_empty()
     }
@@ -90,6 +97,10 @@ impl Plan {
 
     /// Run a stage's commands in order, and stop at the first that fails. Each argv is shown
     /// on stderr before it runs, since a config file is making this host run it.
+    ///
+    /// # Errors
+    ///
+    /// Fails at the first command that cannot start, exits non-zero or runs past the time limit.
     pub fn run(&self, stage: Stage, binary: &Path, report: Option<&Path>) -> Result<()> {
         let binary = std::path::absolute(binary)?;
         for argv in self.commands(stage) {
@@ -127,7 +138,7 @@ mod tests {
     fn hooks(pre: &[&[&str]], post: &[&[&str]]) -> Hooks {
         let list = |l: &[&[&str]]| {
             l.iter()
-                .map(|argv| argv.iter().map(|s| s.to_string()).collect())
+                .map(|argv| argv.iter().map(ToString::to_string).collect())
                 .collect()
         };
         Hooks {

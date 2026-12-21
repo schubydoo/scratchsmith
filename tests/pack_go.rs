@@ -784,12 +784,14 @@ fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
     // A holder that writes with no pause. Whether one of its writes lands inside the archive
     // depends on the scheduler: on one CPU the archive often goes out whole between them
     // (TASK-665). So the pack exits 0 only with the archive whole in the stream, and fails
-    // with the broken-archive error otherwise.
+    // with the broken-archive error otherwise. On the pipe, it can also fail with the refusal
+    // of a workflow command, for an archive that the filter would rewrite.
     let writer = "sh -c 'while :; do echo late; done'";
     let broken = "wrote to the stream while scratchsmith wrote the archive there";
     let command = "the runner would read as a workflow command";
     let whole_or_broken = |late: &Output, bytes: &[u8], rewritten: bool| {
         let text = String::from_utf8_lossy(bytes);
+        assert!(text.contains(warning), "{text}");
         if late.status.success() {
             assert!(
                 bytes.windows(archive.len()).any(|w| w == archive),

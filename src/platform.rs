@@ -23,6 +23,7 @@ impl Platform {
     /// but an alias that implies one (`armhf`, `armel`) matches only that variant. Both sides
     /// are read through `normalized`, so `x86_64` and `amd64` are one arch, and an arm64
     /// image that names no variant counts as `arm64/v8`.
+    #[must_use]
     pub fn matches(&self, os: &str, architecture: &str, variant: Option<&str>) -> bool {
         self.wanted()
             .matches(&normalized(os, architecture, variant))

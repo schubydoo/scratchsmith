@@ -149,6 +149,7 @@ mod tests {
             from: from.to_path_buf(),
             soname: soname.into(),
             to: Some(to.to_path_buf()),
+            ..DepEdge::default()
         };
         let resolution = |musl: bool, edges: Vec<DepEdge>| Resolution {
             interpreter: Some(ResolvedInterp {

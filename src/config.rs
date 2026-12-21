@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)] // an unknown key is a typo, not a silent no-op
+#[allow(clippy::struct_excessive_bools)] // each bool is a scratchsmith.toml key, so contract
 pub struct Config {
     /// The binary to pack, if not given on the command line.
     pub binary: Option<PathBuf>,
@@ -164,6 +165,10 @@ pub struct Hooks {
 impl Config {
     /// Read and parse a config file. A missing file or a syntax error is a clear
     /// error, never a panic.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read, is not TOML with only known keys, or nests profiles.
     pub fn load(path: &Path) -> Result<Config> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", crate::display::printable(path)))?;
@@ -248,6 +253,10 @@ impl Config {
     /// clear error. Profiles *augment*: booleans OR, `Option`s prefer the profile, non-empty
     /// vectors replace — the same "flags win" semantics the CLI uses over the file, so a
     /// profile adds to the base but cannot unset a base boolean.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the config has no profile `name`.
     pub fn select_profile(self, name: &str) -> Result<Config> {
         let Some(profile) = self.profile.get(name).cloned() else {
             let mut names: Vec<&String> = self.profile.keys().collect();
@@ -344,6 +353,7 @@ impl<T> OrBase for Vec<T> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn parses_a_full_config() {
@@ -670,9 +680,10 @@ mod tests {
             ("hooks.post-pack", r#"[["base"]]"#, r#"[["over"]]"#),
         ];
         let body = |value: fn(&Key) -> &'static str| {
-            KEYS.iter()
-                .map(|k| format!("{} = {}\n", k.0, value(k)))
-                .collect::<String>()
+            KEYS.iter().fold(String::new(), |mut body, k| {
+                writeln!(body, "{} = {}", k.0, value(k)).unwrap();
+                body
+            })
         };
         let (base_body, over_body) = (body(|k| k.1), body(|k| k.2));
         let base: Config = toml::from_str(&base_body).unwrap();
