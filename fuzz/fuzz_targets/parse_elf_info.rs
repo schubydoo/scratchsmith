@@ -20,8 +20,8 @@ fuzz_target!(|data: &[u8]| {
     }
     // TASK-554: the staged tree is read in blocks, and must find exactly the name a whole read
     // finds, at any block size. TASK-605: it keeps the name's first NAME_KEPT_MAX bytes and its
-    // length. It alone refuses a file with more than 65536 name starts, and the read here never
-    // fails, so that is its only error.
+    // length. It alone refuses a file with more than 65536 DT_SONAME entries to check, and the
+    // read here never fails, so that is its only error.
     use scratchsmith::ldcache::{TooManySonames, NAME_KEPT_MAX};
     for block in [3, 64, 4096] {
         let blocks =

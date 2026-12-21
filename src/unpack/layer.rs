@@ -1,0 +1,510 @@
+//! Apply one layer to the target directory: its whiteouts, then its entries, with the setuid,
+//! setgid and mode records that `unpack` keeps across layers.
+
+use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
+use super::scan::{
+    clean_marker_path, entry_rel, hard_link_rel, is_marker, read_paths_two_ways, scan_layer,
+};
+use super::walk::{
+    chmod_fd, clear_dir, held_root, make_dir_in_root, open_dir_handle, open_dir_in_root, remove_at,
+    walk_in_root_at, DirId, Walk,
+};
+use crate::display::printable;
+use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::{Read, Seek};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+
+// What extraction remembers across layers, keyed by image path.
+#[derive(Default)]
+pub(super) struct Applied {
+    // The paths whose setuid or setgid bit this extraction cleared, as the final image has
+    // them: a later layer that rewrites a path without the bit, or a whiteout that deletes
+    // it, takes it off again.
+    pub(super) setid: std::collections::BTreeSet<PathBuf>,
+    // Directory modes without owner rwx, held back until the last layer so that a user who is
+    // not root can still write into the directory. The setuid and setgid bits are masked.
+    pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
+    // The entries and directories made so far, against MAX_IMAGE_ENTRIES.
+    made: u64,
+    // The path bytes ever added to the two records above and to `linked_names`, against
+    // MAX_RECORD_BYTES.
+    recorded: u64,
+    // Hard links (TASK-375). Docker sets a link entry's mode on the file that the link and its
+    // target share, so whether that file is setuid or setgid is the last such entry's word,
+    // for every name of it. `linked_names` holds each target and link name, and `linked`
+    // the setuid or setgid state that the last entry gave each file, by its identity.
+    linked_names: std::collections::BTreeSet<PathBuf>,
+    linked: HashMap<DirId, bool>,
+}
+
+impl Applied {
+    // Count `n` more files, directories or links made in the image.
+    fn make(&mut self, n: u64) -> Result<()> {
+        self.made += n;
+        if self.made > MAX_IMAGE_ENTRIES {
+            bail!(
+                "the image's layers make more than {MAX_IMAGE_ENTRIES} files, directories and \
+                 links in all; refusing"
+            );
+        }
+        Ok(())
+    }
+
+    // Record whether `image` is setuid or setgid.
+    fn mark_setid(&mut self, image: &Path, setid: bool) -> Result<()> {
+        if !setid {
+            self.setid.remove(image);
+        } else if self.setid.insert(image.to_path_buf()) {
+            self.record(image)?;
+        }
+        Ok(())
+    }
+
+    // Charge a path newly added to the setid, dir_modes or linked_names record.
+    fn record(&mut self, image: &Path) -> Result<()> {
+        self.recorded += image.as_os_str().len() as u64;
+        if self.recorded > MAX_RECORD_BYTES {
+            bail!(
+                "the image's setuid, setgid, restricted directory and hard link paths run past \
+                 {MAX_RECORD_BYTES} bytes in all; refusing"
+            );
+        }
+        Ok(())
+    }
+}
+
+// Drop everything under `path` from both records, and `path` itself unless `keep_self`: a
+// whiteout removed them. `Path` orders by component, so the descendants sit right after
+// `path`, and a range walk touches only them. A `retain` over the whole record per whiteout
+// would let a hostile layer make this quadratic.
+fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
+    let under = |p: &&PathBuf| p.starts_with(path);
+    let gone_too = |p: &&PathBuf| !(keep_self && p.as_path() == path);
+    let gone: Vec<PathBuf> = applied
+        .setid
+        .range(path.to_path_buf()..)
+        .take_while(under)
+        .filter(gone_too)
+        .cloned()
+        .collect();
+    for p in gone {
+        applied.setid.remove(&p);
+    }
+    let gone: Vec<PathBuf> = applied
+        .dir_modes
+        .range(path.to_path_buf()..)
+        .map(|(p, _)| p)
+        .take_while(under)
+        .filter(gone_too)
+        .cloned()
+        .collect();
+    for p in gone {
+        applied.dir_modes.remove(&p);
+    }
+}
+
+// Apply one layer's tar into `dest`: first honor its whiteouts (deletions of lower layers),
+// then extract its real files. Both paths refuse anything that escapes `dest`.
+pub(super) fn apply_layer<R: Read + Seek>(
+    mut tar: R,
+    dest: &Path,
+    applied: &mut Applied,
+) -> Result<usize> {
+    let dest_canon =
+        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
+
+    // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
+    // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
+    // the directory.
+    // Every marker path is cleaned before any is applied, so a refused one leaves `dest` as it
+    // was.
+    let scan = scan_layer(&mut tar)?;
+    // Refuse a layer that holds more entries than the image may make before it changes
+    // anything. The walks below count the parent directories that entries make too.
+    if applied.made + scan.entries.len() as u64 > MAX_IMAGE_ENTRIES {
+        applied.make(scan.entries.len() as u64)?;
+    }
+    let markers = scan
+        .markers
+        .iter()
+        .map(|p| clean_marker_path(p))
+        .collect::<Result<Vec<_>>>()?;
+    read_paths_two_ways(&dest_canon, &scan.entries, &markers)?;
+    for path in markers {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if let Some(stripped) = name.as_bytes().strip_prefix(b".wh.") {
+            let stripped = OsStr::from_bytes(stripped);
+            apply_whiteout(
+                &dest_canon,
+                dest,
+                path.parent().unwrap_or(Path::new("")),
+                stripped,
+                applied,
+            )?;
+        }
+    }
+
+    // Pass 2: real files (skip the whiteout markers themselves).
+    let mut count = 0usize;
+    tar.rewind().context("reading the layer again")?;
+    let mut ar = tar::Archive::new(tar);
+    ar.set_preserve_permissions(true);
+    // Never apply setuid/setgid from the archive: extracted files belong to whoever runs
+    // unpack, so a kept bit plants a setuid binary owned by that user (root, run as root).
+    // The mask is applied after preserve, so the sticky bit and 0o777 stay as authored.
+    ar.set_mask(0o6000);
+    ar.set_overwrite(true);
+    // The symlinks this layer writes, by identity. The walk to an entry's parent follows only
+    // these (TASK-430): a path through one of them to a lower layer's link would otherwise get
+    // past pass 1, which reads the path's text only.
+    let mut own_links: std::collections::HashSet<DirId> = std::collections::HashSet::new();
+    // The root, opened at the first entry and held for the pass, so an entry does not open it
+    // again by path.
+    let mut root_fd = None;
+    let mut fast = true;
+    for entry in ar.entries()? {
+        let mut e = entry.map_err(escape_tar_err)?;
+        // scan_layer refused every other entry that a runtime reads another way.
+        if e.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
+        let path = e.path()?.into_owned();
+        if is_marker(&path) {
+            continue;
+        }
+        let rel = entry_rel(&path)?;
+        // Only `/` or `.`: that names `dest` itself, which tar leaves alone.
+        let Some(name) = rel.file_name().map(OsStr::to_os_string) else {
+            count += 1;
+            continue;
+        };
+        // The parent is walked inside the image, so a symlink this layer made earlier is
+        // followed as the runtime follows it. tar resolved it on the host. A symlink from an
+        // earlier layer was refused in pass 1 when the path names it (TASK-315), and here when
+        // the walk reaches it through one of this layer's links (TASK-430).
+        let parent_rel = rel.parent().unwrap_or(Path::new(""));
+        let mut made = 0;
+        let extracting = || format!("extracting {}", shown(path.display(), SHOWN_MAX));
+        let root = held_root(&mut root_fd, &dest_canon, parent_rel).with_context(extracting)?;
+        let (parent, parent_image) = make_dir_in_root(
+            &dest_canon,
+            root,
+            parent_rel,
+            &own_links,
+            &mut made,
+            &mut fast,
+        )
+        .with_context(extracting)?;
+        applied.make(made as u64 + 1)?;
+        let image = parent_image.join(&name);
+        let kind = e.header().entry_type();
+        replace_existing(
+            &parent,
+            &dest.join(parent_rel),
+            &name,
+            &image,
+            kind.is_dir(),
+            applied,
+        )?;
+        // The mask clears the bits on disk; remember where, so the report can say so.
+        let setid = e.header().mode().is_ok_and(|m| m & 0o6000 != 0);
+        applied.mark_setid(&image, setid)?;
+        if kind.is_hard_link() {
+            let target = hard_link_in_root(&dest_canon, root, &mut e, &path, &parent, &name)?;
+            link_mode(&mut e, &parent, &name, &image, &target, setid, applied)?;
+        } else {
+            // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
+            // kernel starts from that directory. The path stays short however deep the entry is
+            // (a full host path past PATH_MAX failed, TASK-251), and a symlink swapped into the
+            // path after the walk cannot move the write. `chmod_fd` already relies on /proc.
+            let target = Path::new(&format!("/proc/self/fd/{}", parent.as_raw_fd())).join(&name);
+            e.unpack(&target).map_err(escape_tar_err).with_context(|| {
+                format!(
+                    "extracting {} through /proc/self/fd (is /proc mounted?)",
+                    shown(image.display(), SHOWN_MAX)
+                )
+            })?;
+            // A new file can take the inode number of a linked file that is gone.
+            if !applied.linked.is_empty() {
+                if let Ok(stat) =
+                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                {
+                    applied.linked.remove(&DirId::of(&stat));
+                }
+            }
+            if kind.is_symlink() {
+                let stat =
+                    rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+                own_links.insert(DirId::of(&stat));
+            }
+        }
+        if kind.is_dir() {
+            hold_dir_mode(
+                &parent,
+                &name,
+                &image,
+                e.header().mode().map_err(escape_tar_err)?,
+                applied,
+            )?;
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+// Honor one whiteout marker. `stripped` is the marker name minus the `.wh.` prefix, so an
+// opaque marker (`.wh..wh..opq`) arrives as `.wh..opq`. The parent is opened one directory at
+// a time with `dest` as the root, and the deletion runs relative to that open directory. A
+// path is never resolved twice, so a symlink swapped in after the walk (a local user with
+// write access inside `dest`) cannot carry the deletion outside.
+// The setuid/setgid record is updated only where something is deleted, after every early
+// return, so a marker the extractor refuses (`.wh.` alone names the root) cannot erase it.
+fn apply_whiteout(
+    dest_canon: &Path,
+    dest: &Path,
+    parent: &Path,
+    stripped: &OsStr,
+    applied: &mut Applied,
+) -> Result<()> {
+    // `.wh.` alone, or a marker naming `.`/`..`/a path, is not a single-file deletion.
+    if stripped.is_empty()
+        || stripped == "."
+        || stripped == ".."
+        || stripped.as_bytes().contains(&b'/')
+    {
+        return Ok(());
+    }
+    // The joined path is for messages only; `None` is a `..` or an absolute entry path.
+    let Some(shown_dir) = safe_join(dest, parent) else {
+        return Ok(());
+    };
+    // `image` is where the walk landed, so a marker under `lib -> usr/lib` clears the record
+    // of the file it deleted, under `/usr/lib`.
+    let Some((dir, image)) = open_dir_in_root(dest_canon, parent)? else {
+        return Ok(()); // absent, or not a directory — nothing to delete
+    };
+    if stripped == ".wh..opq" {
+        // An opaque marker clears the directory's contents, not the directory.
+        clear_dir(&dir, &shown_dir)?;
+        forget_under(applied, &image, true);
+    } else {
+        remove_at(&dir, stripped, &shown_dir)?;
+        forget_under(applied, &image.join(stripped), false);
+    }
+    Ok(())
+}
+
+// The OCI rule for an entry over an existing path: a directory over a directory keeps the
+// directory, and anything else replaces what is there. tar replaces only a regular file (a
+// hard link, a symlink over a directory, a type change all fail), so remove the rest here,
+// through the opened parent as a whiteout does, so no path is resolved twice.
+// `dir` is the entry's parent, `shown_dir` names it in messages, and `image` is the entry.
+fn replace_existing(
+    dir: &OwnedFd,
+    shown_dir: &Path,
+    name: &OsStr,
+    image: &Path,
+    entry_is_dir: bool,
+    applied: &mut Applied,
+) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!("stat {}", shown(shown_dir.join(name).display(), SHOWN_MAX))
+            })
+        }
+    };
+    let was_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
+    if was_dir && entry_is_dir {
+        return Ok(());
+    }
+    remove_at(dir, name, shown_dir)?;
+    // The caller sets the path's own setid record next, so dropping it here costs nothing.
+    if was_dir {
+        forget_under(applied, image, false);
+    }
+    Ok(())
+}
+
+// A hard link's target is walked inside the image too, and the link is made between the two
+// opened parents. linkat never follows a symlink, as link(2) does not.
+fn hard_link_in_root<R: Read>(
+    dest_canon: &Path,
+    root_fd: BorrowedFd<'_>,
+    e: &mut tar::Entry<'_, R>,
+    path: &Path,
+    parent: &OwnedFd,
+    name: &OsStr,
+) -> Result<PathBuf> {
+    use rustix::fs::AtFlags;
+    let (src, src_parent, src_name) = hard_link_rel(e, path)?;
+    let shown_src = || shown(src.display(), SHOWN_MAX);
+    let Some((src_dir, src_image)) =
+        walk_in_root_at(dest_canon, root_fd, &src_parent, Walk::Strict, None, &mut 0)?
+    else {
+        bail!("hard link target {} does not exist", shown_src());
+    };
+    rustix::fs::linkat(&src_dir, &src_name, parent, name, AtFlags::empty()).with_context(|| {
+        format!(
+            "hard linking {} to {}",
+            shown_src(),
+            shown(path.display(), SHOWN_MAX)
+        )
+    })?;
+    Ok(src_image.join(src_name))
+}
+
+// Docker sets a hard-link entry's mode on the file that the link and its target share, unless
+// that file is a symlink (TASK-375). Do the same, with the setuid and setgid bits cleared as
+// for any entry, and note the bits for that file, which `settle_links` gives every name of it.
+fn link_mode<R: Read>(
+    e: &mut tar::Entry<'_, R>,
+    parent: &OwnedFd,
+    name: &OsStr,
+    image: &Path,
+    target: &Path,
+    setid: bool,
+    applied: &mut Applied,
+) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let stat = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+        return Ok(());
+    }
+    let mode = e.header().mode().map_err(escape_tar_err)? & 0o7777 & !0o6000;
+    let fd = rustix::fs::openat(
+        parent,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
+    chmod_fd(&fd, mode, image)?;
+    for path in [target, image] {
+        if applied.linked_names.insert(path.to_path_buf()) {
+            applied.record(path)?;
+        }
+    }
+    applied.linked.insert(DirId::of(&stat), setid);
+    Ok(())
+}
+
+// Give every name of a hard-linked file the setuid or setgid state that the last entry set on
+// that file. A name that a later entry replaced or a whiteout deleted is another file now, or
+// none, and keeps what its own entry said. So does a name whose parent now resolves through a
+// symlink to another directory, as it names the file only by that path, and a name that is a
+// directory now: a hard-linked file never is, but a new directory can reuse its inode.
+pub(super) fn settle_links(dest_canon: &Path, applied: &mut Applied) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    let names = std::mem::take(&mut applied.linked_names);
+    for image in &names {
+        let (Some(parent), Some(name)) = (image.parent(), image.file_name()) else {
+            continue;
+        };
+        let Some((dir, resolved)) = open_dir_in_root(dest_canon, parent)? else {
+            continue;
+        };
+        if resolved != parent {
+            continue;
+        }
+        let Ok(stat) = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            continue;
+        }
+        if let Some(&setid) = applied.linked.get(&DirId::of(&stat)) {
+            applied.mark_setid(image, setid)?;
+        }
+    }
+    Ok(())
+}
+
+// tar has just set the directory `path` to the mode its entry names. When that mode lacks
+// owner rwx, a user who is not root could not write the entries that follow, so record the
+// mode for `restore_dir_modes` and open the directory up to its owner until then.
+fn hold_dir_mode(
+    parent: &OwnedFd,
+    name: &OsStr,
+    image: &Path,
+    mode: u32,
+    applied: &mut Applied,
+) -> Result<()> {
+    let wanted = mode & 0o7777 & !0o6000;
+    if wanted & 0o700 == 0o700 {
+        applied.dir_modes.remove(image);
+        return Ok(());
+    }
+    let fd = open_dir_handle(parent, name)
+        .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))?;
+    chmod_fd(&fd, wanted | 0o700, image)?;
+    if applied
+        .dir_modes
+        .insert(image.to_path_buf(), wanted)
+        .is_none()
+    {
+        applied.record(image)?;
+    }
+    Ok(())
+}
+
+// Set each held-back directory mode, children before parents: `Path` orders by component, so
+// a directory's descendants sort right after it, and the reverse walk reaches them first, while
+// every directory above is still open to its owner. A directory that a later layer removed or
+// replaced is skipped.
+pub(super) fn restore_dir_modes(
+    dest_canon: &Path,
+    modes: &std::collections::BTreeMap<PathBuf, u32>,
+) -> Result<()> {
+    use rustix::io::Errno;
+    for (image, &mode) in modes.iter().rev() {
+        let Some(name) = image.file_name() else {
+            continue;
+        };
+        let Some((parent, _)) =
+            open_dir_in_root(dest_canon, image.parent().unwrap_or(Path::new("/")))?
+        else {
+            continue;
+        };
+        let fd = match open_dir_handle(&parent, name) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("opening {}", shown(image.display(), SHOWN_MAX)))
+            }
+        };
+        chmod_fd(&fd, mode, image)?;
+    }
+    Ok(())
+}
+
+// Join `rel` under `dest`, refusing any component that could escape it (`..`, absolute).
+fn safe_join(dest: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut out = dest.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(c) => out.push(c),
+            Component::CurDir => {}
+            _ => return None, // ParentDir / RootDir / Prefix would escape dest
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;

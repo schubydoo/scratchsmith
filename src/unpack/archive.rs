@@ -1,0 +1,245 @@
+//! Read the OCI-layout tarball: its index.json, its manifest.json, and each blob, checked
+//! against its digest.
+
+use super::blobs::{Blobs, Hashing, SPOOL_BUF};
+use super::headers::read_two_ways;
+use super::json::{checked_json, Doc};
+use super::limits::{
+    escape_tar_err, shown, MAX_ENTRY_BYTES, MAX_JSON_BYTES, MAX_PIPE_BYTES, SHOWN_MAX,
+};
+use super::tar_guard::TarGuard;
+use crate::display::printable;
+use crate::image::hex;
+use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{Read, Write as _};
+use std::path::Path;
+
+// What `read_archive` takes out of the OCI-layout tarball.
+#[derive(Debug)]
+pub(super) struct Layout {
+    // Each blob, verified, in the archive file or in a spool file.
+    pub(super) blobs: Blobs,
+    // index.json, parsed.
+    pub(super) index: serde_json::Value,
+    // A Docker-format manifest.json, as `docker save` writes beside the OCI layout, unparsed.
+    pub(super) docker_manifest: Option<Vec<u8>>,
+}
+
+// Read every blob, index.json and manifest.json out of the OCI-layout tarball, verifying each
+// blob's bytes hash to the digest in its name — a tampered archive fails loudly rather than
+// extracting. Each blob is hashed as it streams past, so no layer is held in memory. An archive
+// file's blobs stay where they are, to be read again through the same descriptor. A pipe cannot
+// be read again, so its blobs are copied to the spool file `spool`.
+pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layout> {
+    let file =
+        std::fs::File::open(archive).with_context(|| format!("opening {}", printable(archive)))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("reading {}", printable(archive)))?;
+    let mut budget = archive_budget(&meta);
+    let pipe = !meta.is_file();
+    let mut ar = tar::Archive::new(TarGuard::new(&file, budget, pipe));
+    let mut at = HashMap::new();
+    let mut end = 0u64;
+    let mut index_bytes = None;
+    let mut docker_manifest = None;
+    for entry in ar.entries().context("reading OCI archive")? {
+        let mut e = entry.map_err(escape_tar_err)?;
+        if read_two_ways(&mut e, "the OCI archive")? {
+            continue;
+        }
+        let stored = e.path()?.to_string_lossy().into_owned();
+        // Match the name as the tools that extract the archive read it: `tar -cf img.tar .`
+        // inside a layout directory stores `./index.json`, and `/index.json`, `a/../index.json`
+        // or `index.json/` name the same file to them. So no alias can hide a second index
+        // from the check below. Errors still quote the stored name.
+        let Some(path) = clean_archive_name(&stored) else {
+            bail!(
+                "refusing {} in the OCI archive: the name climbs above the archive's root",
+                shown(&stored, SHOWN_MAX)
+            );
+        };
+        let kind = e.header().entry_type();
+        let digest = path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty());
+        let file = digest.is_some() || path == "index.json" || path == "manifest.json";
+        // A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or file at
+        // the blob directories, lets them read other bytes than the entry `unpack` verified.
+        // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
+        // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
+        // few header bytes can claim any size: this refuses one before reading it.
+        let dir = path == "blobs" || path == "blobs/sha256";
+        if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
+            bail!(
+                "refusing {} in the OCI archive: image tools read that name as a {}, and the \
+                 entry is not one",
+                shown(&stored, SHOWN_MAX),
+                if file { "file" } else { "directory" }
+            );
+        }
+        if !file {
+            continue; // unused, so never read
+        }
+        // Two index.json entries (or `index.json` and `./index.json`) can name two images. Keeping
+        // the last one silently could unpack an image other tools never show. Refuse before
+        // reading the second. A second manifest.json is the same for `docker load`.
+        if (path == "index.json" && index_bytes.is_some())
+            || (path == "manifest.json" && docker_manifest.is_some())
+        {
+            bail!(
+                "refusing a second {path} ({}) in the OCI archive: it is not clear which image to unpack",
+                shown(&stored, SHOWN_MAX)
+            );
+        }
+        if let Some(digest) = digest {
+            // A copy of a blob already seen is hashed and charged, but not stored again, so a
+            // small piped archive cannot repeat one large blob to fill the target's file system.
+            // tar reads a blob entry (a plain file, checked above) as its bytes in the archive
+            // from `start`, which is where an archive file's blob is read again.
+            let again = at.contains_key(digest);
+            let start = e.raw_file_position();
+            let mut out = Hashing {
+                out: if again || !pipe {
+                    Box::new(std::io::sink()) as Box<dyn std::io::Write>
+                } else {
+                    Box::new(std::io::BufWriter::with_capacity(SPOOL_BUF, &spool))
+                },
+                hash: Sha256::new(),
+            };
+            let len = read_bounded(
+                &mut e,
+                &mut budget,
+                MAX_ENTRY_BYTES,
+                pipe,
+                &stored,
+                &mut out,
+            )?;
+            out.flush()?;
+            let actual = hex(out.hash.finalize());
+            if actual != digest {
+                bail!("blob sha256:{} does not match its content (got sha256:{actual}) — tampered archive", shown(digest, SHOWN_MAX));
+            }
+            if !again && pipe {
+                at.insert(digest.to_string(), (end, len));
+                end += len;
+            } else if !again {
+                at.insert(digest.to_string(), (start, len));
+            }
+            continue;
+        }
+        // Read whole into memory, so held to the JSON limit, not the entry limit.
+        let mut buf = Vec::new();
+        read_bounded(&mut e, &mut budget, MAX_JSON_BYTES, pipe, &stored, &mut buf)?;
+        if path == "index.json" {
+            index_bytes = Some(buf);
+        } else {
+            docker_manifest = Some(buf);
+        }
+    }
+    let index = checked_json(
+        &index_bytes.context("archive has no index.json — not an OCI image layout")?,
+        Doc::Manifest,
+    )
+    .context("parsing index.json")?;
+    drop(ar);
+    Ok(Layout {
+        blobs: Blobs {
+            file: if pipe { spool } else { file },
+            at,
+            in_place: !pipe,
+        },
+        index,
+        docker_manifest,
+    })
+}
+
+// A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an
+// extracting tool writes the entry: `.` parts and repeated or trailing `/` drop, and `..` takes
+// back the part before it. `None` for a name that climbs above the root, which those tools
+// refuse. The root itself is "".
+pub(super) fn clean_archive_name(name: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+// The entries read can never hold more bytes than the archive file itself. A pipe reports no
+// length, so it gets a fixed budget.
+fn archive_budget(meta: &std::fs::Metadata) -> u64 {
+    if meta.is_file() {
+        meta.len()
+    } else {
+        MAX_PIPE_BYTES
+    }
+}
+
+// Copy one archive entry of at most `cap` bytes to `out`, charging it to `budget` (what the
+// archive can still hold), and return its length. Bytes past the budget were never stored in the
+// file, only synthesized by the reader. The cap holds for a large or a sparse file on disk, whose
+// budget is its length. `pipe` says the budget is `MAX_PIPE_BYTES`, so the error names the limit
+// that was hit.
+fn read_bounded(
+    entry: impl Read,
+    budget: &mut u64,
+    cap: u64,
+    pipe: bool,
+    name: &str,
+    out: &mut impl std::io::Write,
+) -> Result<u64> {
+    let mut entry = entry.take((*budget).min(cap).saturating_add(1));
+    let mut chunk = vec![0u8; SPOOL_BUF];
+    let mut len = 0u64;
+    loop {
+        let n = match entry.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        out.write_all(&chunk[..n])?;
+        len += n as u64;
+    }
+    if len > cap {
+        let mib = if cap >= 1 << 20 {
+            // Every MiB-sized cap is a whole number of MiB, so this never rounds down.
+            debug_assert_eq!(cap % (1 << 20), 0);
+            format!(" ({} MiB)", cap >> 20)
+        } else {
+            String::new()
+        };
+        bail!(
+            "OCI archive entry {} is larger than {cap} bytes{mib}; refusing",
+            shown(name, SHOWN_MAX)
+        );
+    }
+    if len > *budget && pipe {
+        bail!(
+            "OCI archive entry {} takes the piped archive past {MAX_PIPE_BYTES} bytes (16 GiB); \
+             refusing",
+            shown(name, SHOWN_MAX)
+        );
+    }
+    if len > *budget {
+        bail!(
+            "OCI archive entry {} holds more bytes than the archive itself; refusing",
+            shown(name, SHOWN_MAX)
+        );
+    }
+    *budget -= len;
+    Ok(len)
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;
