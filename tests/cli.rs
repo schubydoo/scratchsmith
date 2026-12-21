@@ -3962,6 +3962,142 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
+// TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
+// and are gone after the pack, also when one of the two fails.
+#[test]
+fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("no dpkg database on this host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let failing = format!("{FAKE_RECORD_READER}\n").replace("\nexit 0\n", "\nexit 3\n");
+    assert!(failing.ends_with("exit 3\n"), "{failing}");
+    let ok = FAKE_RECORD_READER;
+    for (name, syft, grype, asked) in [
+        ("both", ok, ok, "syft records\ngrype records\n"),
+        ("no-sbom", &failing, ok, "syft records\n"),
+        ("no-scan", ok, &failing, "syft records\ngrype records\n"),
+    ] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let tools = fake_tools(&dir, &[("syft", syft), ("grype", grype)]);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--sbom", "--scan", "--sbom-file"])
+            .arg(dir.join("sbom.json"))
+            .arg("-o")
+            .arg(dir.join("out"))
+            .arg(bin)
+            .env("PATH", &tools)
+            .env("ASKED", dir.join("asked"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), name == "both", "{name}: {stderr}");
+        let log = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert_eq!(log, asked, "{name}: {stderr}");
+        assert!(dir.join("out/etc/passwd").exists(), "{name}: {stderr}");
+        assert!(!dir.join("out/var/lib/dpkg").exists(), "{name}: {stderr}");
+    }
+}
+
+// TASK-486: the --upx warning points at --smoke, unless the pack already runs it.
+#[test]
+fn the_upx_warning_names_smoke_only_when_it_is_off() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // The fake engine takes the image, and its `run` exits 0.
+    let tools = fake_tools(tmp.path(), &[("upx", "exit 0"), ("docker", "exit 0")]);
+    for (extra, hint) in [(&[][..], true), (&["--smoke"][..], false)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "--upx", "--packages", "none"])
+            .args(extra)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{extra:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let warnings = report["warnings"].to_string();
+        assert!(warnings.contains("--upx compresses the binary"), "{report}");
+        assert_eq!(warnings.contains("with --smoke"), hint, "{report}");
+    }
+}
+
+// TASK-486: the warnings about the package records come last of the package warnings.
+#[test]
+fn the_package_record_warnings_follow_the_lookup_warnings() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let warnings = |stdout: &[u8], expected: [&str; 2]| {
+        let report: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        for (warning, part) in warnings.iter().zip(expected) {
+            let warning = warning.as_str().unwrap();
+            assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
+        }
+    };
+
+    // `image`: the records stay. An rpm host with a Berkeley DB, whose main file is `Packages`.
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let rpmdb = r#"case "$1" in
+  --exportdb) /bin/cat "$FAKE_HEADERS" ;;
+  --importdb) /bin/cat > /dev/null; /bin/mkdir -p "$3$FAKE_DB"; echo data > "$3$FAKE_DB/Packages" ;;
+esac"#;
+    fake_tools_dir(tmp.path(), &[("rpmdb", rpmdb)]);
+    let out = rpm
+        .command()
+        .args(["pack", "--no-build", "--format", "json"])
+        .args(["--packages", "sbom,image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(small_fixture().unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    warnings(
+        &out.stdout,
+        [
+            "--packages sbom: neither --sbom nor --scan is on",
+            "rpm database is a Berkeley DB",
+        ],
+    );
+
+    // The default `sbom`: the records go, and here they cannot be made at all.
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_RECORD_READER)]);
+    let mine = tmp.path().join("we*rd");
+    std::fs::write(&mine, "mine\n").unwrap();
+    let add = format!("{}:/var/lib/dpkg/status.d/libc6", mine.display());
+    let args = ["--format", "json", "--sbom", "--add-file", &add];
+    let (stdout, _, asked) = pack_with_fakes(tmp.path(), &tools, "default", &args);
+    warnings(
+        stdout.as_bytes(),
+        [
+            "these files were not looked up",
+            "the SBOM and the scan see no package records",
+        ],
+    );
+    // `seen` counts any file there, and this one is the user's.
+    assert_eq!(asked, "syft records\n");
+}
+
 #[test]
 fn the_packages_default_is_quiet_without_a_database_or_a_reader() {
     if small_fixture().is_none() {
