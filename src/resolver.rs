@@ -9074,6 +9074,15 @@ pub(crate) mod tests {
         reads: std::sync::Mutex<Vec<PathBuf>>,
     }
 
+    impl Recording {
+        // The paths read whose real path is under `dir`.
+        fn reads_under(&self, dir: &Path) -> Vec<PathBuf> {
+            let mut reads = self.reads.lock().unwrap().clone();
+            reads.retain(|p| canonical(p).starts_with(dir));
+            reads
+        }
+    }
+
     impl LinkInfoSource for Recording {
         fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
             self.reads.lock().unwrap().push(path.to_path_buf());
@@ -9193,12 +9202,7 @@ pub(crate) mod tests {
         assert!(res.hints.is_empty(), "{:?}", res.hints);
         assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
         assert!(res.notes.is_empty(), "{:?}", res.notes);
-        let reads = source.reads.lock().unwrap();
-        let host_reads: Vec<_> = reads
-            .iter()
-            .filter(|p| canonical(p).starts_with(&host))
-            .collect();
-        assert!(host_reads.is_empty(), "{host_reads:?}");
+        assert_eq!(source.reads_under(&host), [] as [PathBuf; 0]);
     }
 
     #[test]
