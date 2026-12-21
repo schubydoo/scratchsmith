@@ -187,8 +187,8 @@ impl CertificateIdentity {
 ///
 /// # Errors
 ///
-/// Fails when no signature matches `identity` and `issuer`, and when cosign is missing or runs past
-/// its time limit.
+/// Fails when no signature matches `identity` and `issuer`, and when cosign is missing, fails for
+/// another reason, or runs past its time limit.
 pub fn cosign_verify(image_ref: &str, identity: &CertificateIdentity, issuer: &str) -> Result<()> {
     run_tool(
         Tool::Cosign,
@@ -211,8 +211,8 @@ fn cosign_verify_args(
 ///
 /// # Errors
 ///
-/// Fails when no attestation matches `identity` and `issuer`, and when cosign is missing or runs
-/// past its time limit.
+/// Fails when no attestation matches `identity` and `issuer`, and when cosign is missing, fails for
+/// another reason, or runs past its time limit.
 pub fn cosign_verify_attestation(
     image_ref: &str,
     predicate_type: &str,

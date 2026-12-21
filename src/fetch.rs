@@ -447,7 +447,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     })
 }
 
-// Refuse a host whose Go toolchain cannot build a program that scratchsmith packs.
+// Refuse a host that `pack go` does not support: not Linux, or musl with cgo on another
+// architecture than x86_64.
 fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
     if env.gohostos != "linux" {
         bail!(

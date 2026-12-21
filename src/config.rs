@@ -168,7 +168,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read, is not TOML with only known keys, or nests profiles.
+    /// Fails when the file cannot be read, is not TOML with only known keys and valid values, or
+    /// nests profiles.
     pub fn load(path: &Path) -> Result<Config> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", crate::display::printable(path)))?;
