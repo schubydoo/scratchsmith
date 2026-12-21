@@ -3,6 +3,7 @@
 //! group of its own, so the limit stops it and every process it started.
 
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
@@ -438,10 +439,8 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
         _ => {
             let mut out = String::new();
             if all.len() > kept.len() {
-                out.push_str(&format!(
-                    "\n  | …({} earlier lines)",
-                    all.len() - kept.len()
-                ));
+                let earlier = all.len() - kept.len();
+                let _ = write!(out, "\n  | …({earlier} earlier lines)");
             }
             for line in shown {
                 out.push_str("\n  | ");
@@ -765,7 +764,10 @@ pub(crate) mod tests {
             assert!(line.starts_with("  | "), "{line}");
         }
         // Only the last lines, and a long line is cut.
-        let many: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let many = (1..=30).fold(String::new(), |mut many, i| {
+            writeln!(many, "line {i}").unwrap();
+            many
+        });
         let got = quote_output(many.as_bytes(), 3);
         assert_eq!(
             got,
