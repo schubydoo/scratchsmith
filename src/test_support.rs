@@ -54,6 +54,8 @@
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
 /// `reason` is the text that follows `skipping: `, so each call site keeps its own wording.
+// libtest captures the print macros only, not a write to std::io::stderr().
+#[allow(clippy::disallowed_macros)]
 #[track_caller]
 pub fn skip_required(reason: &str) {
     assert!(
@@ -77,6 +79,8 @@ pub fn skip_required(reason: &str) {
 ///   there is an outage, not a broken runner.
 /// - **The inverse gate.** `init_without_tini_fails_clearly` skips because tini IS present. The
 ///   test proves the failure path, so it runs only where the tool is missing.
+// libtest captures the print macros only, not a write to std::io::stderr().
+#[allow(clippy::disallowed_macros)]
 pub fn skip_optional(reason: &str) {
     eprintln!("skipping: {reason}");
 }

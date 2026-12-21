@@ -448,7 +448,7 @@ jobs:
 
   alpine:
     # The real musl use: a program built on Alpine, with Alpine's libraries, which only an
-    # Alpine root has (plan 025, slice 4). Inside alpine:3.21 the static scratchsmith checks
+    # Alpine root has (plan 025, slice 4). Inside the ALPINE image the static scratchsmith checks
     # its musl graph of every dynamic program against musl's own `--list`, then packs
     # /usr/bin/curl. On the runner, the packed image must load and run with no NSS and no
     # ld.so.cache. It also packs a static program, itself, where Alpine's stub ldconfig would
@@ -461,7 +461,7 @@ jobs:
     timeout-minutes: 10 # the oracle, the packs and Alpine's Go and gcc install take a few minutes
     env:
       # renovate: datasource=docker depName=alpine
-      ALPINE: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+      ALPINE: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

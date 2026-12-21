@@ -701,7 +701,7 @@ impl Late {
 /// they are. Any other stream, such as the runner's log, gets them through [`Checked`]
 /// (decision-126). A filter that does not drain gets a warning, and the write fails only if it
 /// writes to the stream while the bytes go out. Any other file, another path to the real stream
-/// included (TASK-659, TASK-662), is written as it is.
+/// included (TASK-662), is written as it is.
 pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     raw_output_within(file, DRAIN_WAIT)
 }
@@ -1025,10 +1025,10 @@ impl Check {
     }
 }
 
-// Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
-// With it, the pump puts the first write error there when it happens, then reads on to the end
-// and drops what it reads, so a writer to the pipe never meets a closed pipe. Only standard
-// output's pump drains (decision-119).
+// After a write error, the pump reads on to the end and drops what it reads, so a writer to the
+// pipe never meets a closed pipe, and a child gets no SIGPIPE. It puts the first error in
+// `failed` when it happens. Only standard output's pump has one: a failed write to standard
+// error does not fail the run (decision-128).
 fn pump(
     mut from: std::io::PipeReader,
     to: std::fs::File,
@@ -1066,10 +1066,9 @@ fn pump(
         let wrote = to.write(&out, &mut n);
         progress.busy.store(false, Ordering::SeqCst);
         if let Err(err) = wrote {
-            let Some(failed) = failed else {
-                return;
-            };
-            record(failed, err);
+            if let Some(failed) = failed {
+                record(failed, err);
+            }
             ok = false;
         }
         out.clear();
@@ -1881,6 +1880,31 @@ mod tests {
         assert_eq!(n("###["), "##\\u0023[");
     }
 
+    // TASK-660: the runner tests for `::` after TrimStart, which removes what .NET 8's
+    // Char.IsWhiteSpace calls whitespace. These are the code points a .NET 8 run listed (the
+    // runner targets net8.0). A Rust Unicode update that moves is_whitespace fails this test.
+    #[test]
+    fn the_leading_space_is_dotnet_whitespace() {
+        const DOTNET: [u32; 25] = [
+            0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
+            0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F,
+            0x3000,
+        ];
+        // A line end starts a new line, and `:` makes the `::` itself.
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if matches!(c, '\r' | '\n' | ':') {
+                continue;
+            }
+            let rewritten = n(&format!("{c}::x")).contains(":\\u003ax");
+            assert_eq!(
+                rewritten,
+                DOTNET.contains(&u32::from(c)),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+    }
+
     #[test]
     fn a_hook_add_mask_line_passes_through_whole() {
         // TASK-432 (F1): a hook's mask keeps its secret out of the job log.
@@ -2011,7 +2035,8 @@ mod tests {
     }
 
     #[test]
-    fn without_a_slot_the_pump_stops_at_a_write_error() {
+    fn without_a_slot_the_pump_still_drains_its_pipe_after_a_write_error() {
+        // The stderr and hook pumps. One that stopped closed the pipe, and SIGPIPE ended a child.
         let _serial = serial();
         use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
@@ -2019,24 +2044,19 @@ mod tests {
             .write(true)
             .open("/dev/full")
             .expect("open /dev/full");
-        writer.write_all(b"a line\n").unwrap();
-        // The writer stays open, so a pump that drained would never return.
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            pump(
-                reader,
-                full,
-                Neutraliser::default(),
-                None,
-                &std::sync::Arc::default(),
-            );
-            let _ = tx.send(());
-        });
-        assert!(
-            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
-            "the stderr and hook pumps stop at a write error, as before TASK-602"
+        let feeder =
+            std::thread::spawn(move || writer.write_all("a line\n".repeat(1 << 19).as_bytes()));
+        pump(
+            reader,
+            full,
+            Neutraliser::default(),
+            None,
+            &std::sync::Arc::default(),
         );
-        drop(writer);
+        feeder
+            .join()
+            .unwrap()
+            .expect("the pipe stayed open to its end");
     }
 
     #[test]

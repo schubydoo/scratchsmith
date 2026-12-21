@@ -275,10 +275,10 @@ const FORWARDED: [i32; 4] = [
 // Without the handler, a signal ends scratchsmith as it did with none, and the parent-death
 // signal ends the child alone.
 fn no_handler(e: &std::io::Error) {
-    eprintln!(
+    crate::stderr::line(format_args!(
         "warning: scratchsmith cannot pass SIGINT, SIGTERM, SIGHUP or SIGQUIT on to its tools \
          and hooks: {e}"
-    );
+    ));
 }
 
 fn ignored(signal: i32) -> bool {
@@ -772,13 +772,14 @@ pub(crate) mod tests {
 
     /// The arguments for `sh` as a stand-in's tool, given `STAND_IN`'s directory. The tool
     /// starts a grandchild and writes both pids. On SIGTERM or SIGINT it records that it ran
-    /// its handler, and the grandchild records a SIGINT.
+    /// its handler, and the grandchild records a SIGINT. The grandchild writes `ready` once its
+    /// handler is set: before that, a SIGINT is lost or ends it unrecorded (TASK-630).
     pub(crate) fn tool_args(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
         // A shell starts a background job with SIGINT ignored, and a shell cannot trap a signal
         // ignored at its start, so `env` gives the grandchild back the default action.
         let script = r#"trap 'echo > "$3"; exit 0' TERM; trap 'echo > "$4"; exit 0' INT
             env --default-signal=INT sh -c 'trap "echo > \"$0\"; exit 0" INT
-                while :; do sleep 1; done' "$5" &
+                echo $$ > "$1"; while :; do sleep 1; done' "$5" "$6" &
             echo $! > "$1"; echo $$ > "$2"; wait"#;
         vec![
             "-c".into(),
@@ -789,6 +790,7 @@ pub(crate) mod tests {
             dir.join("trapped").into(),
             dir.join("interrupted").into(),
             dir.join("grandchild-interrupted").into(),
+            dir.join("ready").into(),
         ]
     }
 
@@ -851,7 +853,7 @@ pub(crate) mod tests {
     }
 
     /// Run the test `test` of this binary as a stand-in for scratchsmith, with `STAND_IN` and
-    /// `env` set, wait until its tool runs, and end it with `signal`.
+    /// `env` set, wait until its tool and grandchild are ready, and end it with `signal`.
     pub(crate) fn stand_in_ends_by(
         test: &str,
         env: &[(&str, &str)],
@@ -860,8 +862,8 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // Start the stand-in and wait until its tool runs. With `ignore_int` it starts with SIGINT
-    // ignored, as a shell's background job does.
+    // Start the stand-in and wait until its tool and grandchild are ready. With `ignore_int` it
+    // starts with SIGINT ignored, as a shell's background job does.
     fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
@@ -882,7 +884,7 @@ pub(crate) mod tests {
             .stderr(Stdio::null());
         let reap = Reap(command.spawn().unwrap(), dir);
         let until = Instant::now() + Duration::from_secs(20);
-        for name in ["tool", "grandchild"] {
+        for name in ["tool", "grandchild", "ready"] {
             while read_pid(reap.1.path(), name).is_none() {
                 assert!(Instant::now() < until, "the stand-in never started {name}");
                 std::thread::sleep(Duration::from_millis(50));

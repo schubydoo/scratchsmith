@@ -93,7 +93,7 @@ impl Plan {
     pub fn run(&self, stage: Stage, binary: &Path, report: Option<&Path>) -> Result<()> {
         let binary = std::path::absolute(binary)?;
         for argv in self.commands(stage) {
-            eprintln!("running the {stage} hook {argv:?}");
+            crate::stderr::line(format_args!("running the {stage} hook {argv:?}"));
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]).env(BINARY_ENV, &binary);
             match report {
