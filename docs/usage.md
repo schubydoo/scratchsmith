@@ -782,9 +782,10 @@ its report warns:
 warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
 ```
 
-If the image lacks the library, the program fails when it opens it, with an error like
-`libplugin.so.1: cannot open shared object file`. Name the library with `--include`. Check the
-tree with `graph` first, then pack:
+If the image lacks the library, the program fails when it opens it. glibc's error is like
+`libplugin.so.1: cannot open shared object file`, and musl's is like
+`Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
+with `graph` first, then pack:
 
 ```sh
 scratchsmith graph --include libplugin.so.1 ./app
@@ -793,9 +794,11 @@ scratchsmith pack --include libplugin.so.1 ./app
 
 `--include` takes a soname or a path, and repeats. A soname is found by the binary's own search
 rules. If `graph` marks it `(missing)`, give the absolute path instead, such as
-`--include /opt/app/plugins/libplugin.so.1`. The libraries that the added library needs are staged
-too. The warning stays after you add the library, because scratchsmith cannot tell whether the list
-is complete. In `scratchsmith.toml`, the key is `include`.
+`--include /opt/app/plugins/libplugin.so.1`. A relative path is read from the binary's directory,
+not from the current directory. The libraries that the added library needs are staged too. A musl
+program finds a library added by path only if it opens it by that path, or if the directory is on
+its search path. The warning stays after you add the library, because scratchsmith cannot tell
+whether the list is complete. In `scratchsmith.toml`, the key is `include`.
 
 ## Keep a symlink as a symlink
 
@@ -922,8 +925,11 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
       it as an unresolved dependency.
     - A file read under `DIR` sits in the image at its path without the prefix.
-    - The binary, `--include`, `--add-binary` and `--add-file` paths are host paths. Under `DIR`
-      they lose the prefix too, and outside it they keep their own path. A link at such a path under
+    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. So a
+      library outside `DIR` is not found that way. A relative one is read from the binary's
+      directory, which can be outside `DIR`.
+    - The binary, `--add-binary` and `--add-file` paths are host paths. Under `DIR` they lose the
+      prefix too, and outside it they keep their own path. A link at such a path under
       `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`,
       and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
       link, `pack` or `graph` fails with exit `1`.
@@ -1872,7 +1878,9 @@ on a host whose glibc is as new as the one the binary was built against. See
 
 **The pack fails with `error: cannot pack: unresolved dependencies:`.** scratchsmith did not find a
 library that the binary needs. `graph` prints the whole tree and marks each such library
-`(missing)`. With `--verbose` it also names the directories that each object searches. See
+`(missing)`. Give it the same `--include` and `--sysroot` as the pack. If the tree has no
+`(missing)`, run `graph` on each `--add-binary` file too, with the same `--sysroot` but no
+`--include`. With `--verbose` it also names the directories that each object searches. See
 [Inspect the dependency graph](#inspect-the-dependency-graph) and
 [See each decision with `--verbose`](#see-each-decision-with-verbose).
 
@@ -1880,8 +1888,8 @@ library that the binary needs. `graph` prints the whole tree and marks each such
 scratchsmith graph --verbose ./app
 ```
 
-**The container fails with `cannot open shared object file`, but the pack succeeded.** The program
-probably opens that library with `dlopen`. See
+**The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
+(musl), but the pack succeeded.** The program probably opens that library with `dlopen`. See
 [Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
