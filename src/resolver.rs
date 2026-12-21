@@ -558,7 +558,7 @@ pub struct ResolvedInterp {
 /// (or `None` when it could not be located). Recorded for every DT_NEEDED entry, including
 /// repeats and already-visited targets, so the full graph can be reconstructed without the
 /// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
@@ -566,6 +566,13 @@ pub struct DepEdge {
     pub soname: String,
     /// The child's real path, or `None` when the soname did not resolve.
     pub to: Option<PathBuf>,
+    /// Whether the object's own DT_NEEDED holds the name, not an `--include`.
+    pub declared: bool,
+    /// Whether the loader looks for a bare name in the child's own directory, or in the cache
+    /// that is built from it, so the image needs the name there. Not when an object already
+    /// loaded answers the name, and not when musl found it in another directory
+    /// ([`MuslSearch::links`]).
+    pub beside_file: bool,
 }
 
 /// The closed set of what a binary needs at runtime.
@@ -813,14 +820,19 @@ impl Resolution {
         }
     }
 
-    /// Each edge whose soname is a path, with the path it names and the real file there, both
-    /// on the host. The loader opens that path and searches nothing, so the image needs it. From
-    /// the edges, as `libs` keeps one name per real file.
-    pub(crate) fn named_by_path(&self) -> impl Iterator<Item = (&DepEdge, PathBuf, &Path)> {
-        let by_path = self.edges.iter().filter(|e| !is_bare(&e.soname));
-        by_path.filter_map(|e| {
-            let dir = e.from.parent().unwrap_or(Path::new("/"));
-            Some((e, named_path(&e.soname, dir, self.root()), e.to.as_deref()?))
+    /// Each edge whose name the loader opens as a file, with that path and the real file there,
+    /// both on the host: the path a name with a slash gives, or a bare name beside its file.
+    /// From the edges, as `libs` keeps one name per real file.
+    pub(crate) fn opened_paths(&self) -> impl Iterator<Item = (&DepEdge, PathBuf, &Path)> {
+        self.edges.iter().filter_map(|e| {
+            let to = e.to.as_deref()?;
+            let dir = |path: &Path| path.parent().unwrap_or(Path::new("/")).to_path_buf();
+            let at = match (is_bare(&e.soname), e.beside_file) {
+                (true, false) => return None,
+                (true, true) => dir(to).join(&e.soname),
+                (false, _) => named_path(&e.soname, &dir(&e.from), self.root()),
+            };
+            Some((e, at, to))
         })
     }
 
@@ -2165,7 +2177,7 @@ impl<'a> GlibcWalk<'a> {
             return Ok(());
         };
         let loads_at_start = object.at_start && declared;
-        if !self.record_hit(object, soname, &hit, matched, loads_at_start) {
+        if !self.record_hit(object, soname, &hit, matched, declared) {
             return Ok(());
         }
         if let Some(child) = self.refuse_and_pin(object, soname, &hit.real, declared)? {
@@ -2366,7 +2378,8 @@ impl<'a> GlibcWalk<'a> {
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
-            to: None,
+            declared,
+            ..DepEdge::default()
         });
     }
 
@@ -2378,11 +2391,11 @@ impl<'a> GlibcWalk<'a> {
         soname: &str,
         hit: &Hit,
         matched: bool,
-        loads_at_start: bool,
+        declared: bool,
     ) -> bool {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         let Hit { real, found } = hit;
-        if loads_at_start {
+        if object.at_start && declared {
             self.loaded
                 .entry(soname.to_owned())
                 .or_insert_with(|| real.clone());
@@ -2422,6 +2435,8 @@ impl<'a> GlibcWalk<'a> {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
             to: Some(real.clone()),
+            declared,
+            beside_file: !matched,
         });
         if !self.visited.insert(real.clone()) {
             return false;
@@ -2966,11 +2981,21 @@ impl MuslObject {
         });
     }
 
+    // `MuslWalk::object` sets `declared`.
     fn edge(&self, name: &str, to: Option<PathBuf>) -> DepEdge {
         DepEdge {
             from: self.obj_path.clone(),
             soname: name.to_owned(),
             to,
+            ..DepEdge::default()
+        }
+    }
+
+    // The edge of a name the search found at `found`, to the loaded or staged file `to`.
+    fn found_edge(&self, name: &str, found: &Path, to: PathBuf) -> DepEdge {
+        DepEdge {
+            beside_file: found.parent() == to.parent(),
+            ..self.edge(name, Some(to))
         }
     }
 }
@@ -2993,6 +3018,10 @@ impl<'a> MuslWalk<'a> {
         let object = self.search_list(item);
         for (i, name) in object.obj.needed.iter().enumerate() {
             self.needed(&object, i, name)?;
+            // Each name leaves one edge.
+            if let Some(edge) = self.resolution.edges.last_mut() {
+                edge.declared = i < object.declared;
+            }
         }
         Ok(())
     }
@@ -3042,7 +3071,7 @@ impl<'a> MuslWalk<'a> {
         self.link(name, &hit);
         let declared = i < object.declared;
         let loads_at_start = object.at_start && declared;
-        if self.already_loaded(object, name, &hit.real, loads_at_start) {
+        if self.already_loaded(object, name, &hit, loads_at_start) {
             return Ok(());
         }
         let child = match self.refuse_and_pin(object, name, &hit.real, declared)? {
@@ -3116,7 +3145,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // The loader opens `found` by that path, and a bare name is the only kind the
-    // stager does not already place there (`named_by_path` gives it a slash-name's).
+    // stager does not already place there (`opened_paths` gives it a slash-name's).
     fn link(&mut self, name: &str, hit: &Hit) {
         let Hit { real, found } = hit;
         if is_bare(name)
@@ -3134,9 +3163,10 @@ impl<'a> MuslWalk<'a> {
         &mut self,
         object: &MuslObject,
         name: &str,
-        real: &Path,
+        hit: &Hit,
         loads_at_start: bool,
     ) -> bool {
+        let Hit { real, found } = hit;
         // A file already loaded under another name is that object (rule 7).
         let by_file = file_id(real).and_then(|id| self.loaded.by_file.get(&id));
         if let Some(loaded) = by_file.cloned() {
@@ -3146,17 +3176,18 @@ impl<'a> MuslWalk<'a> {
                     .entry(name.to_owned())
                     .or_insert_with(|| loaded.clone());
             }
-            self.resolution.edges.push(object.edge(name, Some(loaded)));
+            let edge = object.found_edge(name, found, loaded);
+            self.resolution.edges.push(edge);
             return true;
         }
         if !self.visited.insert(real.to_path_buf()) {
             // A musl libc copy is never staged, so a later request for it is the loader too.
-            let to = if self.libc_copies.contains(real) {
-                self.loader.clone()
+            let edge = if self.libc_copies.contains(real) {
+                object.edge(name, self.loader.clone())
             } else {
-                Some(real.to_path_buf())
+                object.found_edge(name, found, real.clone())
             };
-            self.resolution.edges.push(object.edge(name, to));
+            self.resolution.edges.push(edge);
             return true;
         }
         false
@@ -3269,7 +3300,7 @@ impl<'a> MuslWalk<'a> {
         }
         self.resolution
             .edges
-            .push(object.edge(name, Some(real.clone())));
+            .push(object.found_edge(name, &hit.found, real.clone()));
         self.resolution.libs.push(ResolvedLib {
             soname: name.to_owned(),
             path: real.clone(),
@@ -5566,6 +5597,48 @@ pub(crate) mod tests {
         // Dedup and staging still use the real file.
         let paths: Vec<_> = res.libs.iter().map(|l| l.path.clone()).collect();
         assert_eq!(paths, [canonical(&real_bar), canonical(&dep)]);
+    }
+
+    // The stager links a bare name only where the loader looks for it, so an edge says whether a
+    // loaded object answered the name, by its DT_SONAME here.
+    #[test]
+    fn an_edge_says_who_named_the_library_and_whether_the_loader_looks_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let exe = root.join("app/exe");
+        let (real, mid) = (root.join("lib/libx.so.1.0"), root.join("lib/libmid.so"));
+        for f in [&exe, &real, &mid] {
+            touch(f);
+        }
+        for name in ["libx.so.1", "libx.so.2"] {
+            std::os::unix::fs::symlink("libx.so.1.0", root.join("lib").join(name)).unwrap();
+        }
+        let mut x = elf(&[], &[], &[], None);
+        x.soname = Some("libx.so".into());
+        let infos = HashMap::from([
+            (
+                canonical(&exe),
+                elf(&["libx.so.1", "libmid.so"], &[], &[], None),
+            ),
+            (real.clone(), x),
+            (mid.clone(), elf(&["libx.so"], &[], &[], None)),
+        ]);
+        let includes = ["libx.so.2".to_string()];
+        let res = resolve_with(&exe, &Sysroot::new(root), &includes, &MapSource { infos }).unwrap();
+        let edges: Vec<_> = res
+            .edges
+            .iter()
+            .filter(|e| e.to.as_ref() == Some(&real))
+            .map(|e| (e.soname.as_str(), e.declared, e.beside_file))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("libx.so.1", true, true),
+                ("libx.so.2", false, true),
+                ("libx.so", true, false),
+            ]
+        );
     }
 
     #[test]
@@ -10935,6 +11008,47 @@ pub(crate) mod tests {
             let musl = res.musl.unwrap();
             assert_eq!(musl.path_file, Path::new("/etc/ld-musl-x86_64.path"));
             assert_eq!(musl.system_dirs, [PathBuf::from("/opt/sys")]);
+        }
+
+        // As the glibc walk's edges, but musl reads no cache, so a name found in another
+        // directory than the file's needs its link there (`MuslSearch::links`), not beside it.
+        #[test]
+        fn an_edge_says_who_named_the_library_and_whether_it_is_beside_its_file() {
+            use std::os::unix::fs::symlink;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let real = root.join("lib/libx.so.1.0");
+            let mid = root.join("lib/libmid.so");
+            touch(&real);
+            touch(&mid);
+            symlink("libx.so.1.0", root.join("lib/libx.so.1")).unwrap();
+            symlink("libx.so.1.0", root.join("lib/libx.so")).unwrap();
+            symlink("../lib/libx.so.1.0", root.join("app/libx.so.2")).unwrap();
+            let needed = ["libx.so.1", "libx.so.2", "libmid.so"];
+            let infos = HashMap::from([
+                (canonical(&exe), bin(&needed, &[], &["$ORIGIN"])),
+                (mid.clone(), elf(&["libx.so.1"], &[], &[], None)),
+            ]);
+            let includes = ["libx.so".to_string()];
+            let source = with_leaves(root, infos);
+            let res = resolve_with(&exe, &Sysroot::new(root), &includes, &source).unwrap();
+            let edges: Vec<_> = res
+                .edges
+                .iter()
+                .filter(|e| e.to.as_ref() == Some(&real))
+                .map(|e| (e.soname.as_str(), e.declared, e.beside_file))
+                .collect();
+            assert_eq!(
+                edges,
+                [
+                    ("libx.so.1", true, true),
+                    ("libx.so.2", true, false),
+                    ("libx.so", false, true),
+                    // Loaded under this name already.
+                    ("libx.so.1", true, false),
+                ]
+            );
         }
 
         // musl opens a library by the path its search found, and reads no cache, so a path that

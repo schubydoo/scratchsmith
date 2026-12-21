@@ -163,6 +163,8 @@ struct StagedRootfs {
     /// The warnings that say the loader will refuse to start an object in the image, which
     /// `--smoke` warns on until 3.0 fails the pack. They are in `warnings` too.
     will_not_start: Vec<String>,
+    /// See `relative_needs`. The image sinks check them once everything is staged.
+    relative_needs: Vec<(PathBuf, String)>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -307,9 +309,6 @@ fn build_rootfs(
         },
     )?;
     tree.machine = Some(info.machine);
-    if builds_image {
-        warnings.extend(workdir_warnings(&resolution, dest, opts));
-    }
     warnings.extend(default_includes.warnings);
     // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
     // `--cmd` does not silence it: busybox, toybox and the uutils coreutils take an applet as
@@ -350,6 +349,7 @@ fn build_rootfs(
         size: sizes,
         warnings,
         will_not_start,
+        relative_needs: relative_needs(&resolution),
         interpreter,
         libc,
         bundled,
@@ -357,39 +357,38 @@ fn build_rootfs(
     })
 }
 
-// A DT_NEEDED name such as `lib/libx.so`: the resolver reads it from the object's directory, and
-// the loader opens it from the working directory. Warn when the image has no file there. An
-// `--include` name is left out, as the program can open that library by another path.
-fn workdir_warnings(
-    resolution: &resolver::Resolution,
-    dest: &Path,
-    opts: &PackOptions,
-) -> Vec<String> {
-    let workdir = Path::new("/").join(opts.image.workdir.as_deref().unwrap_or("/"));
-    let added = |at: &Path| {
-        let mut files = opts.add_files.iter().chain(&opts.add_binaries);
-        files.any(|f| f.dst == at)
-    };
-    resolution
-        .named_by_path()
-        .map(|(edge, ..)| edge)
-        .filter(|e| Path::new(&e.soname).is_relative() && !opts.includes.contains(&e.soname))
-        .filter(|e| {
-            let at = workdir.join(&e.soname);
-            !stager::is_staged(dest, &at) && !added(&at)
-        })
-        .map(|e| {
-            let from = resolution.image_path(&e.from);
-            format!(
-                "{} needs `{}`, a path that the loader opens from the working directory, and \
-                 the image has no such file under {}. Set --workdir {}",
-                display::printable(&from),
-                display::escape_for_display(&e.soname),
-                display::printable(&workdir),
-                display::printable(from.parent().unwrap_or(Path::new("/"))),
-            )
-        })
+// The DT_NEEDED names such as `lib/libx.so`, each with the image path of the object that needs
+// it. The resolver reads one from that object's directory, and the loader opens it from the
+// working directory.
+fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
+    let needs = resolution.edges.iter().filter(|e| {
+        e.declared && !resolver::is_bare(&e.soname) && Path::new(&e.soname).is_relative()
+    });
+    needs
+        .map(|e| (resolution.image_path(&e.from), e.soname.clone()))
         .collect()
+}
+
+// A warning for each of `needs` that the loader cannot open in the staged image.
+fn workdir_warnings<'a>(
+    needs: &'a [(PathBuf, String)],
+    dest: &'a Path,
+    workdir: Option<&str>,
+) -> impl Iterator<Item = String> + 'a {
+    let workdir = Path::new("/").join(workdir.unwrap_or("/"));
+    needs.iter().filter_map(move |(from, name)| {
+        if stager::opens_file(dest, &workdir.join(name)) {
+            return None;
+        }
+        Some(format!(
+            "{} needs `{}`, a path that the loader opens from the working directory, and the \
+             image has no such file under {}. Set --workdir {}",
+            display::printable(from),
+            display::escape_for_display(name),
+            display::printable(&workdir),
+            display::printable(from.parent().unwrap_or(Path::new("/"))),
+        ))
+    })
 }
 
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
@@ -1111,6 +1110,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         size,
         mut warnings,
         will_not_start,
+        relative_needs,
         interpreter,
         libc,
         bundled,
@@ -1131,6 +1131,8 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         bundled,
         tree.machine,
     )?;
+    let workdir = opts.image.workdir.as_deref();
+    warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -1693,7 +1695,7 @@ mod tests {
         let edge = |from: &str, soname: &str| resolver::DepEdge {
             from: PathBuf::from(from),
             soname: soname.to_string(),
-            to: None,
+            ..Default::default()
         };
         let mut into = resolver::Resolution {
             edges: vec![edge("/bin/main", "libc.so.6")],
@@ -1933,6 +1935,25 @@ mod tests {
         refuse_upx_scan_gate_on_go(&go, &gate_only).unwrap();
         let err = refuse_upx_scan_gate_on_go(&go, &both).unwrap_err();
         assert!(err.to_string().contains("for a Go program"), "{err}");
+    }
+
+    #[test]
+    fn a_workdir_warning_escapes_the_names_it_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let needs = [(PathBuf::from("/a\npp/x"), "lib/\x1b[2Jfoo.so".to_string())];
+        let warnings: Vec<String> = workdir_warnings(&needs, tmp.path(), Some("w\n")).collect();
+        let [warning] = &warnings[..] else {
+            panic!("{warnings:?}");
+        };
+        assert!(!warning.contains(['\x1b', '\n']), "{warning}");
+        assert!(
+            warning.contains(r"needs `lib/\u{1b}[2Jfoo.so`"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(r"under /w\n. Set --workdir /a\npp"),
+            "{warning}"
+        );
     }
 
     #[test]
@@ -2427,6 +2448,7 @@ mod tests {
             from: tmp.path().join("app"),
             soname: "libcompress.so.9".into(),
             to: Some(real.clone()),
+            ..Default::default()
         }];
         assert!(deny(&res, "libcompress.so.9"));
         // An edge that did not resolve ships nothing.

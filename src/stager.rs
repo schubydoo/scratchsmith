@@ -1736,7 +1736,7 @@ fn stage_files_at(
     let loader = stage_loader(resolution, dest)?;
 
     stage_libs(resolution, dest, loader.as_deref())?;
-    for (edge, at, real) in resolution.named_by_path() {
+    for (edge, at, real) in resolution.opened_paths() {
         let at = resolution.image_path(&at);
         link_found_path(dest, &at, &resolution.image_path(real))
             .with_context(|| soname_context(&edge.soname))?;
@@ -1836,8 +1836,8 @@ fn stage_loader(resolution: &Resolution, dest: &Path) -> Result<Option<PathBuf>>
 }
 
 // Each library: place the real file, then recreate the soname symlink the loader
-// looks up when the real file name differs (the versioned-soname case). A name with a slash is
-// not looked up beside the file: `stage_files_at` links the path it names.
+// looks up when the real file name differs (the versioned-soname case). `libs` keeps one name
+// per file, so `stage_files_at` links the paths that every other name opens.
 fn stage_libs(resolution: &Resolution, dest: &Path, loader: Option<&Path>) -> Result<()> {
     for lib in &resolution.libs {
         stage_lib(resolution, dest, lib, loader)?;
@@ -2122,8 +2122,28 @@ pub(crate) fn staged_path(dest: &Path, image: &Path, create: bool) -> Result<Pat
 
 // Whether anything (a link included) is at `image` in the staged tree. A path through a
 // missing directory is simply not there.
-pub(crate) fn is_staged(dest: &Path, image: &Path) -> bool {
+fn is_staged(dest: &Path, image: &Path) -> bool {
     staged_path(dest, image, false).is_ok_and(|p| p.symlink_metadata().is_ok())
+}
+
+/// Whether the image opens a regular file at `image`, each staged link read inside the image.
+pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
+    let mut at = image.to_path_buf();
+    // The kernel's own limit before ELOOP.
+    for _ in 0..40 {
+        let Ok(host) = staged_path(dest, &at, false) else {
+            return false;
+        };
+        let Ok(value) = std::fs::read_link(&host) else {
+            return host.is_file();
+        };
+        // A relative value starts at the link's own directory, which `staged_path` resolved.
+        let dir = host.strip_prefix(dest).ok().and_then(Path::parent);
+        at = Path::new("/")
+            .join(dir.unwrap_or(Path::new("")))
+            .join(value);
+    }
+    false
 }
 
 // Write a generated file at an image path, replacing whatever is there by a rename, as
@@ -2340,11 +2360,11 @@ fn check_staged_copy(src: &Path, staged: &Path, e_type: Option<u16>) -> Result<(
 // path already staged is left alone, and so is a file that was never staged (a musl libc copy,
 // which the loader replaces).
 fn link_found_path(root: &Path, at: &Path, real_abs: &Path) -> Result<()> {
+    let name = at.file_name().context("a found library has no file name")?;
     if is_staged(root, at) || !is_staged(root, real_abs) {
         return Ok(());
     }
     let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
-    let name = at.file_name().context("a found library has no file name")?;
     let dir = image_dir(root, at.parent().unwrap_or(Path::new("/")), true)?;
     let real_dir = real_abs.parent().context("library has no parent dir")?;
     let real_name = real_abs.file_name().context("library has no file name")?;
@@ -4437,6 +4457,7 @@ mod tests {
             from: from.to_path_buf(),
             soname: soname.into(),
             to: Some(to.to_path_buf()),
+            ..Default::default()
         }
     }
 
@@ -4515,6 +4536,80 @@ mod tests {
         }
         let above = tmp.path().join("escaped/libfoo.so.1");
         assert!(above.symlink_metadata().is_err(), "linked above the root");
+    }
+
+    // `libs` keeps one name per file, and here it is a path. A bare name of the same file gets its
+    // link too, but only when the loader looks for it: an object already loaded answers the rest.
+    #[test]
+    fn a_bare_name_of_a_file_named_by_path_links_when_the_loader_looks_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        let binary = make_file(&app.join("run"), b"binary");
+        let real = make_file(&app.join("real/libfoo.so.1.2"), b"FOO");
+        let mut res = with_lib("./a/libfoo.so", &real);
+        res.edges = vec![edge(&binary, "./a/libfoo.so", &real)];
+        for (name, beside_file) in [("libfoo.so", true), ("libfoo.so.1", false)] {
+            res.edges.push(crate::resolver::DepEdge {
+                beside_file,
+                ..edge(&binary, name, &real)
+            });
+        }
+        let dest = tmp.path().join("dest");
+        stage_files(&binary, &res, &dest, SymlinkMode::CopyAll).unwrap();
+        for link in ["a/libfoo.so", "real/libfoo.so"] {
+            assert_links_to_real(&dest, &app.join(link), &real);
+        }
+        let answered = under(&dest, &app.join("real/libfoo.so.1"));
+        assert!(answered.symlink_metadata().is_err(), "linked for no reason");
+    }
+
+    #[test]
+    fn a_found_path_with_no_file_name_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = Path::new("/app/lib/libfoo.so.1");
+        make_file(&under(tmp.path(), real), b"FOO");
+        for at in ["/app/lib/..", "/app/gone/..", "/"] {
+            let err = link_found_path(tmp.path(), Path::new(at), real).unwrap_err();
+            assert!(err.to_string().contains("no file name"), "{at}: {err}");
+        }
+        assert!(!tmp.path().join("app/gone").exists());
+    }
+
+    #[test]
+    fn opens_file_reads_each_link_inside_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = &tmp.path().join("dest");
+        make_file(&dest.join("lib/libfoo.so.1"), b"FOO");
+        let host = make_file(&tmp.path().join("host.so"), b"HOST");
+        fs::create_dir_all(dest.join("app/dir.so")).unwrap();
+        for (value, at) in [
+            ("../lib/libfoo.so.1", "app/relative.so"),
+            ("/lib/libfoo.so.1", "app/absolute.so"),
+            ("/app/absolute.so", "chain.so"),
+            ("gone.so", "app/dangling.so"),
+            ("loop.so", "app/loop.so"),
+            (host.to_str().unwrap(), "app/host.so"),
+        ] {
+            std::os::unix::fs::symlink(value, dest.join(at)).unwrap();
+        }
+        for at in [
+            "/lib/libfoo.so.1",
+            "/app/relative.so",
+            "/app/absolute.so",
+            "/chain.so",
+        ] {
+            assert!(opens_file(dest, Path::new(at)), "{at}");
+        }
+        for at in [
+            "/app/dangling.so",
+            "/app/loop.so",
+            "/app/host.so",
+            "/app/dir.so",
+            "/app/gone/x.so",
+            "/",
+        ] {
+            assert!(!opens_file(dest, Path::new(at)), "{at}");
+        }
     }
 
     // The link at `./libn.so` can be in another directory than the file. v2.6.4 linked the name
