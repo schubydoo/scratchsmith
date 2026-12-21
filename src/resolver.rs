@@ -1637,6 +1637,15 @@ pub(crate) fn resolve_start(
 ) -> Result<Resolution> {
     let once = OnceSource::new(&GoblinSource);
     let info = start.object.info.clone();
+    // An `--include` or a library can name this file too.
+    let read = ObjectRead {
+        info: Some(info.clone()),
+        pin: Some(start.pin.clone()),
+        versions: start.object.versions.clone(),
+        regular: true,
+    };
+    let entry = (true, read.into());
+    once.reads.borrow_mut().insert(start.path.clone(), entry);
     let mut resolution = walk_from(&start.path, info, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
     // An added file can link this one, and its library copy then lands on the same image path:
@@ -6286,6 +6295,28 @@ pub(crate) mod tests {
                 "{err:#}"
             );
         });
+    }
+
+    // TASK-614. An `--include` can name the packed binary, and then takes the one read of it too.
+    // With no pin slot free, each read takes a digest.
+    #[test]
+    fn an_include_of_the_start_file_takes_the_one_read_of_it() {
+        let exe = canonical(&std::env::current_exe().unwrap());
+        let name = format!("./{}", exe.file_name().unwrap().to_str().unwrap());
+        let (start, _) = read_start(Path::new("/"), &exe).unwrap();
+        let reads = |includes: &[String]| {
+            PIN_CAP.with(|c| c.set(Some(0)));
+            DIGESTS.with(|n| n.set(0));
+            let res = resolve_start(&start, &Sysroot::new("/"), includes);
+            PIN_CAP.with(|c| c.set(None));
+            (res.unwrap(), DIGESTS.with(std::cell::Cell::get))
+        };
+        let (_, without) = reads(&[]);
+        let (res, with) = reads(std::slice::from_ref(&name));
+        let edge = res.edges.iter().find(|e| e.soname == name);
+        assert_eq!(edge.unwrap().to.as_ref(), Some(&exe));
+        assert!(without > 0);
+        assert_eq!(with, without, "the include read the file again");
     }
 
     // TASK-563. musl's path file is read inside the root.
