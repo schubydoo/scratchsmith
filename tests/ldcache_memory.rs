@@ -82,7 +82,7 @@ fn peak_of_check(file: &[u8]) -> (usize, std::io::Result<Option<ClimbingName>>) 
     let before = HELD.load(Relaxed);
     PEAK.store(before, Relaxed);
     let found = scratchsmith::ldcache::climbing_soname_read(file.len() as u64, 4096, |buf, at| {
-        buf.copy_from_slice(&file[at as usize..][..buf.len()]);
+        buf.copy_from_slice(&file[usize::try_from(at).unwrap()..][..buf.len()]);
         Ok(())
     });
     (PEAK.load(Relaxed) - before, found)

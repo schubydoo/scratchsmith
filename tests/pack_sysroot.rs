@@ -72,7 +72,7 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
                 format!(
                     "{} bytes, sum {}",
                     bytes.len(),
-                    bytes.iter().map(|&b| b as u64).sum::<u64>()
+                    bytes.iter().map(|&b| u64::from(b)).sum::<u64>()
                 )
             };
             out.push((path.strip_prefix(dir).unwrap().display().to_string(), what));

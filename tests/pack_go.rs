@@ -304,14 +304,14 @@ fn the_documented_fetch_config_reaches_the_build() {
 // Stored, not deflated, which Go reads like any other zip.
 fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
-    let u16le = |v: usize| (v as u16).to_le_bytes();
+    let u16le = |v: usize| u16::try_from(v).unwrap().to_le_bytes();
     let u32le = |v: u32| v.to_le_bytes();
     for (name, body) in files {
         let name = format!("{prefix}/{name}");
         let mut crc = flate2::Crc::new();
         crc.update(body.as_bytes());
-        let (crc, len) = (crc.sum(), body.len() as u32);
-        let offset = out.len() as u32;
+        let (crc, len) = (crc.sum(), u32::try_from(body.len()).unwrap());
+        let offset = u32::try_from(out.len()).unwrap();
         // version 20, no flags, stored, time 0, date 1980-01-01
         let fixed = [
             &20u16.to_le_bytes()[..],
@@ -339,7 +339,8 @@ fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
         central.extend(u32le(offset));
         central.extend(name.as_bytes());
     }
-    let (cd_offset, cd_size) = (out.len() as u32, central.len() as u32);
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
     out.extend(central);
     out.extend(u32le(0x0605_4b50));
     out.extend([0u8; 4]);
