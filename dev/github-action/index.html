@@ -874,7 +874,8 @@ need scratchsmith v2.5.0 or later.</p>
 or later) rewrites the runner's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands">workflow
 commands</a> in
 its own output and in hook output. So a line such as <code>::error::</code> or <code>::group::</code>, which can hold
-names from the packed binary, does nothing.</p>
+names from the packed binary, does nothing. An OCI archive on standard output or standard error
+is the exception, as the <code>--oci-archive</code> part of <a href="../usage/#quick-start">Quick start</a> explains.</p>
 <p>In hook output it keeps a line that starts with <code>::add-mask::</code>, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.
 scratchsmith's own output, and that of the tools it runs, keeps no mask. So a name in it cannot

@@ -870,6 +870,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with a workflow command, written to a stream in GitHub Actions
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1512,6 +1523,17 @@
     <span class="md-ellipsis">
       
         --upx with --scan-fail-on on a Go program
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with a workflow command, written to a stream in GitHub Actions
       
     </span>
   </a>
@@ -2236,6 +2258,27 @@ in 2.x would break gates that work. They warn, as in the table above, and 3.0 re
 A Rust program built with <code>cargo auditable</code> does carry its crate list, and the compression may
 hide it from syft, so until 3.0 its gate may also miss crates. Drop <code>--upx</code> for such a program
 now.</p>
+<h3 id="an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions">An OCI archive with a workflow command, written to a stream in GitHub Actions<a class="headerlink" href="#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions" title="Permanent link">&para;</a></h3>
+<p>In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
+From 2.6.0 to 2.6.4, <code>pack --oci-archive /dev/stdout</code> (or <code>/dev/stderr</code>) sent the archive through
+that filter too. When the archive held <code>##[</code> or a line that starts with <code>::</code>, the filter changed
+those bytes. The compressed layer can hold such bytes by chance, about once in each 5 to 6 MiB of
+archive. So any image was at risk, and a big one more often. A label that holds <code>##[</code> is one more
+example. The archive was then broken, and the pack still exited <code>0</code>.</p>
+<p>Now an archive at a path that opens the filter's pipe does not go through the filter. A stream that
+the step sends to a file or to <code>/dev/null</code> gets the exact archive. Any other stream, such as a pipe,
+can be the runner's log, where a workflow command in the archive acts on the job. So scratchsmith
+checks the archive as it writes it. The write stops before the part that holds the first text that
+the filter changes, and the pack fails with exit <code>1</code>. No working image depends on this case: from
+2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
+2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
+So in GitHub Actions, an archive on a pipe suits only a very small image.</p>
+<p>Before the archive, the filter writes out the text that came before it. A process that scratchsmith
+started can still hold the stream open. The filter can then get text from that process, or get no
+text and write none for 5 seconds. Then the pack warns and writes the archive. If that process
+writes to the stream while the archive goes out, the pack fails with exit <code>1</code>. Otherwise it exits
+<code>0</code>. In every earlier release, such text went into the middle of the archive, so that archive was
+always broken too. In GitHub Actions, the dependable choice is a file path for <code>--oci-archive</code>.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>
