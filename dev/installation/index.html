@@ -948,8 +948,8 @@ It also checks for <code>go</code>, which <code>pack go</code> uses to build a G
 for <code>gcc</code> too, the C compiler that <code>pack go --cgo</code> runs on the program's cgo code, Go's own
 included. If <code>CC</code>
 names another compiler, <code>pack go --cgo</code> runs that one instead, but <code>doctor</code> checks only <code>gcc</code>.</p>
-<p><code>doctor</code> exits <code>0</code> whatever tools are missing, so it cannot gate a CI job. Under GitHub Actions,
-a failed write of its report to standard output exits <code>1</code> (see <a href="../usage/#in-ci">In CI</a>). Each
+<p><code>doctor</code> exits <code>0</code> whatever tools are missing, so it cannot gate a CI job. A failed write of its
+report to standard output exits <code>1</code> (see <a href="../usage/#in-ci">In CI</a>). Each
 row starts with <code>ok</code>, <code>warn</code> or <code>MISS</code>. <code>warn</code> means that the tool is present but cannot do all
 of its job on this host. <code>MISS</code> means that the tool was not found. Each command that <code>doctor</code>
 runs (a version command, or <code>rpmdb --help</code>) gets 5 seconds. A tool that does not answer in time is

@@ -882,7 +882,8 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   what they judge.</li>
 <li>Soname check: the host's <code>ldconfig</code> writes the cache for a binary of the host's
   architecture. It names a link after each library's soname. So before it runs, Scratchsmith
-  refuses any ELF in the tree whose soname has a <code>..</code> part, and any ELF with
+  checks every ELF in the tree. It refuses one whose soname has a <code>..</code> part. It also refuses
+  one with
   <a href="../deprecations/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
 <li>Other cache rules: for another architecture, packed from a
   <a href="../usage/#pack-against-a-sysroot"><code>--sysroot</code></a>, Scratchsmith writes the cache in that
@@ -950,16 +951,9 @@ stable contract. A breaking change to any of them requires a new major version:<
   change is always deliberate.</li>
 <li><strong>Hook environment</strong>: <code>SCRATCHSMITH_BINARY</code> and <code>SCRATCHSMITH_REPORT</code>, the two variables a
   <code>[hooks]</code> command gets, and what they hold.</li>
-<li><strong>Exit codes</strong>: <code>0</code> on success. <code>2</code> on a usage error: an argument-parse error, or a command line
-  that scratchsmith refuses after the parse, such as <code>--watch --format json</code> or <code>pack</code> with no
-  binary. <code>1</code> on any other failure, such as a failed pack. From 2.6.4, under GitHub Actions, a
-  failed write of a command's output to standard output exits <code>1</code> too. One command-line refusal
-  exits <code>1</code>: <code>pack go</code> with no source, when no file named <code>go</code> exists. See <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Before 2.0.0, a refusal made after the
-  parse exited <code>1</code>.
-  For <code>scratchsmith.toml</code> the same rule holds. A value that parses and is then refused exits <code>2</code>,
-  for example a <code>label</code> with no <code>=</code>. A file that cannot be read or parsed exits <code>1</code>, for example a
-  value of the wrong type or an unknown key. A nested <code>[profile.a.profile.b]</code> table is refused
-  when the file loads, so it exits <code>1</code> too.</li>
+<li><strong>Exit codes</strong>: <code>0</code> on success, <code>2</code> on a usage error and <code>1</code> on any other failure.
+  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
+  full rule, with its exceptions and history.</li>
 </ul>
 <p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
 exceptions in
