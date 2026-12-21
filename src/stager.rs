@@ -1389,7 +1389,7 @@ pub fn strip_and_measure_with(
         }
     }
     if let Some(program) = strip {
-        strip_all(program, &elves, STRIP_ARG_BYTES)?;
+        strip_all(program, &elves, crate::proc::exec_args_budget())?;
     }
     // Strip first (a smaller input compresses better), then UPX the executable.
     if upx {
@@ -1456,11 +1456,6 @@ fn size_targets(
     }
     Ok(targets)
 }
-
-// The argument bytes one strip call may carry: half of Linux's smallest ARG_MAX (128 KiB),
-// so a long target list is split instead of failing with E2BIG. The environment counts
-// against the same limit, so this leaves it the other 64 KiB.
-const STRIP_ARG_BYTES: usize = 64 * 1024;
 
 /// `strip --strip-unneeded` every path, in as few calls as `budget` argument bytes allow.
 ///
@@ -3001,23 +2996,30 @@ mod tests {
     }
 
     // TASK-562. A locale file swapped for a link after its directory was listed fails its open
-    // (ELOOP), so the link is never followed.
+    // (ELOOP), so the link is never followed, in the locale folder or one below it.
     #[test]
     fn a_locale_entry_swapped_for_a_link_after_the_listing_is_refused() {
-        fn swap(from: &Path) {
-            let secret = from.parent().unwrap().parent().unwrap().join("secret");
-            fs::remove_file(from).unwrap();
-            std::os::unix::fs::symlink(secret, from).unwrap();
+        for name in ["LC_CTYPE", "LC_MESSAGES/SYS_LC_MESSAGES"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            let src = base.join("locale");
+            let entry = make_file(&src.join(name), b"locale");
+            let secret = base.join("secret");
+            fs::write(&secret, b"HOST SECRET").unwrap();
+            let mut swap = |from: &Path| {
+                if from == entry {
+                    fs::remove_file(from).unwrap();
+                    std::os::unix::fs::symlink(&secret, from).unwrap();
+                }
+            };
+            let result = copy_dir_into_with(Path::new("/"), &src, &base.join("dest"), &mut swap);
+            let msg = format!("{:#}", result.expect_err(name));
+            assert!(
+                msg.contains(&format!("{name} is neither a file nor a directory")),
+                "{msg}"
+            );
+            assert!(!base.join("dest").join(name).exists(), "{name}");
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(tmp.path()).unwrap();
-        let src = base.join("locale");
-        make_file(&src.join("LC_CTYPE"), b"ctype");
-        fs::write(base.join("secret"), b"HOST SECRET").unwrap();
-        let result = copy_dir_into_with(Path::new("/"), &src, &base.join("dest"), &mut swap);
-        let msg = format!("{:#}", result.expect_err("a link is refused"));
-        assert!(msg.contains("is neither a file nor a directory"), "{msg}");
-        assert!(!base.join("dest/LC_CTYPE").exists());
     }
 
     // Build a fake source file with known bytes and return its canonical path.
@@ -4968,7 +4970,7 @@ mod tests {
         let (program, log) = fake_strip(tmp.path(), "");
         let gone = tmp.path().join("gone");
 
-        let err = strip_all(&program, &[&gone.join("app")], STRIP_ARG_BYTES).unwrap_err();
+        let err = strip_all(&program, &[&gone.join("app")], 1).unwrap_err();
 
         assert_eq!(err.to_string(), format!("listing {}", gone.display()));
         assert!(calls(&log).is_empty());

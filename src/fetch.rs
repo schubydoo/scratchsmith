@@ -395,7 +395,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     std::fs::create_dir(&bin)
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
-    eprintln!("building {target} with go install");
+    crate::stderr::line(format_args!("building {target} with go install"));
     let mut command = go_command();
     command
         .args(["install", &target])

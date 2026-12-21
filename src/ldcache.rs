@@ -335,7 +335,8 @@ struct BlockBytes<F> {
     block: u64,
     // Newest first, at most `BLOCKS_HELD`. A hit keeps the order: each pass reads forward, so
     // the oldest block read is the one least needed, and FIFO eviction is enough.
-    // `block_reads_find_the_name_a_whole_read_finds` asserts reads <= 2 * blocks + BLOCKS_HELD.
+    // `the_oldest_block_makes_room_for_a_new_one` pins the order, and
+    // `block_reads_find_the_name_a_whole_read_finds` only bounds the reads.
     blocks: std::cell::RefCell<std::collections::VecDeque<(u64, Vec<u8>)>>,
     error: std::cell::RefCell<Option<std::io::Error>>,
 }
@@ -1527,11 +1528,30 @@ pub(crate) mod tests {
         assert_eq!(climbing_soname(&whole), Some(b"../x.so".to_vec()));
     }
 
-    // An unknown class in the byte order other than the host's is read four ways: each reading
-    // makes two passes over the dynamic entries, and the names it reads are read once, so a few
-    // MiB are read at most 4 x 2 times over.
+    // The order of eviction: with every slot taken, a new block takes the place of the oldest, so
+    // the last `BLOCKS_HELD` blocks are read again from memory.
     #[test]
-    fn a_file_read_four_ways_is_read_eight_times_over_at_most() {
+    fn the_oldest_block_makes_room_for_a_new_one() {
+        let reads = std::cell::RefCell::new(Vec::new());
+        let bytes = BlockBytes::new(64, 1, |buf: &mut [u8], at| {
+            reads.borrow_mut().push(at);
+            buf.fill(at as u8);
+            Ok(())
+        });
+        let held = BLOCKS_HELD as u64;
+        for at in (0..=held).chain(1..=held) {
+            assert_eq!(bytes.at(at), Some(at as u8));
+        }
+        assert_eq!(*reads.borrow(), Vec::from_iter(0..=held));
+        assert_eq!(bytes.at(0), Some(0));
+        assert_eq!(reads.borrow().last(), Some(&0));
+    }
+
+    // An unknown class in the byte order other than the host's is read four ways. The two names
+    // are most of the file, and each is read once, whatever the number of readings. A second scan
+    // of them still fits in the bound, and a third does not.
+    #[test]
+    fn a_file_read_four_ways_is_read_twice_over_at_most() {
         let name = vec![b'a'; 3 << 20];
         let file = elf(
             3,
@@ -1553,7 +1573,7 @@ pub(crate) mod tests {
             read.get()
         );
         assert!(
-            read.get() <= 4 * 2 * file.len() as u64,
+            read.get() <= 2 * file.len() as u64,
             "{} bytes read",
             read.get()
         );

@@ -2120,11 +2120,7 @@ mod tests {
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
         );
-        // SAFETY: sysconf takes no pointer and touches no memory of ours.
-        let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
-        // The kernel caps the exec limit at 6 MiB, and glibc reports about 2^62 under
-        // `ulimit -s unlimited`.
-        let arg_max = arg_max.min(6 << 20);
+        let arg_max = crate::proc::tests::exec_limit();
         // Unowned paths past ARG_MAX, the owned one in the middle. Not under /usr, so no
         // short spelling is looked up for them.
         let pad = "x".repeat(200);

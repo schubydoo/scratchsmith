@@ -48,10 +48,11 @@ comment:
   require_changes: true # only comment when coverage actually moves
   hide_project_coverage: false
 
-# Per-module coverage breakdown. IMPORTANT: paths are EXPLICIT FILES, not globs —
-# Codecov's component matcher silently ignores `**` globs here (the component
-# renders empty even at 100%), whereas explicit file paths match. Add a module's
-# `.rs` file here when it appears. No `statuses` = visibility only, no extra checks.
+# Per-module coverage breakdown. IMPORTANT: paths are EXPLICIT FILES, or a folder with a
+# trailing slash, not globs — Codecov's component matcher silently ignores `**` globs here
+# (the component renders empty even at 100%). A path without a glob is a prefix, so
+# `src/unpack/` matches every file below it. Add a module's `.rs` file here when it
+# appears, and its folder when it is split. No `statuses` = visibility only, no extra checks.
 # The map covers every file under src/ EXCEPT the ones in `ignore:` above, which
 # Codecov drops at ingest — a component path for an ignored file matches nothing.
 component_management:
@@ -72,6 +73,7 @@ component_management:
       name: pack (orchestration)
       paths:
         - src/pack.rs
+        - src/pack/
     - component_id: registry
       name: registry (daemonless push)
       paths:
@@ -106,6 +108,7 @@ component_management:
       name: unpack (OCI archive extraction)
       paths:
         - src/unpack.rs
+        - src/unpack/
     - component_id: packages
       name: packages (dpkg, rpm ownership)
       paths:
@@ -135,10 +138,42 @@ component_management:
       name: tempdir (owner-only temp directories)
       paths:
         - src/tempdir.rs
+    - component_id: fetch
+      name: fetch (pack go source builds)
+      paths:
+        - src/fetch.rs
+    - component_id: proc
+      name: proc (child processes, signals)
+      paths:
+        - src/proc.rs
+    - component_id: hooks
+      name: hooks (user commands around pack)
+      paths:
+        - src/hooks.rs
+    - component_id: actions
+      name: actions (GitHub Actions output filter)
+      paths:
+        - src/actions.rs
+    - component_id: stdout
+      name: stdout (writes to stdout)
+      paths:
+        - src/stdout.rs
+    - component_id: ldcache
+      name: ldcache (ld.so.cache writer)
+      paths:
+        - src/ldcache.rs
+    - component_id: platform
+      name: platform (os/arch/variant values)
+      paths:
+        - src/platform.rs
     - component_id: test_support
       name: test_support (test skips, CI strict-skip gate)
       paths:
         - src/test_support.rs
+    - component_id: stderr
+      name: stderr (own lines on standard error)
+      paths:
+        - src/stderr.rs
     # Crate root: `pub mod` re-exports only, so this renders near-empty (no coverable
     # lines) — listed for a complete module map, not for a coverage signal.
     - component_id: lib

@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     let code = match scratchsmith::cli::run_parsed(cli) {
         Ok(()) => 0,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            scratchsmith::stderr::line(format_args!("error: {err:#}"));
             if scratchsmith::cli::is_usage(&err) {
                 2
             } else {

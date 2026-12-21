@@ -213,8 +213,9 @@ and a one-line summary. A `major` fragment bumps the major version, so read
 [COMPATIBILITY.md](COMPATIBILITY.md) before you write one. A deprecation ships two fragments:
 one `minor` for the warning that it adds, and one `deprecated` for the notice.
 
-Internal-only PRs (CI, refactor, tests, non-user-facing docs) need no fragment. Apply
-the **`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
+Internal-only PRs (CI, refactor, tests, docs with no behavior change) need no fragment.
+A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Apply the
+**`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
 
 > Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
 > picks up a merged fragment, and that fragment ships once the PR merges. The changeset

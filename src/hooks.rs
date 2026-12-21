@@ -94,7 +94,7 @@ impl Plan {
         let binary = std::path::absolute(binary)?;
         for argv in self.commands(stage) {
             let shown = crate::display::quoted_list(argv);
-            eprintln!("running the {stage} hook {shown}");
+            crate::stderr::line(format_args!("running the {stage} hook {shown}"));
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]).env(BINARY_ENV, &binary);
             match report {
