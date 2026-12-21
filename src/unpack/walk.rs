@@ -1,0 +1,512 @@
+//! Walk, make and remove directories inside the target by file descriptor, with the target as
+//! the root, so no symlink leads outside it.
+
+use super::limits::{shown, MAX_DIRS_PER_ENTRY, MAX_IMAGE_PATH, SHOWN_MAX};
+use anyhow::{bail, Context, Result};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Component, Path, PathBuf};
+
+// The directory `name` in `parent`, as an O_PATH handle that never follows a symlink.
+pub(super) fn open_dir_handle(parent: &OwnedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::openat(
+        parent,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// Set the mode of the directory behind `fd`. fchmod refuses an O_PATH handle, and Linux has no
+// chmod at a handle that skips symlinks, so go through /proc/self/fd/N, which names the inode
+// itself whatever its path is now (glibc's fchmodat does the same). `shown_path` is for errors.
+pub(super) fn chmod_fd(fd: &OwnedFd, mode: u32, shown_path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        format!("/proc/self/fd/{}", fd.as_raw_fd()),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .with_context(|| {
+        format!(
+            "setting the mode of {} through /proc/self/fd (is /proc mounted?)",
+            shown(shown_path.display(), SHOWN_MAX)
+        )
+    })
+}
+
+// Open `rel` under `root` as if `root` were `/`, one component at a time. A symlink is followed
+// by its text (an absolute one restarts at `root`, and `..` stops there), as the image sees it.
+// Every step opens relative to the directory before it, with O_NOFOLLOW. O_PATH needs only
+// search permission, as `canonicalize` did. Returns the directory and its path in the image;
+// `None` means absent, not a directory, or a symlink loop.
+pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<(OwnedFd, PathBuf)>> {
+    walk_in_root(root, rel, Walk::Lookup, None, &mut 0)
+}
+
+// The same walk for extraction: a missing directory is made, as tar made it, and what the
+// whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above the
+// image root fails too, so a link that leaves the image is refused as tar refused it.
+// As `walk_in_root` with `Walk::Make`, adding the directories it made to `made`. It follows
+// only the symlinks in `own`, the ones this layer wrote (TASK-430).
+//
+// It first resolves the whole path with one openat2 that follows no symlink and stays beneath
+// the root. That answers what the walk answers when every part is a directory already, and
+// any other case (a missing part, any symlink, a file, an old kernel) falls back to the walk,
+// so every refusal and every directory it makes stays the walk's (TASK-466). After ENOSYS or
+// EPERM, `fast` is cleared and the rest of the layer takes the walk.
+pub(super) fn make_dir_in_root(
+    root: &Path,
+    root_fd: BorrowedFd<'_>,
+    rel: &Path,
+    own: &std::collections::HashSet<DirId>,
+    made: &mut usize,
+    fast: &mut bool,
+) -> Result<(OwnedFd, PathBuf)> {
+    if *fast && plain_parts(rel) {
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        use rustix::io::Errno;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve =
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+        let opened = match openat2_fails() {
+            Some(errno) => Err(errno),
+            None => rustix::fs::openat2(root_fd, rel, flags, Mode::empty(), resolve),
+        };
+        match opened {
+            Ok(fd) => {
+                #[cfg(test)]
+                OPENAT2_HITS.with(|n| n.set(n.get() + 1));
+                // From the parts, as the walk builds it, so `a/./b` gives `/a/b` here too.
+                let image = Path::new("/").join(rel.components().collect::<PathBuf>());
+                return Ok((fd, image));
+            }
+            // No openat2 before Linux 5.6, and an older seccomp profile answers EPERM.
+            Err(Errno::NOSYS | Errno::PERM) => *fast = false,
+            Err(_) => {}
+        }
+    }
+    walk_in_root_at(root, root_fd, rel, Walk::Make, Some(own), made)?.with_context(|| {
+        format!(
+            "{} is not a directory in the image",
+            shown(rel.display(), SHOWN_MAX)
+        )
+    })
+}
+
+// The root that `apply_layer` holds for a pass, opened at the first entry with the walk's
+// message for a root it cannot open.
+pub(super) fn held_root<'a>(
+    held: &'a mut Option<OwnedFd>,
+    root: &Path,
+    rel: &Path,
+) -> Result<BorrowedFd<'a>> {
+    let fd: &OwnedFd = match held {
+        Some(fd) => fd,
+        None => held.insert(open_root(root).with_context(|| opening_in(root, rel))?),
+    };
+    Ok(fd.as_fd())
+}
+
+// Whether the fast path may try `rel`: a path of plain names only, short enough for openat2
+// (under PATH_MAX, 4096 bytes on Linux), so a deeper path goes to the walk without a call that
+// must fail. That is far within MAX_IMAGE_PATH, so the walk stays the guard of TASK-351 and
+// TASK-352, and gives their errors.
+fn plain_parts(rel: &Path) -> bool {
+    const PATH_MAX: usize = 4096;
+    let len = rel.as_os_str().len();
+    len > 0
+        && len < PATH_MAX
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+// Set by SCRATCHSMITH_TEST_FORCE_WALK=1 for a whole test run, so the walk keeps its coverage
+// of paths whose parts all exist. The tests of the fast path itself clear it.
+#[cfg(test)]
+thread_local!(static UNPACK_FORCE_WALK: std::cell::Cell<bool> = std::cell::Cell::new(
+    std::env::var_os("SCRATCHSMITH_TEST_FORCE_WALK").is_some_and(|v| v == "1")
+));
+
+// Set by a test to have openat2 fail with this errno.
+#[cfg(test)]
+thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
+    const { std::cell::Cell::new(None) });
+
+// Counts the openat2 answers that the fast path used.
+#[cfg(test)]
+thread_local!(static OPENAT2_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+// Counts the openat2 attempts, so a test can show which path an entry took.
+#[cfg(test)]
+thread_local!(static OPENAT2_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+fn openat2_fails() -> Option<rustix::io::Errno> {
+    OPENAT2_TRIES.with(|n| n.set(n.get() + 1));
+    if UNPACK_FORCE_WALK.with(std::cell::Cell::get) {
+        return Some(rustix::io::Errno::NOENT);
+    }
+    OPENAT2_ERRNO.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn openat2_fails() -> Option<rustix::io::Errno> {
+    None
+}
+
+// How `walk_in_root` treats what it meets. `Lookup` answers `None` for an absent part, a part
+// that is not a directory or a symlink loop, and keeps a `..` above the root at the root, as a
+// whiteout is read. `Strict` refuses that `..` and a loop instead, for an extracted path.
+// `Make` is `Strict` that also makes a missing directory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Walk {
+    Lookup,
+    Strict,
+    Make,
+}
+
+// `made` counts the directories that `Walk::Make` makes, and the walk refuses more than
+// MAX_DIRS_PER_ENTRY of them, or a resolved image path past MAX_IMAGE_PATH (TASK-351, 352).
+// With `own`, the walk refuses to follow a symlink not in it (TASK-430).
+fn walk_in_root(
+    root: &Path,
+    rel: &Path,
+    mode: Walk,
+    own: Option<&std::collections::HashSet<DirId>>,
+    made: &mut usize,
+) -> Result<Option<(OwnedFd, PathBuf)>> {
+    let root_fd = open_root(root).with_context(|| opening_in(root, rel))?;
+    walk_in_root_at(root, root_fd.as_fd(), rel, mode, own, made)
+}
+
+// Open the extraction root as the walk starts from it: O_PATH, never through a final symlink.
+fn open_root(root: &Path) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::openat(
+        rustix::fs::CWD,
+        root.as_os_str(),
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// The walk's message for a part it cannot open, the root included.
+fn opening_in(root: &Path, rel: &Path) -> String {
+    format!("opening {}", shown(root.join(rel).display(), SHOWN_MAX))
+}
+
+// `walk_in_root` from a root already open. `root` names it in messages.
+pub(super) fn walk_in_root_at(
+    root: &Path,
+    root_fd: BorrowedFd<'_>,
+    rel: &Path,
+    mode: Walk,
+    own: Option<&std::collections::HashSet<DirId>>,
+    made: &mut usize,
+) -> Result<Option<(OwnedFd, PathBuf)>> {
+    let make = mode == Walk::Make;
+    let strict = mode != Walk::Lookup;
+    use rustix::fs::{FileType, Mode, OFlags};
+    use rustix::io::Errno;
+    // The loader's limit on symlinks in one path (MAXSYMLINKS).
+    const MAX_LINKS: usize = 40;
+    let opening = || opening_in(root, rel);
+    let open_path = |at: BorrowedFd<'_>, name: &OsStr| {
+        rustix::fs::openat(
+            at,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    };
+    // The directories walked below the root, by name and identity. Only the deepest is held
+    // open, so a deep tree does not run out of file descriptors: `..` opens the parent through
+    // the current directory and checks that it is the one walked through.
+    let mut chain: Vec<(OsString, DirId)> = Vec::new();
+    // The bytes of the image path `chain` spells, each part with its `/`.
+    let mut image_len = 0usize;
+    let mut cur: Option<OwnedFd> = None;
+    // `rel` is read one part at a time, so a hostile entry name costs nothing past the first
+    // part that is absent. Only the parts a symlink's text adds are queued.
+    let mut rest = rel.iter();
+    let mut pending: VecDeque<OsString> = VecDeque::new();
+    let mut links = 0;
+    while let Some(name) = pending
+        .pop_front()
+        .or_else(|| rest.next().map(OsStr::to_os_string))
+    {
+        if name == "." || name == "/" {
+            continue;
+        }
+        if name == ".." {
+            if let Some((gone, _)) = chain.last() {
+                image_len -= gone.len() + 1;
+            }
+            if chain.pop().is_none() {
+                if strict {
+                    bail!(
+                        "refusing to extract through a symlink that leaves the target: {}",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
+            } else if let (Some(below), Some((_, want))) = (cur.take(), chain.last()) {
+                let up = open_path(below.as_fd(), OsStr::new("..")).with_context(opening)?;
+                check_id(&up, *want, &image_of(&chain))?;
+                cur = Some(up);
+            }
+            continue;
+        }
+        let last = pending.is_empty() && rest.as_path().as_os_str().is_empty();
+        let at = cur.as_ref().map_or(root_fd, |fd| fd.as_fd());
+        let fd = match open_path(at, &name) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) if make => {
+                if *made >= MAX_DIRS_PER_ENTRY {
+                    bail!(
+                        "refusing {}: extracting it makes more than {MAX_DIRS_PER_ENTRY} \
+                         directories",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
+                match rustix::fs::mkdirat(at, &name, Mode::from_raw_mode(0o777)) {
+                    Ok(()) => *made += 1,
+                    Err(Errno::EXIST) => {}
+                    Err(e) => return Err(e).with_context(opening),
+                }
+                open_path(at, &name).with_context(opening)?
+            }
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e).with_context(opening),
+        };
+        let stat = rustix::fs::fstat(&fd).with_context(opening)?;
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory => {
+                image_len += name.len() + 1;
+                if image_len > MAX_IMAGE_PATH {
+                    bail!(
+                        "refusing {}: its path in the image, with its symlinks resolved, runs \
+                         past {MAX_IMAGE_PATH} bytes",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
+                chain.push((name, DirId::of(&stat)));
+                cur = Some(fd);
+            }
+            FileType::Symlink => {
+                if own.is_some_and(|own| !own.contains(&DirId::of(&stat))) {
+                    let mut link = image_of(&chain);
+                    link.push(&name);
+                    bail!(
+                        "refusing {}: the path to it follows {}, a symlink from a lower layer or \
+                         a hard link to one, which runtimes do not all follow",
+                        shown(rel.display(), SHOWN_MAX),
+                        shown(link.display(), SHOWN_MAX)
+                    );
+                }
+                links += 1;
+                if links > MAX_LINKS && strict {
+                    bail!(
+                        "too many levels of symlinks in the image resolving {}",
+                        shown(rel.display(), SHOWN_MAX)
+                    );
+                }
+                if links > MAX_LINKS {
+                    return Ok(None);
+                }
+                // Read through the link's own handle, so its text is the one just opened.
+                let target = rustix::fs::readlinkat(&fd, "", Vec::new()).with_context(opening)?;
+                let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
+                if target.is_absolute() {
+                    chain.clear();
+                    image_len = 0;
+                    cur = None;
+                }
+                for part in target.iter().rev() {
+                    pending.push_front(part.to_os_string());
+                }
+            }
+            // A marker beneath a regular file is a broken layer, so say so, as before.
+            _ if last => return Err(Errno::NOTDIR).with_context(opening),
+            _ => return Ok(None),
+        }
+    }
+    let dir = match cur {
+        Some(fd) => fd,
+        None => rustix::io::fcntl_dupfd_cloexec(root_fd, 0).with_context(opening)?,
+    };
+    Ok(Some((dir, image_of(&chain))))
+}
+
+// The image path of a walked chain of directories.
+fn image_of(chain: &[(OsString, DirId)]) -> PathBuf {
+    std::iter::once(OsStr::new("/"))
+        .chain(chain.iter().map(|(name, _)| name.as_os_str()))
+        .collect()
+}
+
+// A directory's identity, so a step back up through `..` can check where it landed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct DirId(u64, u64);
+
+impl DirId {
+    pub(super) fn of(stat: &rustix::fs::Stat) -> Self {
+        #[allow(clippy::useless_conversion)] // the field types differ between targets
+        DirId(u64::from(stat.st_dev), u64::from(stat.st_ino))
+    }
+}
+
+// `..` reached a directory other than the one walked through: something moved a directory of
+// the target while unpack ran. Stop rather than act on a place nobody chose.
+fn check_id(fd: &OwnedFd, want: DirId, shown_path: &Path) -> Result<()> {
+    let stat = rustix::fs::fstat(fd)
+        .with_context(|| format!("stat {}", shown(shown_path.display(), SHOWN_MAX)))?;
+    if DirId::of(&stat) != want {
+        bail!(
+            "{} moved while unpacking, so unpack stopped",
+            shown(shown_path.display(), SHOWN_MAX)
+        );
+    }
+    Ok(())
+}
+
+fn open_dir(at: impl AsFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::openat(
+        at,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// Remove `name` in `dir`: a file, a symlink (never followed), or a directory tree. A missing
+// target is not an error. `shown_dir` names `dir` in messages.
+pub(super) fn remove_at(dir: &OwnedFd, name: &OsStr, shown_dir: &Path) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    let shown_path = shown_dir.join(name);
+    let removing = || format!("removing {}", shown(shown_path.display(), SHOWN_MAX));
+    let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("stat {}", shown(shown_path.display(), SHOWN_MAX)))
+        }
+    };
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        // O_NOFOLLOW: a directory swapped for a symlink since the stat fails here.
+        let sub = open_dir(dir, name).with_context(removing)?;
+        clear_dir(&sub, &shown_path)?;
+        rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR).with_context(removing)
+    } else {
+        rustix::fs::unlinkat(dir, name, AtFlags::empty()).with_context(removing)
+    }
+}
+
+// Remove everything inside `dir`, but not `dir` itself. `dir` may be an O_PATH handle, so each
+// listing reopens its directory for reading, relative to the handle.
+//
+// Depth first, without recursion, holding one directory below `dir` open at a time: a step
+// back up opens `..` and checks that it is the directory it left. A deep tree so runs out of
+// neither file descriptors nor stack.
+pub(super) fn clear_dir(dir: &OwnedFd, shown_dir: &Path) -> Result<()> {
+    use rustix::fs::AtFlags;
+    // A directory being cleared: its name in its parent, its identity, and the directories in
+    // it still to clear.
+    struct Level {
+        name: OsString,
+        id: DirId,
+        subdirs: Vec<OsString>,
+    }
+    let mut shown_path = shown_dir.to_path_buf();
+    let mut top = remove_files_in(dir, &shown_path)?;
+    let mut levels: Vec<Level> = Vec::new();
+    let mut cur: Option<OwnedFd> = None;
+    loop {
+        let next = match levels.last_mut() {
+            Some(level) => level.subdirs.pop(),
+            None => top.pop(),
+        };
+        let at = cur.as_ref().unwrap_or(dir);
+        if let Some(name) = next {
+            shown_path.push(&name);
+            let removing = || format!("removing {}", shown(shown_path.display(), SHOWN_MAX));
+            let fd = match open_dir(at, &name) {
+                Ok(fd) => fd,
+                // Gone already, as `remove_at` allows.
+                Err(rustix::io::Errno::NOENT) => {
+                    shown_path.pop();
+                    continue;
+                }
+                Err(e) => return Err(e).with_context(removing),
+            };
+            let id = DirId::of(&rustix::fs::fstat(&fd).with_context(removing)?);
+            let subdirs = remove_files_in(&fd, &shown_path)?;
+            levels.push(Level { name, id, subdirs });
+            cur = Some(fd);
+            continue;
+        }
+        // Everything in the deepest directory is gone: step up and remove it.
+        let Some(done) = levels.pop() else {
+            return Ok(());
+        };
+        let removing = || format!("removing {}", shown(shown_path.display(), SHOWN_MAX));
+        // Back at `dir`, which is held, there is nothing to open or check.
+        cur = match (cur.take(), levels.last()) {
+            (Some(below), Some(parent)) => {
+                let up = open_dir(&below, OsStr::new("..")).with_context(removing)?;
+                check_id(&up, parent.id, shown_path.parent().unwrap_or(shown_dir))?;
+                Some(up)
+            }
+            _ => None,
+        };
+        let at = cur.as_ref().unwrap_or(dir);
+        rustix::fs::unlinkat(at, &done.name, AtFlags::REMOVEDIR).with_context(removing)?;
+        shown_path.pop();
+    }
+}
+
+// Remove every entry in `dir` that is not a directory, and return the names of those that are.
+// The listing is read whole before anything is removed, so the removals cannot disturb it.
+fn remove_files_in(dir: &OwnedFd, shown_dir: &Path) -> Result<Vec<OsString>> {
+    use rustix::fs::{AtFlags, FileType};
+    let reading = || format!("reading {}", shown(shown_dir.display(), SHOWN_MAX));
+    let mut names = Vec::new();
+    let readable = open_dir(dir, OsStr::new(".")).with_context(reading)?;
+    for entry in rustix::fs::Dir::new(readable).with_context(reading)? {
+        let entry = entry.with_context(reading)?;
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    }
+    let mut subdirs = Vec::new();
+    for name in names {
+        let shown_path = shown_dir.join(&name);
+        let stat = match rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("stat {}", shown(shown_path.display(), SHOWN_MAX)))
+            }
+        };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            subdirs.push(name);
+        } else {
+            rustix::fs::unlinkat(dir, &name, AtFlags::empty())
+                .with_context(|| format!("removing {}", shown(shown_path.display(), SHOWN_MAX)))?;
+        }
+    }
+    Ok(subdirs)
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;
