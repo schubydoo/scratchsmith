@@ -1,44 +1,41 @@
 use super::*;
-use crate::test_support::required;
-use crate::unpack::fixtures::{tar_mixed, tar_of, tar_shapes};
+use crate::test_support::{required, rerun};
+use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
 
-// TASK-427 (criterion 3): a link that walks down two directories and back up one with `..`
-// counts the image path as it lands, so a path of exactly MAX_IMAGE_PATH bytes resolves and
-// one byte more is refused.
-#[test]
-fn a_walk_through_dot_dot_counts_the_path_where_it_lands() {
+// TASK-427 (criterion 3): walk `rel` below a link that goes down two directories and back up one
+// with `..`. The link lands on two parts of 256 bytes each, with their `/`.
+fn walk_through_dot_dot(rel: &str) -> Result<Option<Walked>> {
     let long = "x".repeat(255);
-    let link = format!("{long}/{long}/../{long}");
-    // The link lands on two parts of 256 bytes each, with their `/`. Then 254 more make
-    // exactly 64 KiB, and 253 with one part of 127 and one of 128 bytes make one byte more.
-    let at = vec![long.as_str(); 254].join("/");
-    let past = format!(
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = std::fs::canonicalize(tmp.path()).unwrap();
+    std::os::unix::fs::symlink(format!("{long}/{long}/../{long}"), dest.join("s")).unwrap();
+    walk_in_root(&dest, Path::new(&format!("s/{rel}")), Walk::Make, None)
+}
+
+// The image path counts as it lands: 254 more parts of 256 bytes make exactly 64 KiB.
+#[test]
+fn a_walk_through_dot_dot_to_a_path_at_the_limit_resolves() {
+    let rel = vec!["x".repeat(255); 254].join("/");
+    let Walked { image, .. } = walk_through_dot_dot(&rel).unwrap().unwrap();
+    assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
+}
+
+// 253 more parts with one of 127 and one of 128 bytes make one byte more.
+#[test]
+fn a_walk_through_dot_dot_to_a_path_past_the_limit_is_refused() {
+    let rel = format!(
         "{}/{}/{}",
-        vec![long.as_str(); 253].join("/"),
+        vec!["x".repeat(255); 253].join("/"),
         "y".repeat(127),
         "z".repeat(128)
     );
-    for (rel, fits) in [(at, true), (past, false)] {
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("out");
-        std::fs::create_dir(&dest).unwrap();
-        std::os::unix::fs::symlink(&link, dest.join("s")).unwrap();
-        let dest = std::fs::canonicalize(&dest).unwrap();
-        let rel = format!("s/{rel}");
-        let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut 0);
-        if fits {
-            let (_, image) = walked.unwrap().unwrap();
-            assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
-        } else {
-            let err = walked.unwrap_err();
-            assert!(
-                format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
-                "{err:#}"
-            );
-        }
-    }
+    let err = walk_through_dot_dot(&rel).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
+        "{err:#}"
+    );
 }
 
 fn openat2_tries() -> usize {
@@ -83,12 +80,20 @@ fn the_fast_path_opens_existing_directories_as_the_walk_does() {
     std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
     let own = std::collections::HashSet::new();
     let rel = Path::new("a/b");
-    let (mut held, mut made, mut fast) = (None, 0, true);
+    let (mut held, mut fast) = (None, true);
     let root = held_root(&mut held, tmp.path(), rel).unwrap();
     let (tries, hits) = (openat2_tries(), openat2_hits());
-    let (fd, image) = make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+    let Walked {
+        dir: fd,
+        image,
+        made,
+    } = make_dir_in_root(root, rel, &own, &mut fast).unwrap();
     assert_eq!((openat2_tries(), openat2_hits()), (tries + 1, hits + 1));
-    let (walked_fd, walked) = walk_in_root(tmp.path(), rel, Walk::Make, Some(&own), &mut 0)
+    let Walked {
+        dir: walked_fd,
+        image: walked,
+        ..
+    } = walk_in_root(tmp.path(), rel, Walk::Make, Some(&own))
         .unwrap()
         .unwrap();
     assert_eq!(image, walked);
@@ -98,7 +103,7 @@ fn the_fast_path_opens_existing_directories_as_the_walk_does() {
     assert_eq!((made, fast), (0, true));
     // A `.` part gives the walk's image path too.
     let rel = Path::new("a/./b");
-    let (_, image) = make_dir_in_root(tmp.path(), root, rel, &own, &mut made, &mut fast).unwrap();
+    let Walked { image, .. } = make_dir_in_root(root, rel, &own, &mut fast).unwrap();
     assert_eq!(openat2_hits(), hits + 2);
     // Path equality skips an inner `.`, so compare the bytes.
     assert_eq!(image.as_os_str(), "/a/b");
@@ -354,29 +359,18 @@ fn an_entry_reached_through_a_lower_link_by_way_of_the_layers_own_link_is_refuse
 // Run the calling test again in a child that may hold only `limit` file descriptors, and
 // return true there. The limit is per process, so lowering it here would starve the
 // tests that run alongside.
-fn in_child_with_fd_limit(test: &str, limit: u32) -> bool {
+fn in_child_with_fd_limit(test: &str, limit: u64) -> bool {
     const CHILD: &str = "SCRATCHSMITH_FD_LIMIT_CHILD";
     if std::env::var_os(CHILD).is_some() {
+        let limit = Some(limit);
+        let limit = rustix::process::Rlimit {
+            current: limit,
+            maximum: limit,
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).unwrap();
         return true;
     }
-    let out = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("ulimit -n {limit} && exec \"$0\" \"$@\""))
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            &format!("unpack::walk::tests::{test}"),
-            "--exact",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{text}");
-    assert!(
-        text.contains("1 passed"),
-        "the child must run the test: {text}"
-    );
+    rerun(&format!("unpack::walk::tests::{test}"), [(CHILD, "1")]).unwrap();
     false
 }
 
@@ -394,28 +388,18 @@ fn a_deep_tree_holds_no_file_descriptor_per_level() {
     let deep = "d/".repeat(300);
     let mut applied = Applied::default();
     // A file at the bottom, and a symlink there whose `..` steps back up through the chain.
-    let mut ar = tar::Builder::new(Vec::new());
-    for (name, body) in [
-        (format!("{deep}f"), &b"f"[..]),
-        (format!("{deep}x/g"), b"g"),
-    ] {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        ar.append_data(&mut header, name, body).unwrap();
-    }
-    let mut header = tar::Header::new_gnu();
-    header.set_entry_type(tar::EntryType::Symlink);
-    header.set_size(0);
-    header.set_mode(0o777);
-    ar.append_link(&mut header, format!("{deep}up"), "../d/x")
-        .unwrap();
-    let mut header = tar::Header::new_gnu();
-    header.set_size(0);
-    header.set_mode(0o644);
-    ar.append_data(&mut header, format!("{deep}up/h"), &b""[..])
-        .unwrap();
-    apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap();
+    let layer = tar_entries(&[
+        (&*format!("{deep}f"), None, 0o644, "f"),
+        (&format!("{deep}x/g"), None, 0o644, "g"),
+        (
+            &format!("{deep}up"),
+            Some(tar::EntryType::Symlink),
+            0o777,
+            "../d/x",
+        ),
+        (&format!("{deep}up/h"), None, 0o644, ""),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
     assert!(dest.join(format!("{deep}f")).is_file());
     assert!(
         dest.join(format!("{deep}x/h")).is_file(),
@@ -471,7 +455,10 @@ fn a_symlink_that_climbs_above_the_root_is_refused() {
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(dest.join("a")).unwrap();
     use tar::EntryType::{Regular, Symlink};
-    let layer = tar_mixed(&[("a/up", Symlink, "../.."), ("a/up/x", Regular, "x")]);
+    let layer = tar_entries(&[
+        ("a/up", Symlink, 0o777, "../.."),
+        ("a/up/x", Regular, 0o644, "x"),
+    ]);
     let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("symlink that leaves the target"),
@@ -486,10 +473,10 @@ fn a_symlink_loop_on_the_way_is_named_as_one() {
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
     use tar::EntryType::{Regular, Symlink};
-    let layer = tar_mixed(&[
-        ("l1", Symlink, "l2"),
-        ("l2", Symlink, "l1"),
-        ("l1/x", Regular, "x"),
+    let layer = tar_entries(&[
+        ("l1", Symlink, 0o777, "l2"),
+        ("l2", Symlink, 0o777, "l1"),
+        ("l1/x", Regular, 0o644, "x"),
     ]);
     let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(
@@ -510,7 +497,7 @@ fn a_whiteout_deletes_in_the_directory_it_opened_not_by_path() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret"), b"out").unwrap();
 
-    let (dir, _) = open_dir_in_root(&dest, Path::new("a")).unwrap().unwrap();
+    let Walked { dir, .. } = open_dir_in_root(&dest, Path::new("a")).unwrap().unwrap();
     std::fs::rename(dest.join("a"), dest.join("b")).unwrap();
     std::os::unix::fs::symlink(&outside, dest.join("a")).unwrap();
     remove_at(&dir, OsStr::new("secret"), &dest.join("a")).unwrap();
@@ -539,8 +526,7 @@ fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
     // 4 KiB of link text and 61 KiB of entry path: each under the limit, past it together.
     let rel = format!("s/{}", vec![part.as_str(); 241].join("/"));
     assert!(rel.len() < MAX_IMAGE_PATH);
-    let mut made = 0;
-    let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap_err();
+    let err = walk_in_root(&dest, Path::new(&rel), Walk::Make, None).unwrap_err();
     assert!(
         format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
         "{err:#}"
@@ -548,8 +534,9 @@ fn a_walk_refuses_a_resolved_image_path_past_the_limit() {
     // Without the link the same entry path resolves within the limit.
     let other = "z".repeat(255);
     let rel = vec![other.as_str(); 241].join("/");
-    let mut made = 0;
-    walk_in_root(&dest, Path::new(&rel), Walk::Make, None, &mut made).unwrap();
+    let Walked { made, .. } = walk_in_root(&dest, Path::new(&rel), Walk::Make, None)
+        .unwrap()
+        .unwrap();
     assert_eq!(made, 241);
 }
 
@@ -591,4 +578,92 @@ fn an_entry_path_too_long_or_too_deep_is_refused() {
         &mut Applied::default(),
     )
     .unwrap();
+}
+
+// TASK-489: a link to an absolute path starts the image path over, so its length does too.
+#[test]
+fn an_absolute_link_starts_the_image_path_length_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 200 parts of 256 bytes: one fits in MAX_IMAGE_PATH, two do not.
+    let deep = vec!["x".repeat(255); 200].join("/");
+    let Walked { dir, .. } = walk_in_root(tmp.path(), Path::new(&deep), Walk::Make, None)
+        .unwrap()
+        .unwrap();
+    rustix::fs::symlinkat("/", &dir, "up").unwrap();
+    let rel = format!("{deep}/up/{deep}");
+    let Walked { image, .. } = walk_in_root(tmp.path(), Path::new(&rel), Walk::Make, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(image, Path::new("/").join(&deep));
+}
+
+// TASK-489: 40 symlinks in one path resolve, as in the kernel, and one more does not.
+#[test]
+fn a_walk_follows_forty_symlinks_and_no_more() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("l0")).unwrap();
+    for i in 1..=41 {
+        let link = tmp.path().join(format!("l{i}"));
+        std::os::unix::fs::symlink(format!("l{}", i - 1), link).unwrap();
+    }
+    let walk = |rel, mode| walk_in_root(tmp.path(), Path::new(rel), mode, None);
+    for mode in [Walk::Make, Walk::Lookup] {
+        assert_eq!(walk("l40", mode).unwrap().unwrap().image, Path::new("/l0"));
+    }
+    assert!(walk("l41", Walk::Lookup).unwrap().is_none());
+    assert_eq!(
+        walk("l41", Walk::Make).unwrap_err().to_string(),
+        "too many levels of symlinks in the image resolving \"l41\""
+    );
+}
+
+// TASK-489: a directory that another process made first is not one the walk made.
+#[test]
+fn make_dir_counts_only_what_it_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = open_root(tmp.path()).unwrap();
+    let name = OsStr::new("d");
+    assert_eq!(make_dir(root.as_fd(), name), Ok(1));
+    assert_eq!(make_dir(root.as_fd(), name), Ok(0));
+}
+
+// TASK-489: `..` that lands in another directory than the one walked through stops the walk.
+#[test]
+fn a_step_up_into_a_moved_directory_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+    std::fs::create_dir(tmp.path().join("other")).unwrap();
+    let open = |rel: &str| open_dir(rustix::fs::CWD, tmp.path().join(rel).as_os_str()).unwrap();
+    let id = |fd: &OwnedFd| DirId::of(&rustix::fs::fstat(fd).unwrap());
+    let mut chain = Chain::default();
+    chain.step_down(("a".into(), id(&open("a"))), open("a"));
+    chain.step_down(("b".into(), id(&open("a/b"))), open("a/b"));
+    std::fs::rename(tmp.path().join("a/b"), tmp.path().join("other/b")).unwrap();
+    let err = chain.step_up(|| "opening".to_string()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "\"/a\" moved while unpacking, so unpack stopped"
+    );
+}
+
+// TASK-515: a stat that fails names the path, and an absent one is no error. A symlink is
+// itself, not its target.
+#[test]
+fn stat_nofollow_reads_a_link_itself_and_names_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("absent", tmp.path().join("l")).unwrap();
+    let dir = open_root(tmp.path()).unwrap();
+    let stat = |name: &str| stat_nofollow(&dir, OsStr::new(name), Path::new("/shown"));
+    let link = stat("l").unwrap().unwrap();
+    assert_eq!(
+        rustix::fs::FileType::from_raw_mode(link.st_mode),
+        rustix::fs::FileType::Symlink
+    );
+    assert!(stat("absent").unwrap().is_none());
+    // A name past NAME_MAX, so the stat fails, as root too.
+    let long = "n".repeat(300);
+    assert_eq!(
+        stat(&long).unwrap_err().to_string(),
+        format!("stat \"/shown/{long}\"")
+    );
 }

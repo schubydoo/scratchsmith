@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, gone, sha256_hex, skip_required,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, sha256_hex, skip_required,
     walk_contains, FAKE_SYFT, RPM_ROW,
 };
 
@@ -3425,6 +3425,9 @@ fn watch_packs_again_when_the_binary_changes() {
                 "--watch",
             ])
             .arg(&app)
+            // Under Actions each stream has a filter of its own, so the "watching" line on stderr
+            // can come before the report on stdout.
+            .env_remove("GITHUB_ACTIONS")
             .stdout(std::fs::File::create(&stdout_path).unwrap())
             .stderr(std::fs::File::create(&stderr_path).unwrap())
             .spawn()
@@ -3960,6 +3963,142 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "grype bare\n");
     let (_, _, asked) = pack("config", &["--sbom", "--config", cfg.to_str().unwrap()]);
     assert_eq!(asked, "syft bare\n");
+}
+
+// TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
+// and are gone after the pack, also when one of the two fails.
+#[test]
+fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("no dpkg database on this host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let failing = format!("{FAKE_RECORD_READER}\n").replace("\nexit 0\n", "\nexit 3\n");
+    assert!(failing.ends_with("exit 3\n"), "{failing}");
+    let ok = FAKE_RECORD_READER;
+    for (name, syft, grype, asked) in [
+        ("both", ok, ok, "syft records\ngrype records\n"),
+        ("no-sbom", &failing, ok, "syft records\n"),
+        ("no-scan", ok, &failing, "syft records\ngrype records\n"),
+    ] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let tools = fake_tools(&dir, &[("syft", syft), ("grype", grype)]);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--sbom", "--scan", "--sbom-file"])
+            .arg(dir.join("sbom.json"))
+            .arg("-o")
+            .arg(dir.join("out"))
+            .arg(bin)
+            .env("PATH", &tools)
+            .env("ASKED", dir.join("asked"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), name == "both", "{name}: {stderr}");
+        let log = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert_eq!(log, asked, "{name}: {stderr}");
+        assert!(dir.join("out/etc/passwd").exists(), "{name}: {stderr}");
+        assert!(!dir.join("out/var/lib/dpkg").exists(), "{name}: {stderr}");
+    }
+}
+
+// TASK-486: the --upx warning points at --smoke, unless the pack already runs it.
+#[test]
+fn the_upx_warning_names_smoke_only_when_it_is_off() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // The fake engine takes the image, and its `run` exits 0.
+    let tools = fake_tools(tmp.path(), &[("upx", "exit 0"), ("docker", "exit 0")]);
+    for (extra, hint) in [(&[][..], true), (&["--smoke"][..], false)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "--upx", "--packages", "none"])
+            .args(extra)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{extra:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let warnings = report["warnings"].to_string();
+        assert!(warnings.contains("--upx compresses the binary"), "{report}");
+        assert_eq!(warnings.contains("with --smoke"), hint, "{report}");
+    }
+}
+
+// TASK-486: the warnings about the package records come last of the package warnings.
+#[test]
+fn the_package_record_warnings_follow_the_lookup_warnings() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let warnings = |stdout: &[u8], expected: [&str; 2]| {
+        let report: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        for (warning, part) in warnings.iter().zip(expected) {
+            let warning = warning.as_str().unwrap();
+            assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
+        }
+    };
+
+    // `image`: the records stay. An rpm host with a Berkeley DB, whose main file is `Packages`.
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let rpmdb = r#"case "$1" in
+  --exportdb) /bin/cat "$FAKE_HEADERS" ;;
+  --importdb) /bin/cat > /dev/null; /bin/mkdir -p "$3$FAKE_DB"; echo data > "$3$FAKE_DB/Packages" ;;
+esac"#;
+    fake_tools_dir(tmp.path(), &[("rpmdb", rpmdb)]);
+    let out = rpm
+        .command()
+        .args(["pack", "--no-build", "--format", "json"])
+        .args(["--packages", "sbom,image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(small_fixture().unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    warnings(
+        &out.stdout,
+        [
+            "--packages sbom: neither --sbom nor --scan is on",
+            "rpm database is a Berkeley DB",
+        ],
+    );
+
+    // The default `sbom`: the records go, and here they cannot be made at all.
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_RECORD_READER)]);
+    let mine = tmp.path().join("we*rd");
+    std::fs::write(&mine, "mine\n").unwrap();
+    let add = format!("{}:/var/lib/dpkg/status.d/libc6", mine.display());
+    let args = ["--format", "json", "--sbom", "--add-file", &add];
+    let (stdout, _, asked) = pack_with_fakes(tmp.path(), &tools, "default", &args);
+    warnings(
+        stdout.as_bytes(),
+        [
+            "these files were not looked up",
+            "the SBOM and the scan see no package records",
+        ],
+    );
+    // `seen` counts any file there, and this one is the user's.
+    assert_eq!(asked, "syft records\n");
 }
 
 #[test]
@@ -5146,14 +5285,17 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid.left")) {
         let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
     }
-    // The pid file is in `tmp`, which this function drops: read it now. The pack kills rpmdb's
-    // group but does not wait for a child it did not start, so the kernel may still be ending
-    // that process when the pack returns: wait for it within a bound, not one look (TASK-656).
+    // The pid file is in `tmp`, which this function drops: read it now. A case that writes `$$`
+    // names rpmdb, which the pack reaps. A case that writes `$!` names rpmdb's background child,
+    // which the pack kills but cannot reap. The pack returns on the end of file of the child's
+    // pipe, and the kernel closes a dying process's files before it makes it a zombie: wait for
+    // it within a bound, not one look (TASK-656).
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
-        let pid = pid.trim();
+        let number = pid.trim().parse();
+        let number = number.unwrap_or_else(|e| panic!("rpmdb.pid holds {pid:?}, not a pid: {e}"));
         assert!(
-            common::ended(pid.parse().unwrap()),
-            "rpmdb {pid} still runs after the pack ended"
+            common::ended(number),
+            "rpmdb {number} still runs after the pack ended"
         );
     }
     (out, took)
@@ -5493,13 +5635,7 @@ fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
     let Some((rpmdb, child)) = pids else {
         panic!("the fake rpmdb did not start within 30 s");
     };
-    let ended = |pid: &str| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !gone(pid) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        gone(pid)
-    };
+    let ended = |pid: &str| common::ended(pid.parse().unwrap());
     let (rpmdb_gone, child_gone) = (ended(&rpmdb), ended(&child));
     // Leave nothing behind, whatever the asserts say.
     for (pid, gone) in [(&rpmdb, rpmdb_gone), (&child, child_gone)] {

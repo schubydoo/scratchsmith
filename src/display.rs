@@ -2,8 +2,8 @@
 //! name, soname, interpreter or registry string can hold a newline, a terminal escape or a bidi
 //! control, and printed raw it could forge a line of scratchsmith's own output. `clippy.toml` bans
 //! `str::escape_debug` and `char::escape_debug` everywhere but `escape_for_display` (test modules,
-//! integration tests and fuzz targets are exempt). The ban cannot catch `{:?}` formatting, which
-//! uses the same escape, so a fix here does not reach a `{:?}` of untrusted text (TASK-627).
+//! integration tests and fuzz targets are exempt). No enabled lint catches `{:?}` formatting, which
+//! has an escape of its own, so quote untrusted text with `quoted` and never with `{:?}`.
 //! `unpack`'s `shown` keeps its own bounded, quoted scheme, and `diff::report_path` its own for
 //! non-UTF-8 names.
 
@@ -24,6 +24,26 @@ pub fn printable(path: &Path) -> String {
 #[allow(clippy::disallowed_methods)] // the one sanctioned escape_debug call
 pub fn escape_for_display(text: &str) -> String {
     text.escape_debug().to_string()
+}
+
+/// Untrusted text in double quotes, for a message that shows where the text ends. It reads as
+/// `{:?}` does, but goes through `escape_for_display`, so a fix there reaches it. A `'` needs
+/// no escape inside double quotes.
+pub(crate) fn quoted(text: &str) -> String {
+    // Each `'` comes out of `escape_for_display` behind a backslash of its own.
+    format!("\"{}\"", escape_for_display(text).replace("\\'", "'"))
+}
+
+/// `quoted` for one character, in single quotes, where a `"` needs no escape.
+pub(crate) fn quoted_char(c: char) -> String {
+    let text = escape_for_display(c.encode_utf8(&mut [0; 4]));
+    format!("'{}'", text.replace("\\\"", "\""))
+}
+
+/// `quoted` for a list, such as an argv: `["sh", "-c"]`.
+pub(crate) fn quoted_list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
+    let items: Vec<String> = items.into_iter().map(|i| quoted(i.as_ref())).collect();
+    format!("[{}]", items.join(", "))
 }
 
 /// True for a character that breaks or reorders a printed line: the set
@@ -84,5 +104,30 @@ mod tests {
         ] {
             assert_eq!(escape_if_line_breaking(name), name);
         }
+    }
+
+    #[test]
+    fn quoted_text_escapes_what_the_quotes_and_the_line_need() {
+        for (text, shown) in [
+            ("app:1.0", r#""app:1.0""#),
+            ("", r#""""#),
+            ("it's", r#""it's""#),
+            ("a\"b", r#""a\"b""#),
+            ("a\\'b", r#""a\\'b""#),
+            ("a\nb\x1b[2J\u{202e}", r#""a\nb\u{1b}[2J\u{202e}""#),
+        ] {
+            assert_eq!(quoted(text), shown);
+        }
+        for (c, shown) in [
+            ('$', "'$'"),
+            ('"', "'\"'"),
+            ('\'', r"'\''"),
+            ('\\', r"'\\'"),
+            ('\n', r"'\n'"),
+        ] {
+            assert_eq!(quoted_char(c), shown);
+        }
+        assert_eq!(quoted_list(["sh", "a\nb"]), r#"["sh", "a\nb"]"#);
+        assert_eq!(quoted_list([""; 0]), "[]");
     }
 }
