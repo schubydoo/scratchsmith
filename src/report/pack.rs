@@ -4,6 +4,7 @@ use super::TextReport;
 use crate::stager::SizeReport;
 use crate::supplychain::ScanSummary;
 use serde::Serialize;
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
 /// Wall-clock time spent in each phase of a pack, in whole milliseconds. JSON only: it is for
 /// a CI job that wants to see where a slow pack went, or to turn the phases into trace spans.
@@ -95,51 +96,61 @@ impl TextReport for PackReport {
         for w in &self.warnings {
             // Builders escape what they quote; this keeps a raw one from breaking the line.
             let w = crate::display::escape_if_line_breaking(w);
-            out.push_str(&format!("warning: {w}\n"));
+            let _ = writeln!(out, "warning: {w}");
         }
         // The loader is the one staged file whose path the kernel, not scratchsmith, chose.
         // Naming it makes a pack self-documenting; an ELF with no PT_INTERP has none to name.
         if let Some(interp) = &self.interpreter {
-            out.push_str(&format!(
-                "loader {}\n",
+            let _ = writeln!(
+                out,
+                "loader {}",
                 crate::display::escape_if_line_breaking(interp)
-            ));
+            );
         }
         if let Some(source) = &self.source {
             let builder = match source.builder.strip_prefix("host:") {
                 Some(go) => format!("{go} on this host"),
                 None => source.builder.clone(),
             };
-            out.push_str(&format!(
-                "built {} (module {}) with {builder}\n",
+            let _ = writeln!(
+                out,
+                "built {} (module {}) with {builder}",
                 source.spec, source.name
-            ));
+            );
         }
         out.push_str("payload size:\n");
-        out.push_str(&format!("{}\n", self.size));
+        let _ = writeln!(out, "{}", self.size);
         if let Some(tag) = &self.tag {
-            out.push_str(&format!("loaded image {tag}\n"));
+            let _ = writeln!(out, "loaded image {tag}");
         }
         if let Some(archive) = &self.archive {
-            out.push_str(&format!("wrote OCI archive {archive}\n"));
+            let _ = writeln!(out, "wrote OCI archive {archive}");
         }
         if let Some(reference) = &self.pushed {
-            out.push_str(&format!("pushed {reference}\n"));
+            let _ = writeln!(out, "pushed {reference}");
         }
         if let Some(dir) = &self.staged_dir {
-            out.push_str(&format!("staged to {dir}\n"));
+            let _ = writeln!(out, "staged to {dir}");
         }
         if let Some(sbom) = &self.sbom {
-            out.push_str(&format!("sbom: {sbom}\n"));
+            let _ = writeln!(out, "sbom: {sbom}");
         }
         if let Some(scan) = &self.scan {
-            out.push_str(&format!(
-                "vulnerabilities: {} total (critical={}, high={}, medium={}, low={}, negligible={}, unknown={})\n",
-                scan.total, scan.critical, scan.high, scan.medium, scan.low, scan.negligible, scan.unknown
-            ));
+            let _ = writeln!(
+                out,
+                "vulnerabilities: {} total (critical={}, high={}, medium={}, low={}, \
+                 negligible={}, unknown={})",
+                scan.total,
+                scan.critical,
+                scan.high,
+                scan.medium,
+                scan.low,
+                scan.negligible,
+                scan.unknown
+            );
         }
         if let Some(signed) = &self.signed {
-            out.push_str(&format!("signed {signed}\n"));
+            let _ = writeln!(out, "signed {signed}");
         }
         if self.smoke_ok == Some(true) {
             out.push_str("smoke-run ok: the binary starts inside the image\n");

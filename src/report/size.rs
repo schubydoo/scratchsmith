@@ -5,6 +5,10 @@ use anyhow::{bail, Context, Result};
 /// Parse a human size like `10MB`, `512KiB`, `2.5G`, or a bare byte count into bytes.
 /// Decimal units (K/M/G) are powers of 1000; binary units (Ki/Mi/Gi) are powers of 1024.
 /// Used for `--max-size` and the `max-size` config key.
+///
+/// # Errors
+///
+/// Fails if the part before the unit is not a number, or if the unit is unknown.
 pub fn parse_size(s: &str) -> Result<u64> {
     let s = s.trim();
     let split = s
@@ -26,10 +30,15 @@ pub fn parse_size(s: &str) -> Result<u64> {
     };
     // A leading '-' is the split point (a non-digit), so `num` parses empty and errors
     // above — a negative value can never reach here, so no explicit non-negative guard.
-    Ok((num * mult) as u64)
+    // The cast drops a part of a byte, and it saturates, so a size past `u64::MAX` is `u64::MAX`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let bytes = (num * mult) as u64;
+    Ok(bytes)
 }
 
 /// Format a byte count as a human-readable decimal size (e.g. `8.4 MB`) for messages.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // one decimal is shown, and an f64 holds 15 digits
 pub fn human_size(bytes: u64) -> String {
     for (unit, div) in [("GB", 1_000_000_000u64), ("MB", 1_000_000), ("KB", 1_000)] {
         if bytes >= div {

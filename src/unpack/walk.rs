@@ -46,11 +46,10 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
     walk_in_root(root, rel, Walk::Lookup, None)
 }
 
-// The same walk for extraction: a missing directory is made, as tar made it, and what the
-// whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above the
-// image root fails too, so a link that leaves the image is refused as tar refused it.
-// As `walk_in_root` with `Walk::Make`. It follows only the symlinks in `own`, the ones this layer
-// wrote (TASK-430).
+// The same walk for extraction, with `Walk::Make`: a missing directory is made, as tar made it, and
+// what the whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above
+// the image root fails too, so a link that leaves the image is refused as tar refused it. The walk
+// follows only the symlinks in `own`, the ones this layer wrote (TASK-430).
 //
 // It first resolves the whole path with one openat2 that follows no symlink and stays beneath
 // the root. That answers what the walk answers when every part is a directory already, and
@@ -230,12 +229,12 @@ pub(super) fn walk_in_root_at(
     mode: Walk,
     own: Option<&std::collections::HashSet<DirId>>,
 ) -> Result<Option<Walked>> {
-    let make = mode == Walk::Make;
-    let strict = mode != Walk::Lookup;
     use rustix::fs::FileType;
     use rustix::io::Errno;
     // The loader's limit on symlinks in one path (MAXSYMLINKS).
     const MAX_LINKS: usize = 40;
+    let make = mode == Walk::Make;
+    let strict = mode != Walk::Lookup;
     let opening = || opening_in(root.path, rel);
     let mut chain = Chain::default();
     // `rel` is read one part at a time, so a hostile entry name costs nothing past the first
@@ -243,7 +242,7 @@ pub(super) fn walk_in_root_at(
     let mut rest = rel.iter();
     let mut pending: VecDeque<OsString> = VecDeque::new();
     let mut links = 0;
-    let mut made = 0;
+    let mut new_dirs = 0;
     while let Some(name) = pending
         .pop_front()
         .or_else(|| rest.next().map(OsStr::to_os_string))
@@ -265,14 +264,14 @@ pub(super) fn walk_in_root_at(
         let fd = match open_path(at, &name) {
             Ok(fd) => fd,
             Err(Errno::NOENT) if make => {
-                if made >= MAX_DIRS_PER_ENTRY {
+                if new_dirs >= MAX_DIRS_PER_ENTRY {
                     bail!(
                         "refusing {}: extracting it makes more than {MAX_DIRS_PER_ENTRY} \
                          directories",
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                made += make_dir(at, &name).with_context(opening)?;
+                new_dirs += make_dir(at, &name).with_context(opening)?;
                 open_path(at, &name).with_context(opening)?
             }
             Err(Errno::NOENT) => return Ok(None),
@@ -331,7 +330,7 @@ pub(super) fn walk_in_root_at(
     Ok(Some(Walked {
         dir,
         image: image_of(&chain.dirs),
-        made,
+        made: new_dirs,
     }))
 }
 

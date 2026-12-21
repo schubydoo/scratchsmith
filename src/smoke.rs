@@ -7,17 +7,26 @@ use std::process::Command;
 
 /// The `--platform` a smoke run passes, `linux/<arch>`, when the image's architecture is not
 /// the host's. The runtime then runs it under emulation, or fails with `exec format error`.
+#[must_use]
 pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
     let arch = image_architecture(machine);
     (arch != host_architecture()).then(|| format!("linux/{arch}"))
 }
 
 /// clap `value_parser` for `--label`: refuses a value with no `=`, so the CLI exits 2.
+///
+/// # Errors
+///
+/// The error is the message to show, when `s` has no `=`.
 pub fn label_pair(s: &str) -> Result<String, String> {
     named_pair("a label", s)
 }
 
 /// clap `value_parser` for `--env`, as `label_pair`.
+///
+/// # Errors
+///
+/// As [`label_pair`].
 pub fn env_pair(s: &str) -> Result<String, String> {
     named_pair("an env entry", s)
 }
@@ -42,7 +51,8 @@ pub struct SmokeOutcome {
 
 impl SmokeOutcome {
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
-    /// host with no emulator registered for that arch (binfmt_misc).
+    /// host with no emulator registered for that arch (`binfmt_misc`).
+    #[must_use]
     pub fn exec_format_failed(&self) -> bool {
         self.stderr
             .to_ascii_lowercase()
@@ -53,7 +63,7 @@ impl SmokeOutcome {
     /// missing interpreter, or bad exec. This is the staging failure a smoke-run
     /// exists to catch, distinct from the app's own non-zero exit.
     pub fn loader_failed(&self) -> bool {
-        matches!(self.code, Some(126) | Some(127))
+        matches!(self.code, Some(126 | 127))
             || self.stderr.contains("error while loading shared libraries")
             || self.stderr.contains("cannot open shared object file")
             // musl's loader: a missing library, and a symbol no loaded library defines.
@@ -68,6 +78,7 @@ impl SmokeOutcome {
 
     /// Exit code 125, which docker, podman and nerdctl use when they cannot run the image at
     /// all. A program can exit 125 itself too, so the code alone does not tell them apart.
+    #[must_use]
     pub fn runtime_failed(&self) -> bool {
         self.code == Some(125)
     }
@@ -92,6 +103,11 @@ fn exec_not_found(line: &str) -> bool {
 /// Run the packed image once (`<runtime> run --rm <tag> <args>`) under a timeout, so a
 /// missing-library or missing-loader failure is caught before the image is trusted.
 /// A timeout is treated as "started" — a long-running entrypoint is not a failure.
+///
+/// # Errors
+///
+/// Fails when the runtime cannot be started or waited for. A container that fails is not an error:
+/// the outcome tells.
 pub fn smoke_run(
     runtime: Runtime,
     tag: &str,
@@ -161,16 +177,15 @@ fn run_bounded(
         }
     };
     let start = std::time::Instant::now();
-    let status = match wait_until(&mut child, start + limit)? {
-        Some(status) => status.code(),
-        None => {
-            stop();
-            if wait_until(&mut child, std::time::Instant::now() + grace)?.is_none() {
-                let _ = child.kill();
-                child.wait()?;
-            }
-            None
+    let status = if let Some(status) = wait_until(&mut child, start + limit)? {
+        status.code()
+    } else {
+        stop();
+        if wait_until(&mut child, std::time::Instant::now() + grace)?.is_none() {
+            let _ = child.kill();
+            child.wait()?;
         }
+        None
     };
     Ok(SmokeOutcome {
         code: status,

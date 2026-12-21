@@ -114,7 +114,7 @@ inputs:
   include:
     description: >-
       Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line. A
-      relative path starts at the binary's directory.
+      relative path starts at the directory of the binary's real file.
     required: false
     default: ""
   sysroot:
