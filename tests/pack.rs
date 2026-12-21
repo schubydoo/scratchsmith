@@ -1878,8 +1878,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
         skip_required("no Docker daemon");
         return;
     }
-    // Checked BEFORE the registry starts: under CI this is a panic, and the cleanup guard
-    // exists only once the registry does.
+    // Checked before the registry starts, so that a missing binary does not start one.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -1987,8 +1986,7 @@ fn index_assembles_a_pushed_image_into_an_index() {
         skip_required("no Docker daemon");
         return;
     }
-    // Checked BEFORE the registry starts: under CI this is a panic, and the cleanup guard
-    // exists only once the registry does.
+    // Checked before the registry starts, so that a missing binary does not start one.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
