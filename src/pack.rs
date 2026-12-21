@@ -230,7 +230,7 @@ fn build_rootfs(
     // TASK-387 (F301, decision-079): the SBOM and the scan read the compressed program, and
     // syft and grype may not see a Go program's modules in it. Deprecated; 3.0 refuses it.
     if let Some(line) = upx_supplychain_deprecation(opts) {
-        eprintln!("warning: {line}");
+        crate::stderr::line(format_args!("warning: {line}"));
     }
 
     if !opts.sysroot.is_host() {
@@ -1183,8 +1183,10 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
 
     if let Some(user) = &cfg.user {
         match user.split(':').next() {
-            Some("") => eprintln!("warning: {EMPTY_UID_DEPRECATION}"),
-            Some(uid) if uid.trim().is_empty() => eprintln!("warning: {BLANK_UID_DEPRECATION}"),
+            Some("") => crate::stderr::line(format_args!("warning: {EMPTY_UID_DEPRECATION}")),
+            Some(uid) if uid.trim().is_empty() => {
+                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"))
+            }
             _ => {}
         }
         if image::is_root_user(user) {
@@ -1249,7 +1251,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             opts.runtime,
         )?;
         for line in deprecated {
-            eprintln!("warning: {line}");
+            crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
     }

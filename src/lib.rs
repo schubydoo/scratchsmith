@@ -27,6 +27,7 @@ pub mod report;
 pub mod resolver;
 pub mod rpm;
 pub mod stager;
+pub mod stderr;
 pub mod stdout;
 pub mod supplychain;
 pub(crate) mod tempdir;

@@ -105,6 +105,36 @@ fn hook_output_is_written_before_the_step_after_the_hook() {
 }
 
 #[test]
+fn a_hook_outlives_a_failed_write_to_stderr() {
+    // TASK-667: the hook filter stopped at a failed write and closed its pipe, so SIGPIPE ended
+    // the hook at a later line, and the pack failed. Now the filter reads on. The hook waits
+    // between its lines, so the filter meets the error before the next one.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"for i in 1 2 3; do echo $i; sleep 0.2; done; : > ended\"]]\n",
+    )
+    .unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(tmp.path().join("ended").exists(), "the hook was cut short");
+}
+
+#[test]
 fn scratchsmith_own_output_keeps_no_add_mask() {
     // TASK-432 (F1): a mask matches any part of a value, so a binary named
     // `::add-mask::sha256:` must not make the runner blank every job output that holds a digest.
@@ -576,4 +606,30 @@ fn a_process_left_holding_the_stream_cannot_hang_the_end() {
         assert!(text.contains("go install"), "{name}: {tail}");
         assert!((at_least..30).contains(&took.as_secs()), "{name}: {took:?}");
     }
+}
+
+#[test]
+fn a_mask_from_go_install_does_not_reach_the_runner() {
+    // TASK-629: `go install` runs a fetched module's build, so its output passes scratchsmith's
+    // own filter, not the hook's, which keeps a line-start `::add-mask::`.
+    let tmp = tempfile::tempdir().unwrap();
+    let go = "case \"$1\" in\n\
+              env) echo '{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}' ;;\n\
+              install) echo '::add-mask::out'; echo '::add-mask::err' >&2; exit 3 ;;\n\
+              esac";
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "go", "example.com/hello@v1.0.0"])
+        .env("PATH", fake_tools(tmp.path(), &[("go", go)]))
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
+    assert_eq!(
+        masks,
+        [":\\u003aadd-mask::out", ":\\u003aadd-mask::err"],
+        "{stderr}"
+    );
 }
