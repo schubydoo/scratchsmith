@@ -16,6 +16,10 @@
 //!
 //! The rewrite keeps `--format json` valid and equal: `##[` only occurs inside a JSON string,
 //! where `#\u0023[` decodes to the same text, and no JSON line starts with `::`.
+//!
+//! An archive that `pack --oci-archive /dev/stdout` writes is not text, and a rewrite would
+//! break it, so it goes to the real standard output past the filter, through
+//! [`direct_stdout`] (TASK-654).
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -183,6 +187,17 @@ static WRITE: Mutex<bool> = Mutex::new(false);
 // Set while scratchsmith's output is routed.
 static HOOK_SINK: OnceLock<OwnedFd> = OnceLock::new();
 
+// Standard output's filter, set while scratchsmith's output is routed. Its pump can be
+// replaced, which is how [`direct_stdout`] waits for it to write out what came before.
+struct StdoutRoute {
+    original: OwnedFd,
+    failed: Arc<Mutex<Option<std::io::Error>>>,
+    // Sent when the current pump has written all it read.
+    done: mpsc::Receiver<()>,
+}
+
+static STDOUT_ROUTE: Mutex<Option<StdoutRoute>> = Mutex::new(None);
+
 // A line held this long without its end is ended by the writer, so a stream with no line break
 // cannot grow without limit. The filter then reads what follows as a new line.
 const LONGEST_LINE: usize = 64 * 1024;
@@ -286,6 +301,7 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
 /// [`Routed::finish`], or until this drops.
 pub struct Routed {
     originals: [OwnedFd; 2],
+    // Standard error's pump. Standard output's is in [`STDOUT_ROUTE`].
     done: mpsc::Receiver<()>,
     // The first failed write to the real standard output, set when it happens.
     stdout_failed: Arc<Mutex<Option<std::io::Error>>>,
@@ -306,24 +322,23 @@ fn route() -> std::io::Result<Routed> {
         std::io::stdout().as_fd().try_clone_to_owned()?,
         std::io::stderr().as_fd().try_clone_to_owned()?,
     ];
-    let (tx, done) = mpsc::channel();
+    // Only a failed write to standard output fails the run.
     let stdout_failed: Arc<Mutex<Option<std::io::Error>>> = Arc::default();
-    for (i, original) in originals.iter().enumerate() {
-        let (reader, writer) = std::io::pipe()?;
-        let to = std::fs::File::from(original.try_clone()?);
-        let tx = tx.clone();
-        // Only a failed write to standard output fails the run.
-        let failed = (i == 0).then(|| Arc::clone(&stdout_failed));
-        // Must not read the environment: see the thread rule on `registry::registry_clients`.
-        std::thread::spawn(move || {
-            pump(reader, to, Neutraliser::default(), failed.as_deref());
-            let _ = tx.send(());
-        });
-        match i {
-            0 => rustix::stdio::dup2_stdout(&writer)?,
-            _ => rustix::stdio::dup2_stderr(&writer)?,
-        }
-    }
+    let stdout_done = pump_stdout(&originals[0], &stdout_failed)?;
+    *STDOUT_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(StdoutRoute {
+        original: originals[0].try_clone()?,
+        failed: Arc::clone(&stdout_failed),
+        done: stdout_done,
+    });
+    let (reader, writer) = std::io::pipe()?;
+    let to = std::fs::File::from(originals[1].try_clone()?);
+    let (tx, done) = mpsc::channel();
+    // Must not read the environment: see the thread rule on `registry::registry_clients`.
+    std::thread::spawn(move || {
+        pump(reader, to, Neutraliser::default(), None);
+        let _ = tx.send(());
+    });
+    rustix::stdio::dup2_stderr(&writer)?;
     // The build aborts on a panic, which would lose a message still in the pipe, so the
     // message goes straight to the real standard error, rewritten the same way.
     // It says what the default hook says: the thread, the message and, as RUST_BACKTRACE
@@ -348,6 +363,56 @@ fn route() -> std::io::Result<Routed> {
         stdout_failed,
         restored: false,
     })
+}
+
+// A new pipe on standard output, with a pump that filters it to `original`. Putting the pipe
+// on fd 1 closes the last write end of the pipe before it, if any.
+fn pump_stdout(
+    original: &OwnedFd,
+    failed: &Arc<Mutex<Option<std::io::Error>>>,
+) -> std::io::Result<mpsc::Receiver<()>> {
+    let (reader, writer) = std::io::pipe()?;
+    let to = std::fs::File::from(original.try_clone()?);
+    let failed = Arc::clone(failed);
+    let (tx, done) = mpsc::channel();
+    // Must not read the environment: see the thread rule on `registry::registry_clients`.
+    std::thread::spawn(move || {
+        pump(reader, to, Neutraliser::default(), Some(&failed));
+        let _ = tx.send(());
+    });
+    rustix::stdio::dup2_stdout(&writer)?;
+    Ok(done)
+}
+
+/// The file to write exact bytes into, such as an archive, at a path the user named. While
+/// scratchsmith's output is routed, a path to standard output (`/dev/stdout`) opens the
+/// filter's pipe, and the filter would rewrite the bytes (TASK-654). For that pipe this returns
+/// the real standard output, once the filter has written out all that came before, so a
+/// report printed earlier stays ahead of the bytes. Any other file comes back unchanged.
+pub fn direct_stdout(file: std::fs::File) -> std::io::Result<std::fs::File> {
+    let mut route = STDOUT_ROUTE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(route) = route.as_mut() else {
+        return Ok(file);
+    };
+    if !same_file(file.as_fd(), std::io::stdout().as_fd())? {
+        return Ok(file);
+    }
+    // The file holds the pipe open too, and the pump ends only once every write end closes.
+    drop(file);
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.flush();
+    let old = std::mem::replace(
+        &mut route.done,
+        pump_stdout(&route.original, &route.failed)?,
+    );
+    // As in `Routed::restore`, a child that outlived its step may still hold the old pipe.
+    let _ = old.recv_timeout(Duration::from_secs(5));
+    Ok(std::fs::File::from(route.original.try_clone()?))
+}
+
+fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io::Result<bool> {
+    let (a, b) = (rustix::fs::fstat(a)?, rustix::fs::fstat(b)?);
+    Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
 }
 
 // Without `failed`, the pump stops at a write error, and the pipe closes, as before TASK-602.
@@ -438,11 +503,16 @@ impl Routed {
         // that outlived the pack still holds one, so the wait for the rest has a limit.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
-        for _ in 0..2 {
-            if self.done.recv_timeout(Duration::from_secs(5)).is_err() {
-                break;
+        let stdout = STDOUT_ROUTE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(route) = stdout {
+            if route.done.recv_timeout(Duration::from_secs(5)).is_err() {
+                return;
             }
         }
+        let _ = self.done.recv_timeout(Duration::from_secs(5));
     }
 }
 

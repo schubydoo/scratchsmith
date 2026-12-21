@@ -3361,6 +3361,82 @@ fn watch_packs_again_when_the_binary_changes() {
 }
 
 #[test]
+fn watch_keeps_each_report_after_its_archive_on_stdout_in_actions() {
+    // TASK-654: in GitHub Actions the archive goes to the real stdout past the filter, so the
+    // filter must write out the last round's report first, or it can land inside the archive.
+    // The label puts `##[` in the archive, which the filter would rewrite.
+    let Some(fixture) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    std::fs::copy(fixture, &app).unwrap();
+    let label = ["--label", "note=##[error]x"];
+    let file = tmp.path().join("img.tar");
+    let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg("pack")
+        .args(label)
+        .arg("--oci-archive")
+        .args([&file, &app])
+        .output()
+        .unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = std::fs::read(&file).unwrap();
+
+    let stdout_path = tmp.path().join("stdout");
+    let stderr_path = tmp.path().join("stderr");
+    let _child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("pack")
+            .args(label)
+            .args(["--oci-archive", "/dev/stdout", "--watch"])
+            .arg(&app)
+            .env("GITHUB_ACTIONS", "true")
+            .stdout(std::fs::File::create(&stdout_path).unwrap())
+            .stderr(std::fs::File::create(&stderr_path).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let reports = || {
+        let out = std::fs::read(&stdout_path).unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .matches("wrote OCI archive")
+            .count()
+    };
+    let wait_for_reports = |n: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while reports() < n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for report {n}; stderr so far: {}",
+                std::fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    wait_for_reports(1);
+    // A rebuild: same bytes, new file, new mtime, so the same archive.
+    let rebuilt = tmp.path().join("app.new");
+    std::fs::copy(fixture, &rebuilt).unwrap();
+    std::fs::rename(&rebuilt, &app).unwrap();
+    wait_for_reports(2);
+
+    // Archive, report, archive, report: the report is text, and the second archive follows it.
+    let out = std::fs::read(&stdout_path).unwrap();
+    assert!(out.starts_with(&archive), "the first archive differs");
+    let rest = &out[archive.len()..];
+    let second = rest
+        .windows(archive.len())
+        .position(|w| w == archive.as_slice())
+        .expect("the second archive is not on stdout whole");
+    let report = std::str::from_utf8(&rest[..second]).expect("the first report is not text");
+    assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    let last = std::str::from_utf8(&rest[second + archive.len()..]).unwrap();
+    assert!(last.contains("wrote OCI archive /dev/stdout"), "{last}");
+}
+
+#[test]
 fn watch_refuses_the_sinks_and_formats_it_cannot_serve() {
     // clap owns the flag pairs, so those are usage errors.
     let out = run(&[

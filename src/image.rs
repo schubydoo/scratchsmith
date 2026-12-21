@@ -130,13 +130,15 @@ pub fn write_oci_archive(
     // A destination that exists and is a stream or a link (/dev/stdout, a FIFO, a symlink)
     // is written straight into, as before: there is nothing to replace, or the link is the
     // user's own indirection to keep. A directory is not a stream, so it falls through and
-    // fails at the rename with the path in the message.
+    // fails at the rename with the path in the message. In GitHub Actions, standard output
+    // is the output filter's pipe, which the archive must not pass through.
     let existing = out.symlink_metadata().ok();
     if existing
         .as_ref()
         .is_some_and(|m| !m.is_file() && !m.is_dir())
     {
         return std::fs::File::create(out)
+            .and_then(crate::actions::direct_stdout)
             .map_err(anyhow::Error::from)
             .and_then(|file| write(&file))
             .with_context(|| format!("writing the OCI archive {}", printable(out)));

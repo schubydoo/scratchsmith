@@ -82,6 +82,10 @@ A destination that already exists as a stream or a link is different. Examples a
 `/dev/stdout`, a FIFO and a symbolic link. Scratchsmith writes straight into it, with no
 temporary file and no rename. A directory as the destination is an error.
 
+In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
+commands. The archive does not go through that filter. With `--oci-archive /dev/stdout`, the
+archive bytes go to the real standard output unchanged, and the report follows them.
+
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
 whatever your umask.

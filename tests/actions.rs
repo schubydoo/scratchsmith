@@ -127,3 +127,47 @@ fn scratchsmith_own_output_keeps_no_add_mask() {
         );
     }
 }
+
+#[test]
+fn an_oci_archive_on_stdout_is_written_unchanged() {
+    // TASK-654: `--oci-archive /dev/stdout` opens the filter's pipe, so the archive's bytes went
+    // through the rewrite. The label puts `##[` in the config, which the tar holds as it is.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture: &'static str = fixture.to_str().unwrap();
+    let pack = |out: &'static str| {
+        [
+            "pack",
+            "--label",
+            "note=##[error]x",
+            "--oci-archive",
+            out,
+            fixture,
+        ]
+    };
+    let file = run(tmp.path(), &pack("img.tar"), true);
+    assert!(
+        file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&file.stderr)
+    );
+    let archive = std::fs::read(tmp.path().join("img.tar")).unwrap();
+    assert!(archive.windows(3).any(|w| w == b"##["));
+    for actions in [false, true] {
+        let out = run(tmp.path(), &pack("/dev/stdout"), actions);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.starts_with(&archive),
+            "actions={actions}: the archive on stdout differs from the one in a file"
+        );
+        // The report after it is scratchsmith's own text, and still filtered.
+        let report = String::from_utf8_lossy(&out.stdout[archive.len()..]);
+        assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    }
+}
