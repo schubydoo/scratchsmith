@@ -1997,7 +1997,8 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // search path file. musl reads no cache, and an Alpine host has no glibc `ldconfig`, so a musl
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
-// cache, so it skips both: on Alpine, where `ldconfig` is a stub that exits 1, it still packs.
+// cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
+// packs.
 fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<()> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
@@ -3486,8 +3487,8 @@ mod tests {
     }
 
     // TASK-302: a static binary has no loader to read a cache, so the stage writes no
-    // ld.so.conf or ld.so.cache and never runs `ldconfig`, which on Alpine is a stub that exits
-    // 1. The name-service files still come.
+    // ld.so.conf or ld.so.cache and never runs `ldconfig`, which on Alpine is a stub that writes
+    // no cache. The name-service files still come.
     #[test]
     fn a_static_stage_builds_no_cache() {
         let tmp = tempfile::tempdir().unwrap();

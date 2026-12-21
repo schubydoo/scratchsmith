@@ -5005,15 +5005,25 @@ fn tiny_static_elf() -> Vec<u8> {
     b
 }
 
-// TASK-302: Alpine's `ldconfig` is a stub that exits 1. A static binary has no loader to read a
-// cache, so it packs with that stub first on PATH and gets no ld.so.conf or ld.so.cache. A
-// dynamic glibc binary still runs `ldconfig`, so the same stub fails it.
+// TASK-302: Alpine's `ldconfig` is a stub that writes no cache. It exits 1 up to Alpine 3.22, and
+// 0 from 3.23. A static binary has no loader to read a cache, so it packs with either stub first
+// on PATH and gets no ld.so.conf or ld.so.cache. A dynamic glibc binary still runs `ldconfig`, so
+// either stub fails it.
 #[test]
-fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
+fn a_static_binary_packs_where_ldconfig_is_a_stub_that_writes_no_cache() {
+    for (stub, refusal) in [
+        ("exit 1", "ldconfig failed"),
+        ("exit 0", "ldconfig produced no cache"),
+    ] {
+        packs_only_a_static_binary_with_ldconfig(stub, refusal);
+    }
+}
+
+fn packs_only_a_static_binary_with_ldconfig(stub: &str, refusal: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
     std::fs::write(&app, tiny_static_elf()).unwrap();
-    let tools = fake_tools(tmp.path(), &[("ldconfig", "exit 1")]);
+    let tools = fake_tools(tmp.path(), &[("ldconfig", stub)]);
     let pack = |name: &str, bin: &std::path::Path| {
         let out_dir = tmp.path().join(name);
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -5041,10 +5051,10 @@ fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
         return;
     };
     let (out, _) = pack("dynamic", std::path::Path::new(dynamic));
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{stub}");
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("ldconfig failed"),
-        "{}",
+        String::from_utf8_lossy(&out.stderr).contains(refusal),
+        "{stub}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

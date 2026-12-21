@@ -396,7 +396,7 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         "printf '%s\\n' \"$@\" > {}; for a; do case \"$a\" in *=*) echo '{{}}' > \"${{a#*=}}\";; esac; done",
         args_file.display()
     );
-    // TASK-302: an `ldconfig` that fails, as Alpine's stub does. The default build is static,
+    // TASK-302: an `ldconfig` that fails, as Alpine 3.21's stub does. The default build is static,
     // so the pack never runs it.
     let path = fake_tools(tmp.path(), &[("syft", &syft), ("ldconfig", "exit 1")]);
     let sbom = tmp.path().join("sbom.json");
