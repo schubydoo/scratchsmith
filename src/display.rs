@@ -13,6 +13,7 @@ use std::path::Path;
 /// string: a file name can hold anything but `/` and NUL, and a raw newline or terminal escape
 /// would let it forge a line of scratchsmith's own output. A name that is not UTF-8 shows
 /// U+FFFD for each invalid sequence.
+#[must_use]
 pub fn printable(path: &Path) -> String {
     escape_for_display(&path.to_string_lossy())
 }
@@ -22,6 +23,7 @@ pub fn printable(path: &Path) -> String {
 /// escape this way on every call; a report line uses `escape_if_line_breaking`, which leaves
 /// an honest name as it is.
 #[allow(clippy::disallowed_methods)] // the one sanctioned escape_debug call
+#[must_use]
 pub fn escape_for_display(text: &str) -> String {
     text.escape_debug().to_string()
 }
@@ -48,6 +50,7 @@ pub(crate) fn quoted_list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> 
 
 /// True for a character that breaks or reorders a printed line: the set
 /// `escape_if_line_breaking` escapes. Public so the tests and fuzz targets share one copy.
+#[must_use]
 pub fn breaks_a_line(c: char) -> bool {
     c.is_control()
         || matches!(

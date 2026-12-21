@@ -68,9 +68,9 @@ enum Lower {
 pub(super) struct LayerEntry {
     // A directory at every point the layer adds the path, so a later directory entry does not
     // hide an earlier file or symlink that a whiteout beneath it would act through (TASK-429).
-    pub(super) dir: bool,
-    pub(super) first: usize,
-    pub(super) first_dir: bool,
+    dir: bool,
+    first: usize,
+    first_dir: bool,
 }
 
 // A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too

@@ -1,5 +1,5 @@
-//! The images an archive names: the one for `--platform`, and the check that manifest.json and
-//! index.json name the same image.
+//! The images an archive names: the one to apply (the first, or the one for `--platform`), and the
+//! check that manifest.json and index.json name the same image.
 
 use super::archive::clean_archive_name;
 use super::blobs::{blob, Blobs};
@@ -7,13 +7,53 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _;
+
+// The image manifest to apply: the one for `platform`, or the index's first with none given, and
+// any warnings.
+pub(super) fn select_manifest(
+    blobs: &Blobs,
+    index: &serde_json::Value,
+    platform: Option<&Platform>,
+) -> Result<(serde_json::Value, Vec<String>)> {
+    let mut warnings = Vec::new();
+    if let Some(platform) = platform {
+        return Ok((manifest_for(blobs, index, platform)?, warnings));
+    }
+    let manifest_digest = strip_sha256(
+        index["manifests"][0]["digest"]
+            .as_str()
+            .context("index.json has no manifest descriptor")?,
+    )?;
+    // Only the first manifest is applied. With more, say which, so an audit of a
+    // multi-platform image does not pass for every platform. The digest named a
+    // verified blob, so it is hex.
+    if let Some(n) = index["manifests"]
+        .as_array()
+        .map(Vec::len)
+        .filter(|&n| n > 1)
+    {
+        warnings.push(format!(
+            "the archive's index lists {n} manifests; unpack applied only the first, \
+             sha256:{manifest_digest}{}",
+            platform_of(&index["manifests"][0])
+        ));
+    }
+    let manifest = checked_json(&blob(blobs, manifest_digest)?, Doc::Manifest)
+        .context("parsing image manifest")?;
+    Ok((manifest, warnings))
+}
+
+// An image that `--platform` matches: its digest, its manifest, and its platform as Docker reads
+// it, so an arm64 image with no variant counts as v8 (`platform::normalized`).
+type Match = (String, serde_json::Value, crate::platform::Normalized);
 
 // The image manifest for `platform` among the index's manifests, and one level down in an image
 // index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
 // `platform` decides when it has one, as `pack --oci-archive` writes it, and the image config's
 // `os`, `architecture` and `variant` otherwise, which is all an archive from 2.3.0 or earlier has.
 // Exactly one image must match.
-pub(super) fn manifest_for(
+fn manifest_for(
     blobs: &Blobs,
     index: &serde_json::Value,
     platform: &Platform,
@@ -27,9 +67,7 @@ pub(super) fn manifest_for(
     // keeps the archive's order.
     let mut seen: Vec<(String, Option<String>)> = Vec::new();
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Each match: its digest, its manifest, and its platform as Docker reads it, so an arm64
-    // image with no variant counts as v8 (`platform::normalized`).
-    let mut found: Vec<(String, serde_json::Value, crate::platform::Normalized)> = Vec::new();
+    let mut found: Vec<Match> = Vec::new();
     let wanted = platform.wanted();
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -54,23 +92,7 @@ pub(super) fn manifest_for(
                 next.extend(children.iter().cloned());
                 continue;
             }
-            let (os, arch, variant) = match descriptor["platform"].as_object() {
-                Some(p) => {
-                    let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-                    (field("os"), field("architecture"), field("variant"))
-                }
-                None => {
-                    let config_digest = strip_sha256(
-                        manifest["config"]["digest"]
-                            .as_str()
-                            .context("image manifest has no config descriptor")?,
-                    )?;
-                    let config = checked_json(&blob(blobs, config_digest)?, Doc::Config)
-                        .context("parsing image config")?;
-                    let field = |key: &str| config[key].as_str().map(str::to_owned);
-                    (field("os"), field("architecture"), field("variant"))
-                }
-            };
+            let (os, arch, variant) = platform_parts(blobs, descriptor, &manifest)?;
             let label = [&os, &arch, &variant]
                 .into_iter()
                 .flatten()
@@ -129,25 +151,51 @@ pub(super) fn manifest_for(
                 None => shown(label, SHOWN_MAX),
             }))
         ),
-        n => {
-            let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
-            // The variant tells them apart only when they name different ones. Otherwise they
-            // are one platform, under its name or an alias.
-            let first = &found[0].2.variant;
-            if found.iter().any(|(.., image)| image.variant != *first) {
-                // Each match as Docker reads it, so they see which variant to give.
-                let read_as = first_few(found.iter().map(|(.., image)| shown(image, SHOWN_MAX)));
-                bail!(
-                    "{n} images in the archive match {platform}: {digests}, read as {read_as}. \
-                     Give the variant too, or unpack an archive of one image"
-                )
-            }
-            bail!(
-                "{n} images in the archive match {platform}: {digests}. Docker reads them as \
-                 one platform, so unpack an archive of one image"
-            )
-        }
+        _ => bail!(several_match(platform, &found)),
     }
+}
+
+// An image's `os`, `architecture` and `variant`: its descriptor's `platform`, or without one, its
+// config's.
+fn platform_parts(
+    blobs: &Blobs,
+    descriptor: &serde_json::Value,
+    manifest: &serde_json::Value,
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
+    if let Some(p) = descriptor["platform"].as_object() {
+        let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        return Ok((field("os"), field("architecture"), field("variant")));
+    }
+    let config_digest = strip_sha256(
+        manifest["config"]["digest"]
+            .as_str()
+            .context("image manifest has no config descriptor")?,
+    )?;
+    let config =
+        checked_json(&blob(blobs, config_digest)?, Doc::Config).context("parsing image config")?;
+    let field = |key: &str| config[key].as_str().map(str::to_owned);
+    Ok((field("os"), field("architecture"), field("variant")))
+}
+
+// The error for a `platform` that more than one image matches.
+fn several_match(platform: &Platform, found: &[Match]) -> String {
+    let n = found.len();
+    let digests = first_few(found.iter().map(|(digest, ..)| format!("sha256:{digest}")));
+    // The variant tells them apart only when they name different ones. Otherwise they
+    // are one platform, under its name or an alias.
+    let first = &found[0].2.variant;
+    if found.iter().any(|(.., image)| image.variant != *first) {
+        // Each match as Docker reads it, so they see which variant to give.
+        let read_as = first_few(found.iter().map(|(.., image)| shown(image, SHOWN_MAX)));
+        return format!(
+            "{n} images in the archive match {platform}: {digests}, read as {read_as}. \
+             Give the variant too, or unpack an archive of one image"
+        );
+    }
+    format!(
+        "{n} images in the archive match {platform}: {digests}. Docker reads them as \
+         one platform, so unpack an archive of one image"
+    )
 }
 
 // `docker load` reads a manifest.json in place of index.json when the archive has both, as
@@ -341,14 +389,14 @@ fn first_few(items: impl Iterator<Item = String>) -> String {
     }
     let mut text = shown.join(", ");
     if more > 0 {
-        text.push_str(&format!(" and {more} more"));
+        let _ = write!(text, " and {more} more");
     }
     text
 }
 
 // ` for os/arch[/variant]` from a descriptor's `platform`, quoted as archive text, or nothing
 // when the descriptor names no platform.
-pub(super) fn platform_of(descriptor: &serde_json::Value) -> String {
+fn platform_of(descriptor: &serde_json::Value) -> String {
     let p = &descriptor["platform"];
     let parts: Vec<&str> = ["os", "architecture", "variant"]
         .iter()

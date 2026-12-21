@@ -11,8 +11,8 @@ fn pax_record(key: &str, len: usize) -> Vec<u8> {
 }
 
 // The names tar reads from `bytes` through a `TarGuard`, each body read through.
-fn guarded_names(bytes: &mut &[u8], max: u64, pipe: bool) -> std::io::Result<Vec<String>> {
-    let mut ar = tar::Archive::new(TarGuard::new(bytes, max, pipe));
+fn guarded_names(bytes: &mut &[u8], left: u64, source: Source) -> std::io::Result<Vec<String>> {
+    let mut ar = tar::Archive::new(TarGuard::new(bytes, &Budget { left, source }));
     let mut names = Vec::new();
     for entry in ar.entries()? {
         let mut entry = entry?;
@@ -54,7 +54,7 @@ fn a_tar_meta_entry_over_the_limit_fails_before_tar_reads_it() {
         assert_eq!(ar.entries().unwrap().count(), 1, "{what}");
 
         let mut left = &bytes[..];
-        let err = guarded_names(&mut left, u64::MAX, false).unwrap_err();
+        let err = guarded_names(&mut left, u64::MAX, Source::File).unwrap_err();
         assert!(
             err.to_string().contains(&format!(
                 "refusing a {what} of {big} bytes in the OCI archive, over the limit of \
@@ -73,7 +73,7 @@ fn a_tar_meta_entry_over_the_limit_fails_before_tar_reads_it() {
     let name = "d/".repeat(150) + "f";
     let bytes = tar_of(&[(name.as_str(), b"x")]);
     assert_eq!(
-        guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
         [name]
     );
 }
@@ -97,7 +97,7 @@ fn the_tar_guard_follows_a_pax_size_and_a_sparse_extension_chain() {
     bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "after", 1, b"x"));
     let bytes = ended(bytes);
     assert_eq!(
-        guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
         ["data", "after"]
     );
 
@@ -124,13 +124,13 @@ fn the_tar_guard_follows_a_pax_size_and_a_sparse_extension_chain() {
     };
     let bytes = sparse(2);
     assert_eq!(
-        guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
         ["sparse", "after"]
     );
     let blocks = usize::try_from(META_MAX / 512).unwrap() + 2;
     let bytes = sparse(blocks);
     assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 2);
-    let err = guarded_names(&mut &bytes[..], u64::MAX, false).unwrap_err();
+    let err = guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap_err();
     assert!(
         err.to_string().contains("extension blocks run past"),
         "{err}"
@@ -143,15 +143,15 @@ fn the_tar_guard_charges_headers_and_skipped_entries() {
     let bytes = tar_of(&[("a", &[1; 600]), ("b", &[2; 600])]);
     let len = bytes.len() as u64;
     assert_eq!(
-        guarded_names(&mut &bytes[..], len, true).unwrap(),
+        guarded_names(&mut &bytes[..], len, Source::Pipe).unwrap(),
         ["a", "b"]
     );
-    let err = guarded_names(&mut &bytes[..], 2048, true).unwrap_err();
+    let err = guarded_names(&mut &bytes[..], 2048, Source::Pipe).unwrap_err();
     assert!(
         err.to_string().contains("the piped OCI archive runs past"),
         "{err}"
     );
-    let err = guarded_names(&mut &bytes[..], 2048, false).unwrap_err();
+    let err = guarded_names(&mut &bytes[..], 2048, Source::File).unwrap_err();
     assert!(
         err.to_string().contains("grew while unpack read it"),
         "{err}"
@@ -189,7 +189,13 @@ fn guard_reads(bytes: &[u8], chunks: &[usize]) -> std::io::Result<()> {
         turn: 0,
     };
     std::io::copy(
-        &mut TarGuard::new(reader, u64::MAX, false),
+        &mut TarGuard::new(
+            reader,
+            &Budget {
+                left: u64::MAX,
+                source: Source::File,
+            },
+        ),
         &mut std::io::sink(),
     )
     .map(drop)
@@ -254,7 +260,7 @@ fn the_tar_guard_takes_a_long_name_of_exactly_the_limit() {
     );
     bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "f", 1, b"x"));
     let bytes = ended(bytes);
-    let names = guarded_names(&mut &bytes[..], u64::MAX, false).unwrap();
+    let names = guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap();
     assert_eq!(names.len(), 1);
     assert_eq!(names[0].len(), name.len());
 }
@@ -269,7 +275,7 @@ fn the_tar_guard_lets_a_large_pax_global_header_through() {
     bytes.extend_from_slice(&raw_entry(tar::EntryType::Regular, "after", 1, b"x"));
     let bytes = ended(bytes);
     assert_eq!(
-        guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
         ["global", "after"]
     );
 }
@@ -305,7 +311,7 @@ fn the_tar_guard_carries_a_pax_size_past_a_long_name_or_link() {
         );
         guard_passes(&bytes, &format!("{kind:?}"));
         assert_eq!(
-            guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+            guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
             names,
             "{kind:?}"
         );
@@ -339,7 +345,7 @@ fn a_global_header_keeps_its_own_size_and_takes_the_pax_size_before_it() {
     );
     guard_passes(&bytes, "global header");
     assert_eq!(
-        guarded_names(&mut &bytes[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
         ["global", "data", "after"]
     );
 }
@@ -359,7 +365,7 @@ fn the_tar_guard_reads_a_pax_size_only_from_a_pax_body() {
     );
     guard_passes(&in_padding, "a size record in the padding");
     assert_eq!(
-        guarded_names(&mut &in_padding[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &in_padding[..], u64::MAX, Source::File).unwrap(),
         ["abc", "after"]
     );
 
@@ -373,7 +379,7 @@ fn the_tar_guard_reads_a_pax_size_only_from_a_pax_body() {
     );
     guard_passes(&in_a_file, "a size record in a file");
     assert_eq!(
-        guarded_names(&mut &in_a_file[..], u64::MAX, false).unwrap(),
+        guarded_names(&mut &in_a_file[..], u64::MAX, Source::File).unwrap(),
         ["a", "b", "c"]
     );
 }
@@ -462,16 +468,38 @@ fn the_tar_guard_reads_no_extension_block_after_an_unextended_sparse_header() {
 fn the_tar_guard_budget_ends_at_its_last_byte() {
     let bytes = tar_of(&[("a", b"x")]);
     let len = bytes.len() as u64;
-    for pipe in [true, false] {
-        let mut guard = TarGuard::new(&bytes[..], len, pipe);
+    for source in [Source::Pipe, Source::File] {
+        let mut guard = TarGuard::new(&bytes[..], &Budget { left: len, source });
         std::io::copy(&mut guard, &mut std::io::sink()).unwrap();
     }
-    for (pipe, said) in [
-        (true, "the piped OCI archive runs past"),
-        (false, "the OCI archive grew while unpack read it"),
+    for (source, said) in [
+        (Source::Pipe, "the piped OCI archive runs past"),
+        (Source::File, "the OCI archive grew while unpack read it"),
     ] {
-        let mut guard = TarGuard::new(&bytes[..], len - 1, pipe);
+        let mut guard = TarGuard::new(
+            &bytes[..],
+            &Budget {
+                left: len - 1,
+                source,
+            },
+        );
         let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
         assert!(err.to_string().contains(said), "{err}");
     }
+}
+
+// TASK-515: the limit in the message is built from MAX_PIPE_BYTES, and reads as before.
+#[test]
+fn the_tar_guard_pipe_message_names_the_limit() {
+    let bytes = tar_of(&[("a", b"x")]);
+    let budget = Budget {
+        left: 1,
+        source: Source::Pipe,
+    };
+    let mut guard = TarGuard::new(&bytes[..], &budget);
+    let err = std::io::copy(&mut guard, &mut std::io::sink()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the piped OCI archive runs past 17179869184 bytes (16 GiB); refusing"
+    );
 }

@@ -12,12 +12,18 @@ use std::path::Path;
 /// `pack`), and build its dependency graph: one node per resolved object, keyed by real path,
 /// with edges pointing at real paths. Keying by path (not soname) means every edge resolves to
 /// a node and two objects never collide on one key.
+///
+/// # Errors
+///
+/// Fails if `binary` is missing or is not a readable ELF, or if the resolver refuses it or one
+/// of its libraries. A library that is not found is no error: the report lists it as missing.
 pub fn build(binary: &Path, includes: &[String], root: &Root) -> Result<DepGraphReport> {
     // A binary under the root is found as the root sees it, as the resolver finds it, so the
     // graph's root node is the file the resolver read (TASK-339).
-    let real = match root.is_host() {
-        true => binary.to_path_buf(),
-        false => resolver::locate(root.path(), binary)?,
+    let real = if root.is_host() {
+        binary.to_path_buf()
+    } else {
+        resolver::locate(root.path(), binary)?
     };
     let resolution = resolver::resolve_with_includes(&real, &Sysroot::new(root.path()), includes)?;
     resolution.print_hints();
@@ -92,6 +98,10 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
 /// Fail loudly when the graph has unresolved dependencies, so a text-mode CI gate
 /// (`scratchsmith graph app`) does not pass on an image that could not be built. Callers
 /// print the report first, then call this for the exit code.
+///
+/// # Errors
+///
+/// Fails if the report lists a missing dependency.
 pub fn check_complete(report: &DepGraphReport) -> Result<()> {
     if report.missing.is_empty() {
         Ok(())
@@ -114,9 +124,10 @@ pub fn check_complete(report: &DepGraphReport) -> Result<()> {
 
 // The final path component as a String; the whole path when it has none.
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -209,7 +220,7 @@ mod tests {
             .find(|n| n.id == root.needs[0])
             .unwrap_or_else(|| panic!("no node for {}: {:?}", root.needs[0], report.nodes));
         assert_eq!(loader.name, "ld-musl-x86_64.so.1");
-        assert!(report.missing.is_empty());
+        assert_eq!(report.missing, [] as [String; 0]);
     }
 
     // TASK-482. A host pack reports its sysroot as `/`, and a `--sysroot` pack as the root.

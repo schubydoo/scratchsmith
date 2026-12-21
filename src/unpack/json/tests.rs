@@ -1,8 +1,6 @@
 use super::*;
-use crate::image::hex;
-use crate::unpack::fixtures::{archive_of, tar_of};
+use crate::unpack::fixtures::{archive_of, layer_descriptor, tar_of, TAR};
 use crate::unpack::run;
-use sha2::{Digest, Sha256};
 
 // TASK-427: a key letter outside ASCII matches no ASCII letter, even where its low byte is
 // one (U+0161 is 0x61, `a`). Only the two Unicode folds Go reads match.
@@ -88,12 +86,7 @@ fn a_manifest_key_in_another_case_refuses_the_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let shown_layer = tar_of(&[("shown", b"x")]);
     let hidden_layer = tar_of(&[("hidden", b"x")]);
-    let descriptor = |blob: &[u8]| {
-        serde_json::json!({
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(Sha256::digest(blob))),
-        })
-    };
+    let descriptor = |blob: &[u8]| layer_descriptor(TAR, blob);
     let manifest = serde_json::json!({
         "layers": [descriptor(&shown_layer)],
         "Layers": [descriptor(&hidden_layer)],

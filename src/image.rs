@@ -47,6 +47,7 @@ pub enum Runtime {
 
 impl Runtime {
     /// The executable name to invoke.
+    #[must_use]
     pub fn binary(self) -> &'static str {
         match self {
             Runtime::Docker => "docker",
@@ -58,6 +59,11 @@ impl Runtime {
 
 /// Assemble `staged` into an image and load it into the local container engine as `tag`,
 /// using `runtime` (`docker`/`podman`/`nerdctl`).
+///
+/// # Errors
+///
+/// Fails when the staged rootfs cannot be read, and when the engine is missing or refuses the
+/// image.
 pub fn load_into_engine(
     staged: &StagedTree,
     tag: &str,
@@ -114,12 +120,17 @@ fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
 /// shape (as does `docker load` where the containerd image store is enabled). The config
 /// and layer blobs are the exact same bytes the engine-load sink uses — so the image ID is
 /// identical across sinks; the OCI manifest/index here are new artifacts this path adds.
+///
+/// # Errors
+///
+/// Fails when the staged rootfs cannot be read, or `out` cannot be written.
 pub fn write_oci_archive(
     staged: &StagedTree,
     tag: &str,
     cfg: &ImageConfig,
     out: &Path,
 ) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let built = build_image(staged, cfg)?;
 
     let manifest = serde_json::json!({
@@ -193,7 +204,6 @@ pub fn write_oci_archive(
     // `tempfile` gives it a random name and opens it O_EXCL, so a name planted in a shared
     // directory (a symlink to some other file) is never followed. Mode 0666 at open means the
     // umask applies, which is the mode `File::create` gave a new archive.
-    use std::os::unix::fs::PermissionsExt;
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -276,6 +286,7 @@ pub(crate) fn build_image(staged: &StagedTree, cfg: &ImageConfig) -> Result<Buil
 // A docker-archive is a tar of: the image config, the single rootfs layer, and a
 // manifest.json tying them together. `docker load` reads exactly this shape.
 fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let config_name = format!("{}.json", built.config_digest);
     // The layer file is referenced by its gzip digest; the config records the
     // uncompressed diff_id. docker sniffs the gzip so the .tar name is fine.
@@ -288,7 +299,6 @@ fn write_docker_archive(built: &BuiltImage, tag: &str, out: &Path) -> Result<()>
     let manifest_bytes = serde_json::to_vec(&manifest)?;
 
     // Owner-only: the archive holds the whole image, private `--add-file` content included.
-    use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -315,11 +325,11 @@ pub(crate) struct Layer {
     pub(crate) digest: String,
 }
 
-/// Build a reproducible, gzipped layer from the staged rootfs. The diff_id (from the
+/// Build a reproducible, gzipped layer from the staged rootfs. The `diff_id` (from the
 /// uncompressed tar) and the digest (from the gzip) are computed separately —
 /// conflating them is the classic bug that yields unpullable images.
 ///
-/// The tar streams through the diff_id hash into gzip, and the gzip through the digest hash,
+/// The tar streams through the `diff_id` hash into gzip, and the gzip through the digest hash,
 /// so only the gzip is held in memory.
 pub(crate) fn build_layer(root: &Path) -> Result<Layer> {
     // Deterministic gzip: fixed mtime and OS byte in the header so equal input -> equal output.
@@ -384,7 +394,7 @@ fn sorted_entries(root: &Path) -> Result<Vec<std::path::PathBuf>> {
         let entry = entry.map_err(|e| {
             // Name the entry that could not be read, not just the root: walkdir reports the
             // failing path, and that is the one thing the user can act on.
-            let at = e.path().map(printable).unwrap_or_else(|| printable(root));
+            let at = e.path().map_or_else(|| printable(root), printable);
             anyhow::Error::new(e).context(format!("reading the staged rootfs entry {at}"))
         })?;
         let path = entry.into_path();
@@ -467,7 +477,7 @@ pub(crate) fn open_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags.bits() as i32)
+        .custom_flags(flags.bits().cast_signed())
         .open(path)
 }
 
@@ -496,7 +506,7 @@ fn append_exact<W: Write>(
     let mut rest = limited.into_inner();
     let more = loop {
         match rest.read(&mut [0u8; 1]) {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             other => break other.with_context(reading)?,
         }
     };
@@ -616,6 +626,10 @@ pub(crate) fn bare_entry_error(kind: &str, entry: &str) -> String {
 /// clap checks the CLI flags already. This covers the same strings from the `label` and `env`
 /// keys in `scratchsmith.toml`, and runs before staging so no sink does work first.
 /// `label_from` and `env_from` name where each list came from, to prefix each entry's error.
+///
+/// # Errors
+///
+/// Fails when any entry has no `=`, and names each one.
 pub fn require_pairs(cfg: &ImageConfig, label_from: &str, env_from: &str) -> anyhow::Result<()> {
     let bad_in = |kind: &str, entries: &[String], from: &str| -> Vec<String> {
         entries
@@ -648,6 +662,7 @@ pub fn require_pairs(cfg: &ImageConfig, label_from: &str, env_from: &str) -> any
 /// warn. Accepts the `uid`, `uid:gid`, and name forms. An empty uid is root too: the runtime
 /// runs it as uid 0. So is any spelling that Go's `strconv.Atoi` reads as 0, such as `00` or
 /// `+0`, which is how runc parses a numeric uid.
+#[must_use]
 pub fn is_root_user(user: &str) -> bool {
     let uid = user.split_once(':').map_or(user, |(uid, _)| uid);
     let digits = uid.strip_prefix(['+', '-']).unwrap_or(uid);
@@ -662,7 +677,7 @@ fn merged_env(user: &[String]) -> Vec<String> {
     for entry in user {
         let key = key_of(entry);
         match env.iter_mut().find(|e| key_of(e) == key) {
-            Some(slot) => *slot = entry.clone(),
+            Some(slot) => slot.clone_from(entry),
             None => env.push(entry.clone()),
         }
     }
@@ -742,7 +757,7 @@ mod tests {
         assert_eq!(layer.digest.len(), 64);
         // diff_id is the uncompressed hash, digest the gzip hash — never equal.
         assert_ne!(layer.diff_id, layer.digest);
-        assert!(!layer.gzip.is_empty());
+        assert_ne!(layer.gzip, [] as [u8; 0]);
     }
 
     #[test]
@@ -1256,11 +1271,11 @@ mod tests {
             "application/vnd.oci.image.layer.v1.tar+gzip"
         );
         assert_eq!(
-            manifest["config"]["size"].as_u64().unwrap() as usize,
+            manifest["config"]["size"],
             blobs.get(&cdig).expect("config blob").len()
         );
         assert_eq!(
-            manifest["layers"][0]["size"].as_u64().unwrap() as usize,
+            manifest["layers"][0]["size"],
             blobs.get(&ldig).expect("layer blob").len()
         );
     }

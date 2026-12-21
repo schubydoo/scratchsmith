@@ -20,6 +20,12 @@ pub struct Request {
 
 /// Run the checks in order and stop at the first that fails. Usage refusals come before
 /// cosign or the registry is touched, except `--sbom` on an index, which needs the read.
+///
+/// # Errors
+///
+/// Fails with a [`UsageError`] when the request itself is wrong: the image reference, a pattern
+/// with no leading `^`, or an SBOM check of an image index. Any other error means that a check
+/// failed or could not run.
 pub fn run(req: &Request) -> Result<VerifyReport> {
     check_anchored(&req.identity)?;
     let reference = crate::registry::parse_image_reference(&req.image)?;
@@ -88,8 +94,16 @@ mod tests {
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"
         );
+    }
+
+    #[test]
+    fn an_anchored_pattern_passes() {
         check_anchored(&CertificateIdentity::Regexp("^github\\.com/you/".into())).unwrap();
-        // An exact identity is not a pattern, so it needs no anchor.
+    }
+
+    // An exact identity is not a pattern, so it needs no anchor.
+    #[test]
+    fn an_exact_identity_passes_unanchored() {
         check_anchored(&CertificateIdentity::Exact("me@example.com".into())).unwrap();
     }
 }

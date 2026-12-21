@@ -20,6 +20,12 @@ use std::time::Duration;
 /// plain-HTTP (matching Docker's insecure-localhost default), which also lets CI test
 /// against a local `registry:2`. Returns what the registry said about the pushed manifest's
 /// digest; a plain push succeeds whatever it said, and only `--sign` needs a confirmed one.
+///
+/// # Errors
+///
+/// Fails on a bad reference, a rootfs or a login that cannot be read, a login that is refused, and
+/// an upload that does not succeed. A digest mismatch is not an error here: [`Pushed::digest`]
+/// holds it.
 pub fn push_to_registry(
     staged: &StagedTree,
     reference: &str,
@@ -168,6 +174,12 @@ fn blob_decision(digest: &str, present: &std::result::Result<bool, BlobCheckFail
     }
 }
 
+// A descriptor's `size`, which oci-client holds as an i64.
+#[allow(clippy::cast_possible_wrap)] // a slice is never longer than isize::MAX bytes
+fn blob_size(bytes: &[u8]) -> i64 {
+    bytes.len() as i64
+}
+
 /// `OciImageManifest::build` for one layer, from digests `build_image` already took: `build`
 /// hashes every blob again. The blob check and the upload use the same digests.
 fn image_manifest(
@@ -180,13 +192,13 @@ fn image_manifest(
         config: OciDescriptor {
             media_type: config.media_type.clone(),
             digest: format!("sha256:{config_digest}"),
-            size: config.data.len() as i64,
+            size: blob_size(&config.data),
             ..Default::default()
         },
         layers: vec![OciDescriptor {
             media_type: layer.media_type.clone(),
             digest: format!("sha256:{layer_digest}"),
-            size: layer.data.len() as i64,
+            size: blob_size(&layer.data),
             annotations: layer.annotations.clone(),
             ..Default::default()
         }],
@@ -206,6 +218,10 @@ pub struct Pushed {
 /// Parse a `--push-untagged` reference, which names a repository and nothing else. oci-client
 /// reads a bare `app` as `app:latest`, so a tag the user wrote is found in the text: it is a
 /// `:` after the last `/` (a registry port comes before the first one).
+///
+/// # Errors
+///
+/// Fails when `raw` is not an image reference, or names a tag or a digest.
 pub fn untagged_reference(raw: &str) -> Result<Reference> {
     let reference: Reference = raw
         .parse()
@@ -268,13 +284,16 @@ pub enum PushedDigest {
 
 impl PushedDigest {
     /// The reference to sign, or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a [`PushedDigest::Mismatch`].
     pub fn for_signing(self) -> Result<String> {
         match self {
-            Self::Confirmed(reference) => Ok(reference),
-            // The registry named no digest (a tag-based `Location`), so it chose nothing:
-            // sign the digest of the bytes we sent. cosign looks it up, so a registry that
-            // stored other bytes fails the signing instead of passing it.
-            Self::Unreported(reference) => Ok(reference),
+            // `Unreported`: the registry named no digest (a tag-based `Location`), so it chose
+            // nothing: sign the digest of the bytes we sent. cosign looks it up, so a registry
+            // that stored other bytes fails the signing instead of passing it.
+            Self::Confirmed(reference) | Self::Unreported(reference) => Ok(reference),
             // The same refusal text as before the enum: the facts, framed as a refusal.
             Self::Mismatch(err) => {
                 bail!("cannot sign: {err:#}; refusing to sign a digest the registry chose")
@@ -307,6 +326,10 @@ pub struct Resolved {
 }
 
 /// Parse an image reference given on the command line. A bad one is a usage error.
+///
+/// # Errors
+///
+/// Fails with a usage error when `image` is not an image reference.
 pub fn parse_image_reference(image: &str) -> Result<Reference> {
     image
         .parse()
@@ -317,6 +340,11 @@ pub fn parse_image_reference(image: &str) -> Result<Reference> {
 /// Read `reference` from its registry, once, and return its digest and manifest kind. A tag
 /// is resolved to the digest it points to now, so a caller that checks the digest checks what
 /// it reports, even if the tag moves later.
+///
+/// # Errors
+///
+/// Fails when the login cannot be read or is refused, and when the registry serves no readable
+/// manifest for `reference`.
 pub fn resolve(reference: &Reference) -> Result<Resolved> {
     let image = reference.whole();
     let Session { client, rt, auth } = open_session(reference, Access::Pull)?;
@@ -343,6 +371,10 @@ pub fn resolve(reference: &Reference) -> Result<Resolved> {
 /// Read whether registry-served manifest bytes are an image or an index. The OCI spec makes
 /// `mediaType` optional, so with none a `manifests` array marks an index. A byte-level entry
 /// point for fuzzing, since the bytes are untrusted.
+///
+/// # Errors
+///
+/// Fails when `raw` is not a JSON object.
 pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
     let manifest: serde_json::Value =
         serde_json::from_slice(raw).context("parsing the manifest")?;
@@ -351,7 +383,9 @@ pub fn manifest_kind(raw: &[u8]) -> Result<ManifestKind> {
     };
     let is_index = match fields.get("mediaType").and_then(|v| v.as_str()) {
         Some(media_type) => is_multi_arch_media_type(media_type),
-        None => fields.get("manifests").is_some_and(|v| v.is_array()),
+        None => fields
+            .get("manifests")
+            .is_some_and(serde_json::Value::is_array),
     };
     Ok(if is_index {
         ManifestKind::Index
@@ -382,6 +416,12 @@ const CHILD_MANIFEST_TYPES: &[&str] = &[
 /// cross-arch resolution happens. Children must live in the target's registry (a manifest
 /// list references them by digest, within the same repository). Returns the assembled
 /// entries and the pushed index's by-digest reference.
+///
+/// # Errors
+///
+/// A bad reference, or a source outside the target's repository, is a usage error. Also fails with
+/// no sources, when a source is itself an index, when two sources have one platform, and when the
+/// login, a pull or the push does not succeed.
 pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
     if sources.is_empty() {
         bail!("no source images given to assemble into an index");
@@ -504,7 +544,7 @@ async fn fetch_child(
         source: source.to_string(),
         media_type,
         digest,
-        size: raw.len() as i64,
+        size: blob_size(&raw),
         architecture,
         os,
         variant,
@@ -513,6 +553,10 @@ async fn fetch_child(
 
 /// Parse a child image's manifest bytes into `(media_type, config_digest)`. A byte-level entry
 /// point for fuzzing — the manifest is whatever a registry chose to serve, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `raw` is not JSON, is a multi-arch index, or has no `config.digest`.
 pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)> {
     let manifest: serde_json::Value = serde_json::from_slice(raw)
         .with_context(|| format!("parsing the manifest for {source}"))?;
@@ -540,6 +584,10 @@ pub fn parse_child_manifest(raw: &[u8], source: &str) -> Result<(String, String)
 
 /// Parse a child image's config bytes into `(architecture, os, variant)`. A byte-level entry
 /// point for fuzzing — the config blob is registry-served, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `bytes` is not JSON, or has no `architecture` or no `os`.
 pub fn parse_child_config(bytes: &[u8], source: &str) -> Result<(String, String, Option<String>)> {
     let config: serde_json::Value = serde_json::from_slice(bytes)
         .with_context(|| format!("parsing the config for {source}"))?;
@@ -944,6 +992,7 @@ async fn bearer_challenge(
 /// `bearer_realm` fuzz target checks both. Where it missed one, a password login handed the
 /// password to oci-client, which sent it to that realm with no https check. Like oci-client, it
 /// prefers the first Bearer challenge with a realm.
+#[must_use]
 pub fn bearer_in(line: &str) -> Option<&str> {
     // Where each challenge starts, and whether it is Bearer.
     let mut starts = Vec::new();
@@ -993,7 +1042,7 @@ fn first_with_realm<'a>(challenges: &[&'a str]) -> Option<&'a str> {
         .copied()
 }
 
-/// Exchange a Docker identity token (an OAuth2 refresh token) for a short-lived bearer
+/// Exchange a Docker identity token (an OAuth 2.0 refresh token) for a short-lived bearer
 /// access token, per the Docker token-auth spec. oci-client only knows how to obtain a token
 /// from Basic creds, so we run the `grant_type=refresh_token` POST ourselves and hand the
 /// result back as `RegistryAuth::Bearer`. Two calls: read the Bearer challenge from `/v2/`
@@ -1132,6 +1181,10 @@ fn token_realm(realm: &str, endpoint: &str) -> Result<reqwest::Url> {
 
 /// Pick the usable token from a token-endpoint response body. A byte-level entry point for
 /// fuzzing — the body comes from a third-party token host, so it is untrusted.
+///
+/// # Errors
+///
+/// Fails when `body` is not a JSON token response, or its tokens are all missing or empty.
 pub fn select_token(body: &[u8], realm: &str) -> Result<String> {
     let parsed: TokenResponse = serde_json::from_slice(body)
         .with_context(|| format!("decoding the token response from {realm}"))?;
@@ -1189,20 +1242,16 @@ pub fn extract_challenge_param(challenge: &str, key: &str) -> Option<String> {
     fn param(rest: &str) -> Option<(&str, String, &str)> {
         let name = &rest[..rest.find(|c| !tchar(c)).unwrap_or(rest.len())];
         let after = ows(ows(&rest[name.len()..]).strip_prefix('=')?);
-        let (value, tail) = match after.strip_prefix('"') {
-            Some(q) => {
-                let mut value = String::new();
-                let tail = quoted(q, |c| value.push(c))?;
-                (value, tail)
+        let (value, tail) = if let Some(q) = after.strip_prefix('"') {
+            let mut value = String::new();
+            let tail = quoted(q, |c| value.push(c))?;
+            (value, tail)
+        } else {
+            let (value, tail) = after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
+            if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
+                return None;
             }
-            None => {
-                let (value, tail) =
-                    after.split_at(after.find(|c| !tchar(c)).unwrap_or(after.len()));
-                if value.is_empty() || !(tail.is_empty() || tail.starts_with([' ', '\t', ','])) {
-                    return None;
-                }
-                (value.to_string(), tail)
-            }
+            (value.to_string(), tail)
         };
         Some((name, value, tail))
     }
@@ -2130,7 +2179,10 @@ mod tests {
             !refused.shown.contains("for url") && !refused.shown.contains("127.0.0.1"),
             "{refused:?}"
         );
-        // oci-client's own errors that carry a URL lose it too.
+    }
+
+    #[test]
+    fn an_oci_client_error_in_a_blob_check_shows_no_url_or_token() {
         use oci_client::errors::{OciDistributionError as E, OciEnvelope};
         const UNSHOWN: &str = "a registry client error that scratchsmith does not show; report \
                                it with the scratchsmith version";
@@ -2726,7 +2778,7 @@ mod tests {
     }
 
     // A mock whose token endpoint redirects to `/elsewhere`, which counts its hits.
-    fn exchange_against_a_redirect(http: reqwest::Client) -> (Result<RegistryAuth>, usize) {
+    fn exchange_against_a_redirect(http: &reqwest::Client) -> (Result<RegistryAuth>, usize) {
         block_on(async {
             let server = MockServer::start().await;
             let realm = format!("{}/token", server.uri());
@@ -2754,7 +2806,7 @@ mod tests {
                 &endpoint,
                 "owner/img",
                 Access::Push,
-                &http,
+                http,
             )
             .await;
             let hits = server
@@ -3197,13 +3249,13 @@ mod tests {
 
     #[test]
     fn a_redirected_token_exchange_is_refused_and_not_followed() {
-        let (got, hits) = exchange_against_a_redirect(test_token_client());
+        let (got, hits) = exchange_against_a_redirect(&test_token_client());
         let err = got.expect_err("a redirect must be refused");
         assert!(format!("{err:#}").contains("redirect"), "{err:#}");
         assert_eq!(hits, 0, "the refresh token went to the redirect target");
         // A client that follows redirects has resent the body by then; its answer is still
         // not used.
-        let (got, _) = exchange_against_a_redirect(reqwest::Client::new());
+        let (got, _) = exchange_against_a_redirect(&reqwest::Client::new());
         assert!(format!("{:#}", got.expect_err("followed")).contains("redirect"));
     }
 
@@ -3236,6 +3288,7 @@ mod tests {
 
     #[test]
     fn the_bundled_roots_round_trip_through_pem() {
+        use base64::Engine;
         // The PEM is what the platform verifier reads back through SSL_CERT_FILE, so every
         // root must survive the encoding, byte for byte.
         let pem = bundled_roots_pem();
@@ -3250,7 +3303,6 @@ mod tests {
             roots.len()
         );
 
-        use base64::Engine;
         let decoded: Vec<Vec<u8>> = pem
             .split("-----END CERTIFICATE-----\n")
             .filter(|block| !block.is_empty())

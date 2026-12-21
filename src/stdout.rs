@@ -63,7 +63,9 @@ impl Write for Stdout {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether `fd` is open for writing. Access mode 3 allows only ioctl.
@@ -74,6 +76,7 @@ pub(crate) fn writable(fd: BorrowedFd) -> bool {
 }
 
 /// Flush, and take the first failed write to standard output, if any.
+#[must_use]
 pub fn take_failed() -> Option<std::io::Error> {
     let _ = Stdout.flush();
     std::mem::take(&mut *lock()).failed
@@ -103,6 +106,7 @@ pub(crate) fn report_failed() -> bool {
 
 /// Outside GitHub Actions, the end of the run: after a failed write to standard output, say
 /// so on standard error and return the code for a failure. Otherwise `code`.
+#[must_use]
 pub fn finish(code: u8) -> u8 {
     if report_failed() {
         failed_code(code)
@@ -171,7 +175,7 @@ mod tests {
         ] {
             let fd = rustix::fs::open(
                 "/dev/null",
-                rustix::fs::OFlags::from_bits_retain(mode as u32),
+                rustix::fs::OFlags::from_bits_retain(mode.cast_unsigned()),
                 rustix::fs::Mode::empty(),
             )
             .unwrap();
