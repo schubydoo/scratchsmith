@@ -5155,7 +5155,7 @@ mod tests {
         let err = strip_all(&program, &[&gone.join("app")], 1).unwrap_err();
 
         assert_eq!(err.to_string(), format!("listing {}", gone.display()));
-        assert!(calls(&log).is_empty());
+        assert_eq!(calls(&log), [] as [String; 0]);
     }
 
     #[test]
@@ -6090,7 +6090,7 @@ mod tests {
             SymlinkMode::CopyAll,
         )
         .unwrap();
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, [] as [String; 0]);
         let landed = dest.join("etc/app.conf");
         assert!(!landed.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&landed).unwrap(), b"content");
