@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
@@ -33,18 +33,15 @@ pub fn run_streaming(
         }
         Output::Step => None,
     };
-    match &hook_output {
-        Some(pipe) => {
-            let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
-            command.stdout(out).stderr(err);
-        }
-        None => {
-            let stderr = std::io::stderr()
-                .as_fd()
-                .try_clone_to_owned()
-                .context("duplicating stderr")?;
-            command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
-        }
+    if let Some(pipe) = &hook_output {
+        let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
+        command.stdout(out).stderr(err);
+    } else {
+        let stderr = std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .context("duplicating stderr")?;
+        command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
     }
     command.stdin(Stdio::null());
     own_group(command);
@@ -158,7 +155,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 fn watched() -> MutexGuard<'static, Vec<rustix::process::Pid>> {
-    WATCHED.lock().unwrap_or_else(|e| e.into_inner())
+    WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // Takes the child out of `WATCHED` on every way out of `wait_within`, an error included.
@@ -323,9 +320,9 @@ fn end_by(signal: i32) -> ! {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         let mut set = std::mem::zeroed::<libc::sigset_t>();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
         libc::raise(signal);
     }
     // Still here: as PID 1 of a pid namespace (a container with no init) the kernel drops a
@@ -383,14 +380,14 @@ pub(crate) const STDERR_KEPT: usize = 64 * 1024;
 pub(crate) fn read_tail(pipe: impl std::io::Read, max: usize) -> Vec<u8> {
     let kept = Mutex::new(Vec::new());
     read_tail_into(pipe, max, &kept);
-    kept.into_inner().unwrap_or_else(|e| e.into_inner())
+    kept.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `read_tail` into `kept`, so another thread can take what was read so far while the pipe
 /// is still open. Until the end, `kept` can hold up to `2 * max` bytes: keep its last `max`.
 pub(crate) fn read_tail_into(mut pipe: impl std::io::Read, max: usize, kept: &Mutex<Vec<u8>>) {
     let mut chunk = [0u8; 8192];
-    let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = || kept.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
@@ -736,7 +733,7 @@ pub(crate) mod tests {
 
     #[test]
     fn limit_text_reads_naturally() {
-        assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");
+        assert_eq!(limit_text(Duration::from_mins(30)), "30 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
         assert_eq!(limit_text(Duration::from_secs(1)), "1 second");
         assert_eq!(limit_text(Duration::from_secs(90)), "90 seconds");
@@ -876,13 +873,12 @@ pub(crate) mod tests {
     fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
-        let mut command = match ignore_int {
-            true => {
-                let mut c = Command::new("sh");
-                c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
-                c
-            }
-            false => Command::new(exe),
+        let mut command = if ignore_int {
+            let mut c = Command::new("sh");
+            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
+            c
+        } else {
+            Command::new(exe)
         };
         command
             .args([test, "--exact"])
@@ -967,16 +963,7 @@ pub(crate) mod tests {
     fn as_pid_1_a_sigterm_exits_143() {
         // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
         // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
-        let usable = Command::new("unshare")
-            .args(["-Urpf", "--mount-proc", "true"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !usable {
-            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
-            return;
-        }
+
         // Kills the stand-in, and with it every process of its namespace, and `unshare`.
         struct Reap(std::process::Child, Option<Pid>);
         impl Drop for Reap {
@@ -987,6 +974,17 @@ pub(crate) mod tests {
                 let _ = self.0.kill();
                 let _ = self.0.wait();
             }
+        }
+
+        let usable = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+            return;
         }
         let dir = tempfile::tempdir().unwrap();
         let unshare = Command::new("unshare")

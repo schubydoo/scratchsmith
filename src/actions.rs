@@ -25,7 +25,7 @@
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -208,16 +208,15 @@ fn stream_key(fd: std::os::fd::BorrowedFd) -> StreamKey {
 }
 
 fn written(all: &mut Vec<Written>, stream: StreamKey) -> &mut Written {
-    let i = match all.iter().position(|w| w.stream == stream) {
-        Some(i) => i,
-        None => {
-            all.push(Written {
-                stream,
-                open: false,
-                count: 0,
-            });
-            all.len() - 1
-        }
+    let i = if let Some(i) = all.iter().position(|w| w.stream == stream) {
+        i
+    } else {
+        all.push(Written {
+            stream,
+            open: false,
+            count: 0,
+        });
+        all.len() - 1
     };
     &mut all[i]
 }
@@ -410,7 +409,7 @@ fn write_counted(
     if bytes.is_empty() {
         return Ok(());
     }
-    let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(progress) = progress {
         progress.writes.fetch_add(1, Ordering::SeqCst);
     }
@@ -451,14 +450,14 @@ impl HookOutput {
     /// the wait for its text has a limit. The end of the run then waits for the filter again, and
     /// warns about a last line that it could not write.
     pub fn finish(self) {
-        self.finish_within(DRAIN_WAIT)
+        self.finish_within(DRAIN_WAIT);
     }
 
     fn finish_within(self, wait: Duration) {
         let Some(pump) = self.end(wait) else {
             return;
         };
-        let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(stderr) = &mut streams[1] {
             // Hooks that ended since then leave nothing to look at.
             stderr.undrained.retain(|p| !p.ended());
@@ -543,7 +542,7 @@ fn route() -> std::io::Result<Routed> {
         let _ = rustix::stdio::dup2_stdout(&originals[0]);
         return Err(err.into());
     }
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
     for (i, (_, route)) in routes.into_iter().enumerate() {
         streams[i] = Some(route);
     }
@@ -590,9 +589,10 @@ fn start_filter(
     hook: bool,
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
 ) -> std::io::Result<(std::io::PipeWriter, Pump)> {
-    let n = match hook {
-        true => Neutraliser::for_hooks(),
-        false => Neutraliser::default(),
+    let n = if hook {
+        Neutraliser::for_hooks()
+    } else {
+        Neutraliser::default()
     };
     let (reader, writer) = std::io::pipe()?;
     let pipe = reader.try_clone()?;
@@ -654,7 +654,7 @@ impl<W: Write> Exact<W> {
         let _all = self
             .late
             .watched()
-            .then(|| WRITE.lock().unwrap_or_else(|e| e.into_inner()));
+            .then(|| WRITE.lock().unwrap_or_else(PoisonError::into_inner));
         self.late.check()?;
         self.file.write(buf)
     }
@@ -763,7 +763,7 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
 }
 
 fn raw_output_within(file: std::fs::File, wait: Duration) -> std::io::Result<RawOutput> {
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
     let fds = [stdout.as_fd(), stderr.as_fd()];
     let mut found = None;
@@ -946,7 +946,7 @@ impl<W: Write> Checked<W> {
     }
 
     fn for_stream(to: W, stream: StreamKey) -> Self {
-        let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         let seen = written(&mut all, stream).count;
         Checked {
             to,
@@ -1029,7 +1029,7 @@ impl Check {
             // The last byte is out, so late text breaks nothing (decision-128).
             return Ok(());
         }
-        let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         self.late.check()?;
         let mut state = self.stream.map(|stream| written(&mut all, stream));
         // Only a write to this same real stream matters here: a filter's text since the last
@@ -1146,16 +1146,13 @@ fn pump(
     if ok {
         n.finish(&mut out);
         progress.busy.store(true, Ordering::SeqCst);
-        match failed {
-            Some(failed) => {
-                if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
-                    record(failed, err);
-                }
+        if let Some(failed) = failed {
+            if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
+                record(failed, err);
             }
-            None => {
-                let _ = to.write(&out, &mut n);
-                let _ = to.finish();
-            }
+        } else {
+            let _ = to.write(&out, &mut n);
+            let _ = to.finish();
         }
     }
 }
@@ -1163,7 +1160,7 @@ fn pump(
 fn record(failed: &Mutex<Option<std::io::Error>>, err: std::io::Error) {
     failed
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert(err);
 }
 
@@ -1182,7 +1179,7 @@ impl Routed {
         let failed = self
             .stdout_failed
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .take()
             .or(own);
         let Some((line, code)) = verdict(failed, lost, code) else {
@@ -1205,7 +1202,7 @@ impl Routed {
         // that outlived the pack still holds one.
         let _ = rustix::stdio::dup2_stdout(&self.originals[0]);
         let _ = rustix::stdio::dup2_stderr(&self.originals[1]);
-        let streams = std::mem::take(&mut *STREAMS.lock().unwrap_or_else(|e| e.into_inner()));
+        let streams = std::mem::take(&mut *STREAMS.lock().unwrap_or_else(PoisonError::into_inner));
         let mut pumps = Vec::new();
         for (i, route) in streams.into_iter().enumerate() {
             let Some(route) = route else { continue };
@@ -1276,7 +1273,7 @@ mod tests {
     use std::io::{Read, Seek, Write};
     use std::os::fd::OwnedFd;
     use std::sync::atomic::Ordering;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
 
     // Another real stream than the checked one.
@@ -1287,8 +1284,8 @@ mod tests {
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        WRITE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        WRITE.lock().unwrap_or_else(PoisonError::into_inner).clear();
         guard
     }
 
@@ -2197,7 +2194,6 @@ mod tests {
     fn without_a_slot_the_pump_still_drains_its_pipe_after_a_write_error() {
         // The stderr and hook pumps. One that stopped closed the pipe, and SIGPIPE ended a child.
         let _serial = serial();
-        use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
         let full = std::fs::OpenOptions::new()
             .write(true)
@@ -2237,7 +2233,6 @@ mod tests {
     #[test]
     fn the_pump_keeps_a_write_error_and_still_drains_its_pipe() {
         let _serial = serial();
-        use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
         let full = std::fs::OpenOptions::new()
             .write(true)
@@ -2267,7 +2262,6 @@ mod tests {
     #[test]
     fn the_pump_keeps_a_broken_pipe() {
         let _serial = serial();
-        use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
         // `| head` after head has exited. Rust ignores SIGPIPE, so the write returns the error.
         let (closed, sink) = std::io::pipe().unwrap();
