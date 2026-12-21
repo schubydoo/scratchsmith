@@ -22,7 +22,7 @@ export RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo"
 # cargo-zigbuild tries `python3 -m ziglang` before the zig on PATH, so a host with the ziglang
 # Python package would link with that zig instead (TASK-658). Name the zig on PATH, unless the
 # caller named one. cargo-zigbuild falls back to its own search when the named path does not
-# exist, so check that it does.
+# exist, and build scripts run it from other directories, so make the path absolute and check it.
 if [[ -z "${CARGO_ZIGBUILD_ZIG_COMMAND:-}" ]]; then
   CARGO_ZIGBUILD_ZIG_COMMAND="$(command -v zig)" || {
     echo "::error::no zig on PATH" >&2
@@ -30,8 +30,10 @@ if [[ -z "${CARGO_ZIGBUILD_ZIG_COMMAND:-}" ]]; then
   }
   unset CARGO_ZIGBUILD_ZIG_COMMAND_ARGS
 fi
-if [[ ! -e "$CARGO_ZIGBUILD_ZIG_COMMAND" ]]; then
-  echo "::error::CARGO_ZIGBUILD_ZIG_COMMAND=${CARGO_ZIGBUILD_ZIG_COMMAND} does not exist" >&2
+# -s: keep symlinks, since a zig shim can depend on the name it is called by.
+CARGO_ZIGBUILD_ZIG_COMMAND="$(realpath -m -s "$CARGO_ZIGBUILD_ZIG_COMMAND")"
+if [[ -d "$CARGO_ZIGBUILD_ZIG_COMMAND" || ! -x "$CARGO_ZIGBUILD_ZIG_COMMAND" ]]; then
+  echo "::error::CARGO_ZIGBUILD_ZIG_COMMAND=${CARGO_ZIGBUILD_ZIG_COMMAND} is not an executable file" >&2
   exit 1
 fi
 export CARGO_ZIGBUILD_ZIG_COMMAND
