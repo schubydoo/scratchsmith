@@ -360,7 +360,7 @@ pub fn has_go_build_info(bytes: &[u8]) -> bool {
     use goblin::elf::section_header::SHT_NOBITS;
     const MAGIC: &[u8] = b"\xff Go buildinf:";
     // Go reads a 32-byte header at a 16-byte-aligned address.
-    const ALIGN: u64 = 16;
+    const ALIGN: usize = 16;
     const HEADER: usize = 32;
     let Ok(elf) = goblin::elf::Elf::parse(bytes) else {
         return false;
@@ -390,15 +390,13 @@ pub fn has_go_build_info(bytes: &[u8]) -> bool {
     };
     let region = &region[..region.len().min(size)];
     // The alignment is of the address; skip to the first aligned one.
-    let skip = usize::try_from(addr.wrapping_neg() % ALIGN).unwrap_or(0);
+    let skip = usize::try_from(addr.wrapping_neg() % ALIGN as u64).unwrap_or(0);
     region
         .get(skip..)
         .unwrap_or_default()
-        .chunks(ALIGN as usize)
+        .chunks(ALIGN)
         .enumerate()
-        .any(|(i, chunk)| {
-            chunk.starts_with(MAGIC) && region.len() - skip - i * ALIGN as usize >= HEADER
-        })
+        .any(|(i, chunk)| chunk.starts_with(MAGIC) && region.len() - skip - i * ALIGN >= HEADER)
 }
 
 /// The symbol versions an ELF object needs from other objects (`DT_VERNEED`) and the ones it
@@ -4935,10 +4933,10 @@ pub(crate) mod tests {
         ] {
             word(&mut b, v, 8);
         }
-        b.resize(data_at as usize, 0);
+        b.resize(usize::try_from(data_at).unwrap(), 0);
         b.extend(payload);
         b.extend(shstrtab);
-        b.resize(sh_at as usize, 0);
+        b.resize(usize::try_from(sh_at).unwrap(), 0);
         if let Some(kind) = section {
             b.extend([0u8; 64]);
             // name, type, flags, addr, offset, size, link, info, addralign, entsize
@@ -5354,10 +5352,11 @@ pub(crate) mod tests {
         let why = "/usr/bin/id is not a 64-bit little-endian ELF with version needs";
         let at = required!(at, why);
         let sh = &elf.section_headers[at];
-        let header = elf.header.e_shoff as usize + at * elf.header.e_shentsize as usize;
+        let header =
+            usize::try_from(elf.header.e_shoff).unwrap() + at * usize::from(elf.header.e_shentsize);
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         // The first need's file name and its first version's name, as dynstr offsets.
-        let first = sh.sh_offset as usize;
+        let first = usize::try_from(sh.sh_offset).unwrap();
         let file = word(&bytes, first + 4);
         let version = word(&bytes, first + word(&bytes, first + 8) as usize + 8);
         drop(elf);
@@ -5370,9 +5369,9 @@ pub(crate) mod tests {
         for n in 0..needs {
             let here = start + n * 16;
             bytes.extend(1u16.to_le_bytes()); // vn_version
-            bytes.extend((auxes as u16).to_le_bytes()); // vn_cnt
+            bytes.extend(u16::try_from(auxes).unwrap().to_le_bytes()); // vn_cnt
             bytes.extend(file.to_le_bytes()); // vn_file
-            bytes.extend(((chain - here) as u32).to_le_bytes()); // vn_aux
+            bytes.extend(u32::try_from(chain - here).unwrap().to_le_bytes()); // vn_aux
             bytes.extend((if n + 1 < needs { 16u32 } else { 0 }).to_le_bytes());
             // vn_next
         }
@@ -5386,7 +5385,8 @@ pub(crate) mod tests {
         // Elf64_Shdr: sh_offset at 24, sh_size at 32, sh_info at 44.
         bytes[header + 24..header + 32].copy_from_slice(&(start as u64).to_le_bytes());
         bytes[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
-        bytes[header + 44..header + 48].copy_from_slice(&(needs as u32).to_le_bytes());
+        bytes[header + 44..header + 48]
+            .copy_from_slice(&u32::try_from(needs).unwrap().to_le_bytes());
         let err = symbol_versions(&bytes).unwrap_err();
         assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
         // TASK-582: the walk's read of such a library keeps its facts and reads no versions.
@@ -7780,7 +7780,7 @@ pub(crate) mod tests {
         // bigger than the pipe buffer) when the real read opens.
         let _hold = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(&fifo)
             .unwrap();
         let mut w = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
