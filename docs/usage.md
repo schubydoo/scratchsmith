@@ -83,14 +83,15 @@ A destination that already exists as a stream or a link is different. Examples a
 temporary file and no rename. A directory as the destination is an error.
 
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
-commands (see [In CI](#in-ci)). An archive at `/dev/stdout` or `/dev/stderr` does not go through
-that filter, because a change breaks the archive. Only these two paths, which open the filter's
-pipe, are affected. When the step sends that stream to a file, as with `> image.tar`, or to
-`/dev/null`, it gets the exact archive. When the stream goes anywhere else, such as a pipe,
-scratchsmith checks each part of the archive before it writes it. The runner's log is a pipe too,
-and the runner acts on a workflow command there. So at the first text that the filter changes,
-scratchsmith stops the write. The pack then fails with exit 1 and the error
-`error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
+commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
+through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
+`/dev/stderr` and `/dev/fd/1`. Another path to the real stream, such as `/dev/fd/3` after `3>&1`, is
+written as it is, as in 2.6.4. When the step sends standard output or standard error to a file, as
+with `> image.tar`, or to `/dev/null`, it gets the exact archive. When the stream goes anywhere
+else, such as a pipe, scratchsmith checks each part of the archive before it writes it. The runner's
+log is a pipe too, and the runner acts on a workflow command there. So scratchsmith stops before the
+write that holds the first text that the filter changes. The pack then fails with exit 1 and the
+error `error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
 
 The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::` by
 chance. For such data, that comes to about one hit in each 5 to 6 MiB of archive. So in GitHub
@@ -98,16 +99,17 @@ Actions, an archive on a pipe suits only a very small image. A label that holds 
 cause. The dependable choice is a file path for `--oci-archive`. A stream sent to a file or to
 `/dev/null` also gets the exact archive, but the wait below still applies to it.
 
-Before the archive, scratchsmith waits for the filter to write out the text that came before it.
-While the filter gets text, the pack waits. It also waits while the reader of the stream has not
-taken the text yet, as any write to the stream does. A process that scratchsmith started can still
-hold the stream open. When the filter then gets no text and writes none for 5 seconds, scratchsmith
-prints a warning on standard error. The warning starts with
-`warning: the output filter got no text for 5 seconds`. Then scratchsmith writes the archive. With
-the archive at `/dev/stderr`, that warning comes before the archive on the same stream. If the
-process writes to the stream while the archive goes out, the archive is broken, and the pack fails
-with exit 1. A redirect of the stream to a file or to `/dev/null` does not avoid this, so name a
-file path for `--oci-archive`.
+Before the archive, scratchsmith waits for the filter to write out the text that scratchsmith wrote
+before it. While the filter gets that text, the pack waits. It also waits while the reader of the
+stream has not taken the text yet, as any write to the stream does. A process that scratchsmith
+started can still hold the stream open. Text that comes after the filter's pipe was empty, or more
+text than scratchsmith can have left there, is that process's text. When the filter gets such text,
+or it gets no text and writes none for 5 seconds, scratchsmith prints a warning on standard error.
+The warning starts with `warning: before the archive, the output filter`. Then scratchsmith writes
+the archive. With the archive at `/dev/stderr`, that warning comes before the archive on the same
+stream. If the process writes to the stream while the archive goes out, the archive is broken, and
+the pack fails with exit 1. A redirect of the stream to a file or to `/dev/null` does not avoid
+this, so name a file path for `--oci-archive`.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),

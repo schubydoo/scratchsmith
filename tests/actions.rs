@@ -204,6 +204,11 @@ fn an_oci_archive_on_a_stream_redirected_to_a_file_is_exact() {
         let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
         assert!(out.status.success(), "{path}: {out:?}");
         let got = std::fs::read(&file).unwrap();
+        // Standard output carries nothing before the archive.
+        assert!(
+            i == 1 || got.starts_with(&archive),
+            "{path}: text before the archive"
+        );
         assert!(
             from_the_archive(&got, &archive).starts_with(&archive),
             "{path}: the redirected archive differs"
@@ -255,6 +260,10 @@ fn an_oci_archive_on_a_piped_stream_is_exact_or_refused_as_the_filter_decides() 
         let got = stream_of(i, &out);
         if clean {
             assert!(out.status.success(), "{path}: {out:?}");
+            assert!(
+                i == 1 || got.starts_with(&archive),
+                "{path}: text before the archive"
+            );
             assert!(
                 from_the_archive(got, &archive).starts_with(&archive),
                 "{path}: the piped archive differs"
