@@ -772,6 +772,31 @@ One image has one loader. The pack fails when the added file:
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
+## Add a library loaded with dlopen
+
+A program can open a library at run time with `dlopen`, for example a plugin. scratchsmith sees
+that the binary references `dlopen`, but not which library it opens. So `pack` still succeeds, and
+its report warns:
+
+```text
+warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
+```
+
+If the image lacks the library, the program fails when it opens it, with an error like
+`libplugin.so.1: cannot open shared object file`. Name the library with `--include`. Check the
+tree with `graph` first, then pack:
+
+```sh
+scratchsmith graph --include libplugin.so.1 ./app
+scratchsmith pack --include libplugin.so.1 ./app
+```
+
+`--include` takes a soname or a path, and repeats. A soname is found by the binary's own search
+rules. If `graph` marks it `(missing)`, give the absolute path instead, such as
+`--include /opt/app/plugins/libplugin.so.1`. The libraries that the added library needs are staged
+too. The warning stays after you add the library, because scratchsmith cannot tell whether the list
+is complete. In `scratchsmith.toml`, the key is `include`.
+
 ## Keep a symlink as a symlink
 
 Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
