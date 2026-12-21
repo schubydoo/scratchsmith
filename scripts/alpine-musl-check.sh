@@ -19,6 +19,8 @@
 #    off): the default build, which is static, to <out-dir>/hello.tar, and with `--cgo`, which
 #    on Alpine is a dynamic musl program, to <out-dir>/hellocgo.tar (TASK-304). The runner runs
 #    both.
+# 5. `pack --strip` with a 200 KB environment runs strip once, not once per file: the budget for
+#    one call comes from the stack limit, not from musl's sysconf, which always says 128 KiB.
 set -eu
 
 bin=${1:?usage: alpine-musl-check.sh <scratchsmith> <out-dir>}
@@ -133,3 +135,17 @@ printf '%s\n' "$report" | jq -e '.libc == "musl" and .interpreter == "/lib/ld-mu
     exit 1
 }
 echo "packed the pack go --cgo program into $out/hellocgo.tar"
+
+# A strip that only logs its call. Two variables, because one string over 128 KiB fails any exec.
+fake=$(mktemp -d)
+printf '#!/bin/sh\necho "$#" >>"%s/calls"\n' "$fake" >"$fake/strip"
+chmod +x "$fake/strip"
+pad=$(head -c 100000 /dev/zero | tr '\0' x)
+PAD1=$pad PAD2=$pad PATH="$fake:$PATH" "$bin" pack --strip --no-build --output "$fake/rootfs" /usr/bin/curl >/dev/null
+calls=$(wc -l <"$fake/calls")
+files=$(($(head -n 1 "$fake/calls") - 1))
+if [ "$calls" -ne 1 ] || [ "$files" -lt 2 ]; then
+    echo "pack --strip with a large environment ran strip $calls times, $files files in the first"
+    exit 1
+fi
+echo "pack --strip with a large environment ran strip once for $files files"
