@@ -352,6 +352,7 @@ impl<T> OrBase for Vec<T> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn parses_a_full_config() {
@@ -678,9 +679,10 @@ mod tests {
             ("hooks.post-pack", r#"[["base"]]"#, r#"[["over"]]"#),
         ];
         let body = |value: fn(&Key) -> &'static str| {
-            KEYS.iter()
-                .map(|k| format!("{} = {}\n", k.0, value(k)))
-                .collect::<String>()
+            KEYS.iter().fold(String::new(), |mut body, k| {
+                writeln!(body, "{} = {}", k.0, value(k)).unwrap();
+                body
+            })
         };
         let (base_body, over_body) = (body(|k| k.1), body(|k| k.2));
         let base: Config = toml::from_str(&base_body).unwrap();

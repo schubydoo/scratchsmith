@@ -523,6 +523,7 @@ const TIMEOUT_TAIL_LINES: usize = 10;
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn syft_args_encode_source_and_format() {
@@ -769,7 +770,10 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        let tail: String = (3..=12).map(|i| format!("\n  | line {i}")).collect();
+        let tail = (3..=12).fold(String::new(), |mut tail, i| {
+            write!(tail, "\n  | line {i}").unwrap();
+            tail
+        });
         assert_eq!(
             err,
             format!(
