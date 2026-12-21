@@ -36,6 +36,7 @@ pub struct StagedTree {
 /// are opt-in, and an explicit request that can't be satisfied is an error (the user
 /// asked for it), not a warning.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // each is one flag, and they combine freely
 pub struct RuntimeExtras {
     /// TLS CA bundle at /etc/ssl/certs/ca-certificates.crt, linked from /etc/ssl/cert.pem.
     pub ca_certs: bool,

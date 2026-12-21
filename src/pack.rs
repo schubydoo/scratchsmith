@@ -552,6 +552,7 @@ fn enforce_max_size(dir: &Path, max_size: Option<u64>) -> Result<()> {
 /// argument list) so new options — sbom, runtime extras, later push/upx — don't keep
 /// widening every call site.
 #[derive(Debug, Default, Clone)]
+#[allow(clippy::struct_excessive_bools)] // each is one named CLI flag
 pub struct PackOptions {
     pub smoke: bool,
     pub strip: bool,
