@@ -85,13 +85,21 @@ temporary file and no rename. A directory as the destination is an error.
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at `/dev/stdout` or `/dev/stderr` does not go through
 that filter, because a change breaks the archive. When the step sends that stream to a file, as
-with `> image.tar`, the file gets the exact archive. When the stream goes anywhere else, such as
-a pipe, scratchsmith checks each part of the archive before it writes it. The runner's log is a
-pipe too, and the runner acts on a workflow command there. So at the first text that the filter
-changes, scratchsmith stops the write. The pack then fails with exit 1 and the error
-`error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete. A
-label or an environment value that holds `##[` can cause this. In GitHub Actions, give
-`--oci-archive` a file path, or send the stream to a file. Those two always get the exact archive.
+with `> image.tar`, or to `/dev/null`, it gets the exact archive. When the stream goes anywhere
+else, such as a pipe, scratchsmith checks each part of the archive before it writes it. The
+runner's log is a pipe too, and the runner acts on a workflow command there. So at the first text
+that the filter changes, scratchsmith stops the write. The pack then fails with exit 1 and the
+error `error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
+
+The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::`
+by chance. So in GitHub Actions, an archive on a pipe can fail for any image, and a big image
+fails more often. A label that holds `##[` is one more cause. The dependable choice is a file
+path for `--oci-archive`, or a stream sent to a file. Both always get the exact archive.
+
+Before the archive, scratchsmith waits for the filter to write out the text that came before
+it. When the filter does not finish within 5 seconds, the pack fails with
+`the output filter did not finish within 5 seconds`. A process that still writes to the stream
+causes this.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
@@ -1705,19 +1713,19 @@ File commands still work: a hook can still write to `$GITHUB_OUTPUT`, `$GITHUB_E
 Under GitHub Actions, when a command fails to write its output to standard output, scratchsmith
 prints `error: writing stdout failed:` with the reason on standard error and exits 1. The line and
 the exit code come at the end of the command. So a `--push` still completes, and `pack --watch` does
-not print the line while it watches. An archive on standard output (`pack --oci-archive /dev/stdout`) is different.
-It does not go through the filter, so a failed write of the archive fails the pack at once, with
-`error: writing the OCI archive /dev/stdout:` and the reason. Under `pack --watch`, that error
-also shows at once, as for any other failed round. A write to a closed pipe fails too: when `head` (or `grep -q`)
-exits before scratchsmith ends its output, scratchsmith exits 1. `head` exits 0, so the step fails
-only where `pipefail` is set, as with `shell: bash`. A step with no `shell:` key and no
-`defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there is no bash), which has no
-`pipefail`. When the pipe takes the whole output before `head` exits, no write fails, so
-scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5 seconds, for
-its workflow-command filter to write the rest of the output. A reader too slow for that loses the
-rest, and no write failed, so scratchsmith keeps its exit code, usually 0. That loss is a known
-bug. A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps its
-own exit code.
+not print the line while it watches. An archive on standard output (`pack --oci-archive
+/dev/stdout`) is different. It does not go through the filter, so a failed write of the archive
+fails the pack at once, with `error: writing the OCI archive /dev/stdout:` and the reason. Under
+`pack --watch`, that error also shows at once, as for any other failed round. A write to a closed
+pipe fails too: when `head` (or `grep -q`) exits before scratchsmith ends its output, scratchsmith
+exits 1. `head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. A
+step with no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there
+is no bash), which has no `pipefail`. When the pipe takes the whole output before `head` exits, no
+write fails, so scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5
+seconds, for its workflow-command filter to write the rest of the output. A reader too slow for that
+loses the rest, and no write failed, so scratchsmith keeps its exit code, usually 0. That loss is a
+known bug. A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps
+its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

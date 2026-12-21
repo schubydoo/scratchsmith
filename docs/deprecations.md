@@ -707,16 +707,18 @@ now.
 
 In GitHub Actions, scratchsmith sends its output through a filter that changes workflow
 commands. Through 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive
-through that filter too. When the archive held `##[` or a line that starts with `::`, for example
-from a label, the filter changed those bytes. The archive was then broken, and the pack still
-exited `0`.
+through that filter too. When the archive held `##[` or a line that starts with `::`, the filter
+changed those bytes. The compressed layer can hold such bytes by chance, so any image was at
+risk, and a big one more often. A label that holds `##[` is one more example. The archive
+was then broken, and the pack still exited `0`.
 
-Now the archive does not go through the filter. A stream that the step sends to a file gets the
-exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
+Now the archive does not go through the filter. A stream that the step sends to a file or to
+`/dev/null` gets the exact archive. Any other stream, such as a pipe, can be the runner's log, where a workflow
 command in the archive acts on the job. So scratchsmith checks the archive as it writes it. At the
 first text that the filter changes, the write stops, and the pack fails with exit `1`. No working
-image depends on this case, because the archive was always broken. Give `--oci-archive` a file
-path, or send the stream to a file, as with `> image.tar`.
+image depends on this case, because the archive was always broken. In GitHub Actions, the
+dependable choice is a file path for `--oci-archive`, or a stream sent to a file, as with
+`> image.tar`.
 
 ## Tolerances ending in 2.0
 

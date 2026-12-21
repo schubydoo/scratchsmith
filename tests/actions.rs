@@ -250,3 +250,69 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
         assert!(!command, "{path}: the command reached the stream");
     }
 }
+
+#[test]
+fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
+    // No runner reads the null device as a log, so the archive goes there as it is.
+    if small_fixture().is_none() {
+        return skip_required("no /usr/bin/id to pack");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for (i, path) in STREAMS.into_iter().enumerate() {
+        let at = std::process::Stdio::null();
+        let out = pack_archive(tmp.path(), path, true, streams_for(i, at));
+        assert!(out.status.success(), "{path}: {out:?}");
+    }
+}
+
+#[test]
+fn text_before_an_archive_on_stderr_is_written_out_first() {
+    // The verbose lines wait in the stderr filter, which waits for room on a full pipe, when
+    // the archive starts. The archive must wait for the filter to write them out first.
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), false);
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    // One page, nearly full: a verbose line no longer fits until this test reads.
+    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
+    let size = unsafe {
+        libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096);
+        libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ)
+    };
+    let filler = vec![b'.'; usize::try_from(size).unwrap() - 16];
+    writer.write_all(&filler).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    // Long enough for the pack to reach the archive, and well within the 5 s drain limit.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let mut got = Vec::new();
+    reader.read_to_end(&mut got).unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "{}",
+        String::from_utf8_lossy(&got)
+    );
+    let got = &got[filler.len()..];
+    let at = got
+        .windows(archive.len())
+        .position(|w| w == archive.as_slice())
+        .expect("the archive is not on stderr whole");
+    let before = String::from_utf8_lossy(&got[..at]);
+    assert!(before.contains("verbose: "), "{before}");
+    let after = String::from_utf8_lossy(&got[at + archive.len()..]);
+    assert!(
+        !after.contains("verbose: "),
+        "a verbose line came after the archive: {after}"
+    );
+}

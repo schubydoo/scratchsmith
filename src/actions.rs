@@ -180,8 +180,17 @@ fn run_whole(mut n: Neutraliser, input: &[u8]) -> Vec<u8> {
 // Every write to the real streams takes this lock and holds whole lines, so a line from one
 // filter never continues a line from the other. The flag is set while the last write left its
 // line open, which only a filter's last write can do: the next write, from another filter,
-// then starts on a new line.
-static WRITE: Mutex<bool> = Mutex::new(false);
+// then starts on a new line. The count of writes lets a check of raw bytes ([`Check`]) see that
+// another writer put a line between two of its writes.
+static WRITE: Mutex<Written> = Mutex::new(Written {
+    open: false,
+    count: 0,
+});
+
+struct Written {
+    open: bool,
+    count: u64,
+}
 
 // The real standard error, which a hook's filter writes to, past scratchsmith's own filter.
 // Set while scratchsmith's output is routed.
@@ -247,13 +256,14 @@ fn write_locked(to: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let mut open = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    if *open {
+    let mut written = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    written.count += 1;
+    if written.open {
         to.write_all(b"\n")?;
     }
-    *open = false;
+    written.open = false;
     to.write_all(bytes)?;
-    *open = !matches!(bytes.last(), Some(b'\r' | b'\n'));
+    written.open = !matches!(bytes.last(), Some(b'\r' | b'\n'));
     to.flush()
 }
 
@@ -400,19 +410,26 @@ fn dup2_stream(i: usize, writer: &std::io::PipeWriter) -> std::io::Result<()> {
 
 /// Where to write exact bytes, such as an archive, that go to a path the user named. Made by
 /// [`raw_output`]; call [`RawOutput::finish`] after the last write.
-pub struct RawOutput {
-    file: std::fs::File,
-    check: Option<Check>,
+pub struct RawOutput(Raw);
+
+enum Raw {
+    Exact(std::fs::File),
+    Checked(Checked<std::fs::File>),
 }
+
+// How long [`raw_output`] waits for a filter to write out what came before.
+const DRAIN_WAIT: Duration = Duration::from_secs(5);
+
+const DRAIN_TIMEOUT: &str = "the output filter did not finish within 5 seconds, so a process \
+     may still be writing to it. Name a file path, or redirect the stream to a file";
 
 /// The writer for exact bytes at a path the user named, opened as `file`. While scratchsmith's
 /// output is routed, a path to standard output or standard error (`/dev/stdout`) opens the
 /// filter's pipe, and the filter would rewrite the bytes (TASK-654). For that pipe, this waits
 /// for the filter to write out all that came before, then writes to the real stream past the
-/// filter. A real stream that is a regular file gets the bytes as they are. Any other stream,
-/// such as the runner's log, gets them only while they hold nothing the filter would rewrite:
-/// at the first such byte the write fails, so no workflow command reaches the runner
-/// (decision-126). Any other file is written as it is.
+/// filter. A real stream that is a regular file or the null device gets the bytes as they are.
+/// Any other stream, such as the runner's log, gets them through [`Checked`] (decision-126).
+/// Any other file is written as it is.
 pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
@@ -424,7 +441,7 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
         }
     }
     let Some(i) = stream else {
-        return Ok(RawOutput { file, check: None });
+        return Ok(RawOutput(Raw::Exact(file)));
     };
     let route = streams[i].as_mut().expect("checked above");
     // The file holds the pipe open too, and the pump ends only once every write end closes.
@@ -434,19 +451,33 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     let (writer, done) = start_pump(&route.original, route.failed.clone())?;
     dup2_stream(i, &writer)?;
     let old = std::mem::replace(&mut route.done, done);
-    // A process that holds the old pipe could write its text into the middle of the bytes later,
-    // so the write fails rather than run that risk.
-    if old.recv_timeout(Duration::from_secs(5)).is_err() {
-        return Err(std::io::Error::other(
-            "the output filter did not finish within 5 seconds, so a process may still be \
-             writing to it. Name a file path, or redirect the stream to a file",
-        ));
-    }
+    drained(&old, DRAIN_WAIT)?;
     let file = std::fs::File::from(route.original.try_clone()?);
-    let regular = rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&file)?.st_mode)
-        == rustix::fs::FileType::RegularFile;
-    let check = (!regular).then(Check::default);
-    Ok(RawOutput { file, check })
+    Ok(RawOutput(if exact_stream(&file)? {
+        Raw::Exact(file)
+    } else {
+        Raw::Checked(Checked::new(file))
+    }))
+}
+
+// A process that holds the old pipe could write its text into the middle of the bytes later,
+// so the write fails rather than run that risk.
+fn drained(old: &mpsc::Receiver<()>, wait: Duration) -> std::io::Result<()> {
+    old.recv_timeout(wait)
+        .map_err(|_| std::io::Error::other(DRAIN_TIMEOUT))
+}
+
+// A regular file or the null device, which no runner reads as a log.
+fn exact_stream(file: &std::fs::File) -> std::io::Result<bool> {
+    use rustix::fs::FileType;
+    let stat = rustix::fs::fstat(file)?;
+    Ok(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => true,
+        FileType::CharacterDevice => {
+            rustix::fs::stat("/dev/null").is_ok_and(|null| null.st_rdev == stat.st_rdev)
+        }
+        _ => false,
+    })
 }
 
 fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io::Result<bool> {
@@ -456,33 +487,79 @@ fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io:
 
 impl Write for RawOutput {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let Some(check) = &mut self.check else {
-            return self.file.write(buf);
-        };
-        check.n.feed(buf, &mut check.out);
-        check.unsent.extend_from_slice(buf);
-        check.send(&mut self.file)?;
-        Ok(buf.len())
+        match &mut self.0 {
+            Raw::Exact(file) => file.write(buf),
+            Raw::Checked(checked) => checked.write(buf),
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
+        match &mut self.0 {
+            Raw::Exact(file) => file.flush(),
+            Raw::Checked(checked) => checked.flush(),
+        }
     }
 }
 
 impl RawOutput {
     /// Write the bytes still held for the check.
     pub fn finish(mut self) -> std::io::Result<()> {
-        if let Some(check) = &mut self.check {
-            check.n.finish(&mut check.out);
-            check.send(&mut self.file)?;
+        match &mut self.0 {
+            Raw::Exact(file) => file.flush(),
+            Raw::Checked(checked) => checked.finish(),
         }
-        self.file.flush()
     }
 }
 
-// The filter's own rewrite, run only to see whether it changes anything. What it settles
-// unchanged is sent, and the rest waits, so no part of a command that spans two writes goes out.
+/// Sends bytes on to `to` as they are, but only while the output filter would leave them
+/// unchanged. At the first byte it would rewrite, the write fails, so no workflow command
+/// reaches a stream that the runner may read. What the filter has not settled yet waits for the
+/// next write, so no part of a command that spans two writes goes out. Public for the fuzz
+/// target; scratchsmith makes one through [`raw_output`].
+#[doc(hidden)]
+pub struct Checked<W: Write> {
+    to: W,
+    check: Check,
+}
+
+impl<W: Write> Checked<W> {
+    pub fn new(to: W) -> Self {
+        let seen = WRITE.lock().unwrap_or_else(|e| e.into_inner()).count;
+        Checked {
+            to,
+            check: Check {
+                seen,
+                ..Check::default()
+            },
+        }
+    }
+
+    /// Check and send the bytes still held. A cut-off command at the end is no command.
+    pub fn finish(&mut self) -> std::io::Result<()> {
+        let Checked { to, check } = self;
+        check.take(None, to)?;
+        to.flush()
+    }
+
+    /// What the bytes went to.
+    pub fn sink(&self) -> &W {
+        &self.to
+    }
+}
+
+impl<W: Write> Write for Checked<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Checked { to, check } = self;
+        check.take(Some(buf), to)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+// The filter's own rewrite, run only to see whether it changes anything.
 #[derive(Default)]
 struct Check {
     n: Neutraliser,
@@ -492,10 +569,30 @@ struct Check {
     out: Vec<u8>,
     // The length of the line open at the end of what was sent.
     line: usize,
+    // `WRITE`'s count after this check's last send.
+    seen: u64,
 }
 
 impl Check {
-    fn send(&mut self, to: &mut std::fs::File) -> std::io::Result<()> {
+    // Take `buf`, or the end of the bytes for `None`, and send what is settled unchanged. Each
+    // send holds `WRITE`, as the filters' writes do, so no line of theirs lands inside a send.
+    // Nothing that runs under it takes `WRITE` again, or waits on a pump.
+    fn take(&mut self, buf: Option<&[u8]>, to: &mut dyn Write) -> std::io::Result<()> {
+        let mut written = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        // Another writer put a line here since the last send (the other stream on the same
+        // pipe, as with `2>&1`, or a hook's filter), so the runner reads what follows as a new
+        // line. Its write began with a line break, as this send leaves the line open.
+        if written.count != self.seen {
+            self.n.break_line();
+            self.line = 0;
+        }
+        match buf {
+            Some(buf) => {
+                self.n.feed(buf, &mut self.out);
+                self.unsent.extend_from_slice(buf);
+            }
+            None => self.n.finish(&mut self.out),
+        }
         // A rewrite always changes the second byte of what it replaces, so a rewritten
         // command never reads as the bytes it came from.
         if !self.unsent.starts_with(&self.out) {
@@ -505,10 +602,18 @@ impl Check {
                  file path, or redirect the stream to a file",
             ));
         }
-        to.write_all(&self.out)?;
+        if !self.out.is_empty() {
+            to.write_all(&self.out)?;
+            // The next filtered text starts on a new line, so it never joins these bytes, a
+            // cut-off `:` or `#` included, into a command.
+            written.open = !matches!(self.out.last(), Some(b'\r' | b'\n'));
+            written.count += 1;
+        }
+        self.seen = written.count;
         self.unsent.drain(..self.out.len());
-        // The filter ends a line held this long, so what follows is checked as a line start,
-        // as the filter would rewrite it.
+        // The filter ends a line held this long, so this checks what follows as a line start,
+        // as the filter would rewrite it. That is for the same verdict as the filter (2.6.0 to
+        // 2.6.4 broke such an archive too), not for the runner, which sees no line end there.
         self.line = match self.out.iter().rposition(|&b| b == b'\r' || b == b'\n') {
             Some(i) => self.out.len() - i - 1,
             None => self.line + self.out.len(),
@@ -628,26 +733,71 @@ impl Drop for Routed {
 #[cfg(test)]
 mod tests {
     use super::{
-        failed_code, neutralise, neutralise_hook, pump, Check, Lines, Neutraliser, RawOutput,
-        LONGEST_LINE,
+        drained, failed_code, neutralise, neutralise_hook, pump, start_pump, write_locked, Checked,
+        Lines, Neutraliser, DRAIN_TIMEOUT, LONGEST_LINE, WRITE,
     };
-    use std::io::{Read, Seek, Write};
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    // The tests that write through the shared `WRITE` lock, or read its state, run one at a
+    // time, each from a closed line, so another test's write does not change what they see.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        WRITE.lock().unwrap_or_else(|e| e.into_inner()).open = false;
+        guard
+    }
 
     // Write `chunks` through the check, and return each write's outcome and what reached the
     // stream.
     fn checked(chunks: &[&[u8]]) -> (Vec<bool>, Vec<u8>) {
-        let file = tempfile::tempfile().unwrap();
-        let mut out = RawOutput {
-            file: file.try_clone().unwrap(),
-            check: Some(Check::default()),
-        };
+        let _serial = serial();
+        let mut out = Checked::new(Vec::new());
         let mut wrote: Vec<bool> = chunks.iter().map(|c| out.write_all(c).is_ok()).collect();
         wrote.push(out.finish().is_ok());
-        let mut file = file;
-        file.rewind().unwrap();
-        let mut sent = Vec::new();
-        file.read_to_end(&mut sent).unwrap();
-        (wrote, sent)
+        (wrote, out.sink().clone())
+    }
+
+    #[test]
+    fn a_line_from_another_writer_makes_the_next_checked_bytes_a_line_start() {
+        // `2>&1`: the other stream's filter puts a whole line between two sends, so the runner
+        // reads the next send as a line start.
+        let _serial = serial();
+        let mut out = Checked::new(Vec::new());
+        out.write_all(b"ab").unwrap();
+        // The send leaves the line open, so the other writer's line starts on a new line.
+        assert!(WRITE.lock().unwrap().open);
+        write_locked(&mut Vec::new(), b"text\n").unwrap();
+        assert!(out.write_all(b"::x").is_err());
+        assert_eq!(out.sink(), b"ab");
+        // With no other write between them, `::` there is mid-line.
+        let mut out = Checked::new(Vec::new());
+        out.write_all(b"ab").unwrap();
+        out.write_all(b"::x").unwrap();
+        out.finish().unwrap();
+        assert_eq!(out.sink(), b"ab::x");
+        // A cut-off `:` at the end leaves the line open for the next filtered text.
+        let mut out = Checked::new(Vec::new());
+        out.write_all(b"ok\n:").unwrap();
+        out.finish().unwrap();
+        assert!(WRITE.lock().unwrap().open);
+    }
+
+    #[test]
+    fn a_drain_that_does_not_end_fails_with_its_error() {
+        let _serial = serial();
+        // A process still holds the old pipe's write end, so the pump never reaches its end.
+        let sink = tempfile::tempfile().unwrap();
+        let (writer, done) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
+        let held = writer.try_clone().unwrap();
+        drop(writer);
+        let err = drained(&done, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.to_string(), DRAIN_TIMEOUT);
+        // Once the last write end closes, the pump ends and the drain succeeds.
+        drop(held);
+        drained(&done, Duration::from_secs(5)).unwrap();
     }
 
     #[test]
@@ -742,8 +892,8 @@ mod tests {
 
     #[test]
     fn lines_go_out_whole_and_a_long_line_is_ended() {
-        // The only test that writes through the shared lock, so its open-line flag is not
-        // changed by another test running at the same time.
+        // Writes through the shared lock, so it runs alone among the tests that use it.
+        let _serial = serial();
         let mut f = Neutraliser::default();
         let mut a = Lines::new(Vec::new());
         a.write(b"ab", &mut f).unwrap();
@@ -832,6 +982,7 @@ mod tests {
 
     #[test]
     fn without_a_slot_the_pump_stops_at_a_write_error() {
+        let _serial = serial();
         use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
         let full = std::fs::OpenOptions::new()
@@ -854,6 +1005,7 @@ mod tests {
 
     #[test]
     fn the_pump_keeps_a_write_error_and_still_drains_its_pipe() {
+        let _serial = serial();
         use std::io::Write as _;
         let (reader, mut writer) = std::io::pipe().unwrap();
         let full = std::fs::OpenOptions::new()

@@ -131,7 +131,8 @@ pub fn write_oci_archive(
     // is written straight into, as before: there is nothing to replace, or the link is the
     // user's own indirection to keep. A directory is not a stream, so it falls through and
     // fails at the rename with the path in the message. In GitHub Actions, standard output
-    // is the output filter's pipe, which the archive must not pass through.
+    // and standard error are the output filter's pipes, which the archive must not pass
+    // through.
     let existing = out.symlink_metadata().ok();
     if existing
         .as_ref()
