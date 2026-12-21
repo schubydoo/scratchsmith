@@ -128,9 +128,7 @@ pub(crate) fn wait_within(
     what: &str,
     limit: Duration,
 ) -> Result<Option<ExitStatus>> {
-    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
-        bail!("{what} has no process id");
-    };
+    let pid = rustix::process::Pid::from_child(child);
     watch(pid);
     let _unwatch = Unwatch(pid);
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
@@ -182,9 +180,7 @@ pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::proce
         park();
     }
     let child = command.spawn()?;
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        watched.push(pid);
-    }
+    watched.push(rustix::process::Pid::from_child(&child));
     Ok(child)
 }
 
@@ -215,7 +211,8 @@ fn unwatch_reaped(
     mut watched: MutexGuard<'static, Vec<rustix::process::Pid>>,
     child: &std::process::Child,
 ) {
-    watched.retain(|p| p.as_raw_nonzero().get() as u32 != child.id());
+    let pid = rustix::process::Pid::from_child(child);
+    watched.retain(|&p| p != pid);
     if INTERRUPTED.load(Ordering::SeqCst) {
         drop(watched);
         park();
@@ -363,9 +360,8 @@ fn park() -> ! {
 /// Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
 /// and the kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+    let pid = rustix::process::Pid::from_child(child);
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
 }
 
 pub(crate) fn limit_text(limit: Duration) -> String {
@@ -571,7 +567,7 @@ pub(crate) mod tests {
     fn read_tail_keeps_exactly_the_last_max_bytes() {
         let max = 100;
         for len in [max, 2 * max, 2 * max + 1, 3 * max + 7] {
-            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let data: Vec<u8> = (0..251).cycle().take(len).collect();
             let reads = data.chunks(30).map(|c| Ok(c.to_vec())).collect();
             assert_eq!(
                 read_tail(Reads(reads), max),
@@ -582,7 +578,7 @@ pub(crate) mod tests {
         assert_eq!(read_tail(&b"some output"[..], max), b"some output");
         assert!(read_tail(&b"some output"[..], 0).is_empty());
         // A plain reader fills the whole read buffer, so one read is longer than `max`.
-        let big: Vec<u8> = (0..100_000).map(|i| (i % 251) as u8).collect();
+        let big: Vec<u8> = (0..251).cycle().take(100_000).collect();
         assert_eq!(read_tail(&big[..], 1000), big[big.len() - 1000..]);
     }
 
@@ -919,7 +915,7 @@ pub(crate) mod tests {
     }
 
     fn end(mut reap: Reap, signal: rustix::process::Signal) -> Ended {
-        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        let pid = Pid::from_child(&reap.0);
         rustix::process::kill_process(pid, signal).unwrap();
         let status = exit_of(&mut reap.0);
         Ended { reap, status }
@@ -1036,7 +1032,7 @@ pub(crate) mod tests {
         // nothing, and a SIGTERM still ends it. The wait covers the forward's grace period.
         use std::os::unix::process::ExitStatusExt;
         let mut reap = start("proc::tests::runs_a_hook", &[], true);
-        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        let pid = Pid::from_child(&reap.0);
         rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
         std::thread::sleep(GRACE + Duration::from_millis(1500));
         assert!(
