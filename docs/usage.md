@@ -795,8 +795,8 @@ its report warns:
 warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include <lib> if the image is missing libraries
 ```
 
-A library that references `dlopen` gets no such warning. If the image lacks the library that a
-program opens, the program fails at that point. glibc's error is like
+Only the packed binary is checked, not a library or an `--add-binary` program. If the image lacks
+the library that a program opens, the program fails at that point. glibc's error is like
 `libplugin.so.1: cannot open shared object file`, and musl's is like
 `Error loading shared library libplugin.so.1`. Name the library with `--include`. Check the tree
 with `graph` first, then pack:
@@ -811,7 +811,7 @@ by the binary's own search rules. If `graph` marks it `(missing)`, give a path i
 `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`. A relative path is
 read from the directory of the binary's real file, not from the current directory. The image has the
 library at the same path. So a program that opens it by a relative path also needs `--workdir` set to
-the binary's directory. The libraries that the added library needs are staged too. A musl program
+that directory. The libraries that the added library needs are staged too. A musl program
 finds a library added by path only if it opens it by that path, or if the directory is on its search
 path. The warning stays after you add the library, because scratchsmith cannot tell whether the list
 is complete. In `scratchsmith.toml`, the key is `include`.
@@ -941,14 +941,17 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
       it as an unresolved dependency.
     - A file read under `DIR` sits in the image at its path without the prefix.
-    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. So a
-      library outside `DIR` is not found that way. A relative one is read from the directory of
-      the binary's real file, which can be outside `DIR`.
-    - The binary, `--add-binary` and `--add-file` paths are host paths. Under `DIR` they lose the
-      prefix too, and outside it they keep their own path. A link at such a path under
-      `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at `DIR`,
-      and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
-      link, `pack` or `graph` fails with exit `1`.
+    - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
+      prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
+      relative one is read from the directory of the binary's real file, which can be outside
+      `DIR`.
+    - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
+      prefix in the image, and outside `DIR` it keeps its own path. An added file or program
+      keeps its full host path, so name its place in the image:
+      `--add-file DIR/etc/app.conf:/etc/app.conf`. A link at such a path under `DIR` is followed
+      as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and `..` stops
+      there, so no host file ships. If `DIR` does not have the target of such a link, `pack` or
+      `graph` fails with exit `1`.
     - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
       directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
       hints and warnings about such copies follow links the same way. So a link under `DIR` that
@@ -1945,6 +1948,6 @@ scratchsmith pack --smoke ./app
 ```
 
 **A script needs the exit code.** `0` is success, `2` is a usage error (scratchsmith refused the
-command line or a value in `scratchsmith.toml`), and `1` is any other failure.
+command line, or a value that it could parse in `scratchsmith.toml`), and `1` is any other failure.
 [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
 full rule and its exceptions.
