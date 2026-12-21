@@ -26,6 +26,7 @@ pub mod registry;
 pub mod report;
 pub mod resolver;
 pub mod rpm;
+pub mod smoke;
 pub mod stager;
 pub mod stderr;
 pub mod stdout;

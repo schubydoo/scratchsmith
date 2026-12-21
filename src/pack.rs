@@ -19,6 +19,7 @@ use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, Sysroot};
+use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
@@ -1233,9 +1234,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 
     let mut smoked = false;
     if opts.smoke {
-        let platform = image::smoke_platform(s.tree.machine);
+        let platform = smoke::smoke_platform(s.tree.machine);
         let (outcome, ms) = timed(|| {
-            image::smoke_run(
+            smoke::smoke_run(
                 opts.runtime,
                 &s.tag,
                 platform.as_deref(),
@@ -1266,7 +1267,7 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 // --add-binary file the program never runs leaves a working image, so failing either in a
 // minor would break a pack that works.
 fn smoke_verdict(
-    outcome: &image::SmokeOutcome,
+    outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
     will_not_start: &[String],
     runtime: image::Runtime,
@@ -1647,7 +1648,7 @@ mod tests {
     #[test]
     fn a_smoke_run_fails_on_a_version_error_and_warns_on_125_or_a_known_gap() {
         // TASK-346 (F27): 125 and a known gap warn until 3.0.
-        let ran = |code, stderr: &str| image::SmokeOutcome {
+        let ran = |code, stderr: &str| smoke::SmokeOutcome {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
