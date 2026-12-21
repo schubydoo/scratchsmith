@@ -89,7 +89,8 @@ pub fn skip_optional(reason: &str) {
 
 /// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
 /// `x86_64`, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
-/// in a pipe of the default size, 16 pages.
+/// in a pipe of the default size, 16 pages. Start the reader before that write: a user over
+/// `pipe-user-pages-soft` gets smaller pipes, and the write then blocks until something reads.
 pub fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     let (reader, writer) = std::io::pipe().unwrap();
     let fd = std::os::fd::AsRawFd::as_raw_fd(&writer);

@@ -234,8 +234,8 @@ struct StreamRoute {
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
     pump: Pump,
     // Earlier pumps that did not drain, a hook's included: a process still holds their pipes.
-    // The next archive and the end of the run wait for them again, and the archive watches them
-    // while it is written.
+    // The next archive and the end of the run wait for each again, unless it stayed silent since,
+    // and the archive watches them while it is written.
     undrained: Vec<Pump>,
 }
 
@@ -260,7 +260,9 @@ impl Pump {
 
     // A process still holds the pipe, and nothing came since a wait for this pump ended, so it
     // needs no second one. The look at the pipe comes first: once the last holder closes it, the
-    // pump may not have ended yet, and its last line is still to come.
+    // pump may not have ended yet, and its last line is still to come. Text that the pump has read
+    // but not counted yet still counts as silent. That is safe: an archive that it lands in fails
+    // ([`Late`]), and at the end of the run it is as text that came a moment later.
     fn still_silent(&self) -> bool {
         use rustix::event::{poll, PollFd, PollFlags, Timespec};
         let mut pipe = [PollFd::new(&self.pipe, PollFlags::IN)];
@@ -447,8 +449,8 @@ impl HookOutput {
 
     /// Close this end of the pipe and wait for the filter to write the rest, for as long as a
     /// slow reader takes (TASK-664). A process the hook left running may still hold the pipe, so
-    /// the wait for its text has a limit. The end of the run then waits for the filter again, and
-    /// warns about a last line that it could not write.
+    /// the wait for its text has a limit. The end of the run then waits for the filter again,
+    /// unless it stayed silent since, and warns about a last line that it could not write.
     pub fn finish(self) {
         self.finish_within(DRAIN_WAIT);
     }
@@ -749,10 +751,11 @@ impl Late {
 /// device and inode. For it, this waits for the filter to write out all that came before, then
 /// writes to the real stream past the filter. With `2>&1`, both filters write to that stream, so
 /// it waits for both. For the null device it does not wait, as no text there can break the bytes.
-/// A real stream that is a regular file or the null device gets the bytes as they are. Any other stream, such as the runner's log, gets them through [`Checked`]
-/// (decision-126). A filter that does not drain gets a warning, and the write fails only if it
-/// writes to the stream while the bytes go out. Any other file, another path to the real stream
-/// included (TASK-662), is written as it is.
+/// A real stream that is a regular file or the null device gets the bytes as they are. Any other
+/// stream, such as the runner's log, gets them through [`Checked`] (decision-126). A filter that
+/// does not drain gets a warning, and the write fails only if it writes to the stream while the
+/// bytes go out. Any other file, another path to the real stream included (TASK-662), is written
+/// as it is.
 ///
 /// # Errors
 ///
@@ -1549,16 +1552,15 @@ mod tests {
         let sink = std::os::fd::OwnedFd::from(real_writer);
         let (mut writer, pump) = super::start_filter(&sink, true, None).unwrap();
         let text = "a line of text\n".repeat(8 * size / 15);
-        writer.write_all(text.as_bytes()).unwrap();
-        wait_until("the pump writes", || {
-            pump.progress.busy.load(Ordering::SeqCst)
-        });
+        // Before the write, which blocks until this reads if the filter's pipe is a small one.
         let reader = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1000));
             let mut got = Vec::new();
             real_reader.read_to_end(&mut got).unwrap();
             got
         });
+        writer.write_all(text.as_bytes()).unwrap();
+        wait_for_writes(&pump, 1);
         let hook = super::HookOutput { writer, pump };
         assert!(hook.end(Duration::from_millis(200)).is_none());
         drop(sink);
@@ -1714,6 +1716,10 @@ mod tests {
         let sink = tempfile::tempfile().unwrap();
         let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
         writer.write_all(before).unwrap();
+        // The wait below ends after 200 ms, which a busy host can take to start the pump.
+        wait_until("the pump read", || {
+            pump.progress.bytes.load(Ordering::SeqCst) == before.len() as u64
+        });
         let left = super::undrained(vec![pump], Duration::from_millis(200));
         assert_eq!(left.len(), 1);
         (writer, left)
