@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// how to get the program when it is not installed. A run past the limit is an error, after
 /// its whole process group is killed. A non-zero exit is returned, not an error: the caller
 /// knows what the step was for. [`Output`] picks the filter its output passes in GitHub Actions.
+///
+/// # Errors
+///
+/// Fails when the program is missing or cannot start, when its output cannot be redirected, and
+/// when it runs past `limit`.
 pub fn run_streaming(
     command: &mut Command,
     what: &str,
@@ -447,8 +452,8 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
-/// The argument bytes one exec may carry: half of what ARG_MAX leaves after this process's
-/// environment, which the child inherits. The kernel refuses an exec past ARG_MAX (E2BIG).
+/// The argument bytes one exec may carry: half of what `ARG_MAX` leaves after this process's
+/// environment, which the child inherits. The kernel refuses an exec past `ARG_MAX` (E2BIG).
 pub(crate) fn exec_args_budget() -> usize {
     // The kernel's limit is a quarter of the stack limit, never under 128 KiB or over 6 MiB.
     // Not `sysconf(_SC_ARG_MAX)`: musl's is always 128 KiB, so in the release binary a larger

@@ -88,7 +88,7 @@ pub fn skip_optional(reason: &str) {
 }
 
 /// A pipe of the smallest size, one page, and that size, which depends on the host: 4 KiB on
-/// x86_64, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
+/// `x86_64`, up to 64 KiB on arm64. A test that needs a full pipe writes 8 times as much. That fits
 /// in a pipe of the default size, 16 pages.
 pub fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     let (reader, writer) = std::io::pipe().unwrap();
@@ -155,8 +155,8 @@ fn env_truthy(name: &str) -> bool {
 }
 
 /// A minimal little-endian ELF64 `ET_DYN` for `machine`: one `PT_LOAD` over the file, then a
-/// `PT_DYNAMIC` of DT_STRTAB, DT_STRSZ, `entries` (tag, offset into `strtab`) and DT_NULL, then
-/// `strtab` to the end of the file. Tests patch these offsets, so the layout is fixed.
+/// `PT_DYNAMIC` of `DT_STRTAB`, `DT_STRSZ`, `entries` (tag, offset into `strtab`) and `DT_NULL`,
+/// then `strtab` to the end of the file. Tests patch these offsets, so the layout is fixed.
 pub fn dso_bytes(
     machine: u16,
     entries: impl IntoIterator<Item = (u64, u64)>,

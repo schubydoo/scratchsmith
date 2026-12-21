@@ -129,7 +129,7 @@ pub enum Format {
 
 /// Shells Scratchsmith generates completion scripts for. Deliberately just the
 /// three we document and exercise in CI, so `--help` lists exactly what is
-/// supported rather than clap_complete's wider (untested) set.
+/// supported rather than `clap_complete`'s wider (untested) set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[non_exhaustive] // may gain shells in a minor; not a stable exhaustive library API
 pub enum Shell {
@@ -476,6 +476,10 @@ pub enum Command {
 
 /// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
 /// or a parse error, happens before the output is routed through a filter it would bypass.
+///
+/// # Errors
+///
+/// Fails when the command line is refused, which [`is_usage`] tells, or when the command fails.
 pub fn run_parsed(cli: Cli) -> Result<()> {
     dispatch(cli)
 }

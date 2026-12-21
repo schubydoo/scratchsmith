@@ -432,6 +432,10 @@ pub struct HookOutput {
 
 impl HookOutput {
     /// The pipe for the hook's standard output and standard error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pipe's file descriptor cannot be duplicated.
     pub fn stdio(&self) -> std::io::Result<(std::process::Stdio, std::process::Stdio)> {
         Ok((
             self.writer.try_clone()?.into(),
@@ -477,6 +481,10 @@ impl HookOutput {
 
 /// The pipe for a hook's output, in GitHub Actions. `None` when scratchsmith's output is not
 /// routed, and the hook then writes to scratchsmith's standard error as any child does.
+///
+/// # Errors
+///
+/// Fails when the pipe cannot be made, or a file descriptor cannot be duplicated.
 pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let Some(sink) = HOOK_SINK.get() else {
         return Ok(None);
@@ -741,6 +749,11 @@ impl Late {
 /// (decision-126). A filter that does not drain gets a warning, and the write fails only if it
 /// writes to the stream while the bytes go out. Any other file, another path to the real stream
 /// included (TASK-662), is written as it is.
+///
+/// # Errors
+///
+/// Fails when a stream cannot be looked at or duplicated, or the filter cannot get a new pipe. A
+/// filter that does not drain is no error here.
 pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     raw_output_within(file, DRAIN_WAIT)
 }
@@ -895,6 +908,11 @@ impl Write for RawOutput {
 
 impl RawOutput {
     /// Write the bytes still held for the check.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the last bytes cannot be written or are refused, as in [`Checked::finish`], and
+    /// when an earlier write failed.
     pub fn finish(mut self) -> std::io::Result<()> {
         match &mut self.0 {
             Raw::Exact(exact) => exact.finish(),
@@ -937,6 +955,11 @@ impl<W: Write> Checked<W> {
     }
 
     /// Check and send the bytes still held. A cut-off command at the end is no command.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bytes still held cannot be written, when a filter that did not drain wrote
+    /// to the stream before them, and when an earlier write failed or was refused.
     pub fn finish(&mut self) -> std::io::Result<()> {
         let Checked { to, check } = self;
         check.take(None, to)?;
