@@ -128,7 +128,7 @@ that is not an ELF and exits `1`. glibc cannot load such a module, so name looku
 never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
-### A library, loader or included file swapped or written in place while `pack` runs { #a-library-loader-or-included-file-swapped-while-pack-runs }
+### A binary, library, loader or included file swapped or written in place while `pack` runs { #a-library-loader-or-included-file-swapped-while-pack-runs }
 
 `pack` read each library, the loader and each `--include`d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
@@ -138,10 +138,16 @@ Held open: now `pack` holds each library, each `--include`d file and the loader 
 first read and copies that open file, so a swap at the path changes nothing. An NSS module that
 is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
 
-Past 256 files: past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads
-instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS module is copied from
-the file that its check read. Its copy must match the hash of that read, so a change in place is
-refused the same way.
+The binary: through 2.6.4, `pack` read the binary and each `--add-binary` file again by its path
+for each check and for the copy. A file swapped in after the first read could ship without the
+libraries it needs, and `pack` exited `0`. Now `pack` reads each of them once and holds it open, as
+it does a library. It also refuses one that was written in place after that read, by the same check
+as below.
+
+Past 256 files: past 256 files held open at once, or past half of a lower `ulimit -n`, `pack` keeps
+the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit `1`.
+Any other NSS module is copied from the file that its check read. Its copy must match the hash of
+that read, so a change in place is refused the same way.
 
 Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at

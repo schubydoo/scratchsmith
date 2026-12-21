@@ -146,7 +146,16 @@ pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
 }
 
 fn elf_info_of(path: &Path, bytes: &[u8]) -> Result<ElfInfo> {
-    match parse_elf_info(bytes) {
+    Ok(user_elf_of(path, bytes, false)?.0)
+}
+
+// `parse_elf` of the file at `path`, which the user named, with an error that names it.
+fn user_elf_of(
+    path: &Path,
+    bytes: &[u8],
+    with_versions: bool,
+) -> Result<(ElfInfo, SymbolVersions)> {
+    match parse_elf(bytes, with_versions) {
         Err(e) if e.is::<CopyLimit>() => Err(over_copy_limit(path, e)),
         Err(e) if bytes.starts_with(b"\x7fELF") => Err(damaged_binary(path, &format!("{e:#}"))),
         parsed => parsed.with_context(|| format!("parsing {} as ELF", printable(path))),
@@ -605,12 +614,13 @@ pub struct Resolution {
     /// would ship any host file, so it checks every copy with no pin entry against this
     /// (TASK-370, TASK-451).
     pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
-    /// The file the resolver read for each library, `--include` and the loader, by real path:
-    /// held open, so the stager copies those very bytes and never opens the path again
-    /// (TASK-405), or, past [`MAX_PINS`], the SHA-256 of the bytes read, which the staged
-    /// copy must match (TASK-410).
+    /// The file the resolver read for each library, `--include` and the loader, by real path,
+    /// and what `pack` read of the packed binary: held open, so the stager copies those very
+    /// bytes and never opens the path again (TASK-405), or, past [`MAX_PINS`], the SHA-256 of
+    /// the bytes read, which the staged copy must match (TASK-410).
     pub pins: Pins,
-    /// What the resolver read from each library and the loader that is an ELF, by real path.
+    /// What the resolver read from each library and the loader that is an ELF, by real path, and
+    /// what `pack` read from the packed binary.
     /// `pack`'s checks take a library's names, libc and symbol versions from here and never
     /// read the path again, so a file swapped in after the walk cannot change them (TASK-455).
     pub objects: std::collections::BTreeMap<PathBuf, Object>,
@@ -639,9 +649,37 @@ pub struct ObjectRead {
     pub regular: bool,
 }
 
+/// The packed binary or an `--add-binary` file, from the one read of it (TASK-614). `pack`'s
+/// checks, the walk of its libraries and its staged copy all take it from here, so a file
+/// swapped in at the path after that read changes none of them.
+#[derive(Debug, Clone)]
+pub(crate) struct StartFile {
+    /// Its real path.
+    pub(crate) path: PathBuf,
+    /// Its dynamic-linking facts and symbol versions.
+    pub(crate) object: Object,
+    /// What was kept of it, for the copy.
+    pub(crate) pin: Pin,
+}
+
+/// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with
+/// the open confined to `root`. Anything but a regular file is refused unread. Returns the bytes
+/// too, for a check that needs them, as a [`StartFile`] does not hold them.
+pub(crate) fn read_start(root: &Path, path: &Path) -> Result<(StartFile, Vec<u8>)> {
+    let (bytes, held) = read_bounded_open(root, path, true, DEVICE_READ_CAP)?;
+    let held = held.with_context(|| format!("{} is not a regular file", printable(path)))?;
+    let (info, versions) = user_elf_of(path, &bytes, true)?;
+    let start = StartFile {
+        path: path.to_path_buf(),
+        object: Object { info, versions },
+        pin: keep(held, &bytes, pin_cap()),
+    };
+    Ok((start, bytes))
+}
+
 /// How many files the whole process holds open at most (one count across every resolution,
-/// `--add-binary` ones included), well under the usual limit of 1024 open files. A file past
-/// it is fingerprinted instead.
+/// `--add-binary` ones included), well under the usual limit of 1024 open files. Under a lower
+/// `ulimit -n` it is half of that limit. A file past it is fingerprinted instead.
 pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1100,7 +1138,7 @@ fn keep(held: Held, bytes: &[u8], cap: usize) -> Pin {
 // Set by a test to a cap that leaves no slot free on its thread, without filling the shared
 // count other tests pin under.
 #[cfg(test)]
-thread_local!(static PIN_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+thread_local!(pub(crate) static PIN_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
 // How many digests `keep` took on this thread.
 #[cfg(test)]
@@ -1111,7 +1149,11 @@ fn pin_cap() -> usize {
     if let Some(cap) = PIN_CAP.with(std::cell::Cell::get) {
         return cap;
     }
-    MAX_PINS
+    // Each --add-binary file takes a slot, so a low `ulimit -n` must leave descriptors free for
+    // the rest of the pack.
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    let half = limit.map_or(MAX_PINS, |n| usize::try_from(n / 2).unwrap_or(MAX_PINS));
+    half.min(MAX_PINS)
 }
 
 /// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
@@ -1564,6 +1606,29 @@ pub fn resolve_with(
     Ok(resolution)
 }
 
+/// [`resolve_with_includes`] for a file [`read_start`] read, whose path is not read again.
+pub(crate) fn resolve_start(
+    start: &StartFile,
+    sysroot: &Sysroot,
+    includes: &[String],
+) -> Result<Resolution> {
+    let once = OnceSource::new(&GoblinSource);
+    let info = start.object.info.clone();
+    let mut resolution = walk_from(&start.path, info, sysroot, includes, &once)?;
+    once.keep_objects(&mut resolution);
+    // An added file can link this one, and its library copy then lands on the same image path:
+    // `merge` keeps the first read of a path, so both copies are of this read.
+    let path = &start.path;
+    resolution
+        .pins
+        .insert(path.clone(), Some(start.pin.clone()));
+    let objects = &mut resolution.objects;
+    objects
+        .entry(path.clone())
+        .or_insert_with(|| start.object.clone());
+    Ok(resolution)
+}
+
 // Each file a walk reads, by real path, so the arch check, the walk and pack share one read
 // (TASK-455). It holds what was read and kept, never the bytes. A failed read is not kept, so
 // it fails again where the walk reads the file. The walk releases the read of a copy of another
@@ -1688,9 +1753,11 @@ impl LinkInfoSource for OnceSource<'_> {
         )?))
     }
 
-    // A read the walk took is in `kept` too, so only the cache's copy goes.
+    // A read the walk took stays: its pin is held anyway, and a later check of that file would
+    // open it again.
     fn release(&self, root: &Path, path: &Path) {
-        if let Some(key) = canonical_in(root, path) {
+        let key = canonical_in(root, path);
+        if let Some(key) = key.filter(|key| !self.kept.borrow().contains_key(key)) {
             self.reads.borrow_mut().remove(&key);
         }
     }
@@ -1813,7 +1880,7 @@ fn walk(
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     let root_path = locate(sysroot.root.path(), binary)?;
-    let mut root_info = source
+    let root_info = source
         .read_in(sysroot.root.path(), &root_path)
         .map_err(|e| match e.is::<UnparsableElf>() {
             true => {
@@ -1823,6 +1890,17 @@ fn walk(
             false => e,
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
+    walk_from(&root_path, root_info, sysroot, includes, source)
+}
+
+// `walk` from the binary's real path and what was read of it.
+fn walk_from(
+    root_path: &Path,
+    mut root_info: ElfInfo,
+    sysroot: &Sysroot,
+    includes: &[String],
+    source: &dyn LinkInfoSource,
+) -> Result<Resolution> {
     // Treat --include entries as extra direct dependencies of the binary, so they and
     // their own transitive deps are resolved and staged like anything else. They go after
     // the binary's own DT_NEEDED, so the count of those tells the two apart below.
@@ -1832,7 +1910,7 @@ fn walk(
     // musl walk and none of what follows.
     if root_info.is_musl() {
         return resolve_musl(
-            &root_path,
+            root_path,
             &root_info,
             declared_needed,
             MuslStart::default(),
@@ -1855,7 +1933,7 @@ fn walk(
     // Keep the verbatim PT_INTERP path (where it must live) alongside the real file.
     if let Some(interp) = &root_info.interpreter {
         if let Some((loader, info)) =
-            load_interpreter(&mut resolution, sysroot, interp, &root_path, source)?
+            load_interpreter(&mut resolution, sysroot, interp, root_path, source)?
         {
             loaded
                 .entry(interp.clone())
@@ -1877,15 +1955,15 @@ fn walk(
     let mut walk = GlibcWalk {
         sysroot,
         source,
-        root_path: &root_path,
+        root_path,
         root_info: &root_info,
         libs: &libs,
         resolution,
-        visited: HashSet::from([root_path.clone()]),
+        visited: HashSet::from([root_path.to_path_buf()]),
         loaded,
         queue: VecDeque::from([WalkItem {
-            obj_path: root_path.clone(),
-            found_at: root_path.clone(),
+            obj_path: root_path.to_path_buf(),
+            found_at: root_path.to_path_buf(),
             obj: root_info.clone(),
             inherited: SearchDirs::default(),
             declared: declared_needed,
@@ -2393,7 +2471,7 @@ impl<'a> GlibcWalk<'a> {
                 root,
             };
             let searched = object.searched_dirs(&self.sysroot.default_dirs);
-            if let Some(note) = hwcaps_note(soname, found, searched, &at) {
+            if let Some(note) = hwcaps_note(soname, hit, searched, &at) {
                 push_unique(&mut self.hwcaps_notes, note);
             }
         }
@@ -2712,12 +2790,14 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
 /// the library's own search path, then the program's (musl's `needed_by` chain ends at the
 /// program for a `dlopen`), then the system dirs of the path file that the program's PT_INTERP
 /// names. The result carries the [`MuslSearch`] state to merge into the program's resolution.
-pub fn resolve_musl_library(
-    library: &Path,
-    program: &Path,
+/// Neither path is read again.
+pub(crate) fn resolve_musl_library(
+    library: &StartFile,
+    program: &StartFile,
     sysroot: &Sysroot,
 ) -> Result<Resolution> {
-    resolve_musl_library_with(library, program, sysroot, &GoblinSource)
+    let read = |start: &StartFile| (start.path.clone(), start.object.info.clone());
+    walk_musl_library(read(library), read(program), sysroot, &GoblinSource)
 }
 
 /// The ELF machine (`e_machine`) this build of scratchsmith runs on.
@@ -2732,17 +2812,8 @@ pub fn host_machine() -> u16 {
     }
 }
 
-/// [`resolve_musl_library`] with an explicit link-info source (the testable entry point).
+/// `resolve_musl_library` by path, with an explicit link-info source (the testable entry point).
 pub fn resolve_musl_library_with(
-    library: &Path,
-    program: &Path,
-    sysroot: &Sysroot,
-    source: &dyn LinkInfoSource,
-) -> Result<Resolution> {
-    walk_musl_library(library, program, sysroot, source)
-}
-
-fn walk_musl_library(
     library: &Path,
     program: &Path,
     sysroot: &Sysroot,
@@ -2755,11 +2826,20 @@ fn walk_musl_library(
             .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&real)))?;
         Ok((real, info))
     };
-    let (program_path, program_info) = read(program)?;
+    let program = read(program)?;
+    walk_musl_library(read(library)?, program, sysroot, source)
+}
+
+// The library and the program, each by its real path and what was read of it.
+fn walk_musl_library(
+    (library_path, mut library_info): (PathBuf, ElfInfo),
+    (program_path, program_info): (PathBuf, ElfInfo),
+    sysroot: &Sysroot,
+    source: &dyn LinkInfoSource,
+) -> Result<Resolution> {
     if !program_info.is_musl() {
         bail!("{} does not load through musl", printable(&program_path));
     }
-    let (library_path, mut library_info) = read(library)?;
     if let Some(interp) = &library_info.interpreter {
         bail!(
             "{} names its own loader {}, so it is a program: resolve it on its own",
@@ -3742,7 +3822,7 @@ fn hwcaps_copies(
         .filter_map(|copy| Some((canonical_in(at.root, &copy)?, copy)))
         .filter(|(real, _)| {
             let fits = real.is_file() && arch_fits(at.source, at.root, real, at.root_info);
-            // Read for a note only: the walk stages the baseline copy, not this one.
+            // Read for a note or a hint only: the walk stages the baseline copy, not this one.
             if Some(real.as_path()) != picked {
                 at.source.release(at.root, real);
             }
@@ -3773,23 +3853,22 @@ fn hwcaps_levels(copies: &[(PathBuf, PathBuf)]) -> String {
 // searches that holds one, up to and including the shipped copy's own directory.
 fn hwcaps_note<'a>(
     soname: &str,
-    found: &Path,
+    Hit { real, found }: &Hit,
     searched: impl Iterator<Item = &'a Path>,
     at: &HwcapsAt,
 ) -> Option<String> {
     if !is_bare(soname) {
         return None;
     }
-    let real = canonical_in(at.root, found)?;
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
     let (dir, copies) = searched
         .take_while(|dir| *dir != shipped_dir)
         .map(Path::to_path_buf)
         .chain(std::iter::once(shipped_dir.to_path_buf()))
         .find_map(|dir| {
-            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at, Some(&real))
+            let copies: Vec<(PathBuf, PathBuf)> = hwcaps_copies(&dir, soname, at, Some(real))
                 .into_iter()
-                .filter(|(_, copy_real)| *copy_real != real)
+                .filter(|(_, copy_real)| copy_real != real)
                 .collect();
             (!copies.is_empty()).then_some((dir, copies))
         })?;
@@ -3964,7 +4043,7 @@ fn find_cached(
         let Some(why) = cache_miss(soname, &candidate, source, root) else {
             return Some(candidate);
         };
-        // ld.so cannot find this copy, so the walk does not take it.
+        // ld.so cannot find this copy, so the walk does not take it from this directory.
         source.release(root, &candidate);
         not_cached.push(format!(
             "`{}` is in {}, a directory whose name holds ':'. ld.so splits RPATH and RUNPATH on \
@@ -6093,6 +6172,30 @@ pub(crate) mod tests {
                 .unwrap_or_else(|e| panic!("{how}: {e:#}"));
             let err = read_elf_info_in(&root, &root.join("d/exe")).unwrap_err();
             assert_not_found(&err);
+        });
+    }
+
+    // TASK-614. The one read of a packed file opens it inside the root, and only a regular file.
+    #[test]
+    fn read_start_reads_a_regular_file_in_the_root() {
+        with_both_opens(|how| {
+            let (_tmp, root, host) = climbing_root();
+            let exe = std::env::current_exe().unwrap();
+            fs::copy(&exe, host.join("exe")).unwrap();
+            fs::create_dir_all(root.join("in")).unwrap();
+            fs::copy(&exe, root.join("in/exe")).unwrap();
+            let (start, bytes) =
+                read_start(&root, &root.join("in/exe")).unwrap_or_else(|e| panic!("{how}: {e:#}"));
+            assert_eq!(start.path, root.join("in/exe"));
+            assert_eq!(start.object.info, parse_elf_info(&bytes).unwrap());
+            assert_eq!(start.object.versions, symbol_versions(&bytes).unwrap());
+            let err = read_start(&root, &root.join("d/exe")).unwrap_err();
+            assert_not_found(&err);
+            let err = read_start(&root, &root.join("in")).unwrap_err();
+            assert!(
+                err.to_string().ends_with("in is not a regular file"),
+                "{err:#}"
+            );
         });
     }
 
@@ -9390,6 +9493,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_glibc_hwcaps_note_keeps_the_read_of_the_file_the_walk_picked() {
+        // TASK-614. The walk picked `picked`, and the link it was found at names another file
+        // since. The note still keeps the read of the pick, which the walk takes next.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let dir = root.join("lib");
+        let picked = root.join("real/libfoo.so.1.0");
+        let other = root.join("real/libfoo.so.1.1");
+        touch(&picked);
+        touch(&other);
+        let level = dir.join("glibc-hwcaps/x86-64-v2/libfoo.so.1");
+        fs::create_dir_all(level.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../../real/libfoo.so.1.0", &level).unwrap();
+        std::os::unix::fs::symlink("../real/libfoo.so.1.1", dir.join("libfoo.so.1")).unwrap();
+        let infos = HashMap::from([(picked.clone(), elf(&[], &[], &[], None))]);
+        let pinning = Pinning::new(MapSource { infos });
+        let once = OnceSource::new(&pinning);
+        let binary = elf(&[], &[], &[], None);
+        let at = HwcapsAt {
+            source: &once,
+            root_info: &binary,
+            root: &root,
+        };
+        let hit = Hit {
+            real: picked.clone(),
+            found: dir.join("libfoo.so.1"),
+        };
+        let searched = std::iter::once(dir.as_path());
+        assert_eq!(hwcaps_note("libfoo.so.1", &hit, searched, &at), None);
+        assert_eq!(pinning.open(), [picked]);
+    }
+
+    #[test]
+    fn a_release_keeps_the_read_the_walk_took() {
+        // TASK-614. One file can be a copy one search skips and the library another took. A
+        // later check of it shares the walk's read.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let (taken, skipped) = (root.join("libx.so.1"), root.join("liby.so.1"));
+        touch(&taken);
+        touch(&skipped);
+        let info = || elf(&[], &[], &[], None);
+        let source = Counting::new(MapSource {
+            infos: HashMap::from([(taken.clone(), info()), (skipped.clone(), info())]),
+        });
+        let once = OnceSource::new(&source);
+        once.read_pinned_in(&root, &taken, true).unwrap();
+        for path in [&taken, &skipped] {
+            once.read_regular_in(&root, path).unwrap();
+            once.release(&root, path);
+            once.read_regular_in(&root, path).unwrap();
+        }
+        assert_eq!(source.again(), [(skipped, 2)]);
+    }
+
+    #[test]
     fn a_whole_string_dir_copy_ldconfig_would_not_cache_keeps_no_pin() {
         // TASK-582. The cache check reads the copy, and the walk does not take it.
         let tmp = tempfile::tempdir().unwrap();
@@ -10631,6 +10790,8 @@ pub(crate) mod tests {
             touch(&plug);
             let glibc_exe = root.join("app/gexe");
             touch(&glibc_exe);
+            let lib = root.join("app/libx.so");
+            touch(&lib);
             let infos = HashMap::from([
                 (canonical(&exe), bin(&[], &[], &[])),
                 (
@@ -10638,6 +10799,7 @@ pub(crate) mod tests {
                     elf(&[], &[], &[], Some("/lib64/ld.so")),
                 ),
                 (canonical(&plug), bin(&[], &[], &[])),
+                (canonical(&lib), elf(&[], &[], &[], None)),
             ]);
             let source = with_leaves(root, infos);
             let sysroot = Sysroot::new(root);
@@ -10646,8 +10808,6 @@ pub(crate) mod tests {
                 format!("{err:#}").contains("names its own loader"),
                 "{err:#}"
             );
-            let lib = root.join("app/libx.so");
-            touch(&lib);
             let err = resolve_musl_library_with(&lib, &glibc_exe, &sysroot, &source).unwrap_err();
             assert!(
                 format!("{err:#}").contains("does not load through musl"),

@@ -18,7 +18,7 @@ use crate::display;
 use crate::image::{self, ImageConfig};
 use crate::packages::{self, Owners, Package, PackagesSelection};
 use crate::report::{PackReport, Timings};
-use crate::resolver::{self, Libc, Root, Sysroot};
+use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
@@ -169,6 +169,8 @@ struct StagedRootfs {
     libc: Option<Libc>,
     /// The files staged so far that a package can own, as `(host path, image path)`.
     bundled: Vec<(PathBuf, PathBuf)>,
+    /// The one read of each `--add-binary` file, which `finish_staging` copies.
+    added: Vec<StartFile>,
     clock: Clock,
 }
 
@@ -213,27 +215,29 @@ fn build_rootfs(
         timings: Timings::default(),
     };
     // A binary under `--sysroot` is found as the root sees it: a link in the root must not
-    // lead to a host file (TASK-339). Every read below takes this real path.
-    let real = match opts.sysroot.is_host() {
-        true => binary.to_path_buf(),
-        false => resolver::locate(opts.sysroot.path(), binary)?,
-    };
+    // lead to a host file (TASK-339). The one read below takes this real path, and everything
+    // after it takes that read (TASK-614).
+    let root = opts.sysroot.path();
+    let real = resolver::locate(root, binary)?;
     // The name the user typed, spelled in the root when it lies there, for the stager's
     // link back to the binary.
-    let named = (!opts.sysroot.is_host()).then(|| {
-        resolver::named_in(opts.sysroot.path(), binary).unwrap_or_else(|| binary.to_path_buf())
-    });
-    let binary = real.as_path();
-    let root = opts.sysroot.path();
+    let named = resolver::named_in(root, binary).unwrap_or_else(|| binary.to_path_buf());
+    // What a message calls it.
+    let binary = match opts.sysroot.is_host() {
+        true => binary,
+        false => real.as_path(),
+    };
     #[cfg(test)]
-    if let Some(swap) = tests::AFTER_LOCATE.with(std::cell::Cell::get) {
-        swap(binary);
-    }
-    let info = resolver::read_elf_info_in(root, binary)?;
+    tests::run_hook(&tests::AFTER_LOCATE, &real);
+    let (start, bytes) = resolver::read_start(root, &real)?;
+    #[cfg(test)]
+    tests::run_hook(&tests::AFTER_READ, &real);
+    let info = &start.object.info;
     if info.is_musl() {
         refuse_glibc_only_options(binary, opts)?;
     }
-    refuse_upx_scan_gate_on_go(binary, opts)?;
+    refuse_upx_scan_gate_on_go(&bytes, opts)?;
+    drop(bytes);
 
     let mut warnings = opts.notes.clone();
     // dlopen'd plugins are invisible to the static graph; warn and point at the fix.
@@ -263,20 +267,26 @@ fn build_rootfs(
     }
 
     if !opts.sysroot.is_host() {
-        refuse_for_sysroot(binary, &info, opts.sysroot.path())?;
+        refuse_for_sysroot(binary, info, opts.sysroot.path())?;
     }
     let strip = match opts.strip {
         true => Some(strip_program(
             binary,
-            &info,
+            info,
             !opts.sysroot.is_host(),
             tool_runs,
         )?),
         false => None,
     };
     let sysroot = opts.sysroot();
-    let mut resolution = resolver::resolve_with_includes(binary, &sysroot, &opts.includes)?;
-    let added_libs = add_binary_libs(binary, &info, &mut resolution, &opts.add_binaries, &sysroot)?;
+    let mut resolution = resolver::resolve_start(&start, &sysroot, &opts.includes)?;
+    let (added_libs, added) = add_binary_libs(
+        binary,
+        &start,
+        &mut resolution,
+        &opts.add_binaries,
+        &sysroot,
+    )?;
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
@@ -287,21 +297,29 @@ fn build_rootfs(
     }
     // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
     let will_not_start = match resolution.musl {
-        None => glibc_version_warnings(binary, &opts.add_binaries, &resolution),
+        None => {
+            let names = opts.add_binaries.iter().map(|a| a.src.as_path());
+            let objects: Vec<_> = std::iter::once(binary)
+                .chain(names)
+                .zip(std::iter::once(&start).chain(&added))
+                .map(|(name, read)| (name, &read.object.versions))
+                .collect();
+            glibc_version_warnings(&objects, &resolution)
+        }
         Some(_) => Vec::new(),
     };
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
     let (mut tree, default_includes) = stager::stage_with_includes(
-        binary,
+        &real,
         &resolution,
         dest,
         stager::StageOptions {
             place: stager::Placement {
                 symlinks: opts.symlinks,
                 at: opts.source.as_ref().map(|s| s.image_path.as_path()),
-                named: named.as_deref(),
+                named: Some(&named),
             },
             nss: &opts.nss,
         },
@@ -340,7 +358,7 @@ fn build_rootfs(
     )?;
     let interpreter = resolution.interpreter_path();
     let libc = resolution.libc();
-    let bundled = bundled_files(binary, &tree, &resolution, &default_includes.staged);
+    let bundled = bundled_files(&real, &tree, &resolution, &default_includes.staged);
     clock.timings.stage_ms = millis(staging);
     Ok(StagedRootfs {
         tree,
@@ -350,6 +368,7 @@ fn build_rootfs(
         interpreter,
         libc,
         bundled,
+        added,
         clock,
     })
 }
@@ -358,12 +377,9 @@ fn build_rootfs(
 // a vulnerability gate on it can pass code it never counted. Only a program with Go build info
 // is refused: a C or Rust gate still counts the uncompressed libraries, so it warns (below)
 // until 3.0, and refusing it in a minor would break a working gate.
-fn refuse_upx_scan_gate_on_go(binary: &Path, opts: &PackOptions) -> Result<()> {
-    if !(opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some())) {
-        return Ok(());
-    }
-    let bytes = resolver::read_in_root(opts.sysroot.path(), binary)?;
-    if resolver::has_go_build_info(&bytes) {
+fn refuse_upx_scan_gate_on_go(binary: &[u8], opts: &PackOptions) -> Result<()> {
+    let gated = opts.upx && opts.scan.as_ref().is_some_and(|s| s.fail_on.is_some());
+    if gated && resolver::has_go_build_info(binary) {
         bail!(crate::error::UsageError(GO_UPX_SCAN_GATE.into()));
     }
     Ok(())
@@ -403,15 +419,14 @@ fn object_of<'a>(
 // The files whose owner is worth asking for, as `(host path, image path)`: the binary, the
 // resolved libraries, the loader and the NSS modules. The two paths are the same for all
 // but two. The loader is read from its real file and staged at the path PT_INTERP names,
-// and the binary is asked about by its real path and named by its entrypoint.
+// and `binary`, its real path, is named by its entrypoint.
 fn bundled_files(
     binary: &Path,
     tree: &StagedTree,
     resolution: &resolver::Resolution,
     staged_includes: &[PathBuf],
 ) -> Vec<(PathBuf, PathBuf)> {
-    let host_binary = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
-    let mut files = vec![(host_binary, tree.entrypoint.clone())];
+    let mut files = vec![(binary.to_path_buf(), tree.entrypoint.clone())];
     files.extend(
         resolution
             .libs
@@ -482,7 +497,8 @@ pub struct PackOptions {
     /// `--ca-certs` / `--tz` stage.
     pub add_files: Vec<AddFile>,
     /// ELF files to copy into the image with their shared libraries (`--add-binary
-    /// SRC[:DST]`). Each is resolved like the packed binary, and copied like an `--add-file`.
+    /// SRC[:DST]`). Each is read once and resolved like the packed binary, then copied from
+    /// that read.
     pub add_binaries: Vec<AddFile>,
     /// What a symlink the user named becomes in the image: the packed binary's own path,
     /// and each `--add-file` source (`--symlinks`). Defaults to the historical flattening.
@@ -761,6 +777,7 @@ fn finish_staging(
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     mut bundled: Vec<(PathBuf, PathBuf)>,
+    added: &[StartFile],
     machine: Option<u16>,
 ) -> Result<Finished> {
     let staging = Instant::now();
@@ -780,16 +797,7 @@ fn finish_staging(
         "--add-file",
         root,
     )?);
-    // The program is always copied as a file, whatever `--symlinks` says: a link left in its
-    // place could dangle or be skipped, and the libraries resolved for its target would then
-    // ship without the program they serve.
-    warnings.extend(stager::stage_added_files_in(
-        dest,
-        &opts.add_binaries,
-        stager::SymlinkMode::CopyAll,
-        "--add-binary",
-        root,
-    )?);
+    stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
@@ -812,7 +820,6 @@ fn finish_staging(
     bundled.extend(
         opts.add_files
             .iter()
-            .chain(&opts.add_binaries)
             .filter(|f| staged_meta(&f.dst).is_some_and(|m| m.is_file()))
             .map(|f| {
                 let host = resolver::locate_in(opts.sysroot().root().path(), &f.src)
@@ -820,6 +827,8 @@ fn finish_staging(
                 (host, f.dst.clone())
             }),
     );
+    let binaries = opts.add_binaries.iter().zip(added);
+    bundled.extend(binaries.map(|(f, read)| (read.path.clone(), f.dst.clone())));
     // Nothing is named that is not in the tree.
     bundled.retain(|(_, image)| staged_meta(image).is_some());
     // The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
@@ -980,6 +989,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         interpreter,
         libc,
         bundled,
+        added,
         mut clock,
         ..
     } = build_rootfs(binary, out_dir, opts, false)?;
@@ -992,6 +1002,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         &mut warnings,
         &mut clock.timings,
         bundled,
+        &added,
         tree.machine,
     )?;
     let delivered = Delivered::Rootfs {
@@ -1076,6 +1087,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         interpreter,
         libc,
         bundled,
+        added,
         mut clock,
     } = build_rootfs(binary, &dest, opts, true)?;
     // finish_staging generates the SBOM and scan while the staged rootfs still exists (dest is
@@ -1091,6 +1103,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         &mut warnings,
         &mut clock.timings,
         bundled,
+        &added,
         tree.machine,
     )?;
 
@@ -1508,11 +1521,21 @@ mod tests {
         }
     }
 
-    // Runs between a `--sysroot` binary's or `--add-binary` file's `locate` and its read
-    // (TASK-563).
+    type Hook = std::thread::LocalKey<std::cell::Cell<Option<fn(&Path)>>>;
+
+    // Each runs for the binary and for each `--add-binary` file: between its `locate` and its
+    // read (TASK-563), and between that read and everything after it (TASK-614).
     thread_local! {
         pub(super) static AFTER_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
+        pub(super) static AFTER_READ: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn run_hook(hook: &'static Hook, path: &Path) {
+        if let Some(run) = hook.with(std::cell::Cell::get) {
+            run(path);
+        }
     }
 
     // `f`, with `dir` swapped for a link to `link` after the `locate` it runs.
@@ -1869,14 +1892,8 @@ mod tests {
     #[test]
     fn only_upx_with_a_scan_gate_is_refused_for_a_go_program() {
         use goblin::elf::section_header::SHT_PROGBITS;
-        let tmp = tempfile::tempdir().unwrap();
-        let go = tmp.path().join("go-program");
         let payload = crate::resolver::tests::go_payload(64, 16);
-        std::fs::write(
-            &go,
-            crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS)),
-        )
-        .unwrap();
+        let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
         let gate = Some(crate::supplychain::ScanRequest {
             fail_on: Some(crate::supplychain::Severity::High),
         });
@@ -2632,30 +2649,6 @@ mod tests {
         assert_eq!(opens(), before, "the root was opened again by its path");
     }
 
-    // TASK-563. The --upx scan-gate check reads the binary inside the root.
-    #[test]
-    fn the_upx_scan_gate_check_reads_the_binary_in_the_root() {
-        use goblin::elf::section_header::SHT_PROGBITS;
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let payload = crate::resolver::tests::go_payload(64, 16);
-        let go = crate::resolver::tests::go_elf(&payload, 0x1000, 4, Some(SHT_PROGBITS));
-        std::fs::write(host.join("go"), &go).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/go"), &go).unwrap();
-        let opts = PackOptions {
-            upx: true,
-            scan: Some(crate::supplychain::ScanRequest {
-                fail_on: Some(crate::supplychain::Severity::High),
-            }),
-            sysroot: Root::new(root.clone()),
-            ..PackOptions::default()
-        };
-        let err = refuse_upx_scan_gate_on_go(&root.join("in/go"), &opts).unwrap_err();
-        assert!(err.is::<crate::error::UsageError>(), "{err:#}");
-        let err = refuse_upx_scan_gate_on_go(&root.join("d/go"), &opts).unwrap_err();
-        assert_not_found(&err);
-    }
-
     // TASK-563. A `--sysroot` binary is read inside the root, also when its directory is
     // swapped for a host link after `locate` found it.
     #[test]
@@ -2677,5 +2670,138 @@ mod tests {
             build_rootfs(&root.join("app/exe"), &dest, &opts, true).map(drop)
         });
         assert_not_found(&result.unwrap_err());
+    }
+
+    // A pack of a copy of `id` with another copy as an --add-binary file, where `change` runs on
+    // each right after its read. Returns the result, the copies' directory and the rootfs. A
+    // `<name>.new` that needs glibc 2.99 sits beside each, for `change` to put in its place.
+    fn packed_with_change_after_read(
+        id: &Path,
+        base: &Path,
+        opts: PackOptions,
+        change: fn(&Path),
+    ) -> (Result<PackReport>, PathBuf) {
+        let newer = glibc::tests::id_needing_glibc_2_99(id);
+        for name in ["app", "tool"] {
+            std::fs::copy(id, base.join(name)).unwrap();
+            let new = base.join(name).with_extension("new");
+            std::fs::copy(id, &new).unwrap();
+            std::fs::write(&new, &newer).unwrap();
+        }
+        let opts = PackOptions {
+            add_binaries: vec![AddFile {
+                src: base.join("tool"),
+                dst: "/usr/local/bin/tool".into(),
+            }],
+            ..opts
+        };
+        let out = base.join("out");
+        AFTER_READ.with(|hook| hook.set(Some(change)));
+        let result = pack(&base.join("app"), &opts, Sink::Rootfs(out.clone()));
+        AFTER_READ.with(|hook| hook.set(None));
+        (result, out)
+    }
+
+    fn replace_with_newer(path: &Path) {
+        std::fs::rename(path.with_extension("new"), path).unwrap();
+    }
+
+    fn link_to_newer(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(path.with_extension("new"), path).unwrap();
+    }
+
+    // TASK-614. The binary and an --add-binary file are read once. A file or a link put at the
+    // path after that read changes no check, no path in the image and no staged byte.
+    #[test]
+    fn a_binary_replaced_after_its_read_ships_as_read() {
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let original = std::fs::read(id).unwrap();
+        for change in [replace_with_newer, link_to_newer] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let (result, out) =
+                packed_with_change_after_read(id, &base, PackOptions::default(), change);
+            let report = result.unwrap();
+            let app = base.join("app");
+            assert!(std::fs::read(&app).unwrap() != original, "no change");
+            assert_eq!(report.entrypoint, app.display().to_string());
+            for image in [app.as_path(), Path::new("/usr/local/bin/tool")] {
+                let staged = std::fs::read(out.join(image.strip_prefix("/").unwrap())).unwrap();
+                assert!(
+                    staged == original,
+                    "{image:?} is not the file that was read"
+                );
+            }
+            let newer = report.warnings.iter().find(|w| w.contains("GLIBC_2.99"));
+            assert_eq!(newer, None, "the versions of another file were judged");
+        }
+    }
+
+    // TASK-614. A write in place reaches the held file, so its copy is refused.
+    #[test]
+    fn a_binary_written_in_place_after_its_read_is_refused() {
+        fn append(path: &Path) {
+            use std::io::Write;
+            let file = std::fs::OpenOptions::new().append(true).open(path);
+            file.unwrap().write_all(b"more").unwrap();
+        }
+        // The added file alone, so its own copy is what refuses.
+        fn append_to_tool(path: &Path) {
+            if path.ends_with("tool") {
+                append(path);
+            }
+        }
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        for (change, name) in [(append as fn(&Path), "app"), (append_to_tool, "tool")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            let (result, _) =
+                packed_with_change_after_read(id, &base, PackOptions::default(), change);
+            let err = format!("{:#}", result.expect_err(name));
+            let said = format!("{} changed in place", base.join(name).display());
+            assert!(err.contains(&said), "{err}");
+        }
+    }
+
+    // TASK-614. Past the cap on held files the copy opens the path again, and must match the
+    // digest of the read. An unchanged file still ships.
+    #[test]
+    fn a_binary_past_the_pin_cap_that_was_replaced_is_refused() {
+        fn replace_tool(path: &Path) {
+            if path.ends_with("tool") {
+                replace_with_newer(path);
+            }
+        }
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let cases: [(fn(&Path), _); 3] = [
+            (|_| {}, None),
+            (replace_with_newer, Some("app")),
+            (replace_tool, Some("tool")),
+        ];
+        for (change, refused) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            resolver::PIN_CAP.with(|cap| cap.set(Some(0)));
+            let (result, out) =
+                packed_with_change_after_read(id, &base, PackOptions::default(), change);
+            resolver::PIN_CAP.with(|cap| cap.set(None));
+            let Some(name) = refused else {
+                result.unwrap();
+                continue;
+            };
+            let err = format!("{:#}", result.expect_err(name));
+            let said = format!("{} changed while", base.join(name).display());
+            assert!(err.contains(&said), "{err}");
+            let image = match name {
+                "app" => base.join("app"),
+                _ => "/usr/local/bin/tool".into(),
+            };
+            let staged = out.join(image.strip_prefix("/").unwrap());
+            assert!(
+                !staged.exists(),
+                "the refused copy of {name} was left in the tree"
+            );
+        }
     }
 }

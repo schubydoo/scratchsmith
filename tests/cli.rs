@@ -4619,7 +4619,7 @@ exec '{}' "$@""#,
 fn the_documented_full_config_passes_every_sink_check() {
     // The first toml block in docs/configuration.md is the "full config file" readers copy. Run
     // both documented commands on it from an empty directory: with no binary there, the pack
-    // stops at reading it, which comes after the parse, every sink check and the CLI usage
+    // stops at locating it, which comes after the parse, every sink check and the CLI usage
     // checks. Checks made while staging, such as a locale name, are out of scope here.
     let doc = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -4644,7 +4644,7 @@ fn the_documented_full_config_passes_every_sink_check() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "got: {stderr}");
         assert!(
-            stderr.contains(&format!("reading {binary}")),
+            stderr.contains(&format!("locating {binary}")),
             "got: {stderr}"
         );
     };

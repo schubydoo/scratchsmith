@@ -3,7 +3,7 @@
 
 use super::object_of;
 use crate::display;
-use crate::resolver::{self, Sysroot};
+use crate::resolver::{self, StartFile, Sysroot};
 use crate::stager::{self, AddFile};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
@@ -15,31 +15,31 @@ use std::path::Path;
 // covers the added ones too: ld.so.cache, `--deny`/`--require`, `--strip` and the package
 // records. One image has one loader, so an ELF for another loader or machine is refused.
 // Returns the names of each added shared library, for `--deny`/`--require`: the resolver keeps
-// the added file itself out of `libs`, so the policy would not see it (TASK-385).
+// the added file itself out of `libs`, so the policy would not see it (TASK-385). And the one
+// read of each added file, in order, for its version check and its copy (TASK-614).
 pub(super) fn add_binary_libs(
     binary: &Path,
-    main: &resolver::ElfInfo,
+    program: &StartFile,
     resolution: &mut resolver::Resolution,
     added: &[AddFile],
     sysroot: &Sysroot,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Vec<StartFile>)> {
+    let main = &program.object.info;
+    let root = sysroot.root().path();
     let mut names = Vec::new();
+    let mut files_read = Vec::new();
     for add in added {
         let shown = display::printable(&add.src);
-        // Found as the root sees it, like the packed binary (TASK-331).
-        let src = match sysroot.root().is_host() {
-            true => add.src.clone(),
-            false => resolver::locate(sysroot.root().path(), &add.src)
-                .with_context(|| format!("--add-binary {shown}"))?,
-        };
+        // Found as the root sees it, like the packed binary (TASK-331). Its real path, which
+        // `$ORIGIN` names.
+        let real =
+            resolver::locate(root, &add.src).with_context(|| format!("--add-binary {shown}"))?;
         #[cfg(test)]
-        if let Some(swap) = super::tests::AFTER_LOCATE.with(std::cell::Cell::get) {
-            swap(&src);
-        }
-        let info = resolver::read_elf_info_in(sysroot.root().path(), &src).map_err(|e| {
+        super::tests::run_hook(&super::tests::AFTER_LOCATE, &real);
+        let (read, _) = resolver::read_start(root, &real).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
-            if is_readable_non_elf(sysroot.root().path(), &src) {
+            if is_readable_non_elf(root, &real) {
                 e.context(format!(
                     "--add-binary {shown} is not an ELF file: add it with --add-file"
                 ))
@@ -47,24 +47,21 @@ pub(super) fn add_binary_libs(
                 e.context(format!("--add-binary {shown}"))
             }
         })?;
-        added_binary_fits(binary, main, &info, &shown)?;
-        // Its real path, for `$ORIGIN`: `src` already is one under `--sysroot`.
-        let real = match sysroot.root().is_host() {
-            true => std::fs::canonicalize(&add.src)
-                .with_context(|| format!("--add-binary {shown}: resolving its real path"))?,
-            false => src.clone(),
-        };
-        origin_fits(&info, add, &real, &shown)?;
+        #[cfg(test)]
+        super::tests::run_hook(&super::tests::AFTER_READ, &real);
+        let info = &read.object.info;
+        added_binary_fits(binary, main, info, &shown)?;
+        origin_fits(info, add, &real, &shown)?;
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
         let theirs = if main.is_musl() && info.interpreter.is_none() {
-            resolver::resolve_musl_library(&src, binary, sysroot)
+            resolver::resolve_musl_library(&read, program, sysroot)
         } else {
-            resolver::resolve(&src, sysroot)
+            resolver::resolve_start(&read, sysroot, &[])
         }
         .with_context(|| format!("--add-binary {shown}"))?;
-        added_libs_fit(binary, main, &src, &theirs, &shown)?;
+        added_libs_fit(binary, main, &read, &theirs, &shown)?;
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
         let files = [add.dst.file_name(), real.file_name()];
@@ -81,8 +78,9 @@ pub(super) fn add_binary_libs(
             names.extend(files);
             names.extend(info.soname.clone());
         }
+        files_read.push(read);
     }
-    Ok(names)
+    Ok((names, files_read))
 }
 
 // A library or static ELF names no loader, so `added_binary_fits` cannot see its libc. It
@@ -93,7 +91,7 @@ pub(super) fn add_binary_libs(
 fn added_libs_fit(
     binary: &Path,
     main: &resolver::ElfInfo,
-    added: &Path,
+    added: &StartFile,
     theirs: &resolver::Resolution,
     shown: &str,
 ) -> Result<()> {
@@ -101,17 +99,13 @@ fn added_libs_fit(
         return Ok(());
     };
     if ours == resolver::Libc::Musl {
-        // The added file itself is no library the resolver kept, so it is read here.
-        let own = resolver::read_in_root(theirs.root(), added)
-            .ok()
-            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
-            .unwrap_or_default();
         let none = resolver::SymbolVersions::default();
         let libs = theirs.libs.iter().map(|lib| {
             let versions = object_of(theirs, &lib.path).map_or(&none, |o| &o.versions);
             (lib.path.as_path(), versions)
         });
-        for (object, versions) in std::iter::once((added, &own)).chain(libs) {
+        let own = (added.path.as_path(), &added.object.versions);
+        for (object, versions) in std::iter::once(own).chain(libs) {
             let Some((file, version)) = versions
                 .needed
                 .iter()
@@ -119,7 +113,7 @@ fn added_libs_fit(
             else {
                 continue;
             };
-            let through = if object == added {
+            let through = if object == added.path {
                 String::new()
             } else {
                 format!(" through {}", display::printable(object))
@@ -249,7 +243,6 @@ mod tests {
         NO_GLIBC_ID,
     };
     use crate::resolver::tests::assert_not_found;
-    use crate::resolver::Root;
     use crate::test_support::required;
     use std::path::PathBuf;
 
@@ -373,7 +366,7 @@ mod tests {
         let lib = read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[]);
         let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
         let main = program("/lib/ld-musl-x86_64.so.1");
-        let added = dir.path().join("added");
+        let added = start(read_object(None, &[], &[]));
         let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
             .expect_err("the library read needs glibc");
         assert!(
@@ -388,7 +381,7 @@ mod tests {
         let lib = read_object(Some(resolver::Libc::Musl), &[], &[]);
         let theirs = with_read_libs(dir.path(), vec![("libx.so.1", lib)]);
         let main = program("/lib64/ld-linux-x86-64.so.2");
-        let added = dir.path().join("added");
+        let added = start(read_object(None, &[], &[]));
         let err = added_libs_fit(Path::new("/app"), &main, &added, &theirs, "added")
             .expect_err("the library read is musl's");
         assert!(format!("{err:#}").contains("loads musl through"), "{err:#}");
@@ -405,26 +398,24 @@ mod tests {
         assert!(!is_readable_non_elf(&root, &root.join("d/data")));
     }
 
-    // TASK-563. The musl check of an --add-binary file reads it inside the root.
+    // TASK-614. The musl check judges the added file by the one read of it: nothing is at the path.
     #[test]
-    fn the_added_file_libc_check_reads_it_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = std::fs::read(bin).unwrap();
-        std::fs::write(host.join("lib.so"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/lib.so"), &id).unwrap();
-        let mut main = resolver::read_elf_info(bin).unwrap();
-        main.interpreter = Some("/lib/ld-musl-x86_64.so.1".into());
-        let theirs = resolver::Resolution {
-            sysroot: Root::new(root.clone()),
-            ..Default::default()
-        };
-        let bin = Path::new("/app");
-        let fits = |added: &Path| added_libs_fit(bin, &main, added, &theirs, "x");
-        let err = fits(&root.join("in/lib.so")).unwrap_err();
-        assert!(err.to_string().contains("loads glibc"), "{err:#}");
-        fits(&root.join("d/lib.so")).unwrap();
+    fn the_added_file_libc_check_judges_what_was_read() {
+        let main = program("/lib/ld-musl-x86_64.so.1");
+        let theirs = resolver::Resolution::default();
+        let fits = |object| added_libs_fit(Path::new("/app"), &main, &start(object), &theirs, "x");
+        let err = fits(read_object(None, &[("libc.so.6", "GLIBC_2.17")], &[])).unwrap_err();
+        assert!(err.to_string().contains("x loads glibc: it"), "{err:#}");
+        fits(read_object(None, &[], &[])).unwrap();
+    }
+
+    // What was read of a file that is not at its path.
+    fn start(object: resolver::Object) -> StartFile {
+        StartFile {
+            path: PathBuf::from("/nonexistent/added"),
+            object,
+            pin: resolver::Pin::Digest([0; 32]),
+        }
     }
 
     // TASK-563. An `--add-binary` file is read inside the root, also when its directory is
@@ -440,7 +431,7 @@ mod tests {
         std::fs::copy(id, root.join("app/tool")).unwrap();
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
-        let main = resolver::read_elf_info(id).unwrap();
+        let (main, _) = resolver::read_start(Path::new("/"), id).unwrap();
         let added = [AddFile {
             src: root.join("app/tool"),
             dst: PathBuf::from("/tool"),
