@@ -88,8 +88,16 @@ mod tests {
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"
         );
+    }
+
+    #[test]
+    fn an_anchored_pattern_passes() {
         check_anchored(&CertificateIdentity::Regexp("^github\\.com/you/".into())).unwrap();
-        // An exact identity is not a pattern, so it needs no anchor.
+    }
+
+    // An exact identity is not a pattern, so it needs no anchor.
+    #[test]
+    fn an_exact_identity_passes_unanchored() {
         check_anchored(&CertificateIdentity::Exact("me@example.com".into())).unwrap();
     }
 }
