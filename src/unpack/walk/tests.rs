@@ -470,7 +470,7 @@ fn a_symlink_that_climbs_above_the_root_is_refused() {
         ("a/up", Symlink, 0o777, "../.."),
         ("a/up/x", Regular, 0o644, "x"),
     ]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("symlink that leaves the target"),
         "{err:#}"
@@ -489,7 +489,7 @@ fn a_symlink_loop_on_the_way_is_named_as_one() {
         ("l2", Symlink, 0o777, "l1"),
         ("l1/x", Regular, 0o644, "x"),
     ]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("too many levels of symlinks"),
         "{err:#}"

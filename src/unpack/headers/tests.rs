@@ -284,7 +284,7 @@ fn a_sparse_layer_entry_fails_before_any_file_is_written() {
     let pax = tar_raw(vec![(x, record.to_vec()), raw_name(b"big\x1b[2J", b"map")]);
 
     for layer in [ended(gnu), pax] {
-        let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
         assert!(err.to_string().contains("refusing sparse entry"), "{err:#}");
         assert_escaped(&err);
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "{err:#}");
@@ -303,7 +303,7 @@ fn a_malformed_pax_record_fails_the_layer() {
     x.set_path("pax").unwrap();
     x.set_size(record.len() as u64);
     let layer = tar_raw(vec![(x, record.to_vec()), raw_name(b"f\x1b[2J", b"x")]);
-    let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("malformed PAX record on entry"),
         "{err:#}"

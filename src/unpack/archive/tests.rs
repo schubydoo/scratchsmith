@@ -387,7 +387,13 @@ fn an_archive_from_write_oci_archive_still_unpacks() {
         named: None,
         named_linked: false,
     };
-    crate::image::write_oci_archive(&staged, "t:1", &Default::default(), &archive).unwrap();
+    crate::image::write_oci_archive(
+        &staged,
+        "t:1",
+        &crate::image::ImageConfig::default(),
+        &archive,
+    )
+    .unwrap();
 
     let dest = tmp.path().join("out");
     let report = run(&archive, &dest).unwrap();
