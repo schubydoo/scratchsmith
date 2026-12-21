@@ -46,6 +46,7 @@ impl Relro {
 /// A binary's exploit-mitigation posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[allow(clippy::struct_excessive_bools)] // each field is one of the `--format json` contract
 pub struct Hardening {
     /// Position-independent executable (ASLR for the main image).
     pub pie: bool,
