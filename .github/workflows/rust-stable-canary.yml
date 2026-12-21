@@ -1,0 +1,97 @@
+# Weekly run on the newest stable Rust: clippy, the build and the tests. Every other job that
+# sets up Rust pins the release toolchain (.github/actions/release-build/action.yml), or the MSRV
+# in the msrv job, so without this run nobody sees that a new Rust breaks
+# `cargo install scratchsmith` or brings a new clippy lint until the pin moves.
+# scripts/check_rust_toolchains.py keeps `stable` out of every other workflow.
+# NOT a required check.
+name: Rust stable canary
+
+on:
+  schedule:
+    - cron: "23 5 * * 5" # weekly, Friday 05:23 UTC: Rust releases land on a Thursday
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  canary:
+    name: clippy, build and test on stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        id: rust
+        with:
+          toolchain: stable
+          components: clippy
+          rustflags: ""
+          # Only the clippy step fails on a new warning, so the build and the tests still say
+          # whether the crate works.
+          build-warnings: warn
+      # What `cargo install --locked scratchsmith` compiles.
+      - name: Build (release profile)
+        id: build
+        run: cargo build --release --locked
+      # The tools of the `test` job in ci.yml. Under CI, a missing one fails its tests
+      # (tests/common::skip_required).
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest
+      - name: Install upx, musl-tools, the arm64 cross toolchain and qemu-user
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
+          sudo apt-get install -y --no-install-recommends upx-ucl musl-tools binutils \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Register an arm64 emulator for --smoke
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Install syft
+        uses: $/.github/actions/install-syft
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Test
+        id: test
+        run: |
+          set -euo pipefail
+          cargo nextest run --all-features --profile ci
+          SCRATCHSMITH_TEST_FORCE_WALK=1 cargo nextest run --all-features --lib unpack::
+          cargo test --all-features --doc
+      # Also after a failed build or test: a new lint and a break are separate findings.
+      - name: Clippy (deny warnings)
+        id: clippy
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        env:
+          RUSTC: ${{ steps.rust.outputs.rustc-version }}
+          BUILD: ${{ steps.build.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Rust stable canary: $JOB_STATUS on ${RUSTC:-no Rust, the toolchain install failed}"
+            echo
+            echo "- build: $BUILD"
+            echo "- test: $TEST"
+            echo "- clippy: $CLIPPY"
+          } >> "$GITHUB_STEP_SUMMARY"
