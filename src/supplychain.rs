@@ -39,6 +39,7 @@ impl SbomFormat {
     }
 
     /// The `cosign attest --type` value matching this SBOM format.
+    #[must_use]
     pub fn cosign_predicate_type(self) -> &'static str {
         match self {
             SbomFormat::CyclonedxJson => "cyclonedx",
@@ -165,6 +166,7 @@ pub enum CertificateIdentity {
 
 impl CertificateIdentity {
     /// The cosign flag that carries this identity.
+    #[must_use]
     pub fn flag(&self) -> &'static str {
         match self {
             Self::Exact(_) => "--certificate-identity",
@@ -173,6 +175,7 @@ impl CertificateIdentity {
     }
 
     /// The identity or pattern as given.
+    #[must_use]
     pub fn value(&self) -> &str {
         match self {
             Self::Exact(v) | Self::Regexp(v) => v,
@@ -288,6 +291,7 @@ impl ScanSummary {
     /// Findings grype couldn't rank (`unknown`) count only at the lowest threshold,
     /// `negligible`, so `--scan-fail-on negligible` truly blocks *everything*; a stricter
     /// threshold ignores them (an unrankable finding is not evidence of a high/critical).
+    #[must_use]
     pub fn at_or_above(&self, threshold: Severity) -> usize {
         let ranked: usize = [
             (Severity::Critical, self.critical),

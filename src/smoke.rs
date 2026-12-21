@@ -7,6 +7,7 @@ use std::process::Command;
 
 /// The `--platform` a smoke run passes, `linux/<arch>`, when the image's architecture is not
 /// the host's. The runtime then runs it under emulation, or fails with `exec format error`.
+#[must_use]
 pub fn smoke_platform(machine: Option<u16>) -> Option<String> {
     let arch = image_architecture(machine);
     (arch != host_architecture()).then(|| format!("linux/{arch}"))
@@ -51,6 +52,7 @@ pub struct SmokeOutcome {
 impl SmokeOutcome {
     /// True when the kernel could not exec the entrypoint at all: a foreign-arch image on a
     /// host with no emulator registered for that arch (`binfmt_misc`).
+    #[must_use]
     pub fn exec_format_failed(&self) -> bool {
         self.stderr
             .to_ascii_lowercase()
@@ -76,6 +78,7 @@ impl SmokeOutcome {
 
     /// Exit code 125, which docker, podman and nerdctl use when they cannot run the image at
     /// all. A program can exit 125 itself too, so the code alone does not tell them apart.
+    #[must_use]
     pub fn runtime_failed(&self) -> bool {
         self.code == Some(125)
     }

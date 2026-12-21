@@ -47,6 +47,7 @@ pub enum Runtime {
 
 impl Runtime {
     /// The executable name to invoke.
+    #[must_use]
     pub fn binary(self) -> &'static str {
         match self {
             Runtime::Docker => "docker",
@@ -661,6 +662,7 @@ pub fn require_pairs(cfg: &ImageConfig, label_from: &str, env_from: &str) -> any
 /// warn. Accepts the `uid`, `uid:gid`, and name forms. An empty uid is root too: the runtime
 /// runs it as uid 0. So is any spelling that Go's `strconv.Atoi` reads as 0, such as `00` or
 /// `+0`, which is how runc parses a numeric uid.
+#[must_use]
 pub fn is_root_user(user: &str) -> bool {
     let uid = user.split_once(':').map_or(user, |(uid, _)| uid);
     let digits = uid.strip_prefix(['+', '-']).unwrap_or(uid);

@@ -88,6 +88,7 @@ impl PackagesSelection {
     /// package list, so a pack that did not name `--packages` would run the lookup (most of
     /// the time of a small pack) for a list that no one sees. An explicit selection is kept
     /// as given: its warnings were asked for.
+    #[must_use]
     pub fn for_text_report(mut self) -> Self {
         if !self.explicit {
             self.report = false;
@@ -96,11 +97,13 @@ impl PackagesSelection {
     }
 
     /// True when any output is on, so the lookup is worth running.
+    #[must_use]
     pub fn any(&self) -> bool {
         self.report || self.sbom || self.image
     }
 
     /// True when the SBOM or the image output is on, so the lookup builds records.
+    #[must_use]
     pub fn needs_records(&self) -> bool {
         self.sbom || self.image
     }
@@ -109,12 +112,14 @@ impl PackagesSelection {
     /// selection can, so a pack that cannot write them fails instead of shipping an SBOM or
     /// an image that silently lacks what was asked for. For the default `sbom`, a host that
     /// cannot name the packages or build their records turns the output off instead.
+    #[must_use]
     pub fn requires_records(&self) -> bool {
         self.explicit && self.needs_records()
     }
 
     /// The record outputs that are on, as `--packages` spells them, for a message that names
     /// what to remove. Its value is used only when `needs_records` holds, so `sbom` is the rest.
+    #[must_use]
     pub fn records_label(&self) -> &'static str {
         match (self.sbom, self.image) {
             (true, true) => "sbom,image",
@@ -179,11 +184,13 @@ pub enum Manager {
 
 /// The package manager this host has a database for. dpkg is asked first: a Debian host can
 /// carry the `rpm` tool with an empty database, and its files are dpkg's.
+#[must_use]
 pub fn manager() -> Option<Manager> {
     manager_in(Path::new("/"))
 }
 
 /// [`manager`] for the database under `root` (`--sysroot`), read with this host's tools.
+#[must_use]
 pub fn manager_in(root: &Path) -> Option<Manager> {
     if dpkg_available_in(root) {
         Some(Manager::Dpkg)
@@ -233,6 +240,7 @@ fn unread_database(
 }
 
 /// True when this host has a dpkg database to ask.
+#[must_use]
 pub fn dpkg_available() -> bool {
     dpkg_available_in(Path::new("/"))
 }
@@ -342,6 +350,7 @@ impl std::error::Error for RecordsFailed {}
 
 impl RecordsFailed {
     /// Why the records failed.
+    #[must_use]
     pub fn cause(&self) -> &anyhow::Error {
         &self.cause
     }
@@ -891,6 +900,7 @@ impl StagedRecords {
     /// True when the records are a Berkeley DB rpm database (the backend before rpm 4.16).
     /// rpm gives those files a new identifier on every build, so two packs of the same
     /// input never give the same bytes. `Packages` is that backend's main file.
+    #[must_use]
     pub fn berkeley_db(&self) -> bool {
         self.files
             .iter()

@@ -78,10 +78,12 @@ impl Plan {
     }
 
     /// Whether any command will run.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pre_pack.is_empty() && self.post_pack.is_empty()
     }
 
+    #[must_use]
     pub fn has(&self, stage: Stage) -> bool {
         !self.commands(stage).is_empty()
     }

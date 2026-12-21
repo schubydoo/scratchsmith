@@ -24,11 +24,13 @@ use std::time::{Duration, Instant};
 /// question with a known answer, whether the database knows the package that provides `rpm`.
 /// The name of that package varies (`rpm-ndb` on openSUSE Leap), so the question is by
 /// capability and not by name.
+#[must_use]
 pub fn available() -> bool {
     available_in(Path::new("/"))
 }
 
 /// [`available`] for the database under `root` (`--sysroot`), read with `rpm --root`.
+#[must_use]
 pub fn available_in(root: &Path) -> bool {
     // The database is found as the root sees it. One that rpm would read elsewhere still counts,
     // so the lookup refuses it with the reason (`database_in_root`) and never asks rpm.
@@ -48,6 +50,7 @@ pub fn available_in(root: &Path) -> bool {
 /// The host rpm's database directory (`%{_dbpath}`) under `root`: where a database under a
 /// `--sysroot` root is read, and where `rpmdb --importdb --root` puts one. `None` when there
 /// is no working rpm, or when rpm answers a path that is not absolute.
+#[must_use]
 pub fn db_dir_in(root: &Path) -> Option<PathBuf> {
     let db = db_path()?;
     Some(root.join(db.strip_prefix("/").unwrap_or(&db)))

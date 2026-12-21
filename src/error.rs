@@ -16,11 +16,13 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 /// Mark an error from a value check as a usage error. The text, cause chain included, is kept.
+#[must_use]
 pub fn usage(err: anyhow::Error) -> anyhow::Error {
     UsageError(format!("{err:#}")).into()
 }
 
 /// Whether `err`, or any cause in its chain, is a usage error.
+#[must_use]
 pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(|e| e.is::<UsageError>())
 }

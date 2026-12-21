@@ -984,6 +984,7 @@ async fn bearer_challenge(
 /// `bearer_realm` fuzz target checks both. Where it missed one, a password login handed the
 /// password to oci-client, which sent it to that realm with no https check. Like oci-client, it
 /// prefers the first Bearer challenge with a realm.
+#[must_use]
 pub fn bearer_in(line: &str) -> Option<&str> {
     // Where each challenge starts, and whether it is Bearer.
     let mut starts = Vec::new();

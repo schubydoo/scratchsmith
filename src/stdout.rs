@@ -74,6 +74,7 @@ pub(crate) fn writable(fd: BorrowedFd) -> bool {
 }
 
 /// Flush, and take the first failed write to standard output, if any.
+#[must_use]
 pub fn take_failed() -> Option<std::io::Error> {
     let _ = Stdout.flush();
     std::mem::take(&mut *lock()).failed
@@ -103,6 +104,7 @@ pub(crate) fn report_failed() -> bool {
 
 /// Outside GitHub Actions, the end of the run: after a failed write to standard output, say
 /// so on standard error and return the code for a failure. Otherwise `code`.
+#[must_use]
 pub fn finish(code: u8) -> u8 {
     if report_failed() {
         failed_code(code)

@@ -41,6 +41,7 @@ impl Ecosystem {
     pub const ALL: &'static [Ecosystem] = &[Ecosystem::Go];
 
     /// The word that names it on the command line, in `[fetch] ecosystem` and in the report.
+    #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Go => "go",
@@ -48,6 +49,7 @@ impl Ecosystem {
     }
 
     /// The ecosystem a command-line word names: an exact, lower-case match.
+    #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|e| e.word() == word)
     }
@@ -68,6 +70,7 @@ pub struct SourceSpec {
 
 impl SourceSpec {
     /// Where the program sits in the image.
+    #[must_use]
     pub fn image_path(&self) -> PathBuf {
         Path::new(IMAGE_BIN_DIR).join(&self.name)
     }
@@ -188,6 +191,7 @@ fn check_version(package: &str, version: &str) -> std::result::Result<(), String
 
 /// A canonical semver version with a `v`: `vMAJOR.MINOR.PATCH`, an optional pre-release (which
 /// covers Go pseudo-versions), and `+incompatible` as the only build suffix, as Go writes it.
+#[must_use]
 pub fn is_exact_version(version: &str) -> bool {
     let Some(rest) = version.strip_prefix('v') else {
         return false;
