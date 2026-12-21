@@ -208,7 +208,7 @@ mod tests {
             .find(|n| n.id == root.needs[0])
             .unwrap_or_else(|| panic!("no node for {}: {:?}", root.needs[0], report.nodes));
         assert_eq!(loader.name, "ld-musl-x86_64.so.1");
-        assert!(report.missing.is_empty());
+        assert_eq!(report.missing, [] as [String; 0]);
     }
 
     // TASK-482. A host pack reports its sysroot as `/`, and a `--sysroot` pack as the root.

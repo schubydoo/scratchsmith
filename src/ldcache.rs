@@ -1019,7 +1019,7 @@ pub(crate) mod tests {
         assert_eq!(read(Some(b"libx.so.1")), vec![b"libx.so.1".to_vec()]);
         assert_eq!(read(Some(b"../\xff/x.so")), vec![b"../\xff/x.so".to_vec()]);
         assert!(goblin::elf::Elf::parse(&tiny_dso_bytes(EM_X86_64, Some(b"\xff"))).is_err());
-        assert!(read(None).is_empty());
+        assert_eq!(read(None), [] as [Vec<u8>; 0]);
         // A DT_SONAME offset past the file, a file cut before its names, and no ELF at all.
         let mut far = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
         let at = far
@@ -1027,12 +1027,12 @@ pub(crate) mod tests {
             .position(|w| w[..8] == 14u64.to_le_bytes())
             .unwrap();
         far[at + 8..at + 16].copy_from_slice(&(1u64 << 40).to_le_bytes());
-        assert!(raw_sonames(&far).is_empty());
+        assert_eq!(raw_sonames(&far), [] as [Vec<u8>; 0]);
         let whole = tiny_dso_bytes(EM_X86_64, Some(b"libx.so.1"));
         for cut in [0, 16, 64, 120] {
             assert!(raw_sonames(&whole[..cut]).is_empty(), "cut at {cut}");
         }
-        assert!(raw_sonames(b"not an ELF").is_empty());
+        assert_eq!(raw_sonames(b"not an ELF"), [] as [Vec<u8>; 0]);
     }
 
     // The review of F4: ldconfig reads a name with no NUL to the end of the file, takes the
@@ -1658,7 +1658,7 @@ pub(crate) mod tests {
         point(&mut at_end, len);
         assert_eq!(raw_sonames(&at_end), vec![Vec::<u8>::new()]);
         point(&mut at_end, len + 1);
-        assert!(raw_sonames(&at_end).is_empty());
+        assert_eq!(raw_sonames(&at_end), [] as [Vec<u8>; 0]);
     }
 
     // `link_soname` keeps a link that already names the library, and replaces one that names

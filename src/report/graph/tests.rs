@@ -146,7 +146,7 @@ fn dep_graph_json_schema_is_stable() {
     assert_eq!(v["nodes"][0]["id"], "/app");
     assert_eq!(v["nodes"][0]["name"], "app");
     assert_eq!(v["nodes"][0]["needs"][0], "/lib/libc.so.6");
-    assert!(v["nodes"][0]["missing"].as_array().unwrap().is_empty());
+    assert_eq!(v["nodes"][0]["missing"], serde_json::json!([]));
 
     // Pin the key sets too, not just the values: the value assertions above catch a
     // rename or a removal, but an ADDED field would pass them silently.

@@ -346,7 +346,7 @@ mod tests {
         ];
         assert_eq!(weak.violations(&gates), gates.to_vec());
         // A strong binary violates none of them.
-        assert!(strong().violations(&gates).is_empty());
+        assert_eq!(strong().violations(&gates), [] as [Gate; 0]);
     }
 
     #[test]
@@ -356,7 +356,7 @@ mod tests {
             ..strong()
         };
         assert_eq!(no_pie.violations(&[Gate::NoPie]), vec![Gate::NoPie]);
-        assert!(strong().violations(&[Gate::NoPie]).is_empty());
+        assert_eq!(strong().violations(&[Gate::NoPie]), [] as [Gate; 0]);
     }
 
     #[test]
@@ -464,9 +464,10 @@ mod tests {
             fortify: false,
         };
         assert_eq!(weak.violations(&[Gate::NoRelro]), vec![Gate::NoRelro]);
-        assert!(strong()
-            .violations(&[Gate::NoRelro, Gate::NoPie])
-            .is_empty());
+        assert_eq!(
+            strong().violations(&[Gate::NoRelro, Gate::NoPie]),
+            [] as [Gate; 0]
+        );
     }
 
     #[test]
@@ -479,7 +480,7 @@ mod tests {
             partial.violations(&[Gate::PartialRelro]),
             vec![Gate::PartialRelro]
         );
-        assert!(strong().violations(&[Gate::PartialRelro]).is_empty());
+        assert_eq!(strong().violations(&[Gate::PartialRelro]), [] as [Gate; 0]);
     }
 
     #[test]
