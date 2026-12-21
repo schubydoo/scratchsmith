@@ -982,10 +982,8 @@ fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
     // One manifest, as `pack --oci-archive` writes: no warning. No platform: no `for`.
     let one = serde_json::json!({ "manifests": [{ "digest": format!("sha256:{digest}") }] });
     let archive = oci_archive(tmp.path(), &one, &[&manifest, &layer]);
-    assert!(run(&archive, &tmp.path().join("one"))
-        .unwrap()
-        .warnings
-        .is_empty());
+    let report = run(&archive, &tmp.path().join("one")).unwrap();
+    assert_eq!(report.warnings, Vec::<String>::new());
     assert_eq!(platform_of(&one["manifests"][0]), "");
 }
 
