@@ -3486,6 +3486,84 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
     assert!(last.contains("wrote OCI archive /dev/stdout"), "{last}");
 }
 
+// TASK-659: outside GitHub Actions, `--oci-archive /dev/stdout > f.tar` opened the file again at
+// offset 0, so the report on standard output then overwrote the start of the archive. A file
+// opened for append (`>>`) lost what it held. Now the archive goes through standard output
+// itself: what was there stays, then the archive, then the report.
+#[test]
+fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
+    let Some(fixture) = common::small_fixture() else {
+        return common::skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = |out: &std::path::Path, stdout: std::fs::File| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg("pack")
+            .arg("--oci-archive")
+            .args([out, fixture])
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(stdout)
+            .output()
+            .unwrap()
+    };
+    let file = tmp.path().join("img.tar");
+    let packed = pack(
+        &file,
+        std::fs::File::create(tmp.path().join("report")).unwrap(),
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = std::fs::read(&file).unwrap();
+
+    let redirected = tmp.path().join("redirected");
+    // `>` and then `>>` over a file that holds "kept".
+    for kept in [&b""[..], b"kept\n"] {
+        std::fs::write(&redirected, kept).unwrap();
+        let stdout = std::fs::OpenOptions::new()
+            .append(!kept.is_empty())
+            .write(true)
+            .open(&redirected)
+            .unwrap();
+        let out = pack(std::path::Path::new("/dev/stdout"), stdout);
+        assert!(out.status.success(), "{out:?}");
+        let got = std::fs::read(&redirected).unwrap();
+        let rest = got.strip_prefix(kept).expect("the file lost what it held");
+        let report = rest
+            .strip_prefix(archive.as_slice())
+            .expect("the archive on stdout is not whole");
+        let report = std::str::from_utf8(report).unwrap();
+        assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    }
+
+    // Standard error usually carries text before the archive, here the `--verbose` lines. A path
+    // to it is still opened again and truncated, as in 2.6.4, so the file holds only the archive.
+    let stderr = std::fs::File::create(&redirected).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
+        .arg(fixture)
+        .env_remove("GITHUB_ACTIONS")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let got = std::fs::read(&redirected).unwrap();
+    assert!(got == archive, "the archive on stderr is not exact");
+
+    // Standard output open only for reading (`1< file`) cannot carry the archive, so the path is
+    // opened again for writing, as in 2.6.4. The report to it is lost, but the archive is exact.
+    std::fs::write(&redirected, b"").unwrap();
+    let out = pack(
+        std::path::Path::new("/dev/stdout"),
+        std::fs::File::open(&redirected).unwrap(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    let got = std::fs::read(&redirected).unwrap();
+    assert!(
+        got == archive,
+        "the archive on a read-only stdout is not exact"
+    );
+}
+
 #[test]
 fn watch_refuses_the_sinks_and_formats_it_cannot_serve() {
     // clap owns the flag pairs, so those are usage errors.

@@ -82,6 +82,15 @@ A destination that already exists as a stream or a link is different. Examples a
 `/dev/stdout`, a FIFO and a symbolic link. Scratchsmith writes straight into it, with no
 temporary file and no rename. A directory as the destination is an error.
 
+Outside GitHub Actions, standard output can go to a file. Then scratchsmith writes an archive at a
+path to standard output, such as `/dev/stdout`, through standard output itself. So with
+`--oci-archive /dev/stdout > image.tar`, the file holds the archive and then the text report. A tar
+reader stops at the archive's end, so it reads the archive. With `>>`, the archive and the report
+go after what the file held, and a file that held text is then not a tar. For a file that holds
+only the archive, for example to compare its checksum, name that file as the destination. Outside
+GitHub Actions, up to 2.6.4, scratchsmith opened such a path again at its start. So the report
+overwrote the first bytes of the archive, and `>>` emptied the file first.
+
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
 through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
