@@ -158,14 +158,14 @@ pub fn stage_runtime_extras_in(
     extras: &RuntimeExtras,
     from: ExtrasFrom,
 ) -> Result<RuntimeResult> {
-    stage_runtime_extras_with(dest, extras, from, &mut |_: &Path| {})
+    stage_runtime_extras_with(dest, *extras, from, &mut |_: &Path| {})
 }
 
 // `after_walk` runs where the race tests swap an extra found in the root (TASK-563). Every
 // non-test caller passes a no-op.
 fn stage_runtime_extras_with(
     dest: &Path,
-    extras: &RuntimeExtras,
+    extras: RuntimeExtras,
     from: ExtrasFrom,
     after_walk: &mut impl FnMut(&Path),
 ) -> Result<RuntimeResult> {
@@ -189,14 +189,13 @@ fn stage_runtime_extras_with(
         // /etc/localtime is usually a symlink into the zoneinfo DB; copy the resolved
         // zone file so the container's local time is correct without the whole DB.
         let localtime = Path::new("/etc/localtime");
-        let real = match from.file("/etc/localtime", after_walk) {
-            Some(real) => real,
-            None => {
-                result
-                    .warnings
-                    .extend(from.host_note("--tz", "/etc/localtime"));
-                std::fs::canonicalize(localtime).context("resolving /etc/localtime")?
-            }
+        let real = if let Some(real) = from.file("/etc/localtime", after_walk) {
+            real
+        } else {
+            result
+                .warnings
+                .extend(from.host_note("--tz", "/etc/localtime"));
+            std::fs::canonicalize(localtime).context("resolving /etc/localtime")?
         };
         copy_into(&real, from.root, dest, localtime)?;
         result.copied.push((real, localtime.to_path_buf()));
@@ -492,6 +491,7 @@ pub fn stage_added_files_in(
 
 // Where the race tests swap an --add-file source's directory (TASK-563). Non-test callers pass
 // no-ops.
+#[allow(clippy::struct_field_names)] // each hook is named for the step it follows, as in NssHooks
 struct AddFileHooks<W, L, K> {
     // Between a source's walk in the root and its lstat.
     after_walk: W,
@@ -515,10 +515,11 @@ fn stage_added_files_with(
         // readlink below see the root's entry, not one the host's walk reaches.
         // A source under the root that its walk cannot name keeps its spelling from the root,
         // never the host's, even through a host alias of the root (TASK-563).
-        let named = match crate::resolver::is_host(root) {
-            true => None,
-            false => crate::resolver::named_in(root, &file.src)
-                .or_else(|| crate::resolver::under_root(root, &file.src)),
+        let named = if crate::resolver::is_host(root) {
+            None
+        } else {
+            crate::resolver::named_in(root, &file.src)
+                .or_else(|| crate::resolver::under_root(root, &file.src))
         };
         let named = named.as_deref().unwrap_or(&file.src);
         (hooks.after_walk)(named);
@@ -528,9 +529,10 @@ fn stage_added_files_with(
         // the walk above cannot show a host link's value (TASK-563).
         let (_, link) = crate::resolver::lstat_in(root, named).map_err(|e| {
             let in_root = !crate::resolver::is_host(root) && named.starts_with(root);
-            let hint = match e.kind() == std::io::ErrorKind::NotFound && in_root {
-                true => ": it is not in the --sysroot root, or a link in the root leads outside it",
-                false => "",
+            let hint = if e.kind() == std::io::ErrorKind::NotFound && in_root {
+                ": it is not in the --sysroot root, or a link in the root leads outside it"
+            } else {
+                ""
             };
             anyhow::Error::new(e).context(format!(
                 "{flag}: cannot read {}{hint}",
@@ -585,19 +587,21 @@ fn stage_added_files_with(
 
         // A symlinked source stages the file it names, found under `--sysroot` as the root
         // sees it. A link there that leads outside the root, or to nothing, is refused.
-        let src = match crate::resolver::is_host(root) {
-            true => file.src.clone(),
-            false => crate::resolver::locate(root, &file.src)
-                .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?,
+        let src = if crate::resolver::is_host(root) {
+            file.src.clone()
+        } else {
+            crate::resolver::locate(root, &file.src)
+                .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?
         };
         (hooks.after_locate)(&src);
         // `locate` walked every link under a root, so the entry itself is asked there, from
         // its directory's fd in the root. On the host the link is followed, as CopyAll needs.
-        let kind = match crate::resolver::is_host(root) {
-            true => std::fs::metadata(&src).map(|md| {
+        let kind = if crate::resolver::is_host(root) {
+            std::fs::metadata(&src).map(|md| {
                 rustix::fs::FileType::from_raw_mode(std::os::unix::fs::MetadataExt::mode(&md))
-            }),
-            false => crate::resolver::lstat_in(root, &src).map(|(kind, _)| kind),
+            })
+        } else {
+            crate::resolver::lstat_in(root, &src).map(|(kind, _)| kind)
         }
         .with_context(|| format!("{flag}: cannot read {}", printable(&file.src)))?;
         if kind != rustix::fs::FileType::RegularFile {
@@ -1211,7 +1215,7 @@ pub fn stage_default_includes(
         after_walk: |_: &Path| {},
         after_check: |_: &Path| {},
     };
-    stage_default_includes_with(resolution, dest, nss, &mut hooks)
+    stage_default_includes_with(resolution, dest, *nss, &mut hooks)
 }
 
 // Where the race tests swap or rewrite an NSS module (TASK-410, TASK-562). Non-test callers
@@ -1226,7 +1230,7 @@ struct NssHooks<W, C> {
 fn stage_default_includes_with(
     resolution: &Resolution,
     dest: &Path,
-    nss: &NssSelection,
+    nss: NssSelection,
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<IncludeReport> {
     let mut report = IncludeReport::default();
@@ -1350,9 +1354,10 @@ fn open_nss_module(
     let root = resolution.root();
     // Under --sysroot a module's links are walked inside the root: the host's
     // copy would not match the staged libc.
-    let real = match resolution.sysroot.is_host() {
-        true => std::fs::canonicalize(src).ok(),
-        false => crate::resolver::canonical_in(resolution.sysroot.path(), src),
+    let real = if resolution.sysroot.is_host() {
+        std::fs::canonicalize(src).ok()
+    } else {
+        crate::resolver::canonical_in(resolution.sysroot.path(), src)
     };
     if let Some(real) = &real {
         after_walk(real);
@@ -1662,10 +1667,10 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
 
 // Show a staged file by its image-absolute path, not the temp staging prefix.
 fn display_image_path(dest: &Path, staged: &Path) -> String {
-    staged
-        .strip_prefix(dest)
-        .map(|rel| format!("/{}", rel.display()))
-        .unwrap_or_else(|_| staged.display().to_string())
+    staged.strip_prefix(dest).map_or_else(
+        |_| staged.display().to_string(),
+        |rel| format!("/{}", rel.display()),
+    )
 }
 
 // glibc's `libc.so.6`, whose directory holds the version-matched NSS modules. Only that
@@ -1864,10 +1869,10 @@ fn stage_binary(
     // host's walk could leave the root through a link swapped in since. A path the resolution
     // keeps a read of is a real path too, and a link swapped in there must not move the binary.
     let in_root = !resolution.sysroot.is_host() && binary.starts_with(&resolution.sysroot);
-    let binary_host = match in_root || resolution.pins.holds(binary) {
-        true => binary.to_path_buf(),
-        false => std::fs::canonicalize(binary)
-            .with_context(|| format!("locating {}", printable(binary)))?,
+    let binary_host = if in_root || resolution.pins.holds(binary) {
+        binary.to_path_buf()
+    } else {
+        std::fs::canonicalize(binary).with_context(|| format!("locating {}", printable(binary)))?
     };
     // A binary under `--sysroot` sits in the image without the prefix, as its libraries do.
     let binary_real = match at {
@@ -1950,22 +1955,19 @@ fn stage_lib(
     let image = resolution.image_path(&lib.path);
     // On a merged-/usr host the loader has two names: PT_INTERP (`/lib64/...`) and the
     // real path libc's DT_NEEDED resolves to. One host file stays one file in the image.
-    match loader.filter(|_| is_loader_alias(resolution, lib)) {
-        Some(loader) => {
-            link_to_loader(dest, &image, loader)?;
-            crate::verbose::line(|| format!("linked {} to the interpreter", lib.path.display()));
+    if let Some(loader) = loader.filter(|_| is_loader_alias(resolution, lib)) {
+        link_to_loader(dest, &image, loader)?;
+        crate::verbose::line(|| format!("linked {} to the interpreter", lib.path.display()));
+    } else {
+        let pin = resolution.pins.get(&lib.path);
+        let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
+        let digest = resolution.pins.digest(&lib.path);
+        check_staged_digest(&lib.path, &staged, digest)?;
+        if !resolution.pins.holds(&lib.path) {
+            let e_type = resolution.elf_types.get(&lib.path).copied();
+            check_staged_copy(&lib.path, &staged, e_type)?;
         }
-        None => {
-            let pin = resolution.pins.get(&lib.path);
-            let staged = copy_pinned(&lib.path, pin, resolution.root(), dest, &image)?;
-            let digest = resolution.pins.digest(&lib.path);
-            check_staged_digest(&lib.path, &staged, digest)?;
-            if !resolution.pins.holds(&lib.path) {
-                let e_type = resolution.elf_types.get(&lib.path).copied();
-                check_staged_copy(&lib.path, &staged, e_type)?;
-            }
-            crate::verbose::line(|| format!("staged {}", lib.path.display()));
-        }
+        crate::verbose::line(|| format!("staged {}", lib.path.display()));
     }
     // `./libx.so` too: ld.so.cache can then answer the bare name of a file with no DT_SONAME.
     let bare = lib.soname.strip_prefix("./").unwrap_or(&lib.soname);
@@ -2035,7 +2037,7 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
             Component::CurDir => None,
             Component::ParentDir => Some(Step::Up),
             Component::Normal(n) => Some(Step::Name(n.to_owned())),
-        }))
+        }));
     };
     let shown = |p: &Path| crate::display::escape_for_display(&p.to_string_lossy());
     // The walk creates one directory at a time under the root, so the root comes first.
@@ -2169,16 +2171,13 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
     }
     write_into(dest, Path::new("/etc/ld.so.conf"), body.as_bytes())?;
 
-    match foreign_loader(resolution) {
-        Some(machine) => {
-            let dirs: Vec<PathBuf> = dirs.iter().cloned().collect();
-            let cache = crate::ldcache::build(dest, &dirs, machine)?;
-            write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
-        }
-        None => {
-            refuse_climbing_sonames(dest)?;
-            run_ldconfig(dest)?
-        }
+    if let Some(machine) = foreign_loader(resolution) {
+        let dirs: Vec<PathBuf> = dirs.iter().cloned().collect();
+        let cache = crate::ldcache::build(dest, &dirs, machine)?;
+        write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
+    } else {
+        refuse_climbing_sonames(dest)?;
+        run_ldconfig(dest)?;
     }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
@@ -2251,12 +2250,12 @@ pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
 // `copy_into` does, so a link at that name is swapped out rather than written through.
 fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     let target = staged_path(dest, image, true)?;
     persist_sibling(&target, |tmp| {
         tmp.write_all(body)
             .with_context(|| format!("writing {}", printable(&target)))?;
         // A generated file is world-readable, as `std::fs::write` left it under the usual umask.
-        use std::os::unix::fs::PermissionsExt;
         tmp.as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o644))
             .with_context(|| format!("writing {}", printable(&target)))
@@ -2378,9 +2377,10 @@ fn copy_from_handle(
         if let Some(read) = read {
             let now = crate::resolver::ReadStamp::new(copied, &meta);
             if now != read {
-                let what = match now.len == read.len {
-                    true => "its modification time changed".to_string(),
-                    false => format!("{} bytes read, {copied} copied", read.len),
+                let what = if now.len == read.len {
+                    "its modification time changed".to_string()
+                } else {
+                    format!("{} bytes read, {copied} copied", read.len)
                 };
                 bail!(
                     "{} changed in place since scratchsmith read it ({what}), so the copy is \
@@ -2518,6 +2518,7 @@ const SONAME_SHOWN_MAX: usize = crate::ldcache::NAME_KEPT_MAX;
 // linear in the file size, however many DT_SONAME entries share a string (TASK-579). A file
 // with more starts is refused.
 fn refuse_climbing_sonames(root: &Path) -> Result<()> {
+    use crate::ldcache::TooManySonames;
     use std::os::unix::fs::FileExt;
     for entry in crate::walk(root) {
         let entry = entry.with_context(|| format!("reading {}", printable(root)))?;
@@ -2545,11 +2546,7 @@ fn refuse_climbing_sonames(root: &Path) -> Result<()> {
         let climbing = match crate::ldcache::climbing_soname_read(size, 4096, |buf, at| {
             file.read_exact_at(buf, at)
         }) {
-            Err(err)
-                if err
-                    .get_ref()
-                    .is_some_and(|e| e.is::<crate::ldcache::TooManySonames>()) =>
-            {
+            Err(err) if matches!(err.get_ref(), Some(e) if e.is::<TooManySonames>()) => {
                 bail!(
                     "{} has {err}, where a library has one DT_SONAME entry. Refusing it as a \
                  crafted file. Leave the file out of the image.",
@@ -2587,7 +2584,7 @@ fn run_ldconfig(root: &Path) -> Result<()> {
                 "ldconfig failed:{}",
                 crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
             ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).context("running ldconfig"),
         }
     }
@@ -2625,12 +2622,13 @@ mod tests {
 
     // `files` under `dest` that hold the host's secret.
     fn host_secret_in(dest: &Path) -> Vec<PathBuf> {
-        match dest.exists() {
-            true => walk_files(dest)
+        if dest.exists() {
+            walk_files(dest)
                 .into_iter()
                 .filter(|f| fs::read(f).is_ok_and(|b| b == b"HOST SECRET"))
-                .collect(),
-            false => vec![],
+                .collect()
+        } else {
+            vec![]
         }
     }
 
@@ -2899,7 +2897,7 @@ mod tests {
                     machine: None,
                 };
                 crate::resolver::FORCE_WALK.with(|force| force.set(walk));
-                let result = stage_runtime_extras_with(&dest, &extras, from, &mut swap_once);
+                let result = stage_runtime_extras_with(&dest, extras, from, &mut swap_once);
                 crate::resolver::FORCE_WALK.with(|force| force.set(false));
                 assert!(
                     SWAP.with(|swap| swap.borrow().is_none()),
@@ -5361,13 +5359,13 @@ mod tests {
     // and nothing of it reaches the image.
     #[test]
     fn an_nss_module_that_glibc_cannot_load_refuses_the_pack() {
-        let secret = b"{\"auths\":{\"registry\":{\"auth\":\"SECRET\"}}}";
         type Plant = fn(&Path, &Path);
+        let secret = b"{\"auths\":{\"registry\":{\"auth\":\"SECRET\"}}}";
         let cases: [(&str, Plant, &str); 6] = [
             (
                 "a link to a host secret",
                 |module, outside| {
-                    std::os::unix::fs::symlink(outside.join("config.json"), module).unwrap()
+                    std::os::unix::fs::symlink(outside.join("config.json"), module).unwrap();
                 },
                 "that file is not an ELF",
             ),
@@ -5381,7 +5379,7 @@ mod tests {
                         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
                         0,
                     )
-                    .unwrap()
+                    .unwrap();
                 },
                 "that is not a regular file",
             ),
@@ -5484,7 +5482,7 @@ mod tests {
         assert!(err.contains("has the soname ../../ESCAPED.so,"), "{err}");
         // A long soname shows only its first SONAME_SHOWN_MAX bytes, then what was cut.
         let _ = fs::remove_dir_all(&dest);
-        let long = [&b"../"[..], &[b'a'; 100_000]].concat();
+        let long = [&b"../"[..], &b"a".repeat(100_000)].concat();
         let whole = tiny_dso_bytes(62, Some(&long));
         make_file(&under(&dest, Path::new(lib)), &whole[..whole.len() - 1]);
         let err = format!("{:#}", generate_ld_cache(&dest, &res).unwrap_err());
@@ -5634,7 +5632,7 @@ mod tests {
             after_walk: |_: &Path| {},
             after_check: truncate,
         };
-        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
+        let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed in place since scratchsmith read it")
@@ -5667,7 +5665,7 @@ mod tests {
             after_walk: |_: &Path| {},
             after_check: swap,
         };
-        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
+        let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
         result.unwrap();
         let dir = res.libs[0].path.parent().unwrap();
         assert_eq!(
@@ -5694,7 +5692,7 @@ mod tests {
             after_walk: |_: &Path| {},
             after_check: write_in_place,
         };
-        let result = stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
+        let result = stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
         let msg = format!("{:#}", result.unwrap_err());
         assert!(
             msg.contains("changed while scratchsmith packed it"),
@@ -5743,7 +5741,7 @@ mod tests {
                 after_check: |_: &Path| {},
             };
             let result =
-                stage_default_includes_with(&res, &dest, &NssSelection::default(), &mut hooks);
+                stage_default_includes_with(&res, &dest, NssSelection::default(), &mut hooks);
             crate::resolver::FORCE_WALK.with(|force| force.set(false));
             assert!(
                 walk_files(&dest)

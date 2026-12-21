@@ -219,9 +219,10 @@ fn build_rootfs(
     };
     let (real, named) = locate_binary(binary, opts)?;
     // What a message calls it.
-    let binary = match opts.sysroot.is_host() {
-        true => binary,
-        false => real.as_path(),
+    let binary = if opts.sysroot.is_host() {
+        binary
+    } else {
+        real.as_path()
     };
     let root = opts.sysroot.path();
     #[cfg(test)]
@@ -247,14 +248,15 @@ fn build_rootfs(
     if !opts.sysroot.is_host() {
         refuse_for_sysroot(binary, info, opts.sysroot.path())?;
     }
-    let strip = match opts.strip {
-        true => Some(strip_program(
+    let strip = if opts.strip {
+        Some(strip_program(
             binary,
             info,
             !opts.sysroot.is_host(),
             tool_runs,
-        )?),
-        false => None,
+        )?)
+    } else {
+        None
     };
     let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
@@ -1149,7 +1151,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         warnings,
         sbom,
         scan,
-        packages: report_packages(&opts.packages, owners),
+        packages: report_packages(opts.packages, owners),
         clock,
     };
     Ok((delivered, common))
@@ -1259,7 +1261,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         match user.split(':').next() {
             Some("") => crate::stderr::line(format_args!("warning: {EMPTY_UID_DEPRECATION}")),
             Some(uid) if uid.trim().is_empty() => {
-                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"))
+                crate::stderr::line(format_args!("warning: {BLANK_UID_DEPRECATION}"));
             }
             _ => {}
         }
@@ -1288,7 +1290,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         scan,
         interpreter,
         libc,
-        packages: report_packages(&opts.packages, owners),
+        packages: report_packages(opts.packages, owners),
         clock,
     })
 }
@@ -1493,9 +1495,10 @@ fn linked_name_warning(
     // would run when pasted.
     let fix = match (shell_word(named), builds_image) {
         (Some(word), true) => {
-            let flag = match keeps_link {
-                true => "",
-                false => "--symlinks copy-unsafe ",
+            let flag = if keeps_link {
+                ""
+            } else {
+                "--symlinks copy-unsafe "
             };
             format!("add `{flag}--entrypoint {word}`.")
         }
@@ -1513,26 +1516,28 @@ fn linked_name_warning(
                 None => "give the link a UTF-8 path, as an entrypoint is text, then ",
             };
             let keep = keep_the_link(keeps_link);
-            match builds_image {
-                true => format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}"),
-                false => format!(
+            if builds_image {
+                format!("{rename}{keep}make the link the entrypoint.{NO_COMMAND}")
+            } else {
+                format!(
                     "{rename}{keep}make the link the entrypoint of the image you build from \
                      this tree. An --entrypoint flag stops this warning.{NO_COMMAND}"
-                ),
+                )
             }
         }
     };
-    Some(match builds_image {
-        true => format!(
+    Some(if builds_image {
+        format!(
             "{shown} is a link to {real}, and the image runs {real}. A program that acts on \
              the name it runs as, such as busybox, runs as {real_name} there. To run it as \
              {name}, {fix}"
-        ),
-        false => format!(
+        )
+    } else {
+        format!(
             "{shown} is a link to {real}, and the staged entrypoint is {real}. A program that \
              acts on the name it runs as, such as busybox, runs as {real_name} when that is the \
              entrypoint. To run it as {name}, {fix}"
-        ),
+        )
     })
 }
 
@@ -1540,9 +1545,10 @@ const NO_COMMAND: &str =
     " The link's path holds characters that cannot be pasted safely, so no command is given.";
 
 fn keep_the_link(keeps_link: bool) -> &'static str {
-    match keeps_link {
-        true => "",
-        false => "keep the link with `--symlinks copy-unsafe` and ",
+    if keeps_link {
+        ""
+    } else {
+        "keep the link with `--symlinks copy-unsafe` and "
     }
 }
 
@@ -2298,12 +2304,6 @@ mod tests {
         // TASK-455. The gates read each library again by path, so a file swapped in after the
         // walk chose what they judged. They now take what the resolver read.
         use crate::test_support::optional;
-        let host = |lib: &str| std::fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
-        let libz = optional!(
-            host("libz.so.1").ok(),
-            "no host libz to read a DT_SONAME from"
-        );
-        let other = optional!(host("libm.so.6").ok(), "no host libm to swap in");
         // The program is scripted: it names libz by its development link, so only the DT_SONAME
         // of the file gives the name `libz.so.1`. Each library is read by the real reader.
         struct Program(PathBuf);
@@ -2337,6 +2337,12 @@ mod tests {
                 resolver::GoblinSource.read_object_in(root, path, regular_only)
             }
         }
+        let host = |lib: &str| std::fs::canonicalize(Path::new("/lib/x86_64-linux-gnu").join(lib));
+        let libz = optional!(
+            host("libz.so.1").ok(),
+            "no host libz to read a DT_SONAME from"
+        );
+        let other = optional!(host("libm.so.6").ok(), "no host libm to swap in");
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let exe = root.join("app/exe");
@@ -2708,6 +2714,7 @@ mod tests {
 
     #[test]
     fn shell_word_gives_a_word_only_for_an_allowlisted_path() {
+        use std::os::unix::ffi::OsStrExt;
         // TASK-615: a word only for ASCII letters, digits, space and `/ . _ + -`. Every other
         // character, of any shell's syntax or not ASCII, gives none, so the fix comes in words.
         for b in 0u8..128 {
@@ -2724,7 +2731,6 @@ mod tests {
             let path = format!("/srv/a{c}b/id");
             assert_eq!(shell_word(Path::new(&path)), None, "{path:?}");
         }
-        use std::os::unix::ffi::OsStrExt;
         let lossy = Path::new(std::ffi::OsStr::from_bytes(b"/a b\xffc"));
         assert_eq!(shell_word(lossy), None);
         // Plain stays bare; a space, a `+` or a `...` (nushell expands it) takes quotes.
