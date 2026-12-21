@@ -38,7 +38,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/test_support.rs`: `skip_required`/`skip_optional`, the only allowed test skips, and the CI strict-skip gate. It also holds `ended` (a stopped process is gone) and the `required!`/`optional!` probe macros for unit tests. Its `check_schema_goldens` compares the contract's JSON Schema goldens.
 - `src/platform.rs`: the `os/arch[/variant]` value of `unpack --platform`, and the Docker OS/arch/variant alias table (`normalized`) that `unpack`'s `manifest.json` cross-check uses too.
 - `src/{graph,diff,unpack,verify}.rs`: the `graph`, `diff`, `unpack` and `verify` subcommands. `unpack` reads untrusted image layers. Its submodules are in `src/unpack/`: the limits and `shown` for archive text are in `limits.rs`, and the file-descriptor walk is in `walk.rs`.
-- `src/report/`: the text and `--format json` reports, one private submodule per report type, re-exported from `mod.rs`. `mod.rs` holds the `TextReport` and `JsonReport` traits, `shown` for untrusted values, and `json_reports!`, the list of reports and their schema goldens. `size` holds `parse_size` and `human_size`.
+- `src/report.rs`: the text and `--format json` reports, with one private submodule per report type in `src/report/`, re-exported here. It holds the `TextReport` and `JsonReport` traits, `shown` for untrusted values, and `json_reports!`, the list of reports and their schema goldens. `size` holds `parse_size` and `human_size`.
 - `src/{cli,lint,doctor,config}.rs` · `tests/`: integration tests.
 
 ## Hard rules
