@@ -261,7 +261,7 @@ fn add_binary_stages_the_added_elf_with_its_libraries() {
     assert!(out.join("bin/bash").is_file(), "bash not staged");
     // Every library bash needs is in the tree, at the path it was resolved to.
     let theirs = resolve(bash, &Sysroot::new("/")).unwrap();
-    assert!(!theirs.libs.is_empty());
+    assert!(!theirs.libs.is_empty(), "bash resolved no libraries");
     for lib in &theirs.libs {
         let image = out.join(lib.path.strip_prefix("/").unwrap());
         assert!(image.exists(), "{} not staged", lib.path.display());

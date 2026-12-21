@@ -606,7 +606,7 @@ fn two_packs_of_one_source_give_the_same_layer() {
         assert!(out.status.success(), "{run}: {}", stderr(&out));
         layers.push(layer_digests(&archive));
     }
-    assert!(!layers[0].is_empty());
+    assert!(!layers[0].is_empty(), "no layer in the archive");
     assert_eq!(layers[0], layers[1]);
 }
 
