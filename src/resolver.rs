@@ -813,6 +813,17 @@ impl Resolution {
         }
     }
 
+    /// Each edge whose soname is a path, with the path it names and the real file there, both
+    /// on the host. The loader opens that path and searches nothing, so the image needs it. From
+    /// the edges, as `libs` keeps one name per real file.
+    pub(crate) fn named_by_path(&self) -> impl Iterator<Item = (&DepEdge, PathBuf, &Path)> {
+        let by_path = self.edges.iter().filter(|e| !is_bare(&e.soname));
+        by_path.filter_map(|e| {
+            let dir = e.from.parent().unwrap_or(Path::new("/"));
+            Some((e, named_path(&e.soname, dir, self.root()), e.to.as_deref()?))
+        })
+    }
+
     /// The loader's image path, rendered for a report. `None` when the ELF carries no
     /// `PT_INTERP`. Both the `pack` and `graph` reports publish this under the same
     /// `interpreter` JSON key, and a consumer can compare the two, so they render it once
@@ -3105,7 +3116,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // The loader opens `found` by that path, and a bare name is the only kind the
-    // stager does not already place there (a slash-name gets its soname link).
+    // stager does not already place there (`named_by_path` gives it a slash-name's).
     fn link(&mut self, name: &str, hit: &Hit) {
         let Hit { real, found } = hit;
         if is_bare(name)
@@ -4062,12 +4073,7 @@ fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib
 // not a bare name, and is resolved directly (rerooted / origin-relative).
 fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) -> Option<PathBuf> {
     if !is_bare(soname) {
-        let p = Path::new(soname);
-        let candidate = if p.is_absolute() {
-            reroot(root, p)
-        } else {
-            origin_dir.join(p)
-        };
+        let candidate = named_path(soname, origin_dir, root);
         return exists_in(root, &candidate).then_some(candidate);
     }
     search
@@ -4076,9 +4082,19 @@ fn find_lib(soname: &str, search: &[PathBuf], origin_dir: &Path, root: &Path) ->
         .find(|candidate| exists_in(root, candidate))
 }
 
+// The path a soname with a slash names (see `find_lib`).
+fn named_path(soname: &str, origin_dir: &Path, root: &Path) -> PathBuf {
+    let p = Path::new(soname);
+    if p.is_absolute() {
+        reroot(root, p)
+    } else {
+        origin_dir.join(p)
+    }
+}
+
 /// Whether ld.so looks `name` up on the search path. A name with a `/` is a path, which it
 /// opens as named and never searches (glibc's `_dl_map_object`, musl's `load_library`).
-fn is_bare(name: &str) -> bool {
+pub(crate) fn is_bare(name: &str) -> bool {
     !name.contains('/')
 }
 

@@ -278,6 +278,81 @@ fn pack_warns_about_dlopen_and_include_stages_extra_libs() {
     );
 }
 
+// TASK-672. A relative `--include` path starts at the binary's directory, so its link does too:
+// beside the library it would be `plugins/plugins/libplugin.so.1`, a directory that is not there.
+#[test]
+fn an_include_path_with_a_directory_loads_in_the_image() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let p = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for sub in ["real", "plugins"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    std::os::unix::fs::symlink("plugins", dir.join("linkdir")).unwrap();
+    std::fs::write(dir.join("plug.c"), "int plug(void){return 42;}").unwrap();
+    // The program opens its one argument.
+    std::fs::write(
+        dir.join("main.c"),
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc,char**argv){void*h=dlopen(argv[argc-1],RTLD_NOW);\
+         if(!h){fprintf(stderr,\"%s\\n\",dlerror());return 2;}\
+         return ((int(*)(void))dlsym(h,\"plug\"))()==42?0:1;}",
+    )
+    .unwrap();
+    for lib in ["plugins/libplugin.so.1.2", "real/libother.so.1.0"] {
+        cc(&["-shared", "-fPIC", "-o", &p(lib), &p("plug.c")]);
+    }
+    std::os::unix::fs::symlink("libplugin.so.1.2", dir.join("plugins/libplugin.so.1")).unwrap();
+    std::os::unix::fs::symlink("../real/libother.so.1.0", dir.join("plugins/libother.so")).unwrap();
+    cc(&["-o", &p("app"), &p("main.c"), "-ldl"]);
+
+    let runs = chroot_available();
+    for (i, include) in [
+        "plugins/libplugin.so.1",
+        "./plugins/libplugin.so.1.2",
+        "plugins/libother.so",
+        "linkdir/libplugin.so.1",
+        "real/../plugins/libplugin.so.1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let config = p(&format!("config{i}.toml"));
+        std::fs::write(&config, format!("include = [\"{include}\"]\n")).unwrap();
+        for (how, args) in [
+            ("cli", ["--include", include]),
+            ("config", ["--config", &config]),
+        ] {
+            let rootfs = dir.join(format!("rootfs-{how}{i}"));
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", rootfs.to_str().unwrap()])
+                .args(args)
+                .arg(dir.join("app"))
+                .output()
+                .expect("run scratchsmith");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{how} {include}: {stderr}");
+            if !runs {
+                continue;
+            }
+            std::fs::create_dir_all(rootfs.join("proc")).unwrap();
+            let out = in_rootfs(&rootfs, &dir.join("app"))
+                .arg(dir.join(include))
+                .output()
+                .expect("run unshare");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{how} {include}: {stderr}");
+        }
+    }
+    if !runs {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+}
+
 #[test]
 fn a_missing_library_shows_in_the_graph_and_stops_the_pack() {
     if !cc_available() {
