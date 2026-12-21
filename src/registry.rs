@@ -32,9 +32,12 @@ pub fn push_to_registry(
     let reference: Reference = if untagged {
         untagged_reference(reference)?
     } else {
-        reference
-            .parse()
-            .with_context(|| format!("invalid image reference {reference:?}"))?
+        reference.parse().with_context(|| {
+            format!(
+                "invalid image reference {}",
+                crate::display::quoted(reference)
+            )
+        })?
     };
     if let Some(digest) = reference.digest() {
         crate::stderr::line(format_args!("warning: {}", digest_push_deprecation(digest)));
@@ -206,7 +209,7 @@ pub struct Pushed {
 pub fn untagged_reference(raw: &str) -> Result<Reference> {
     let reference: Reference = raw
         .parse()
-        .with_context(|| format!("invalid image reference {raw:?}"))?;
+        .with_context(|| format!("invalid image reference {}", crate::display::quoted(raw)))?;
     let shown = crate::display::escape_for_display(raw);
     if reference.digest().is_some() {
         bail!(
@@ -307,7 +310,7 @@ pub struct Resolved {
 pub fn parse_image_reference(image: &str) -> Result<Reference> {
     image
         .parse()
-        .with_context(|| format!("invalid image reference {image:?}"))
+        .with_context(|| format!("invalid image reference {}", crate::display::quoted(image)))
         .map_err(crate::error::usage)
 }
 
@@ -385,14 +388,19 @@ pub fn push_index(target: &str, sources: &[String]) -> Result<IndexOutcome> {
     }
     let target_ref: Reference = target
         .parse()
-        .with_context(|| format!("invalid target reference {target:?}"))
+        .with_context(|| {
+            format!(
+                "invalid target reference {}",
+                crate::display::quoted(target)
+            )
+        })
         .map_err(crate::error::usage)?;
     let source_refs = sources
         .iter()
         .map(|s| {
             let r: Reference = s
                 .parse()
-                .with_context(|| format!("invalid source reference {s:?}"))
+                .with_context(|| format!("invalid source reference {}", crate::display::quoted(s)))
                 .map_err(crate::error::usage)?;
             // An image index references its children by digest, resolved within the
             // repository it was pulled from — so every source must be in the target's

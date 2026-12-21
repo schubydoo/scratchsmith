@@ -815,14 +815,20 @@ fn parse_records(stdout: &str) -> Result<Vec<(String, String)>> {
         // A stanza names the package bare. A qualified name here would take a second
         // qualifier below (`name:arch:arch`), so only one part is a name in this field.
         if name.contains(':') || !is_package_name(name) {
-            bail!("dpkg reported a package name that is not one: {name:?}");
+            bail!(
+                "dpkg reported a package name that is not one: {}",
+                crate::display::quoted(name)
+            );
         }
         // The second architecture of a name is qualified. The architecture goes into the
         // file name too, so it gets the same character check as the name.
         let file = if records.iter().any(|(f, _)| f == name) {
             let arch = field("Architecture").unwrap_or("unknown");
             if arch.contains(':') || !is_package_name(arch) {
-                bail!("dpkg reported an architecture that is not one: {arch:?}");
+                bail!(
+                    "dpkg reported an architecture that is not one: {}",
+                    crate::display::quoted(arch)
+                );
             }
             format!("{name}:{arch}")
         } else {
@@ -2114,11 +2120,7 @@ mod tests {
             alone,
             [("libfake1:arm64".into(), owned.to_string_lossy().into())]
         );
-        // SAFETY: sysconf takes no pointer and touches no memory of ours.
-        let arg_max = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).unwrap();
-        // The kernel caps the exec limit at 6 MiB, and glibc reports about 2^62 under
-        // `ulimit -s unlimited`.
-        let arg_max = arg_max.min(6 << 20);
+        let arg_max = crate::proc::tests::exec_limit();
         // Unowned paths past ARG_MAX, the owned one in the middle. Not under /usr, so no
         // short spelling is looked up for them.
         let pad = "x".repeat(200);

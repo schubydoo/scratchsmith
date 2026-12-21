@@ -77,8 +77,8 @@ test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value
-does not turn the gate off. The gate lives in `src/test_support.rs`, which the unit tests and
-`tests/common` share.
+does not turn the gate off. The gate lives in `src/test_support.rs`, which the unit tests,
+`tests/common` and the golden tests share.
 
 The `--sbom` test is a special case. It runs with `syft` and without it. With `syft` present,
 the test asserts success. With `syft` absent, it asserts a clean "missing syft must fail"
@@ -172,7 +172,8 @@ A change that breaks one of these is wrong, even with every test green:
    The JSON Schemas of the `--format json` reports and of `scratchsmith.toml` are goldens too,
    `tests/*.schema.json`. After a reviewed report or config change, regenerate them with
    `BLESS=1 cargo test --lib schema_golden`. Doc comments are not in them. A new `--format json`
-   report (a new `emit` call) gets a line in `report_schema_goldens_match`.
+   report (a new `emit` call) gets a line in `json_reports!` in `src/report.rs`, and does not
+   compile without one. Under `CI`, each golden check refuses `BLESS`.
    The `usage diff (CLI contract)` job compares the regenerated `tests/scratchsmith.usage.kdl`
    with the spec of the last release and fails on a breaking change. Such a change needs the
    deprecation cycle in [COMPATIBILITY.md](COMPATIBILITY.md). The removal at the end of that
@@ -181,8 +182,8 @@ A change that breaks one of these is wrong, even with every test green:
    prints a warning that the released spec changed, and the maintainer reviews it.
    After a usage version bump, regenerate `tests/scratchsmith.usage.kdl` with
    `BLESS=1 cargo test --test usage_spec`. Then regenerate the released spec from the last tag.
-   Export the tag to a temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock` and
-   `tests/usage_spec.rs` into it, and run
+   Export the tag to a temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock`,
+   `src/test_support.rs` and `tests/usage_spec.rs` into it, and run
    `BLESS=1 cargo test --test usage_spec usage_spec_matches_the_golden` there. Then copy its
    `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`.
 3. **Add a changeset** for any user-facing change (see below).
@@ -212,8 +213,9 @@ and a one-line summary. A `major` fragment bumps the major version, so read
 [COMPATIBILITY.md](COMPATIBILITY.md) before you write one. A deprecation ships two fragments:
 one `minor` for the warning that it adds, and one `deprecated` for the notice.
 
-Internal-only PRs (CI, refactor, tests, non-user-facing docs) need no fragment. Apply
-the **`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
+Internal-only PRs (CI, refactor, tests, docs with no behavior change) need no fragment.
+A docs-only PR needs none even when users read those docs (`README.md`, `docs/`). Apply the
+**`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
 
 > Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
 > picks up a merged fragment, and that fragment ships once the PR merges. The changeset

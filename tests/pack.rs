@@ -2705,9 +2705,9 @@ fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
     assert_eq!(tree(&under), tree(&host));
 }
 
-// TASK-486: the order of the report's `warnings`, with one from each step that can warn: the
-// CLI, the binary, its libraries, the staged tree, the files the flags add, the package lookup
-// and the image config.
+// TASK-486: the order of the report's `warnings`, with one each from the CLI, the binary, its
+// libraries, the staged tree, the files the flags add, the package lookup and the image config.
+// tests/cli.rs has the order of the package-record warnings.
 #[test]
 fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
     if !cc_available() || glibc_fixture().is_none() {

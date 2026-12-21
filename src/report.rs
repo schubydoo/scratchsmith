@@ -275,17 +275,24 @@ pub struct VerifyReport {
 impl TextReport for VerifyReport {
     /// Human-readable rendering (the `--format text` output).
     fn to_text(&self) -> String {
-        let mut out = format!("verified signature: {}\n", self.image);
+        // The identity and the issuer are free text from the command line, which a CI job can
+        // fill from an input it did not write. oci-client parsed the two references and checked
+        // the digest, so those hold no control character, but nothing here enforces that.
+        let mut out = format!("verified signature: {}\n", shown(&self.image));
         if self.identity_is_regexp {
             out.push_str(&format!(
                 "  signed by an identity that matches {}\n",
-                self.identity
+                shown(&self.identity)
             ));
         } else {
-            out.push_str(&format!("  signed by the identity {}\n", self.identity));
+            out.push_str(&format!(
+                "  signed by the identity {}\n",
+                shown(&self.identity)
+            ));
         }
-        out.push_str(&format!("  issued by {}\n", self.issuer));
+        out.push_str(&format!("  issued by {}\n", shown(&self.issuer)));
         if let Some(kind) = &self.attestation {
+            // Trusted: one of scratchsmith's own words (`SbomFormat::cosign_predicate_type`).
             out.push_str(&format!(
                 "verified attestation: {kind} SBOM, same identity and issuer\n"
             ));
@@ -296,9 +303,10 @@ impl TextReport for VerifyReport {
         );
         if let Some(digest) = &self.tag_digest {
             out.push_str(&format!(
-                "note: {} is a tag. It pointed to {digest} when verify ran. A tag can move, so \
-                 pin the digest.\n",
-                self.requested
+                "note: {} is a tag. It pointed to {} when verify ran. A tag can move, so pin \
+                 the digest.\n",
+                shown(&self.requested),
+                shown(digest)
             ));
         }
         if self.kind == crate::registry::ManifestKind::Index {
@@ -405,8 +413,9 @@ impl TextReport for DepGraphReport {
     }
 }
 
-// Names, ids and the interpreter in the graph tree come out of the packed binary and its
-// search paths, so a line break in one would forge a line of the tree.
+// An untrusted value for a report line. Names, ids and the interpreter in the graph tree come
+// out of the packed binary and its search paths, so a line break in one would forge a line of
+// the tree.
 fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     crate::display::escape_if_line_breaking(text)
 }
@@ -600,15 +609,43 @@ pub struct UnpackReport {
 impl TextReport for UnpackReport {
     /// Human-readable rendering (the `--format text` output).
     fn to_text(&self) -> String {
+        // Both paths come from the command line, but a script can take the archive's name from
+        // a download or a glob, so neither is trusted to hold no line break.
         format!(
             "unpacked {} layer{} ({} files) from {} into {}",
             self.layers,
             if self.layers == 1 { "" } else { "s" },
             self.files,
-            self.source,
-            self.dir
+            shown(&self.source),
+            shown(&self.dir)
         )
     }
+}
+
+/// A report that `cli::emit` may print. Only `json_reports!` implements it, so a report with no
+/// schema golden does not compile there.
+pub(crate) trait JsonReport: TextReport + Serialize {}
+
+// Each `--format json` report and the golden of its JSON Schema, `tests/<golden>`.
+macro_rules! json_reports {
+    ($($report:ty => $golden:literal,)+) => {
+        $(impl JsonReport for $report {})+
+
+        #[cfg(test)]
+        fn report_schemas() -> Vec<(&'static str, serde_json::Value)> {
+            vec![$(($golden, tests::schema::<$report>()),)+]
+        }
+    };
+}
+
+json_reports! {
+    PackReport => "pack_report.schema.json",
+    IndexReport => "index_report.schema.json",
+    VerifyReport => "verify_report.schema.json",
+    LintReport => "lint_report.schema.json",
+    DepGraphReport => "graph_report.schema.json",
+    DiffReport => "diff_report.schema.json",
+    UnpackReport => "unpack_report.schema.json",
 }
 
 #[cfg(test)]
@@ -1480,6 +1517,50 @@ mod tests {
     }
 
     #[test]
+    fn verify_and_unpack_text_escape_every_untrusted_value() {
+        // One different value per field, so a field that stays raw or goes missing is named.
+        let evil = |field: &str| format!("{field}\nerror: forged\x1b[2J\u{202e}");
+        let verify = |identity_is_regexp| {
+            VerifyReport {
+                requested: evil("requested"),
+                image: evil("image"),
+                kind: crate::registry::ManifestKind::Image,
+                identity: evil("identity"),
+                identity_is_regexp,
+                issuer: evil("issuer"),
+                signature: true,
+                attestation: None,
+                tag_digest: Some(evil("digest")),
+            }
+            .to_text()
+        };
+        let verify_fields = ["requested", "image", "identity", "issuer", "digest"];
+        let unpack = UnpackReport {
+            source: evil("source"),
+            dir: evil("dir"),
+            layers: 1,
+            files: 1,
+            stripped_setid: vec![],
+            warnings: vec![],
+        }
+        .to_text();
+        for (text, lines, fields) in [
+            (verify(false), 5, &verify_fields[..]),
+            (verify(true), 5, &verify_fields[..]),
+            (unpack, 1, &["source", "dir"][..]),
+        ] {
+            assert_eq!(text.lines().count(), lines, "{text:?}");
+            for field in fields {
+                let shown = format!("{field}\\nerror: forged\\u{{1b}}[2J\\u{{202e}}");
+                assert!(text.contains(&shown), "{field}: {text:?}");
+            }
+            for line in text.lines() {
+                assert!(!line.chars().any(crate::display::breaks_a_line), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
     fn lint_report_schema_is_stable() {
         // `lint --format json` is a contract (v2.1): pin the top-level and `hardening` key
         // sets, so an added, removed or renamed field is caught here.
@@ -1607,25 +1688,18 @@ mod tests {
     }
 
     // The `--format json` contract: each report's JSON Schema, as serde writes it, against
-    // its golden. See `check_schema_goldens` for the failure and the regen. A new report (a
-    // new `emit` call in `cli.rs`) gets a line here.
+    // its golden. See `check_schema_goldens` for the failure and the regen. The list is
+    // `json_reports!`.
     #[test]
     fn report_schema_goldens_match() {
-        fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-            let generator = schemars::generate::SchemaSettings::default()
-                .for_serialize()
-                .into_generator();
-            serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
-        }
-        crate::test_support::check_schema_goldens(vec![
-            ("pack_report.schema.json", schema::<PackReport>()),
-            ("index_report.schema.json", schema::<IndexReport>()),
-            ("verify_report.schema.json", schema::<VerifyReport>()),
-            ("lint_report.schema.json", schema::<LintReport>()),
-            ("graph_report.schema.json", schema::<DepGraphReport>()),
-            ("diff_report.schema.json", schema::<DiffReport>()),
-            ("unpack_report.schema.json", schema::<UnpackReport>()),
-        ]);
+        crate::test_support::check_schema_goldens(report_schemas());
+    }
+
+    pub(super) fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+        let generator = schemars::generate::SchemaSettings::default()
+            .for_serialize()
+            .into_generator();
+        serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
     }
 
     // schemars writes a unit enum three ways, by which variants have a doc comment. The
