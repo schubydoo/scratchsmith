@@ -2,18 +2,19 @@
 //! (not by scraping host `ldd`). The correctness core.
 //!
 //! Two halves, both here: `parse_elf_info` reads the raw dynamic-linking facts out of an
-//! ELF, and `resolve_with` turns each soname into a real path by searching DT_RPATH (the
+//! ELF, and `resolve_with` turns each soname into a real path by searching `DT_RPATH` (the
 //! object's own, then its ancestors' — RPATH is transitive, and all of it is ignored when
-//! the object also declares RUNPATH), then its own DT_RUNPATH, then the sysroot default dirs.
+//! the object also declares RUNPATH), then its own `DT_RUNPATH`, then the sysroot default dirs.
 //! Each RPATH or RUNPATH string is split on ':' into entries, and `$ORIGIN`, `$LIB` and
 //! `$PLATFORM` are expanded inside each entry, not searched. After all split entries miss, a
 //! string that holds ':' is also tried whole as one directory, before the default dirs. ld.so
-//! finds a library there only through the image's ld.so.cache, so a DT_NEEDED file counts only
+//! finds a library there only through the image's ld.so.cache, so a `DT_NEEDED` file counts only
 //! when ldconfig caches it under the NEEDED name. An `--include` file there counts as in 1.x.
 
 use crate::display::{escape_for_display, printable, quoted};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 use std::path::{Path, PathBuf};
 
 /// How a binary is linked — decides whether it needs dependency staging at all.
@@ -32,17 +33,17 @@ pub enum Linking {
 /// RUNPATH is not inherited by a library's own dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElfInfo {
-    /// Program interpreter (PT_INTERP) — the dynamic loader. Absent for static
-    /// binaries and shared objects. Not listed in DT_NEEDED, so it must be staged
+    /// Program interpreter (`PT_INTERP`) — the dynamic loader. Absent for static
+    /// binaries and shared objects. Not listed in `DT_NEEDED`, so it must be staged
     /// explicitly; omitting it is the "exit 127 in an empty container" bug.
     pub interpreter: Option<String>,
-    /// DT_NEEDED: direct shared-library dependencies, by soname.
+    /// `DT_NEEDED`: direct shared-library dependencies, by soname.
     pub needed: Vec<String>,
-    /// DT_RPATH: deprecated search paths; searched transitively, only when no RUNPATH.
+    /// `DT_RPATH`: deprecated search paths; searched transitively, only when no RUNPATH.
     pub rpaths: Vec<String>,
-    /// DT_RUNPATH: object-local search paths; not inherited by this object's deps.
+    /// `DT_RUNPATH`: object-local search paths; not inherited by this object's deps.
     pub runpaths: Vec<String>,
-    /// DT_SONAME: this object's own soname, if it declares one.
+    /// `DT_SONAME`: this object's own soname, if it declares one.
     pub soname: Option<String>,
     /// 64-bit ELF. Picks the fallback value of `$LIB` (lib64 vs lib) during resolution.
     pub is_64: bool,
@@ -82,8 +83,9 @@ impl std::fmt::Display for Libc {
 }
 
 impl ElfInfo {
-    /// A binary is static when it has neither an interpreter nor any DT_NEEDED
+    /// A binary is static when it has neither an interpreter nor any `DT_NEEDED`
     /// entries — nothing to resolve, so it packs as a single file.
+    #[must_use]
     pub fn linking(&self) -> Linking {
         if self.interpreter.is_none() && self.needed.is_empty() {
             Linking::Static
@@ -94,6 +96,7 @@ impl ElfInfo {
 
     /// True when the interpreter is the musl loader. musl differs from glibc (no NSS, no
     /// ld.so.cache, libc is the loader), so a musl binary takes the musl resolver walk.
+    #[must_use]
     pub fn is_musl(&self) -> bool {
         self.interpreter
             .as_deref()
@@ -101,11 +104,15 @@ impl ElfInfo {
     }
 
     /// The libc a program loads through: musl for a musl loader, glibc for any other, and
-    /// `None` for a file with no PT_INTERP (a static program or a library).
+    /// `None` for a file with no `PT_INTERP` (a static program or a library).
+    #[must_use]
     pub fn uses_libc(&self) -> Option<Libc> {
-        self.interpreter.as_ref().map(|_| match self.is_musl() {
-            true => Libc::Musl,
-            false => Libc::Glibc,
+        self.interpreter.as_ref().map(|_| {
+            if self.is_musl() {
+                Libc::Musl
+            } else {
+                Libc::Glibc
+            }
         })
     }
 
@@ -121,12 +128,20 @@ impl ElfInfo {
 }
 
 /// Read an ELF file and extract its dynamic-linking facts.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, does not parse as an ELF, or is past the [`CopyLimit`].
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
     elf_info_of(path, &bytes)
 }
 
 /// [`read_elf_info`] with the open confined to `root`, as [`read_in_root`] opens it.
+///
+/// # Errors
+///
+/// Fails as [`read_elf_info`] and [`read_in_root`] do.
 pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
     elf_info_of(path, &read_in_root(root, path)?)
 }
@@ -135,6 +150,10 @@ pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
 /// opens inside the root, as the resolver's reads do, so a link swapped in after the walk
 /// cannot lead to a host file (TASK-562). There, anything but a regular file is refused
 /// unread. At `/` this is `std::fs::read`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, and under such a root when it is not a regular file.
 pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
     if is_host(root) {
         return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
@@ -188,19 +207,19 @@ struct Copied {
 
 impl Copied {
     fn take(&mut self, what: &str, name: &str) -> Result<String> {
-        self.check_len(what, name)?;
+        Self::check_len(what, name)?;
         self.count(what, name)
     }
 
-    /// A DT_RPATH or DT_RUNPATH string: a `:`-separated list, each entry a path.
+    /// A `DT_RPATH` or `DT_RUNPATH` string: a `:`-separated list, each entry a path.
     fn take_list(&mut self, what: &str, list: &str) -> Result<String> {
         for entry in list.split(':') {
-            self.check_len(what, entry)?;
+            Self::check_len(what, entry)?;
         }
         self.count(what, list)
     }
 
-    fn check_len(&self, what: &str, name: &str) -> Result<()> {
+    fn check_len(what: &str, name: &str) -> Result<()> {
         if name.len() > NAME_MAX {
             return Err(CopyLimit(format!(
                 "a {what} entry is {} bytes long, over the limit of {NAME_MAX}",
@@ -249,6 +268,10 @@ fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error {
 
 /// Parse ELF dynamic-linking facts from in-memory bytes. Split from `read_elf_info` so it is
 /// unit-testable — and fuzzable — on arbitrary input (this is the untrusted binary a user packs).
+///
+/// # Errors
+///
+/// Fails when `bytes` do not parse as an ELF, or are past the [`CopyLimit`].
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     Ok(parse_elf(bytes, false)?.0)
 }
@@ -279,9 +302,10 @@ fn parse_elf(bytes: &[u8], with_versions: bool) -> Result<(ElfInfo, SymbolVersio
         .soname
         .map(|s| copied.take("DT_SONAME", s))
         .transpose()?;
-    let versions = match with_versions {
-        true => versions_of(&elf).unwrap_or_default(),
-        false => SymbolVersions::default(),
+    let versions = if with_versions {
+        versions_of(&elf).unwrap_or_default()
+    } else {
+        SymbolVersions::default()
     };
     let info = ElfInfo {
         interpreter,
@@ -313,7 +337,7 @@ fn libc_kind(elf: &goblin::elf::Elf) -> Option<Libc> {
     let glibc = elf
         .verdef
         .iter()
-        .flat_map(|section| section.iter())
+        .flatten()
         .filter_map(|def| def.iter().next())
         .filter_map(|aux| elf.dynstrtab.get_at(aux.vda_name))
         .any(|name| name.starts_with("GLIBC_"));
@@ -334,12 +358,13 @@ fn references_dlopen(elf: &goblin::elf::Elf) -> bool {
 /// `.go.buildinfo` section when there is one, else the first writable, non-executable
 /// `PT_LOAD`, so a stripped program, or one without section headers, is still found. The
 /// bytes are untrusted: a malformed ELF is `false`, never a panic.
+#[must_use]
 pub fn has_go_build_info(bytes: &[u8]) -> bool {
     use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
     use goblin::elf::section_header::SHT_NOBITS;
     const MAGIC: &[u8] = b"\xff Go buildinf:";
     // Go reads a 32-byte header at a 16-byte-aligned address.
-    const ALIGN: u64 = 16;
+    const ALIGN: usize = 16;
     const HEADER: usize = 32;
     let Ok(elf) = goblin::elf::Elf::parse(bytes) else {
         return false;
@@ -369,15 +394,13 @@ pub fn has_go_build_info(bytes: &[u8]) -> bool {
     };
     let region = &region[..region.len().min(size)];
     // The alignment is of the address; skip to the first aligned one.
-    let skip = usize::try_from(addr.wrapping_neg() % ALIGN).unwrap_or(0);
+    let skip = usize::try_from(addr.wrapping_neg() % ALIGN as u64).unwrap_or(0);
     region
         .get(skip..)
         .unwrap_or_default()
-        .chunks(ALIGN as usize)
+        .chunks(ALIGN)
         .enumerate()
-        .any(|(i, chunk)| {
-            chunk.starts_with(MAGIC) && region.len() - skip - i * ALIGN as usize >= HEADER
-        })
+        .any(|(i, chunk)| chunk.starts_with(MAGIC) && region.len() - skip - i * ALIGN >= HEADER)
 }
 
 /// The symbol versions an ELF object needs from other objects (`DT_VERNEED`) and the ones it
@@ -394,6 +417,10 @@ pub struct SymbolVersions {
 
 /// Read the symbol versions of an ELF object. The bytes are untrusted: a malformed version
 /// section is an error, never a panic, and an object without one has empty lists.
+///
+/// # Errors
+///
+/// Fails when `bytes` do not parse as an ELF, or the names are past the [`CopyLimit`].
 pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
     versions_of(&goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?)
 }
@@ -402,11 +429,11 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
     let name = |offset: usize| elf.dynstrtab.get_at(offset);
     let mut copied = Copied::default();
     let mut versions = SymbolVersions::default();
-    for need in elf.verneed.iter().flat_map(|section| section.iter()) {
+    for need in elf.verneed.iter().flatten() {
         let Some(file) = name(need.vn_file) else {
             continue;
         };
-        for aux in need.iter() {
+        for aux in &need {
             if let Some(version) = name(aux.vna_name) {
                 let pair = (
                     copied.take("DT_VERNEED", file)?,
@@ -416,7 +443,7 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
             }
         }
     }
-    for def in elf.verdef.iter().flat_map(|section| section.iter()) {
+    for def in elf.verdef.iter().flatten() {
         // The first verdaux names the version. The rest name the versions it inherits from,
         // which are defined by entries of their own.
         if let Some(version) = def.iter().next().and_then(|aux| name(aux.vda_name)) {
@@ -428,6 +455,7 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
 
 /// A `GLIBC_x.y` or `GLIBC_x.y.z` version as numbers, so two can be ordered. Any other name,
 /// such as `GLIBC_PRIVATE` or `GLIBC_ABI_DT_RELR`, is `None`.
+#[must_use]
 pub fn glibc_release(version: &str) -> Option<Vec<u32>> {
     let parts: Vec<u32> = version
         .strip_prefix("GLIBC_")?
@@ -459,6 +487,7 @@ pub struct Root(PathBuf);
 
 impl Root {
     /// The host's `/`.
+    #[must_use]
     pub fn host() -> Self {
         Root(PathBuf::from("/"))
     }
@@ -479,11 +508,13 @@ impl Root {
     }
 
     /// Whether this is the host's `/`.
+    #[must_use]
     pub fn is_host(&self) -> bool {
         is_host(&self.0)
     }
 
     /// The root as a path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -517,6 +548,7 @@ pub struct Sysroot {
 
 impl Sysroot {
     /// The root every absolute path is read under.
+    #[must_use]
     pub fn root(&self) -> &Root {
         &self.root
     }
@@ -564,20 +596,21 @@ pub struct ResolvedInterp {
 }
 
 /// One resolved dependency edge: a parent object needed `soname`, which resolved to `to`
-/// (or `None` when it could not be located). Recorded for every DT_NEEDED entry, including
+/// (or `None` when it could not be located). Recorded for every `DT_NEEDED` entry, including
 /// repeats and already-visited targets, so the full graph can be reconstructed without the
 /// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand, by the stager
-/// (`Resolution::opened_paths`), and in `pack` by the working-directory warning and the
-/// `--deny`/`--require` check.
+/// (`Resolution::opened_paths`), in `pack` by the working-directory warning and the
+/// `--deny`/`--require` check, and by the error for unresolved names
+/// (`Resolution::missing_for_display`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
-    /// The DT_NEEDED soname as the loader searched for it.
+    /// The `DT_NEEDED` soname as the loader searched for it.
     pub soname: String,
     /// The child's real path, or `None` when the soname did not resolve.
     pub to: Option<PathBuf>,
-    /// Whether the object's own DT_NEEDED holds the name, not an `--include`.
+    /// Whether the object's own `DT_NEEDED` holds the name, not an `--include`.
     pub declared: bool,
     /// Whether the loader looks for a bare name in the child's own directory, or in the cache
     /// that is built from it, so the image needs the name there. Not when an object already
@@ -708,6 +741,7 @@ pub struct ReadStamp {
 
 impl ReadStamp {
     /// `len` bytes read, and the mtime in `meta`.
+    #[must_use]
     pub fn new(len: u64, meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -755,11 +789,13 @@ impl PinnedFile {
     }
 
     /// The open file.
+    #[must_use]
     pub fn file(&self) -> &std::fs::File {
         &self.file
     }
 
     /// The file as the resolver read it.
+    #[must_use]
     pub fn read(&self) -> ReadStamp {
         self.read
     }
@@ -788,6 +824,7 @@ pub struct Pins(std::collections::BTreeMap<PathBuf, Pin>);
 
 impl Pins {
     /// The open file read at `path`, if one is held.
+    #[must_use]
     pub fn get(&self, path: &Path) -> Option<&PinnedFile> {
         match self.0.get(path)? {
             Pin::Open(pin) => Some(pin),
@@ -796,6 +833,7 @@ impl Pins {
     }
 
     /// The SHA-256 of the bytes read at `path`, for a file past [`MAX_PINS`].
+    #[must_use]
     pub fn digest(&self, path: &Path) -> Option<&[u8; 32]> {
         match self.0.get(path)? {
             Pin::Digest(digest) => Some(digest),
@@ -811,6 +849,7 @@ impl Pins {
     }
 
     /// Whether a file read at `path` is kept, held open or fingerprinted.
+    #[must_use]
     pub fn holds(&self, path: &Path) -> bool {
         self.0.contains_key(path)
     }
@@ -823,11 +862,13 @@ impl Pins {
     }
 
     /// How many files are kept, held open or fingerprinted.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
     /// Whether no file is kept.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -843,6 +884,7 @@ impl Eq for Pins {}
 
 impl Resolution {
     /// The root its files are read under: the `--sysroot` root, or `/`.
+    #[must_use]
     pub fn root(&self) -> &Path {
         self.sysroot.path()
     }
@@ -850,6 +892,7 @@ impl Resolution {
     /// Where a file read from `host` sits in the image: `host` without the sysroot prefix, or
     /// `host` itself when there is no sysroot or the file is outside it (a binary or an
     /// `--include` the user named on the host).
+    #[must_use]
     pub fn image_path(&self, host: &Path) -> PathBuf {
         if self.sysroot.is_host() {
             return host.to_path_buf();
@@ -920,6 +963,7 @@ impl Resolution {
     /// `PT_INTERP`. Both the `pack` and `graph` reports publish this under the same
     /// `interpreter` JSON key, and a consumer can compare the two, so they render it once
     /// here rather than each spelling it out.
+    #[must_use]
     pub fn interpreter_path(&self) -> Option<String> {
         self.interpreter
             .as_ref()
@@ -928,6 +972,7 @@ impl Resolution {
 
     /// The C library the root loads through, for the `libc` field of the `pack` and `graph`
     /// reports. `None` exactly when `interpreter_path` is.
+    #[must_use]
     pub fn libc(&self) -> Option<Libc> {
         self.interpreter.as_ref()?;
         Some(if self.musl.is_some() {
@@ -1046,11 +1091,19 @@ pub trait LinkInfoSource {
     ///   parse ([`UnparsableElf`]). Nothing is known about its dependencies, so treating it as
     ///   a leaf would drop its whole subtree from the resolution without anything landing in
     ///   `Resolution::missing`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read, is a damaged ELF, or is past the [`CopyLimit`].
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
 
     /// [`LinkInfoSource::read`], and what it kept of the regular file it read: the file held
     /// open while a slot under [`MAX_PINS`] is free, else the SHA-256 of its bytes. A scripted
     /// source keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         Ok((self.read(path)?, None))
     }
@@ -1059,6 +1112,10 @@ pub trait LinkInfoSource {
     /// a link swapped in after the in-root walk still resolves inside it. With `regular_only`,
     /// the same open reads anything but a regular file as `Ok(None)`, and does not wait on a
     /// FIFO. A scripted source opens nothing, so it reads as [`LinkInfoSource::read_pinned`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_pinned_in(
         &self,
         _root: &Path,
@@ -1070,18 +1127,30 @@ pub trait LinkInfoSource {
 
     /// [`LinkInfoSource::read`] with the open confined to `root`, as in
     /// [`LinkInfoSource::read_pinned_in`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_in(&self, _root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.read(path)
     }
 
     /// [`LinkInfoSource::read_in`] of a path a stat found regular: a FIFO swapped in since reads
     /// as `Ok(None)`, and is not waited on.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.read_in(root, path)
     }
 
     /// [`LinkInfoSource::read_pinned_in`], and the symbol versions from the same read. A
     /// scripted source reads none, and opens nothing, so it reads no regular file either.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
         let (info, pin) = self.read_pinned_in(root, path, regular_only)?;
         Ok(ObjectRead {
@@ -1190,14 +1259,12 @@ fn object_of(
 
 // The file held open while fewer than `cap` are, else the digest of `bytes`, what was read.
 fn keep(held: Held, bytes: &[u8], cap: usize) -> Pin {
-    match PinnedFile::hold(held, cap) {
-        Some(pin) => Pin::Open(pin),
-        None => {
-            #[cfg(test)]
-            DIGESTS.with(|n| n.set(n.get() + 1));
-            Pin::Digest(sha256(bytes))
-        }
+    if let Some(pin) = PinnedFile::hold(held, cap) {
+        return Pin::Open(pin);
     }
+    #[cfg(test)]
+    DIGESTS.with(|n| n.set(n.get() + 1));
+    Pin::Digest(sha256(bytes))
 }
 
 // Set by a test to a cap that leaves no slot free on its thread, without filling the shared
@@ -1222,6 +1289,7 @@ fn pin_cap() -> usize {
 }
 
 /// The SHA-256 of `bytes`, the fingerprint a file past [`MAX_PINS`] is kept by.
+#[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).into()
@@ -1297,18 +1365,17 @@ fn read_bounded_open(
         // The mtime from before the read, so a write during it shows too.
         let read = ReadStamp::new(bytes.len() as u64, &meta);
         return Ok((bytes, Some((file, read))));
-    } else {
-        // A device or a FIFO: its size is no length to reserve, so grow as bytes arrive.
-        file.take(device_cap.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .with_context(reading)?;
-        if bytes.len() as u64 > device_cap {
-            bail!(
-                "{} is a device or a FIFO that yields more than {device_cap} bytes, so it is \
-                 not read as an ELF",
-                printable(path)
-            );
-        }
+    }
+    // A device or a FIFO: its size is no length to reserve, so grow as bytes arrive.
+    file.take(device_cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(reading)?;
+    if bytes.len() as u64 > device_cap {
+        bail!(
+            "{} is a device or a FIFO that yields more than {device_cap} bytes, so it is \
+             not read as an ELF",
+            printable(path)
+        );
     }
     Ok((bytes, None))
 }
@@ -1323,11 +1390,12 @@ pub(crate) fn open_in(root: &Path, path: &Path, nonblock: bool) -> std::io::Resu
     // NOCTTY: a terminal opened here never becomes scratchsmith's controlling one.
     let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY;
     flags.set(OFlags::NONBLOCK, nonblock);
-    match nonblock {
-        false => open_flags_in(root, path, flags, |p| std::fs::File::open(p)),
-        true => open_flags_in(root, path, flags, |p| {
+    if nonblock {
+        open_flags_in(root, path, flags, |p| {
             Ok(rustix::fs::open(p, flags, rustix::fs::Mode::empty())?.into())
-        }),
+        })
+    } else {
+        open_flags_in(root, path, flags, |p| std::fs::File::open(p))
     }
 }
 
@@ -1366,12 +1434,13 @@ fn open_flags_in(
 // `--sysroot` is canonical, so a relative root is a caller's bug: refuse, never read from the
 // working directory.
 fn refuse_relative_root(root: &Path) -> std::io::Result<()> {
-    match root.is_absolute() {
-        true => Ok(()),
-        false => Err(std::io::Error::new(
+    if root.is_absolute() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("the root {} is not an absolute path", printable(root)),
-        )),
+        ))
     }
 }
 
@@ -1395,12 +1464,15 @@ pub(crate) fn lstat_in(
         return Ok((kind, value));
     }
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let in_root = |dir: &Path| match dir == root {
-        // The root itself: the walk takes no part, so the held fd is the directory.
-        true => root_dir(root).map(std::fs::File::from),
-        false => open_flags_in(root, dir, flags, |_| {
-            Err(std::io::ErrorKind::InvalidInput.into())
-        }),
+    let in_root = |dir: &Path| {
+        if dir == root {
+            // The root itself: the walk takes no part, so the held fd is the directory.
+            root_dir(root).map(std::fs::File::from)
+        } else {
+            open_flags_in(root, dir, flags, |_| {
+                Err(std::io::ErrorKind::InvalidInput.into())
+            })
+        }
     };
     // The root, or a path that ends in `..`, names a directory with no entry of its own to ask.
     let (Some(parent), Some(name)) = (path.parent().filter(|_| path != root), path.file_name())
@@ -1450,9 +1522,10 @@ impl Drop for HeldRoot {
 pub(crate) fn hold_root(root: &Path) -> HeldRoot {
     use rustix::fs::{Mode, OFlags};
     let at = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let opened = match root.is_absolute() && !is_host(root) {
-        true => rustix::fs::open(root, at, Mode::empty()).ok(),
-        false => None,
+    let opened = if root.is_absolute() && !is_host(root) {
+        rustix::fs::open(root, at, Mode::empty()).ok()
+    } else {
+        None
     };
     let held = opened.map(|fd| (root.to_path_buf(), fd));
     HeldRoot(
@@ -1493,9 +1566,10 @@ thread_local!(static OPENAT2_ERRNO: std::cell::Cell<Option<rustix::io::Errno>> =
 
 fn openat2_fails() -> Option<rustix::io::Errno> {
     #[cfg(test)]
-    return match FORCE_WALK.with(std::cell::Cell::get) {
-        true => Some(rustix::io::Errno::NOSYS),
-        false => OPENAT2_ERRNO.with(std::cell::Cell::get),
+    return if FORCE_WALK.with(std::cell::Cell::get) {
+        Some(rustix::io::Errno::NOSYS)
+    } else {
+        OPENAT2_ERRNO.with(std::cell::Cell::get)
     };
     #[cfg(not(test))]
     None
@@ -1608,7 +1682,7 @@ fn both_ways<T>(
     // The kernel's `..` step fails with EAGAIN when any rename races it: try again.
     let kernel = loop {
         match rustix::fs::openat2(dir()?, rel, flags, Mode::empty(), resolve) {
-            Err(Errno::AGAIN) => continue,
+            Err(Errno::AGAIN) => {}
             other => break other.map(&opened),
         }
     };
@@ -1634,7 +1708,7 @@ pub fn open_both_ways(
     flags.set(OFlags::DIRECTORY, directory);
     let id = |fd: rustix::fd::OwnedFd| rustix::fs::fstat(&fd).map(|st| (st.st_dev, st.st_ino));
     let both = both_ways(root, rel, flags, id)?;
-    Ok(both.map(|ends| ends.map(|end| end.flatten().map_err(|e| e.raw_os_error()))))
+    Ok(both.map(|ends| ends.map(|end| end.flatten().map_err(rustix::io::Errno::raw_os_error))))
 }
 
 #[cfg(test)]
@@ -1643,6 +1717,10 @@ fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
 }
 
 /// Resolve a binary's transitive dependencies against a sysroot, using goblin.
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does.
 pub fn resolve(binary: &Path, sysroot: &Sysroot) -> Result<Resolution> {
     resolve_with(binary, sysroot, &[], &GoblinSource)
 }
@@ -1650,6 +1728,10 @@ pub fn resolve(binary: &Path, sysroot: &Sysroot) -> Result<Resolution> {
 /// Resolve, additionally pulling in `includes` (sonames or paths) as if the binary
 /// had needed them — the `--include` escape hatch for `dlopen`'d plugins the static
 /// graph cannot see.
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does.
 pub fn resolve_with_includes(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1659,6 +1741,13 @@ pub fn resolve_with_includes(
 }
 
 /// Resolve using an explicit link-info source (the testable entry point).
+///
+/// # Errors
+///
+/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged
+/// or is past the [`CopyLimit`], and for input that the walk refuses, such as a name in an ELF that
+/// leads to a file that must not ship, or a glibc libc under a musl binary. A name that is not
+/// found is no error: [`Resolution::missing`] lists it.
 pub fn resolve_with(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1724,8 +1813,8 @@ impl<'a> OnceSource<'a> {
     fn new(inner: &'a dyn LinkInfoSource) -> Self {
         OnceSource {
             inner,
-            reads: Default::default(),
-            kept: Default::default(),
+            reads: std::cell::RefCell::default(),
+            kept: std::cell::RefCell::default(),
         }
     }
 
@@ -1903,8 +1992,8 @@ struct SearchDirs {
     literals: Vec<PathBuf>,
     /// For each dir in `dirs`, the gap if this resolver searches it but ld.so does not.
     gaps: Vec<Option<Gap>>,
-    /// For each dir in `dirs`, the dirs its entry names under each x86_64 `$PLATFORM` value,
-    /// if the entry names `$PLATFORM`.
+    /// For each dir in `dirs`, the dirs its entry names under each `$PLATFORM` value of an
+    /// `x86_64` CPU, if the entry names `$PLATFORM`.
     cpu: Vec<Option<CpuEntry>>,
 }
 
@@ -1956,12 +2045,12 @@ fn walk(
     let root_path = locate(sysroot.root.path(), binary)?;
     let root_info = source
         .read_in(sysroot.root.path(), &root_path)
-        .map_err(|e| match e.is::<UnparsableElf>() {
-            true => {
-                let cause: Vec<_> = e.chain().skip(1).map(ToString::to_string).collect();
-                damaged_binary(&root_path, &cause.join(": "))
+        .map_err(|e| {
+            if !e.is::<UnparsableElf>() {
+                return e;
             }
-            false => e,
+            let cause: Vec<_> = e.chain().skip(1).map(ToString::to_string).collect();
+            damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
     walk_from(&root_path, root_info, sysroot, includes, source)
@@ -2605,15 +2694,15 @@ impl<'a> GlibcWalk<'a> {
         refuse_unless_regular(&object.obj_path, soname, real, declared)?;
         // A corrupt ELF fails here. A corrupt loader already failed in load_interpreter.
         // A FIFO swapped in after `refuse_unless_regular`'s stat is not waited on (TASK-562).
-        let (read, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
+        let (info, pin) = self.source.read_pinned_in(self.root(), real, declared)?;
         self.resolution.pins.insert(real.to_path_buf(), pin);
         // A library the ELF named must be a shared object: glibc (2.17 to 2.41 at least)
         // fails any other type with "cannot dynamically load executable". The name came out
         // of an ELF: a path, or a bare name found through a search path the ELF set, can
         // point at any host file, which would then ship in the image. Only the operator's
         // --include may stage a file that is not an ELF, or an ELF of another type.
-        refuse_unless_library(&object.obj_path, soname, real, read.as_ref(), declared)?;
-        Ok(read)
+        refuse_unless_library(&object.obj_path, soname, real, info.as_ref(), declared)?;
+        Ok(info)
     }
 
     // Queue a library the walk took, to walk its own names in turn.
@@ -2682,6 +2771,7 @@ pub struct MuslSearch {
 /// reads the file as one C string, so it ends at the first NUL, and splits it on `:` and on
 /// newlines, skipping empty entries (`path_open`). The bytes come from the host and are not
 /// trusted: any input gives a list, never a panic.
+#[must_use]
 pub fn parse_musl_path_file(bytes: &[u8]) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
@@ -2703,13 +2793,12 @@ fn musl_arch(interp: &str) -> Option<&str> {
 // none, `/opt/musl/lib/ld-musl-x86_64.so.1` gives `/opt/musl`, and a relative PT_INTERP gives
 // none. Measured with musl 1.2.5 on Alpine 3.21.
 fn musl_path_file(interp: &str, arch: &str) -> PathBuf {
-    let prefix = match interp.starts_with('/') {
-        true => {
-            let slashes: Vec<usize> = interp.match_indices('/').map(|(i, _)| i).collect();
-            let cut = slashes.len().checked_sub(2).map_or(0, |i| slashes[i]);
-            &interp[..cut]
-        }
-        false => "",
+    let prefix = if interp.starts_with('/') {
+        let slashes: Vec<usize> = interp.match_indices('/').map(|(i, _)| i).collect();
+        let cut = slashes.len().checked_sub(2).map_or(0, |i| slashes[i]);
+        &interp[..cut]
+    } else {
+        ""
     };
     PathBuf::from(format!("{prefix}/etc/ld-musl-{arch}.path"))
 }
@@ -2834,8 +2923,13 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Refuse a musl binary that v2.3 cannot pack, and give the arch its loader names. Only
-/// `ld-musl-x86_64.so.1` on a 64-bit x86_64 ELF passes. PT_INTERP comes out of the packed
+/// `ld-musl-x86_64.so.1` on a 64-bit `x86_64` ELF passes. `PT_INTERP` comes out of the packed
 /// binary and the message quotes it, so it is escaped.
+///
+/// # Errors
+///
+/// Fails for a loader name of another form, and when the loader name or the ELF itself is for
+/// anything but 64-bit `x86_64`.
 pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str> {
     let interp = info.interpreter.as_deref().unwrap_or_default();
     let Some(arch) = musl_arch(interp) else {
@@ -2867,7 +2961,7 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
 /// musl's loader follows when the program `dlopen`s it (decision-045, Option A). A library names
 /// no loader of its own, so [`resolve`] would walk it by glibc's rules. Here it walks by musl's:
 /// the library's own search path, then the program's (musl's `needed_by` chain ends at the
-/// program for a `dlopen`), then the system dirs of the path file that the program's PT_INTERP
+/// program for a `dlopen`), then the system dirs of the path file that the program's `PT_INTERP`
 /// names. The result carries the [`MuslSearch`] state to merge into the program's resolution.
 /// Neither path is read again.
 pub(crate) fn resolve_musl_library(
@@ -2880,6 +2974,7 @@ pub(crate) fn resolve_musl_library(
 }
 
 /// The ELF machine (`e_machine`) this build of scratchsmith runs on.
+#[must_use]
 pub fn host_machine() -> u16 {
     use goblin::elf::header::{EM_AARCH64, EM_NONE, EM_X86_64};
     if cfg!(target_arch = "x86_64") {
@@ -2892,6 +2987,11 @@ pub fn host_machine() -> u16 {
 }
 
 /// `resolve_musl_library` by path, with an explicit link-info source (the testable entry point).
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does, and when `program` does not load through musl or `library` names
+/// a loader of its own.
 pub fn resolve_musl_library_with(
     library: &Path,
     program: &Path,
@@ -3313,7 +3413,7 @@ impl<'a> MuslWalk<'a> {
             self.resolution.edges.push(edge);
             return true;
         }
-        if !self.visited.insert(real.to_path_buf()) {
+        if !self.visited.insert(real.clone()) {
             // A musl libc copy is never staged, so a later request for it is the loader too.
             let edge = if self.libc_copies.contains(real) {
                 object.edge(name, self.loader.clone())
@@ -3608,18 +3708,20 @@ impl Gap {
         };
         let mut note = format!("{entry}: ld.so does not search this entry, because {why}");
         if !cached.is_empty() {
-            note.push_str(&format!(
+            let _ = write!(
+                note,
                 ", so {} {loads} only through the image's ld.so.cache",
                 cached.join(", ")
-            ));
+            );
         }
         for (soname, miss) in libs {
             if let Some(miss) = miss {
-                note.push_str(&format!(
+                let _ = write!(
+                    note,
                     ". The image's ld.so cannot find `{}` either, because ldconfig does not \
                      cache it under that name: {miss}",
                     escape_for_display(soname)
-                ));
+                );
             }
         }
         note
@@ -3863,21 +3965,25 @@ fn cpu_copy_note(
     let s = escape_for_display(soname);
     let mut note = format!("`{s}` ships from {}", printable(found));
     for (entry, name, copy) in &copies {
-        note.push_str(&format!(
+        let _ = write!(
+            note,
             ". On an Intel CPU that glibc names `{name}`, ld.so reads `$PLATFORM` in {} as \
              `{name}` and loads the copy in {} instead, which the image leaves out",
             entry.describe(),
             printable(copy.parent().unwrap_or(Path::new("/")))
-        ));
+        );
     }
     let shipped_dir = found.parent().unwrap_or(Path::new("/"));
     let direct = searched().any(|(dir, cpu)| cpu.is_none() && dir == shipped_dir)
         || reach.default_dirs.iter().any(|d| d == shipped_dir);
     match cache_miss(soname, found, source, reach.root).filter(|_| !direct) {
-        Some(miss) => note.push_str(&format!(
-            ". On such a CPU the image's ld.so cannot find `{s}` at all, because ldconfig does \
-             not cache the shipped copy under that name: {miss}"
-        )),
+        Some(miss) => {
+            let _ = write!(
+                note,
+                ". On such a CPU the image's ld.so cannot find `{s}` at all, because ldconfig does \
+                 not cache the shipped copy under that name: {miss}"
+            );
+        }
         None => note.push_str(". The image loads the shipped copy on every CPU"),
     }
     Some(note)
@@ -4412,13 +4518,13 @@ fn refuse_unless_library(
     obj: &Path,
     name: &str,
     real: &Path,
-    read: Option<&ElfInfo>,
+    elf: Option<&ElfInfo>,
     declared: bool,
 ) -> Result<()> {
     if !declared {
         return Ok(());
     }
-    match read {
+    match elf {
         Some(info) if info.e_type != goblin::elf::header::ET_DYN => bail!(
             "{} needs `{}`, which resolved to {}, and that file is {}, not a shared object. \
              Refusing it, because that name can point at any host file. Rebuild the binary so \
@@ -4464,6 +4570,7 @@ fn canonical(path: &Path) -> PathBuf {
 /// walk. Under another root it is `None` for a relative `path`, and when a part is missing or
 /// the links loop (40 links, the kernel's own limit). The caller takes that as missing: `path` itself may still lead to a
 /// host file through a link, so it is never a fallback.
+#[must_use]
 pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     const MAX_LINKS: usize = 40;
@@ -4521,6 +4628,7 @@ pub fn canonical_in(root: &Path, path: &Path) -> Option<PathBuf> {
 /// root (TASK-331, TASK-339). A path under `root` is walked as [`canonical_in`] walks it, so a
 /// link in the root cannot lead to a host file. Any other path, and every path with `root` at
 /// `/` (the host), is the host's walk. `None` when it is missing.
+#[must_use]
 pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs),
@@ -4529,6 +4637,11 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 /// [`locate_in`] for a file that must exist, with the error that names it.
+///
+/// # Errors
+///
+/// Fails when `path` is missing. Under a `--sysroot` root, [`canonical_in`] follows the links inside
+/// the root, so a link whose target is not there, or a link loop, counts as missing.
 pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
@@ -4547,6 +4660,7 @@ pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
 /// The path the user named for a file under the `--sysroot` root, with its directory walked in
 /// the root and its own name kept, for the link back to the binary at the name the user typed.
 /// `None` when the path is not under the root, or its directory is not in it.
+#[must_use]
 pub fn named_in(root: &Path, path: &Path) -> Option<PathBuf> {
     let abs = under_root(root, path)?;
     let name = abs.file_name()?;
@@ -4594,7 +4708,9 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     let mut read = match in_root(&at).filter(|_| !is_host(root)) {
         Some(mut shown) => {
             // `include_in_root` looks for an absolute --include at a second path.
-            let second = under_root(root, name).filter(|_| !edge.declared && name.is_absolute());
+            let second = (!edge.declared && name.is_absolute())
+                .then(|| under_root(root, name))
+                .flatten();
             if let Some(second) = second.filter(|second| *second != at) {
                 shown.extend(in_root(&second).map(|second| format!(" and {second}")));
             }
@@ -4603,7 +4719,7 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
         None => format!("read as {}", show(&at)),
     };
     if name.is_relative() {
-        read.push_str(&format!(", from the directory of {}", show(&edge.from)));
+        let _ = write!(read, ", from the directory of {}", show(&edge.from));
     }
     Some(read)
 }
@@ -4768,13 +4884,8 @@ pub(crate) mod tests {
     // TASK-427 (criterion 1): each copy limit takes exactly its limit and refuses one more.
     #[test]
     fn the_copy_limits_take_exactly_their_limit() {
-        let copied = Copied::default();
-        copied
-            .check_len("DT_NEEDED", &"a".repeat(NAME_MAX))
-            .unwrap();
-        let err = copied
-            .check_len("DT_NEEDED", &"a".repeat(NAME_MAX + 1))
-            .unwrap_err();
+        Copied::check_len("DT_NEEDED", &"a".repeat(NAME_MAX)).unwrap();
+        let err = Copied::check_len("DT_NEEDED", &"a".repeat(NAME_MAX + 1)).unwrap_err();
         assert!(err.to_string().contains("over the limit of 4096"), "{err}");
 
         let mut copied = Copied::default();
@@ -4827,10 +4938,10 @@ pub(crate) mod tests {
         ] {
             word(&mut b, v, 8);
         }
-        b.resize(data_at as usize, 0);
+        b.resize(usize::try_from(data_at).unwrap(), 0);
         b.extend(payload);
         b.extend(shstrtab);
-        b.resize(sh_at as usize, 0);
+        b.resize(usize::try_from(sh_at).unwrap(), 0);
         if let Some(kind) = section {
             b.extend([0u8; 64]);
             // name, type, flags, addr, offset, size, link, info, addralign, entsize
@@ -5246,14 +5357,18 @@ pub(crate) mod tests {
         let why = "/usr/bin/id is not a 64-bit little-endian ELF with version needs";
         let at = required!(at, why);
         let sh = &elf.section_headers[at];
-        let header = elf.header.e_shoff as usize + at * elf.header.e_shentsize as usize;
+        let header =
+            usize::try_from(elf.header.e_shoff).unwrap() + at * usize::from(elf.header.e_shentsize);
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         // The first need's file name and its first version's name, as dynstr offsets.
-        let first = sh.sh_offset as usize;
+        let first = usize::try_from(sh.sh_offset).unwrap();
         let file = word(&bytes, first + 4);
         let version = word(&bytes, first + word(&bytes, first + 8) as usize + 8);
         drop(elf);
-        assert!(!symbol_versions(&bytes).unwrap().needed.is_empty());
+        assert_ne!(
+            symbol_versions(&bytes).unwrap().needed,
+            [] as [(String, String); 0]
+        );
 
         // Append 300 needs that each walk one chain of 300 aux entries: 90000 pairs.
         let (needs, auxes) = (300usize, 300usize);
@@ -5262,9 +5377,9 @@ pub(crate) mod tests {
         for n in 0..needs {
             let here = start + n * 16;
             bytes.extend(1u16.to_le_bytes()); // vn_version
-            bytes.extend((auxes as u16).to_le_bytes()); // vn_cnt
+            bytes.extend(u16::try_from(auxes).unwrap().to_le_bytes()); // vn_cnt
             bytes.extend(file.to_le_bytes()); // vn_file
-            bytes.extend(((chain - here) as u32).to_le_bytes()); // vn_aux
+            bytes.extend(u32::try_from(chain - here).unwrap().to_le_bytes()); // vn_aux
             bytes.extend((if n + 1 < needs { 16u32 } else { 0 }).to_le_bytes());
             // vn_next
         }
@@ -5278,7 +5393,8 @@ pub(crate) mod tests {
         // Elf64_Shdr: sh_offset at 24, sh_size at 32, sh_info at 44.
         bytes[header + 24..header + 32].copy_from_slice(&(start as u64).to_le_bytes());
         bytes[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
-        bytes[header + 44..header + 48].copy_from_slice(&(needs as u32).to_le_bytes());
+        bytes[header + 44..header + 48]
+            .copy_from_slice(&u32::try_from(needs).unwrap().to_le_bytes());
         let err = symbol_versions(&bytes).unwrap_err();
         assert!(format!("{err:#}").contains("over the limit of"), "{err:#}");
         // TASK-582: the walk's read of such a library keeps its facts and reads no versions.
@@ -5363,9 +5479,9 @@ pub(crate) mod tests {
     fn elf(needed: &[&str], rpaths: &[&str], runpaths: &[&str], interp: Option<&str>) -> ElfInfo {
         ElfInfo {
             interpreter: interp.map(str::to_owned),
-            needed: needed.iter().map(|s| s.to_string()).collect(),
-            rpaths: rpaths.iter().map(|s| s.to_string()).collect(),
-            runpaths: runpaths.iter().map(|s| s.to_string()).collect(),
+            needed: needed.iter().map(ToString::to_string).collect(),
+            rpaths: rpaths.iter().map(ToString::to_string).collect(),
+            runpaths: runpaths.iter().map(ToString::to_string).collect(),
             soname: None,
             is_64: true,
             machine: goblin::elf::header::EM_X86_64,
@@ -6146,7 +6262,7 @@ pub(crate) mod tests {
         assert_eq!(resolved.image_path, PathBuf::from(interp));
         assert_eq!(resolved.source, canonical(&loader));
         assert!(has(&res, "../lib/libfoo.so"), "{:?}", res.libs);
-        assert!(res.missing.is_empty());
+        assert_eq!(res.missing, [] as [String; 0]);
     }
 
     // TASK-503: the loader is read, and returned, at the path the in-root walk found. Here the
@@ -6166,7 +6282,7 @@ pub(crate) mod tests {
         touch(&real.join("lib64/ld-linux-x86-64.so.2"));
         let root = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &root).unwrap();
-        let source = Recording(Default::default());
+        let source = Recording(std::cell::RefCell::default());
         let (found, _, _) = find_loader(
             &Sysroot::new(&root),
             "/lib64/ld-linux-x86-64.so.2",
@@ -6191,9 +6307,10 @@ pub(crate) mod tests {
 
     impl LinkInfoSource for SwapBeforeRead {
         fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
-            match path == self.exe {
-                true => Ok(Some(self.info.clone())),
-                false => GoblinSource.read(path),
+            if path == self.exe {
+                Ok(Some(self.info.clone()))
+            } else {
+                GoblinSource.read(path)
             }
         }
 
@@ -6320,9 +6437,10 @@ pub(crate) mod tests {
                 GoblinSource.read(path)
             }
             fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-                match path == self.exe {
-                    true => Ok(Some(self.info.clone())),
-                    false => GoblinSource.read_in(root, path),
+                if path == self.exe {
+                    Ok(Some(self.info.clone()))
+                } else {
+                    GoblinSource.read_in(root, path)
                 }
             }
             fn read_object_in(
@@ -6360,7 +6478,7 @@ pub(crate) mod tests {
                 target: lib.clone(),
                 dir: root.join("app/libs"),
                 link: host,
-                read: Default::default(),
+                read: std::cell::Cell::default(),
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             assert!(src.read.get(), "{how}: the arch check read the library");
@@ -6505,10 +6623,10 @@ pub(crate) mod tests {
         }
 
         fn checked(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-            match root == self.root {
-                true => Ok(self.infos.get(path).cloned()),
-                false => anyhow::bail!("{} was read through {}", path.display(), root.display()),
+            if root != self.root {
+                anyhow::bail!("{} was read through {}", path.display(), root.display());
             }
+            Ok(self.infos.get(path).cloned())
         }
     }
 
@@ -7357,7 +7475,7 @@ pub(crate) mod tests {
                 Ok(Some(elf(&[], &[], &[], None)))
             }
         }
-        let source = Recording(Default::default());
+        let source = Recording(std::cell::RefCell::default());
         let res = find_loader(
             &Sysroot::new("/"),
             "/dev/null",
@@ -7695,7 +7813,7 @@ pub(crate) mod tests {
         // bigger than the pipe buffer) when the real read opens.
         let _hold = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(&fifo)
             .unwrap();
         let mut w = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
@@ -8742,7 +8860,7 @@ pub(crate) mod tests {
             assert_eq!(res.missing, ["libfoo.so.1"], "{copy}: {res:?}");
             res.hints
         };
-        assert!(hints_for("lib64/haswell").is_empty());
+        assert_eq!(hints_for("lib64/haswell"), [] as [String; 0]);
         // The glibc value still gets its hint.
         let hints = hints_for("lib/x86_64-linux-gnu/haswell");
         assert_eq!(hints.len(), 1, "{hints:?}");
@@ -8986,6 +9104,15 @@ pub(crate) mod tests {
         reads: std::sync::Mutex<Vec<PathBuf>>,
     }
 
+    impl Recording {
+        // The paths read whose real path is under `dir`.
+        fn reads_under(&self, dir: &Path) -> Vec<PathBuf> {
+            let mut reads = self.reads.lock().unwrap().clone();
+            reads.retain(|p| canonical(p).starts_with(dir));
+            reads
+        }
+    }
+
     impl LinkInfoSource for Recording {
         fn read(&self, path: &Path) -> Result<Option<ElfInfo>> {
             self.reads.lock().unwrap().push(path.to_path_buf());
@@ -9082,7 +9209,7 @@ pub(crate) mod tests {
         infos.insert(host.join("libcolon.so.1"), renamed);
         let source = Recording {
             map: MapSource { infos },
-            reads: Default::default(),
+            reads: std::sync::Mutex::default(),
         };
         let res = resolve_with(&exe, &Sysroot::new(&root), &[], &source).unwrap();
 
@@ -9105,12 +9232,7 @@ pub(crate) mod tests {
         assert!(res.hints.is_empty(), "{:?}", res.hints);
         assert!(res.arch_warnings.is_empty(), "{:?}", res.arch_warnings);
         assert!(res.notes.is_empty(), "{:?}", res.notes);
-        let reads = source.reads.lock().unwrap();
-        let host_reads: Vec<_> = reads
-            .iter()
-            .filter(|p| canonical(p).starts_with(&host))
-            .collect();
-        assert!(host_reads.is_empty(), "{host_reads:?}");
+        assert_eq!(source.reads_under(&host), [] as [PathBuf; 0]);
     }
 
     #[test]
@@ -9329,7 +9451,7 @@ pub(crate) mod tests {
         fn new(inner: S) -> Self {
             Counting {
                 inner,
-                reads: Default::default(),
+                reads: std::cell::RefCell::default(),
             }
         }
 
@@ -9382,8 +9504,8 @@ pub(crate) mod tests {
         pub(super) fn new(inner: S) -> Self {
             Pinning {
                 inner,
-                pins: Default::default(),
-                open_at: Default::default(),
+                pins: std::cell::RefCell::default(),
+                open_at: std::cell::RefCell::default(),
             }
         }
 
@@ -9465,17 +9587,6 @@ pub(crate) mod tests {
         // The cache opens the path it walked, not the path it was asked by. At `/` the arch
         // check asks by the search path, a link here, which a flip during the read points at
         // another library for that read only.
-        let tmp = tempfile::tempdir().unwrap();
-        let base = canonical(tmp.path());
-        let exe = base.join("app/exe");
-        touch(&exe);
-        for (name, soname) in [("good", "libz.so.1"), ("evil", "libm.so.6")] {
-            fs::create_dir_all(base.join(name)).unwrap();
-            fs::write(base.join(name).join("libx.so"), dso_named(soname)).unwrap();
-        }
-        let link = base.join("app/lib/libx.so");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink("../../good/libx.so", &link).unwrap();
         struct Flip {
             exe: PathBuf,
             link: PathBuf,
@@ -9485,9 +9596,10 @@ pub(crate) mod tests {
                 GoblinSource.read(path)
             }
             fn read_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
-                match path == self.exe {
-                    true => Ok(Some(elf(&["libx.so"], &[], &["$ORIGIN/lib"], None))),
-                    false => GoblinSource.read_in(root, path),
+                if path == self.exe {
+                    Ok(Some(elf(&["libx.so"], &[], &["$ORIGIN/lib"], None)))
+                } else {
+                    GoblinSource.read_in(root, path)
                 }
             }
             fn read_object_in(
@@ -9509,6 +9621,17 @@ pub(crate) mod tests {
                 read
             }
         }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let exe = base.join("app/exe");
+        touch(&exe);
+        for (name, soname) in [("good", "libz.so.1"), ("evil", "libm.so.6")] {
+            fs::create_dir_all(base.join(name)).unwrap();
+            fs::write(base.join(name).join("libx.so"), dso_named(soname)).unwrap();
+        }
+        let link = base.join("app/lib/libx.so");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../good/libx.so", &link).unwrap();
         let source = Flip {
             exe: exe.clone(),
             link,
@@ -10445,7 +10568,7 @@ pub(crate) mod tests {
         infos.insert(canonical(&bar), elf(&["libplug.so"], &[], &[], None));
         let includes = ["libplug.so".to_string()];
         let res = resolve_with(&exe, &Sysroot::new(root), &includes, &MapSource { infos }).unwrap();
-        assert!(res.missing.contains(&"libplug.so".to_string()), "{:?}", res);
+        assert!(res.missing.contains(&"libplug.so".to_string()), "{res:?}");
     }
 
     #[test]
@@ -11167,14 +11290,14 @@ pub(crate) mod tests {
 
         #[test]
         fn the_path_file_splits_on_colons_and_newlines_and_ends_at_a_nul() {
+            use std::os::unix::ffi::OsStrExt;
             assert_eq!(
                 parse_musl_path_file(b"/lib/a:/usr/lib/b\n\n/opt/c::\nrel\0/after-nul"),
                 ["/lib/a", "/usr/lib/b", "/opt/c", "rel"].map(PathBuf::from)
             );
-            assert!(parse_musl_path_file(b"").is_empty());
-            assert!(parse_musl_path_file(b":\n:").is_empty());
+            assert_eq!(parse_musl_path_file(b""), [] as [PathBuf; 0]);
+            assert_eq!(parse_musl_path_file(b":\n:"), [] as [PathBuf; 0]);
             // A file name may hold any byte but NUL and `/`.
-            use std::os::unix::ffi::OsStrExt;
             let odd = parse_musl_path_file(b"/x\xff");
             assert_eq!(odd[0].as_os_str().as_bytes(), b"/x\xff");
         }
@@ -11216,14 +11339,14 @@ pub(crate) mod tests {
             );
             fs::create_dir_all(root.join("etc")).unwrap();
             fs::write(root.join("etc/ld-musl-x86_64.path"), b"").unwrap();
-            assert!(musl_system_dirs(root, file).is_empty());
+            assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
             // Relative entries are under the working directory, which a pack cannot know.
             fs::write(root.join("etc/ld-musl-x86_64.path"), b"lib\n/usr/lib/x\n").unwrap();
             assert_eq!(musl_system_dirs(root, file), [PathBuf::from("/usr/lib/x")]);
             // A path file that is not a regular file cannot be read, and musl searches nothing.
             fs::remove_file(root.join("etc/ld-musl-x86_64.path")).unwrap();
             fs::create_dir(root.join("etc/ld-musl-x86_64.path")).unwrap();
-            assert!(musl_system_dirs(root, file).is_empty());
+            assert_eq!(musl_system_dirs(root, file), [] as [PathBuf; 0]);
         }
 
         #[test]
@@ -11315,7 +11438,7 @@ pub(crate) mod tests {
             );
             assert!(res.missing.is_empty(), "{:?}", res.missing);
             // Nothing came from the system dirs, so the image needs no path file entry.
-            assert!(res.musl.unwrap().system_dirs.is_empty());
+            assert_eq!(res.musl.unwrap().system_dirs, [] as [PathBuf; 0]);
         }
 
         #[test]
@@ -11783,11 +11906,6 @@ pub(crate) mod tests {
         // TASK-471: the musl walk shares the glibc walk's refusals.
         #[test]
         fn a_needed_name_that_reaches_a_fifo_is_refused_unread() {
-            let tmp = tempfile::tempdir().unwrap();
-            let root = &canonical(tmp.path());
-            let exe = setup(root);
-            let fifo = root.join("lib/libfifo.so.1");
-            mkfifo(&fifo);
             // Scripted facts for the binary and the loader, real reads for the rest, so a read
             // that ran would open the FIFO and block.
             struct ScriptedOrRead(HashMap<PathBuf, ElfInfo>);
@@ -11799,6 +11917,11 @@ pub(crate) mod tests {
                     }
                 }
             }
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            let fifo = root.join("lib/libfifo.so.1");
+            mkfifo(&fifo);
             let src = ScriptedOrRead(HashMap::from([
                 (canonical(&exe), bin(&["libfifo.so.1"], &[], &[])),
                 (
