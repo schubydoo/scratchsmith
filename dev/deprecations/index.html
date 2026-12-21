@@ -2274,12 +2274,13 @@ the filter changes, and the pack fails with exit <code>1</code>. No working imag
 2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.</p>
-<p>Before the archive, the filter writes out the text that came before it. A process that scratchsmith
-started can still hold the stream open. The filter can then get text from that process, or get no
-text and write none for 5 seconds. Then the pack warns and writes the archive. If that process
-writes to the stream while the archive goes out, the pack fails with exit <code>1</code>. Otherwise it exits
-<code>0</code>. In every earlier release, such text went into the middle of the archive, so that archive was
-always broken too. In GitHub Actions, the dependable choice is a file path for <code>--oci-archive</code>.</p>
+<p>Before an archive to any stream but <code>/dev/null</code>, the filter writes out the text that came before it.
+A process that scratchsmith started can still hold the stream open. The filter can then get text
+from that process, or get no text and write none for 5 seconds. Then the pack warns and writes the
+archive. If that process writes to the stream while the archive goes out, the pack fails with exit
+<code>1</code>. Otherwise it exits <code>0</code>. In every earlier release, such text went into the middle of the
+archive, so that archive was always broken too. In GitHub Actions, the dependable choice is a file
+path for <code>--oci-archive</code>.</p>
 <h2 id="tolerances-ending-in-20">Tolerances ending in 2.0<a class="headerlink" href="#tolerances-ending-in-20" title="Permanent link">&para;</a></h2>
 <p>No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 <a href="#removed-in-200">Removed in 2.0.0</a> names each one.</p>

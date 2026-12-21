@@ -950,7 +950,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>include</code></td>
 <td><code>--include</code></td>
-<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). A relative path starts at the binary's directory.</td>
+<td>Force-stage extra libraries by soname or path, for example <code>dlopen</code>'d plugins (list). A relative path starts at the directory of the binary's real file.</td>
 </tr>
 <tr>
 <td><code>sysroot</code></td>
@@ -1028,7 +1028,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <code>ecosystem</code> and <code>source</code> fails the pack with exit code 1.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is <code>include</code>: a relative path there starts at the directory of
-the binary.</p>
+the binary's real file.</p>
 <p>A config file with every top-level key, and how to run it (<code>[fetch]</code> and <code>[hooks]</code> follow below):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># scratchsmith.toml — loaded with `scratchsmith pack --config scratchsmith.toml`.</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">binary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/opt/app/bin/app"</span>

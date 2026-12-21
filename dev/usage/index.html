@@ -2245,20 +2245,23 @@ that the binary references <code>dlopen</code>, but not which library it opens. 
 its report warns:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>warning: binary references dlopen; runtime-loaded plugins are not in the dependency graph — add them with --include &lt;lib&gt; if the image is missing libraries
 </code></pre></div>
-<p>If the image lacks the library, the program fails when it opens it. glibc's error is like
+<p>Only the packed binary is checked, not a library or an <code>--add-binary</code> program. If the image lacks
+the library that a program opens, the program fails at that point. glibc's error is like
 <code>libplugin.so.1: cannot open shared object file</code>, and musl's is like
 <code>Error loading shared library libplugin.so.1</code>. Name the library with <code>--include</code>. Check the tree
 with <code>graph</code> first, then pack:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app
 <a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--include<span class="w"> </span>libplugin.so.1<span class="w"> </span>./app
 </code></pre></div>
-<p><code>--include</code> takes a soname or a path, and repeats. A soname is found by the binary's own search
-rules. If <code>graph</code> marks it <code>(missing)</code>, give the absolute path instead, such as
-<code>--include /opt/app/plugins/libplugin.so.1</code>. A relative path is read from the binary's directory,
-not from the current directory. The libraries that the added library needs are staged too. A musl
-program finds a library added by path only if it opens it by that path, or if the directory is on
-its search path. The warning stays after you add the library, because scratchsmith cannot tell
-whether the list is complete. In <code>scratchsmith.toml</code>, the key is <code>include</code>.</p>
+<p><code>--include</code> takes a soname or a path, and repeats. A value with no <code>/</code> is a soname, which is found
+by the binary's own search rules. If <code>graph</code> marks it <code>(missing)</code>, give a path instead, such as
+<code>--include /opt/app/plugins/libplugin.so.1</code> or <code>--include plugins/libplugin.so.1</code>. A relative path is
+read from the directory of the binary's real file, not from the current directory. The image has the
+library at the same path. So a program that opens it by a relative path also needs <code>--workdir</code> set to
+that directory. The libraries that the added library needs are staged too. A musl program
+finds a library added by path only if it opens it by that path, or if the directory is on its search
+path. The warning stays after you add the library, because scratchsmith cannot tell whether the list
+is complete. In <code>scratchsmith.toml</code>, the key is <code>include</code>.</p>
 <h2 id="keep-a-symlink-as-a-symlink">Keep a symlink as a symlink<a class="headerlink" href="#keep-a-symlink-as-a-symlink" title="Permanent link">&para;</a></h2>
 <p>Scratchsmith copies the content of a symlink you name, so the image gets a regular file and
 not the link. That loses the path itself. If you pack <code>/usr/bin/python3</code>, which is a link to
@@ -2386,14 +2389,17 @@ root you keep pinned for your builds:</p>
 - A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.
 - A file read under <code>DIR</code> sits in the image at its path without the prefix.
-- An absolute <code>--include</code> path is read under <code>DIR</code>, with or without the <code>DIR</code> prefix. So a
-  library outside <code>DIR</code> is not found that way. A relative one is read from the binary's
-  directory, which can be outside <code>DIR</code>.
-- The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. Under <code>DIR</code> they lose the
-  prefix too, and outside it they keep their own path. A link at such a path under
-  <code>DIR</code> is followed as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>,
-  and <code>..</code> stops there, so no host file ships. If <code>DIR</code> does not have the target of such a
-  link, <code>pack</code> or <code>graph</code> fails with exit <code>1</code>.
+- An absolute <code>--include</code> path is read under <code>DIR</code>, with or without the <code>DIR</code> prefix. The
+  prefix can also be a symlink to <code>DIR</code>. So a library outside <code>DIR</code> is not found that way. A
+  relative one is read from the directory of the binary's real file, which can be outside
+  <code>DIR</code>.
+- The binary, <code>--add-binary</code> and <code>--add-file</code> paths are host paths. The binary loses the <code>DIR</code>
+  prefix in the image, and outside <code>DIR</code> it keeps its own path. An added file or program
+  keeps its full host path, so name its place in the image:
+  <code>--add-file DIR/etc/app.conf:/etc/app.conf</code>. A link at such a path under <code>DIR</code> is followed
+  as a chroot into <code>DIR</code> follows it. An absolute link starts again at <code>DIR</code>, and <code>..</code> stops
+  there, so no host file ships. If <code>DIR</code> does not have the target of such a link, <code>pack</code> or
+  <code>graph</code> fails with exit <code>1</code>.
 - Some libraries have other copies: a CPU-tuned copy in a <code>$PLATFORM</code> or <code>glibc-hwcaps</code>
   directory, a copy for another arch, or one in a directory whose name holds <code>:</code>. The notes,
   hints and warnings about such copies follow links the same way. So a link under <code>DIR</code> that
@@ -3177,9 +3183,9 @@ shell, in the order the list gives:</p>
   Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
   prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
   the whole output of a hook before it goes on, however slow the reader is. A process that the hook
-  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook. If
-  it writes in between, it can delay the pack once more, at the end or before an archive on the same
-  stream. To avoid this, send that process's output to a file.
+  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook, or by
+  up to 10 if it writes in that time. If it writes later, it can delay the pack once more, at the end
+  or before an archive on the same stream. To avoid this, send that process's output to a file.
 - <strong>Time.</strong> Each command may run for <code>timeout-secs</code> seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
@@ -3248,18 +3254,19 @@ written</a> explains. With <code>| head</code> or <code>| grep -q</code>, the st
 where <code>pipefail</code> is set, as with <code>shell: bash</code>. A step with no <code>shell:</code> key and no
 <code>defaults.run.shell</code> runs <code>bash -e {0}</code> (or <code>sh -e {0}</code> where there is no bash), which has no
 <code>pipefail</code>.</p>
-<p>At the end, scratchsmith waits for its workflow-command filter
-to write the rest of the output, for as long as a slow reader takes. So once the output no longer
-fits in the pipe, a reader that never reads holds the run until the step's timeout. A process that
-scratchsmith started can outlive the run and keep the stream open. Then the wait ends after 5
-seconds with no progress, or at once when the filter can tell that it gets text from that process.
-If the filter then holds the start of a last line with no line break, that text is lost. When the
-wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
-and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
-the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
-the held line is. A hook's output is the exception. All of it counts as the hook's, so a lost last
-line there gets the warning in this case too. If the last line of standard output is also lost,
-scratchsmith prints only that error.</p>
+<p>At the end, scratchsmith waits for its workflow-command filter to write the rest of the output, for
+as long as a slow reader takes. So once the output no longer fits in the pipe, a reader that never
+reads holds the run until the step's timeout. A process that scratchsmith started can outlive the
+run and keep the stream open. Then the wait ends after 5 seconds with no progress, or at once when
+the filter can tell that it gets text from that process. If the process stayed silent since an
+earlier wait, such as the one after its hook, there is no second wait. If the filter then holds the
+start of a last line with no line break, that text is lost. When the wait ended after 5 seconds,
+scratchsmith reports the loss. On standard output, it prints an error and exits 1. On standard
+error, it prints a warning and keeps its exit code. When the wait ended on the other process's text,
+scratchsmith reports nothing, because the filter cannot tell whose text the held line is. A hook's
+output is the exception. All of it counts as the hook's, so a lost last line there gets the warning
+in this case too. If the last line of standard output is also lost, scratchsmith prints only that
+error.</p>
 <p>A container that a <code>run:</code> step starts with <code>docker run</code>, such as the <a href="#run-pack-in-a-container-the-toolbox-image"><code>:toolbox</code>
 image</a>, does not see the runner's variables, so pass
 <code>-e GITHUB_ACTIONS</code> to it. A job-level <code>container:</code> or a <code>uses: docker://</code> step gets the variable
@@ -3327,27 +3334,29 @@ signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> sh
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
 <p><strong>The container fails with <code>version `GLIBC_2.38' not found</code>.</strong> The binary was built against a
 newer glibc than the one in the image. The pack report warned about it and named the version. Pack
-on a host whose glibc is as new as the one the binary was built against. See
-<a href="#quick-start">Quick start</a>.</p>
+on a host whose glibc is as new as the one the binary was built against, or against a root that has
+such a glibc, with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>. See <a href="#quick-start">Quick start</a>.</p>
 <p><strong>The pack fails with <code>error: cannot pack: unresolved dependencies:</code>.</strong> scratchsmith did not find a
 library that the binary needs. <code>graph</code> prints the whole tree and marks each such library
 <code>(missing)</code>. Give it the same <code>--include</code> and <code>--sysroot</code> as the pack. If the tree has no
 <code>(missing)</code>, run <code>graph</code> on each <code>--add-binary</code> file too, with the same <code>--sysroot</code> but no
-<code>--include</code>. With <code>--verbose</code> it also names the directories that each object searches. See
-<a href="#inspect-the-dependency-graph">Inspect the dependency graph</a> and
+<code>--include</code>. For a musl shared library, use the names in the pack's error instead, because <code>graph</code>
+reads that file by glibc's rules. With <code>--verbose</code>, <code>graph</code> also names the directories that each
+object searches. See <a href="#inspect-the-dependency-graph">Inspect the dependency graph</a> and
 <a href="#see-each-decision-with-verbose">See each decision with <code>--verbose</code></a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
 <p><strong>The container fails with <code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code>
-(musl), but the pack succeeded.</strong> The program probably opens that library with <code>dlopen</code>. See
-<a href="#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
+(musl), but the pack succeeded.</strong> If the pack warned that the loader opens a path from the working
+directory, set the <code>--workdir</code> that the warning names. Otherwise, the program probably opens that
+library with <code>dlopen</code>. See <a href="#add-a-library-loaded-with-dlopen">Add a library loaded with dlopen</a>.</p>
 <p><strong>You want to know at pack time whether the image starts.</strong> Add <code>--smoke</code>. It runs the image once,
 and the pack fails if the binary cannot start. See
 <a href="#supply-chain-output-smoke-run-and-size-gates">which results fail it</a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--smoke<span class="w"> </span>./app
 </code></pre></div>
 <p><strong>A script needs the exit code.</strong> <code>0</code> is success, <code>2</code> is a usage error (scratchsmith refused the
-command line), and <code>1</code> is any other failure.
+command line, or a value that it could parse in <code>scratchsmith.toml</code>), and <code>1</code> is any other failure.
 <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
 full rule and its exceptions.</p>
 
