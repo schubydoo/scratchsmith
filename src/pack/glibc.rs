@@ -4,7 +4,6 @@
 use super::object_of;
 use crate::display;
 use crate::resolver;
-use crate::stager::AddFile;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -13,35 +12,16 @@ use std::path::Path;
 // `GLIBC_2.38' not found"). Read the `GLIBC_` versions that the binary and each staged library
 // need, and warn for each one the staged object it names does not define. A warning, not a
 // failure: failing would change the exit code, which the v2 line keeps.
+// `objects` is the binary and each added file, as named to the user, with the versions from the
+// one read of it. Nothing is read here: a library's versions, and the loader's, are the ones the
+// resolver read (TASK-455, TASK-614).
 pub(super) fn glibc_version_warnings(
-    binary: &Path,
-    added: &[AddFile],
+    objects: &[(&Path, &resolver::SymbolVersions)],
     resolution: &resolver::Resolution,
 ) -> Vec<String> {
-    // The binary and an added file are read here. An object that cannot be read here was read
-    // by the resolver a moment ago, so this is rare, and the pack does not depend on it: say
-    // nothing rather than fail. A library and the loader are not read again: their versions
-    // are the ones the resolver read (TASK-455).
-    let root = resolution.root();
     let none = resolver::SymbolVersions::default();
     let kept = |path: &Path| object_of(resolution, path).map_or(&none, |o| &o.versions);
-    let read = |path: &Path| {
-        resolver::read_in_root(root, path)
-            .ok()
-            .and_then(|bytes| resolver::symbol_versions(&bytes).ok())
-            .unwrap_or_default()
-    };
-    let own = read(binary);
-    // An added file is read where `--add-binary` found it, in the root under `--sysroot`.
-    let added_own: Vec<_> = added
-        .iter()
-        .map(|a| {
-            let versions = resolver::locate_in(root, &a.src).map(|src| read(&src));
-            versions.unwrap_or_default()
-        })
-        .collect();
-    let mut objects = vec![(binary, &own)];
-    objects.extend(added.iter().map(|a| a.src.as_path()).zip(&added_own));
+    let mut objects = objects.to_vec();
     let mut provided = HashMap::new();
     for lib in &resolution.libs {
         let versions = kept(&lib.path);
@@ -124,10 +104,10 @@ fn glibc_gaps(
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping, and the lib build without cfg(test) still checks production code.
 #[allow(clippy::disallowed_methods)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pack::tests::{glibc_id, read_object, with_read_libs, NO_GLIBC_ID};
-    use crate::resolver::{Root, Sysroot};
+    use crate::resolver::Sysroot;
     use crate::test_support::required;
     use std::path::PathBuf;
 
@@ -215,7 +195,7 @@ mod tests {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
         assert_eq!(
-            glibc_version_warnings(id, &[], &resolution),
+            glibc_version_warnings(&[(id, &versions_of(id))], &resolution),
             Vec::<String>::new()
         );
     }
@@ -230,7 +210,7 @@ mod tests {
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
-        let warnings = glibc_version_warnings(&binary, &[], &resolution);
+        let warnings = glibc_version_warnings(&[(&binary, &versions_of(&binary))], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         // From libc.so.6 on most hosts, but the loader is the other glibc object it can name.
         let expected = format!("{} needs GLIBC_2.99 from ", binary.display());
@@ -247,13 +227,13 @@ mod tests {
         let libc = read_object(None, &[], &["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.17"]);
         let lib = read_object(None, &[("libc.so.6", "GLIBC_2.99")], &[]);
         let res = with_read_libs(dir.path(), vec![("libc.so.6", libc), ("libx.so.1", lib)]);
-        let warnings = glibc_version_warnings(&dir.path().join("exe"), &[], &res);
+        let warnings = glibc_version_warnings(&[], &res);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("GLIBC_2.99"), "{warnings:?}");
     }
 
     // `id`, needing GLIBC_2.99 in place of one two-digit GLIBC_2.x version.
-    fn id_needing_glibc_2_99(id: &Path) -> Vec<u8> {
+    pub(in crate::pack) fn id_needing_glibc_2_99(id: &Path) -> Vec<u8> {
         let mut bytes = std::fs::read(id).unwrap();
         let at = bytes
             .windows(11)
@@ -265,43 +245,9 @@ mod tests {
         bytes
     }
 
-    // TASK-563. The glibc version check reads the binary inside the root.
-    #[test]
-    fn the_glibc_version_check_reads_the_binary_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99(bin);
-        std::fs::write(host.join("id"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/id"), &id).unwrap();
-        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = Root::new(root.clone());
-        let warnings = glibc_version_warnings(&root.join("in/id"), &[], &resolution);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        let warnings = glibc_version_warnings(&root.join("d/id"), &[], &resolution);
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
-    // TASK-563. The glibc version check finds an added file inside the root.
-    #[test]
-    fn the_glibc_version_check_finds_an_added_file_in_the_root() {
-        let bin = required!(glibc_id(), NO_GLIBC_ID);
-        let (_tmp, root, host) = crate::resolver::tests::climbing_root();
-        let id = id_needing_glibc_2_99(bin);
-        std::fs::write(host.join("id"), &id).unwrap();
-        std::fs::create_dir_all(root.join("in")).unwrap();
-        std::fs::write(root.join("in/id"), &id).unwrap();
-        std::fs::copy(bin, root.join("in/plain")).unwrap();
-        let mut resolution = resolver::resolve(bin, &Sysroot::new("/")).unwrap();
-        resolution.sysroot = Root::new(root.clone());
-        let warn = |added: &str| {
-            let added = [AddFile {
-                src: root.join(added),
-                dst: PathBuf::from("/x"),
-            }];
-            glibc_version_warnings(&root.join("in/plain"), &added, &resolution)
-        };
-        assert_eq!(warn("in/id").len(), 1);
-        assert_eq!(warn("d/id"), Vec::<String>::new());
+    // The versions of the one read a pack makes of `path`.
+    fn versions_of(path: &Path) -> resolver::SymbolVersions {
+        let (read, _) = resolver::read_start(Path::new("/"), path).unwrap();
+        read.object.versions
     }
 }

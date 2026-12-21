@@ -3,7 +3,7 @@
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
 use crate::display::printable;
-use crate::resolver::{MuslSearch, Resolution, ResolvedLib, MUSL_DEFAULT_DIRS};
+use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -426,8 +426,7 @@ pub fn stage_added_files(dest: &Path, files: &[AddFile], mode: SymlinkMode) -> R
     stage_added_files_as(dest, files, mode, "--add-file")
 }
 
-/// [`stage_added_files`] for the flag named `flag`, which every message names. `--add-binary`
-/// copies its ELF files this way, after `pack` has resolved their libraries.
+/// [`stage_added_files`] for the flag named `flag`, which every message names.
 pub fn stage_added_files_as(
     dest: &Path,
     files: &[AddFile],
@@ -587,6 +586,36 @@ fn stage_added_files_with(
         })?;
     }
     Ok(warnings)
+}
+
+/// Copy each `--add-binary` file into the staged rootfs from what `pack` read of it when it
+/// resolved the file's libraries, never from its path again (TASK-614). `read` holds one read for
+/// each of `files`, in order. The file is always copied, whatever `--symlinks` says: a link left
+/// in its place could dangle or be skipped, and the libraries resolved for its target would then
+/// ship without the program they serve.
+pub(crate) fn stage_added_binaries(
+    dest: &Path,
+    files: &[AddFile],
+    read: &[StartFile],
+    root: &Path,
+) -> Result<()> {
+    for (file, read) in files.iter().zip(read) {
+        ensure_not_staged(dest, &file.dst, "--add-binary")?;
+        let (held, digest) = match &read.pin {
+            Pin::Open(held) => (Some(held.as_ref()), None),
+            Pin::Digest(digest) => (None, Some(digest)),
+        };
+        copy_pinned(&read.path, held, root, dest, &file.dst)
+            .and_then(|staged| check_staged_digest(&read.path, &staged, digest))
+            .with_context(|| {
+                format!(
+                    "--add-binary: staging {} at {}",
+                    printable(&file.src),
+                    printable(&file.dst)
+                )
+            })?;
+    }
+    Ok(())
 }
 
 // Refuse to land on anything already there. `std::fs::copy` would truncate it without a word,
@@ -1763,9 +1792,10 @@ fn stage_binary(
     at: Option<&Path>,
 ) -> Result<PathBuf> {
     // Under `--sysroot` the binary is already its real path in the root (TASK-339), and the
-    // host's walk could leave the root through a link swapped in since.
+    // host's walk could leave the root through a link swapped in since. A path the resolution
+    // keeps a read of is a real path too, and a link swapped in there must not move the binary.
     let in_root = !resolution.sysroot.is_host() && binary.starts_with(&resolution.sysroot);
-    let binary_host = match in_root {
+    let binary_host = match in_root || resolution.pins.holds(binary) {
         true => binary.to_path_buf(),
         false => std::fs::canonicalize(binary)
             .with_context(|| format!("locating {}", printable(binary)))?,
@@ -1775,7 +1805,9 @@ fn stage_binary(
         Some(at) => at.to_path_buf(),
         None => resolution.image_path(&binary_host),
     };
-    copy_into(&binary_host, resolution.root(), dest, &binary_real)?;
+    let pin = resolution.pins.get(&binary_host);
+    let staged = copy_pinned(&binary_host, pin, resolution.root(), dest, &binary_real)?;
+    check_staged_digest(&binary_host, &staged, resolution.pins.digest(&binary_host))?;
     crate::verbose::line(|| {
         format!(
             "staged the binary {} at {}",
@@ -1995,7 +2027,8 @@ fn image_dir(dest: &Path, dir: &Path, create: bool) -> Result<PathBuf> {
 // search path file. musl reads no cache, and an Alpine host has no glibc `ldconfig`, so a musl
 // image skips the cache before any `ldconfig` call. A static binary has no loader to read
 // either, and no libc beside which NSS modules could be staged for a `dlopen` that reads the
-// cache, so it skips both: on Alpine, where `ldconfig` is a stub that exits 1, it still packs.
+// cache, so it skips both: on Alpine, where `ldconfig` is a stub that writes no cache, it still
+// packs.
 fn configure_loader(dest: &Path, resolution: &Resolution) -> Result<()> {
     match &resolution.musl {
         Some(search) => write_musl_path_file(dest, search),
@@ -3468,8 +3501,8 @@ mod tests {
     }
 
     // TASK-302: a static binary has no loader to read a cache, so the stage writes no
-    // ld.so.conf or ld.so.cache and never runs `ldconfig`, which on Alpine is a stub that exits
-    // 1. The name-service files still come.
+    // ld.so.conf or ld.so.cache and never runs `ldconfig`, which on Alpine is a stub that writes
+    // no cache. The name-service files still come.
     #[test]
     fn a_static_stage_builds_no_cache() {
         let tmp = tempfile::tempdir().unwrap();

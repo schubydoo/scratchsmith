@@ -2139,6 +2139,36 @@ fn index_assembles_a_pushed_image_into_an_index() {
     );
 }
 
+// TASK-614. Each `--add-binary` file is held open from its read to its copy, so the count of held
+// files must stay under a low open-file limit. The files past it still ship as read.
+#[test]
+fn many_added_binaries_pack_under_a_low_open_file_limit() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let out_dir = tmp.path().join("out");
+    let mut pack = Command::new("sh");
+    pack.args(["-c", "ulimit -n 40 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "-n", "-o"])
+        .args([&out_dir, bin]);
+    for i in 0..60 {
+        let tool = tmp.path().join(format!("tool{i}"));
+        std::fs::copy(bin, &tool).unwrap();
+        let spec = format!("{}:/opt/tool{i}", tool.display());
+        pack.args(["--add-binary", &spec]);
+    }
+    let out = pack.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let original = std::fs::read(bin).unwrap();
+    for i in 0..60 {
+        let staged = std::fs::read(out_dir.join(format!("opt/tool{i}"))).unwrap();
+        assert!(staged == original, "tool{i}");
+    }
+}
+
 // The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
 // multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
 const DEBIAN: &str =
