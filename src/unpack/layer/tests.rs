@@ -1,0 +1,1005 @@
+use super::*;
+use crate::unpack::fixtures::{
+    archive_of_layers, assert_escaped, file_and_hard_link, tar_mixed, tar_of, tar_of_links,
+    tar_with_links, tar_with_modes, EVIL, TAR,
+};
+use crate::unpack::run;
+use crate::unpack::scan::LayerEntry;
+use std::io::Cursor;
+
+// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing,
+// so the same layer may hold entries in its directory. Each check is driven on its own,
+// since the scan and the whiteout read the same names.
+#[test]
+fn a_marker_naming_no_file_is_no_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let entry = |dir, first| LayerEntry {
+        dir,
+        first,
+        first_dir: dir,
+    };
+    let entries: HashMap<PathBuf, LayerEntry> = [
+        (PathBuf::from("d"), entry(true, 0)),
+        (PathBuf::from("d/f"), entry(false, 1)),
+    ]
+    .into();
+    for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
+        read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
+            .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
+    }
+
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("d")).unwrap();
+    std::fs::write(dest.join("d/keep"), b"x").unwrap();
+    let canon = std::fs::canonicalize(&dest).unwrap();
+    for stripped in ["", ".", "..", "a/b"] {
+        apply_whiteout(
+            &canon,
+            &dest,
+            Path::new("d"),
+            OsStr::new(stripped),
+            &mut Default::default(),
+        )
+        .unwrap_or_else(|e| panic!("{stripped:?}: {e:#}"));
+        assert!(dest.join("d/keep").exists(), "{stripped:?}");
+    }
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+#[test]
+fn apply_layer_strips_setuid_and_setgid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let layer = tar_with_modes(&[
+        ("bin/suid", tar::EntryType::Regular, 0o4755),
+        ("bin/sgid", tar::EntryType::Regular, 0o2755),
+        ("shared/", tar::EntryType::Directory, 0o6755),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert_eq!(mode_of(&dest.join("bin/suid")), 0o755);
+    assert_eq!(mode_of(&dest.join("bin/sgid")), 0o755);
+    assert_eq!(mode_of(&dest.join("shared")), 0o755);
+}
+
+#[test]
+fn the_report_names_each_cleared_bit_as_the_final_image_has_it() {
+    use std::collections::BTreeSet;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut applied = Applied::default();
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            ("./usr/bin/su", tar::EntryType::Regular, 0o4755),
+            ("usr/bin/wall", tar::EntryType::Regular, 0o2755),
+            ("usr/bin/ls", tar::EntryType::Regular, 0o755),
+            ("var/mail/", tar::EntryType::Directory, 0o2775),
+            ("opt/a/sgid", tar::EntryType::Regular, 0o2755),
+            // Sorts between `/opt/a/…` entries as a string, but after them by component.
+            ("opt/a-b/sgid", tar::EntryType::Regular, 0o2755),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    let names = |s: &BTreeSet<PathBuf>| {
+        s.iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&applied.setid),
+        [
+            "/opt/a/sgid",
+            "/opt/a-b/sgid",
+            "/usr/bin/su",
+            "/usr/bin/wall",
+            "/var/mail"
+        ]
+    );
+
+    // A later layer rewrites `su` without the bit, deletes `wall`, and clears `/opt/a`.
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            ("usr/bin/su", tar::EntryType::Regular, 0o755),
+            ("usr/bin/.wh.wall", tar::EntryType::Regular, 0o644),
+            ("opt/a/.wh..wh..opq", tar::EntryType::Regular, 0o644),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    assert_eq!(names(&applied.setid), ["/opt/a-b/sgid", "/var/mail"]);
+}
+
+#[test]
+fn an_opaque_whiteout_drops_the_records_below_a_recorded_directory() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut applied = Applied::default();
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            ("var/mail/", Directory, 0o2775),
+            ("var/mail/spool", Regular, 0o2755),
+            ("lib64/", Directory, 0o555),
+            ("lib64/sub/", Directory, 0o555),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            ("var/mail/.wh..wh..opq", Regular, 0o644),
+            ("lib64/.wh..wh..opq", Regular, 0o644),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    let names: Vec<_> = applied
+        .setid
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(names, ["/var/mail"]);
+    let held: Vec<_> = applied
+        .dir_modes
+        .keys()
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(held, ["/lib64"]);
+    restore_dir_modes(&std::fs::canonicalize(&dest).unwrap(), &applied.dir_modes).unwrap();
+    assert_eq!(mode_of(&dest.join("lib64")), 0o555);
+    open_up(&[dest.join("lib64")]);
+}
+
+#[test]
+fn a_whiteout_that_deletes_nothing_keeps_the_setid_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut applied = Applied::default();
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            ("etc/su", tar::EntryType::Regular, 0o4755),
+            ("bin/ping", tar::EntryType::Regular, 0o4755),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    // A bare marker names the root, and an opaque marker on a missing directory has
+    // nothing to clear: the extractor deletes nothing, so the record keeps both paths.
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[
+            (".wh.", tar::EntryType::Regular, 0o644),
+            ("gone/.wh..wh..opq", tar::EntryType::Regular, 0o644),
+        ])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    let names: Vec<_> = applied
+        .setid
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(names, ["/bin/ping", "/etc/su"]);
+}
+
+#[test]
+fn apply_layer_keeps_sticky_and_plain_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let layer = tar_with_modes(&[
+        ("tmp/", tar::EntryType::Directory, 0o1777),
+        ("etc/conf", tar::EntryType::Regular, 0o644),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert_eq!(mode_of(&dest.join("tmp")), 0o1777);
+    assert_eq!(mode_of(&dest.join("etc/conf")), 0o644);
+}
+
+#[test]
+fn apply_layer_extracts_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let layer = tar_of(&[("bin/app", b"hi"), ("etc/conf", b"x")]);
+    let n = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert!(dest.join("bin/app").exists());
+    assert_eq!(std::fs::read(dest.join("bin/app")).unwrap(), b"hi");
+    assert!(dest.join("etc/conf").exists());
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn a_whiteout_whose_name_is_not_utf8_deletes_its_file() {
+    // TASK-311, TASK-343 (F2, F50). The marker was skipped and extracted as a file, so the
+    // tree kept the file the image deletes.
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let name = OsStr::from_bytes(b"f\xff");
+    std::fs::write(tmp.path().join(name), b"lower").unwrap();
+    let mut ar = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(0);
+    h.set_mode(0o644);
+    ar.append_data(&mut h, OsStr::from_bytes(b".wh.f\xff"), &b""[..])
+        .unwrap();
+    let layer = ar.into_inner().unwrap();
+    let files = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(files, 0);
+    assert!(!tmp.path().join(name).exists());
+    assert!(!tmp.path().join(OsStr::from_bytes(b".wh.f\xff")).exists());
+}
+
+#[test]
+fn an_entry_whose_host_path_passes_path_max_unpacks() {
+    // TASK-251. tar wrote each entry by its full host path, so one longer than PATH_MAX
+    // (4096 bytes) failed with "File name too long". 90 levels of 50 bytes is 4590.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let level = format!("{}/", "d".repeat(49));
+    let deep = level.repeat(90);
+    assert!(dest.join(&deep).as_os_str().len() > 4096);
+    let mut ar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_size(0);
+    header.set_mode(0o755);
+    ar.append_data(&mut header, format!("{deep}sub"), &b""[..])
+        .unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_size(2);
+    header.set_mode(0o640);
+    ar.append_data(&mut header, format!("{deep}sub/f"), &b"hi"[..])
+        .unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_mode(0o777);
+    ar.append_link(&mut header, format!("{deep}sub/l"), "f")
+        .unwrap();
+    let mut applied = Applied::default();
+    apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap();
+
+    // Read back the same way, one directory at a time, since the full path is too long
+    // for the test to name.
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let open = |at: &OwnedFd, name: &str| {
+        rustix::fs::openat(at, name, OFlags::PATH | OFlags::DIRECTORY, Mode::empty()).unwrap()
+    };
+    let mut dir = open(
+        &rustix::fs::openat(rustix::fs::CWD, &dest, OFlags::PATH, Mode::empty()).unwrap(),
+        ".",
+    );
+    for part in format!("{deep}sub").split('/') {
+        dir = open(&dir, part);
+    }
+    let file = rustix::fs::statat(&dir, "f", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    assert_eq!(FileType::from_raw_mode(file.st_mode), FileType::RegularFile);
+    assert_eq!(file.st_mode & 0o7777, 0o640);
+    assert_eq!(file.st_size, 2);
+    let link = rustix::fs::readlinkat(&dir, "l", Vec::new()).unwrap();
+    assert_eq!(link.as_bytes(), b"f");
+}
+
+#[test]
+fn apply_layer_honors_whiteouts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("etc")).unwrap();
+    std::fs::write(dest.join("etc/keep"), b"k").unwrap();
+    std::fs::write(dest.join("etc/gone"), b"g").unwrap();
+    let layer = tar_of(&[("etc/.wh.gone", b"")]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert!(dest.join("etc/keep").exists(), "unrelated file kept");
+    assert!(!dest.join("etc/gone").exists(), "whiteout should delete");
+    assert!(!dest.join("etc/.wh.gone").exists(), "marker not written");
+}
+
+#[test]
+fn a_later_layer_rewrites_a_hard_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    apply_layer(
+        Cursor::new(&file_and_hard_link()),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    apply_layer(
+        Cursor::new(&file_and_hard_link()),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(dest.join("a").is_file() && dest.join("b").is_file());
+}
+
+#[test]
+fn a_later_layer_turns_a_directory_into_a_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let first = tar_of(&[("usr/bin/x", b"x"), ("bin/old", b"o")]);
+    apply_layer(Cursor::new(&first), &dest, &mut Default::default()).unwrap();
+    let second = tar_of_links(&[("bin", tar::EntryType::Symlink, "usr/bin")]);
+    apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
+    let meta = std::fs::symlink_metadata(dest.join("bin")).unwrap();
+    assert!(meta.file_type().is_symlink());
+    assert!(!dest.join("bin/old").exists());
+    assert!(dest.join("bin/x").exists());
+}
+
+#[test]
+fn a_directory_entry_replaces_a_symlink_to_a_directory() {
+    // The merged-/usr case: `bin -> usr/bin` meets a real `bin/` entry.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("usr/bin")).unwrap();
+    std::fs::write(dest.join("usr/bin/x"), b"x").unwrap();
+    std::os::unix::fs::symlink("usr/bin", dest.join("bin")).unwrap();
+    let layer = tar_with_modes(&[("bin/", tar::EntryType::Directory, 0o755)]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert!(std::fs::symlink_metadata(dest.join("bin"))
+        .unwrap()
+        .is_dir());
+    assert!(!dest.join("bin/x").exists());
+    assert!(dest.join("usr/bin/x").exists());
+}
+
+#[test]
+fn a_later_layer_turns_a_directory_into_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("d/f", b"f")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("d", b"now a file")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(std::fs::symlink_metadata(dest.join("d")).unwrap().is_file());
+}
+
+#[test]
+fn a_later_layer_turns_a_file_into_a_directory() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("p", b"p")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    let second = tar_with_modes(&[("p/", Directory, 0o755), ("p/q", Regular, 0o644)]);
+    apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
+    assert!(dest.join("p/q").is_file());
+}
+
+#[test]
+fn a_directory_over_a_directory_keeps_its_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("d/keep", b"k")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    let second = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o750)]);
+    apply_layer(Cursor::new(&second), &dest, &mut Default::default()).unwrap();
+    assert!(dest.join("d/keep").exists());
+    assert_eq!(mode_of(&dest.join("d")), 0o750);
+}
+
+#[test]
+fn a_replaced_symlink_is_removed_and_not_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let victim = tmp.path().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("keep"), b"k").unwrap();
+    std::os::unix::fs::symlink("../victim", dest.join("out")).unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("out", b"file")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(std::fs::symlink_metadata(dest.join("out"))
+        .unwrap()
+        .is_file());
+    assert!(victim.join("keep").exists());
+}
+
+#[test]
+fn a_replaced_setuid_directory_drops_the_records_below_it() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut applied = Applied::default();
+    let first = tar_with_modes(&[("d/su", Regular, 0o4755), ("d/ro/", Directory, 0o500)]);
+    apply_layer(Cursor::new(&first), &dest, &mut applied).unwrap();
+    assert!(!applied.dir_modes.is_empty());
+    apply_layer(Cursor::new(&tar_of(&[("d", b"file")])), &dest, &mut applied).unwrap();
+    assert!(applied.setid.is_empty(), "{:?}", applied.setid);
+    assert!(applied.dir_modes.is_empty(), "{:?}", applied.dir_modes);
+}
+
+#[test]
+fn a_file_under_an_absolute_symlink_lands_inside_the_image() {
+    // Debian's `var/run -> /run`, made by the same layer: the runtime follows it with the
+    // image as `/`.
+    use tar::EntryType::{Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let layer = tar_mixed(&[
+        ("var/run", Symlink, "/run"),
+        ("var/run/app.pid", Regular, "1"),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert_eq!(std::fs::read(dest.join("run/app.pid")).unwrap(), b"1");
+    let link = std::fs::symlink_metadata(dest.join("var/run")).unwrap();
+    assert!(link.file_type().is_symlink());
+}
+
+#[test]
+fn an_absolute_symlink_to_a_host_path_stays_inside_the_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let outside = tmp.path().join("victim");
+    std::fs::create_dir_all(&outside).unwrap();
+    let layer = tar_mixed(&[
+        ("etc", tar::EntryType::Symlink, outside.to_str().unwrap()),
+        ("etc/planted", tar::EntryType::Regular, "p"),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap();
+    assert!(!outside.join("planted").exists());
+    let inside = dest
+        .join(outside.strip_prefix("/").unwrap())
+        .join("planted");
+    assert!(inside.is_file(), "{}", inside.display());
+}
+
+#[test]
+fn a_replacement_under_a_host_symlink_removes_nothing_outside_the_target() {
+    // TASK-196 AC 3: the old entry is removed through the parent opened inside the image,
+    // never by its host path, which would follow `etc` out of the target.
+    use tar::EntryType::{Link, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let outside = tmp.path().join("victim");
+    let inside = dest.join(outside.strip_prefix("/").unwrap());
+    // The same three paths outside the target and where the image's `etc` leads.
+    for root in [&outside, &inside] {
+        std::fs::create_dir_all(root.join("linked-dir")).unwrap();
+        std::fs::create_dir_all(root.join("filed-dir")).unwrap();
+        std::fs::write(root.join("linked-dir/keep"), b"k").unwrap();
+        std::fs::write(root.join("filed-dir/keep"), b"k").unwrap();
+        std::fs::write(root.join("hard"), b"old").unwrap();
+    }
+    std::fs::write(dest.join("src"), b"new").unwrap();
+    let mut applied = Applied::default();
+    // The layer makes `etc` a link out of the target and then writes beneath it.
+    let layer = tar_mixed(&[
+        ("etc", Symlink, outside.to_str().unwrap()),
+        ("etc/hard", Link, "src"),
+        ("etc/linked-dir", Symlink, "/usr"),
+        ("etc/filed-dir", tar::EntryType::Regular, "f"),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
+
+    assert_eq!(std::fs::read(outside.join("hard")).unwrap(), b"old");
+    assert!(outside.join("linked-dir/keep").is_file());
+    assert!(outside.join("filed-dir/keep").is_file());
+    assert_eq!(std::fs::read(inside.join("hard")).unwrap(), b"new");
+    let linked = std::fs::symlink_metadata(inside.join("linked-dir")).unwrap();
+    assert!(linked.file_type().is_symlink());
+    let filed = std::fs::symlink_metadata(inside.join("filed-dir")).unwrap();
+    assert!(filed.is_file());
+}
+
+#[test]
+fn a_hard_link_reaches_its_target_through_an_image_symlink() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
+    apply_layer(Cursor::new(&first), &dest, &mut Default::default()).unwrap();
+    apply_layer(
+        Cursor::new(&tar_of(&[("run/a", b"a")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    let link = tar_of_links(&[("b", tar::EntryType::Link, "var/run/a")]);
+    apply_layer(Cursor::new(&link), &dest, &mut Default::default()).unwrap();
+    let (a, b) = (
+        std::fs::metadata(dest.join("run/a")).unwrap(),
+        std::fs::metadata(dest.join("b")).unwrap(),
+    );
+    assert_eq!(a.ino(), b.ino());
+}
+
+#[test]
+fn a_hard_link_through_a_symlink_above_the_root_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("a")).unwrap();
+    std::fs::write(dest.join("secret"), b"s").unwrap();
+    std::os::unix::fs::symlink("../..", dest.join("a/up")).unwrap();
+    let link = tar_of_links(&[("b", tar::EntryType::Link, "a/up/secret")]);
+    let err = apply_layer(Cursor::new(&link), &dest, &mut Default::default()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("symlink that leaves the target"),
+        "{err:#}"
+    );
+    assert!(!dest.join("b").exists());
+}
+
+#[test]
+fn bare_wh_marker_does_not_delete_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("usr/lib")).unwrap();
+    std::fs::write(dest.join("usr/lib/keep"), b"k").unwrap();
+    // `.wh.` with an empty name must not wipe `usr/lib`.
+    apply_layer(
+        Cursor::new(&tar_of(&[("usr/lib/.wh.", b"")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(dest.join("usr/lib/keep").exists());
+}
+
+#[test]
+fn whiteout_refuses_to_delete_through_a_symlink_out_of_dest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    // A "victim" tree outside dest, with a file the whiteout must not reach.
+    let outside = tmp.path().join("victim");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret"), b"s").unwrap();
+    // A lower layer left `etc` as a symlink pointing outside dest.
+    std::os::unix::fs::symlink(&outside, dest.join("etc")).unwrap();
+
+    // A later layer whites out `etc/secret`, then clears `etc` opaquely. A layer refuses
+    // both (TASK-315); the walk, which guards a link swapped in later, stays inside too.
+    let canon = std::fs::canonicalize(&dest).unwrap();
+    for (layer, stripped) in [
+        ("etc/.wh.secret", "secret"),
+        ("etc/.wh..wh..opq", ".wh..opq"),
+    ] {
+        apply_layer(
+            Cursor::new(&tar_of(&[(layer, b"")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap_err();
+        apply_whiteout(
+            &canon,
+            &dest,
+            Path::new("etc"),
+            OsStr::new(stripped),
+            &mut Default::default(),
+        )
+        .unwrap();
+    }
+
+    assert!(
+        outside.join("secret").exists(),
+        "deletion escaped dest through the symlink"
+    );
+}
+
+#[test]
+fn a_whiteout_removes_a_tree_without_following_its_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("d/e")).unwrap();
+    std::fs::write(dest.join("d/e/f"), b"f").unwrap();
+    let outside = tmp.path().join("victim");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret"), b"s").unwrap();
+    std::os::unix::fs::symlink(&outside, dest.join("d/e/link")).unwrap();
+
+    apply_layer(
+        Cursor::new(&tar_of(&[(".wh.d", b"")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(!dest.join("d").exists());
+    assert!(outside.join("secret").exists());
+}
+
+#[test]
+fn a_whiteout_follows_an_image_symlink_with_dest_as_root() {
+    // A usrmerge image: `lib` points at `usr/lib`, written absolute or relative. `..`
+    // past the top stays at the top, as it does inside the image.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("usr/lib")).unwrap();
+    std::os::unix::fs::symlink("/usr/lib", dest.join("lib")).unwrap();
+    std::os::unix::fs::symlink("../../../usr/lib", dest.join("lib32")).unwrap();
+    for (marker, file) in [
+        ("lib/.wh.liba.so", "liba.so"),
+        ("lib32/.wh.libb.so", "libb.so"),
+    ] {
+        std::fs::write(dest.join("usr/lib").join(file), b"x").unwrap();
+        // A layer refuses this marker (TASK-315); the walk still reads a link as the image
+        // does, for a link swapped in after the check.
+        apply_layer(
+            Cursor::new(&tar_of(&[(marker, b"")])),
+            &dest,
+            &mut Default::default(),
+        )
+        .unwrap_err();
+        let (dir, name) = marker.split_once("/.wh.").unwrap();
+        let canon = std::fs::canonicalize(&dest).unwrap();
+        apply_whiteout(
+            &canon,
+            &dest,
+            Path::new(dir),
+            OsStr::new(name),
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(!dest.join("usr/lib").join(file).exists(), "{marker}");
+    }
+}
+
+#[test]
+fn a_whiteout_through_a_link_clears_the_record_where_it_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut applied = Applied::default();
+    apply_layer(
+        Cursor::new(&tar_with_modes(&[(
+            "usr/lib/su",
+            tar::EntryType::Regular,
+            0o4755,
+        )])),
+        &dest,
+        &mut applied,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/usr/lib", dest.join("lib")).unwrap();
+    let canon = std::fs::canonicalize(&dest).unwrap();
+    apply_whiteout(
+        &canon,
+        &dest,
+        Path::new("lib"),
+        OsStr::new("su"),
+        &mut applied,
+    )
+    .unwrap();
+    assert!(!dest.join("usr/lib/su").exists());
+    assert!(applied.setid.is_empty(), "{:?}", applied.setid);
+}
+
+#[test]
+fn a_whiteout_needs_only_search_permission_on_the_way_down() {
+    // An earlier layer can leave a directory without owner-read; deleting a name inside
+    // it needs only search (x), as it did before the walk used handles.
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("a/b")).unwrap();
+    std::fs::write(dest.join("a/b/f"), b"f").unwrap();
+    std::fs::set_permissions(dest.join("a"), std::fs::Permissions::from_mode(0o311)).unwrap();
+    let got = apply_layer(
+        Cursor::new(&tar_of(&[("a/b/.wh.f", b"")])),
+        &dest,
+        &mut Default::default(),
+    );
+    std::fs::set_permissions(dest.join("a"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    got.unwrap();
+    assert!(!dest.join("a/b/f").exists());
+}
+
+#[test]
+fn a_symlink_loop_in_a_whiteout_path_deletes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::os::unix::fs::symlink("loop", dest.join("loop")).unwrap();
+    // A layer refuses a marker beneath a lower layer's link (TASK-315); the walk itself,
+    // which guards a link swapped in later, deletes nothing.
+    apply_layer(
+        Cursor::new(&tar_of(&[("loop/.wh.x", b"")])),
+        &dest,
+        &mut Default::default(),
+    )
+    .unwrap_err();
+    let canon = std::fs::canonicalize(&dest).unwrap();
+    apply_whiteout(
+        &canon,
+        &dest,
+        Path::new("loop"),
+        OsStr::new("x"),
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(dest.join("loop").symlink_metadata().is_ok());
+}
+
+// Give the owner rwx again on each directory, so the temporary directory can be removed.
+fn open_up(dirs: &[PathBuf]) {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn run_extracts_into_a_directory_without_owner_write() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_with_modes(&[
+        ("root/", Directory, 0o550),
+        ("root/f", Regular, 0o644),
+        // Nested, so the child must get its mode before its parent loses write.
+        ("a/", Directory, 0o500),
+        ("a/b/", Directory, 0o500),
+        ("a/b/f", Regular, 0o644),
+    ]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &layer)]);
+    let dest = tmp.path().join("out");
+    let result = run(&archive, &dest);
+    let modes = [
+        mode_of(&dest.join("root")),
+        mode_of(&dest.join("a")),
+        mode_of(&dest.join("a/b")),
+    ];
+    let files = [dest.join("root/f").exists(), dest.join("a/b/f").exists()];
+    open_up(&[dest.join("root"), dest.join("a"), dest.join("a/b")]);
+    result.unwrap();
+    assert_eq!(files, [true, true]);
+    assert_eq!(modes, [0o550, 0o500, 0o500]);
+}
+
+#[test]
+fn a_later_layer_writes_into_an_earlier_read_only_directory() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tar_with_modes(&[("d/", Directory, 0o555), ("d/a", Regular, 0o644)]);
+    let second = tar_with_modes(&[("d/b", Regular, 0o644), ("d/.wh.a", Regular, 0o644)]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
+    let dest = tmp.path().join("out");
+    let result = run(&archive, &dest);
+    let mode = mode_of(&dest.join("d"));
+    let (b, a) = (dest.join("d/b").exists(), dest.join("d/a").exists());
+    open_up(&[dest.join("d")]);
+    result.unwrap();
+    assert!(b && !a, "d/b: {b}, d/a: {a}");
+    assert_eq!(mode, 0o555);
+}
+
+#[test]
+fn a_setgid_directory_without_owner_write_loses_only_the_setgid_bit() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_with_modes(&[("s/", Directory, 0o2550), ("s/f", Regular, 0o644)]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &layer)]);
+    let dest = tmp.path().join("out");
+    let result = run(&archive, &dest);
+    let mode = mode_of(&dest.join("s"));
+    open_up(&[dest.join("s")]);
+    assert_eq!(result.unwrap().stripped_setid, ["/s"]);
+    assert_eq!(mode, 0o550);
+}
+
+#[test]
+fn a_hard_link_entry_sets_the_mode_of_the_file_it_shares() {
+    // TASK-375 (F79). Docker chmods a hard link's file to the link entry's mode, so a
+    // setuid link to a plain file makes both names setuid, and a plain link to a setuid
+    // file makes neither. The report follows each file, by every name it has.
+    use tar::EntryType::{Link, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_with_links(&[
+        ("plain", Regular, 0o644, ""),
+        ("raised", Link, 0o4755, "plain"),
+        ("suid", Regular, 0o4755, ""),
+        ("lowered", Link, 0o644, "suid"),
+    ]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &layer)]);
+    let dest = tmp.path().join("out");
+    let report = run(&archive, &dest).unwrap();
+    assert_eq!(report.stripped_setid, ["/plain", "/raised"]);
+    assert_eq!(mode_of(&dest.join("plain")), 0o755);
+    assert_eq!(mode_of(&dest.join("suid")), 0o644);
+}
+
+#[test]
+fn a_name_replaced_after_a_hard_link_keeps_its_own_mode() {
+    // TASK-375. A later layer that writes over the target makes it another file: the link
+    // keeps the setuid file, and the new target is plain.
+    use tar::EntryType::{Link, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tar_with_links(&[("a", Regular, 0o644, ""), ("b", Link, 0o4755, "a")]);
+    let second = tar_with_links(&[("a", Regular, 0o644, "")]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
+    let report = run(&archive, &tmp.path().join("out")).unwrap();
+    assert_eq!(report.stripped_setid, ["/b"]);
+}
+
+#[test]
+fn a_linked_name_reached_only_through_a_later_symlink_is_not_reported() {
+    // TASK-375. `d/a` is a setuid link to `e/a`; a whiteout deletes `d`, and a later
+    // symlink `d -> e` makes `/d/a` a path to that file but not a name of it.
+    use tar::EntryType::{Link, Regular, Symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tar_with_links(&[("e/a", Regular, 0o644, ""), ("d/a", Link, 0o4755, "e/a")]);
+    let second = tar_with_links(&[(".wh.d", Regular, 0o644, "")]);
+    let third = tar_with_links(&[("d", Symlink, 0o777, "e")]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second), (TAR, &third)]);
+    let report = run(&archive, &tmp.path().join("out")).unwrap();
+    assert_eq!(report.stripped_setid, ["/e/a"]);
+}
+
+#[test]
+fn a_failed_unpack_leaves_directories_that_the_owner_can_remove() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tar_with_modes(&[("d/", Directory, 0o500), ("d/f", Regular, 0o644)]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &first), ("application/x-unknown", b"")]);
+    let dest = tmp.path().join("out");
+    let err = run(&archive, &dest).unwrap_err();
+    let mode = mode_of(&dest.join("d"));
+    open_up(&[dest.join("d")]);
+    assert!(
+        format!("{err:#}").contains("unsupported layer media type"),
+        "{err:#}"
+    );
+    assert_eq!(mode & 0o700, 0o700, "{mode:o}");
+}
+
+#[test]
+fn a_held_mode_is_dropped_when_its_directory_is_whited_out_or_rewritten() {
+    use tar::EntryType::{Directory, Regular};
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tar_with_modes(&[
+        ("gone/", Directory, 0o500),
+        ("gone/f", Regular, 0o644),
+        ("opened/", Directory, 0o500),
+    ]);
+    // A whiteout removes `gone`, and a later entry for `opened` gives it owner rwx.
+    let second = tar_with_modes(&[(".wh.gone", Regular, 0o644), ("opened/", Directory, 0o750)]);
+    let archive = archive_of_layers(tmp.path(), &[(TAR, &first), (TAR, &second)]);
+    let dest = tmp.path().join("out");
+    run(&archive, &dest).unwrap();
+    assert!(!dest.join("gone").exists());
+    assert_eq!(mode_of(&dest.join("opened")), 0o750);
+}
+
+#[test]
+fn apply_layer_errors_escape_entry_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("f\x1b[2J"), b"x").unwrap();
+
+    // Our refusal of a `..` entry (raw header: tar's builder rejects `..` itself).
+    let mut h = tar::Header::new_gnu();
+    let name = format!("../{EVIL}");
+    h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+    h.set_size(0);
+    h.set_mode(0o644);
+    h.set_cksum();
+    let mut ar = tar::Builder::new(Vec::new());
+    ar.append(&h, &b""[..]).unwrap();
+    let escaping = ar.into_inner().unwrap();
+    // tar's own extraction error, and a whiteout's failed stat, beneath a regular file.
+    let blocked = tar_of(&[("f\x1b[2J/g\nforged", b"y")]);
+    let whiteout = tar_of(&[("f\x1b[2J/.wh.g\nforged", b"")]);
+
+    for layer in [escaping, blocked, whiteout] {
+        assert_escaped(
+            &apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err(),
+        );
+    }
+}
+
+#[test]
+fn safe_join_refuses_escapes() {
+    let dest = Path::new("/tmp/dest");
+    assert!(safe_join(dest, Path::new("a/b")).is_some());
+    assert!(safe_join(dest, Path::new("../x")).is_none());
+    assert!(safe_join(dest, Path::new("/etc/passwd")).is_none());
+}
+
+// TASK-352 (F56): files, directories and links count across layers, the parent
+// directories an entry's path makes too.
+#[test]
+fn the_entries_an_image_makes_stop_at_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let near = |left: u64| Applied {
+        made: MAX_IMAGE_ENTRIES - left,
+        ..Applied::default()
+    };
+    // Three entries with room for two: refused before the layer changes anything.
+    let three = tar_of(&[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+    let err = apply_layer(Cursor::new(&three), &dest, &mut near(2)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("more than {MAX_IMAGE_ENTRIES} files")),
+        "{err:#}"
+    );
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+    let mut applied = near(3);
+    apply_layer(Cursor::new(&three), &dest, &mut applied).unwrap();
+    assert_eq!(applied.made, MAX_IMAGE_ENTRIES);
+
+    // One entry whose path makes three directories counts four.
+    let nested = tar_of(&[("p/q/r/f", b"x")]);
+    let err = apply_layer(Cursor::new(&nested), &dest, &mut near(3)).unwrap_err();
+    assert!(format!("{err:#}").contains("files, directories"), "{err:#}");
+    let fresh = tmp.path().join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    apply_layer(Cursor::new(&nested), &fresh, &mut near(4)).unwrap();
+}
+
+// TASK-351 (F55): the setuid/setgid and directory-mode records hold at most
+// MAX_RECORD_BYTES of paths.
+#[test]
+fn the_records_kept_across_layers_stop_at_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let near = |left: u64| Applied {
+        recorded: MAX_RECORD_BYTES - left,
+        ..Applied::default()
+    };
+    let setid = tar_with_modes(&[("bin", tar::EntryType::Regular, 0o4755)]);
+    let err = apply_layer(Cursor::new(&setid), &dest, &mut near(3)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("run past {MAX_RECORD_BYTES} bytes")),
+        "{err:#}"
+    );
+    apply_layer(Cursor::new(&setid), &dest, &mut near(4)).unwrap();
+    let held = tar_with_modes(&[("dir", tar::EntryType::Directory, 0o555)]);
+    let err = apply_layer(Cursor::new(&held), &dest, &mut near(3)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("restricted directory"),
+        "{err:#}"
+    );
+    apply_layer(Cursor::new(&held), &dest, &mut near(4)).unwrap();
+}
