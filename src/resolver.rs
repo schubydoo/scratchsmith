@@ -1744,9 +1744,10 @@ pub fn resolve_with_includes(
 ///
 /// # Errors
 ///
-/// Fails when a file cannot be read or parsed, when `binary` is not an ELF, and for input that the
-/// walk refuses: a search path it cannot expand, or a name in an ELF that leads to a file that
-/// must not ship. A name that is not found is no error: [`Resolution::missing`] lists it.
+/// Fails when `binary` is not an ELF, when an ELF that the walk needs cannot be read, is damaged
+/// or is past the [`CopyLimit`], and for input that the walk refuses, such as a name in an ELF that
+/// leads to a file that must not ship, or a glibc libc under a musl binary. A name that is not
+/// found is no error: [`Resolution::missing`] lists it.
 pub fn resolve_with(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1991,8 +1992,8 @@ struct SearchDirs {
     literals: Vec<PathBuf>,
     /// For each dir in `dirs`, the gap if this resolver searches it but ld.so does not.
     gaps: Vec<Option<Gap>>,
-    /// For each dir in `dirs`, the dirs its entry names under each `x86_64` `$PLATFORM` value,
-    /// if the entry names `$PLATFORM`.
+    /// For each dir in `dirs`, the dirs its entry names under each `$PLATFORM` value of an
+    /// `x86_64` CPU, if the entry names `$PLATFORM`.
     cpu: Vec<Option<CpuEntry>>,
 }
 
@@ -2927,7 +2928,8 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 ///
 /// # Errors
 ///
-/// Fails for a loader name of another form, and for any other arch.
+/// Fails for a loader name of another form, and when the loader name or the ELF itself is for
+/// anything but 64-bit `x86_64`.
 pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str> {
     let interp = info.interpreter.as_deref().unwrap_or_default();
     let Some(arch) = musl_arch(interp) else {
@@ -4638,7 +4640,8 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// Fails when `path` is missing, or a link in the root leads outside it.
+/// Fails when `path` is missing. Under a `--sysroot` root, [`canonical_in`] follows the links inside
+/// the root, so a link whose target is not there, or a link loop, counts as missing.
 pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
