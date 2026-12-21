@@ -231,6 +231,9 @@ struct StreamRoute {
     // Standard output's only: a failed write there fails the run.
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
     pump: Pump,
+    // Earlier pumps that did not drain: a process still holds their pipes. The next archive
+    // waits for them again, and watches them while it is written.
+    undrained: Vec<Pump>,
 }
 
 // A filter's pump thread.
@@ -247,19 +250,24 @@ struct Progress {
     reads: AtomicU64,
     // Set while it writes to the real stream, where a slow reader can hold it.
     busy: AtomicBool,
+    // Counts its writes to the real stream, bumped under `WRITE` before each one.
+    writes: AtomicU64,
 }
 
 static STREAMS: Mutex<[Option<StreamRoute>; 2]> = Mutex::new([None, None]);
 
 // A line held this long without its end is ended by the writer, so a stream with no line break
 // cannot grow without limit. The filter then reads what follows as a new line.
-const LONGEST_LINE: usize = 64 * 1024;
+#[doc(hidden)]
+pub const LONGEST_LINE: usize = 64 * 1024;
 
 // Writes only whole lines, under [`WRITE`], and holds a partial line until its end comes.
 struct Lines<W: Write> {
     to: W,
     stream: StreamKey,
     pending: Vec<u8>,
+    // The pump's progress, for a pump that an archive can watch.
+    progress: Option<Arc<Progress>>,
 }
 
 impl<W: Write> Lines<W> {
@@ -268,6 +276,7 @@ impl<W: Write> Lines<W> {
             to,
             stream,
             pending: Vec::new(),
+            progress: None,
         }
     }
 
@@ -275,12 +284,22 @@ impl<W: Write> Lines<W> {
         self.pending.extend_from_slice(out);
         if let Some(i) = self.pending.iter().rposition(|&b| b == b'\r' || b == b'\n') {
             let rest = self.pending.split_off(i + 1);
-            write_locked(&mut self.to, self.stream, &self.pending)?;
+            write_counted(
+                &mut self.to,
+                self.stream,
+                &self.pending,
+                self.progress.as_deref(),
+            )?;
             self.pending = rest;
         }
         if self.pending.len() > LONGEST_LINE {
             self.pending.push(b'\n');
-            write_locked(&mut self.to, self.stream, &self.pending)?;
+            write_counted(
+                &mut self.to,
+                self.stream,
+                &self.pending,
+                self.progress.as_deref(),
+            )?;
             self.pending.clear();
             n.break_line();
         }
@@ -292,24 +311,36 @@ impl<W: Write> Lines<W> {
             return Ok(());
         }
         let last = std::mem::take(&mut self.pending);
-        write_locked(&mut self.to, self.stream, &last)
+        write_counted(&mut self.to, self.stream, &last, self.progress.as_deref())
     }
 }
 
 fn write_locked(to: &mut impl Write, stream: StreamKey, bytes: &[u8]) -> std::io::Result<()> {
+    write_counted(to, stream, bytes, None)
+}
+
+fn write_counted(
+    to: &mut impl Write,
+    stream: StreamKey,
+    bytes: &[u8],
+    progress: Option<&Progress>,
+) -> std::io::Result<()> {
     if bytes.is_empty() {
         return Ok(());
     }
     let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let written = written(&mut all, stream);
-    written.count += 1;
-    if written.open {
+    if let Some(progress) = progress {
+        progress.writes.fetch_add(1, Ordering::SeqCst);
+    }
+    let state = written(&mut all, stream);
+    state.count += 1;
+    if state.open {
         to.write_all(b"\n")?;
     }
     // Open until the bytes are out, so a write cut off part way leaves the line open.
-    written.open = true;
+    state.open = true;
     to.write_all(bytes)?;
-    written.open = !matches!(bytes.last(), Some(b'\r' | b'\n'));
+    state.open = !matches!(bytes.last(), Some(b'\r' | b'\n'));
     to.flush()
 }
 
@@ -354,7 +385,7 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
             to,
             Neutraliser::for_hooks(),
             None,
-            &Progress::default(),
+            &std::sync::Arc::default(),
         );
         let _ = tx.send(());
     });
@@ -398,6 +429,7 @@ fn route() -> std::io::Result<Routed> {
             original: original.try_clone()?,
             failed,
             pump,
+            undrained: Vec::new(),
         };
         routes.push((writer, route));
     }
@@ -477,42 +509,88 @@ fn dup2_stream(i: usize, writer: &std::io::PipeWriter) -> std::io::Result<()> {
 pub struct RawOutput(Raw);
 
 enum Raw {
-    Exact(std::fs::File),
+    Exact(std::fs::File, Late),
     Checked(Checked<std::fs::File>),
 }
 
 // How long [`raw_output`] waits for a filter that gets no text and writes none.
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
-const DRAIN_TIMEOUT: &str = "the output filter got no text for 5 seconds before the archive, so a \
-     process that scratchsmith started may still hold the stream open. Name a file path for \
-     --oci-archive, because a redirect of the stream does not avoid this";
+const UNDRAINED: &[u8] = b"warning: the output filter got no text for 5 seconds before the \
+    archive, so a process that scratchsmith started may still hold the stream open. The archive \
+    goes out now. If that process writes to the stream before the archive ends, the pack fails. \
+    Name a file path for --oci-archive to avoid this\n";
+
+const LATE_TEXT: &str = "a process that scratchsmith started wrote to the stream while \
+     scratchsmith wrote the archive there, so the archive is broken. Name a file path for \
+     --oci-archive";
+
+// The pumps that did not drain, and their count of writes to the real stream at the first
+// byte. A write of theirs after it lands inside the bytes. Checked under `WRITE`, which their
+// writes take too.
+#[derive(Default)]
+struct Late {
+    pumps: Vec<Arc<Progress>>,
+    start: Option<u64>,
+    broken: bool,
+}
+
+impl Late {
+    fn new(pumps: &[Pump]) -> Self {
+        Late {
+            pumps: pumps.iter().map(|p| Arc::clone(&p.progress)).collect(),
+            ..Late::default()
+        }
+    }
+
+    fn watched(&self) -> bool {
+        !self.pumps.is_empty()
+    }
+
+    // Call with `WRITE` held.
+    fn check(&mut self) -> std::io::Result<()> {
+        if !self.watched() {
+            return Ok(());
+        }
+        let now: u64 = self
+            .pumps
+            .iter()
+            .map(|p| p.writes.load(Ordering::SeqCst))
+            .sum();
+        if self.broken || *self.start.get_or_insert(now) != now {
+            self.broken = true;
+            return Err(std::io::Error::other(LATE_TEXT));
+        }
+        Ok(())
+    }
+}
 
 /// The writer for exact bytes at a path the user named, opened as `file`. While scratchsmith's
 /// output is routed, a path to standard output or standard error (`/dev/stdout`) opens the
-/// filter's pipe, and the filter would rewrite the bytes (TASK-654). For that pipe, or another
-/// path to the real stream (`/dev/fd/3` after `3>&1`), this waits for the filter to write out all
-/// that came before, then writes to the real stream past the filter. A real stream that is a regular file or the null device gets the bytes as they are.
-/// Any other stream, such as the runner's log, gets them through [`Checked`] (decision-126).
-/// Any other file is written as it is.
+/// filter's pipe, and the filter would rewrite the bytes (TASK-654). That pipe is found by its
+/// device and inode. For it, this waits for the filter to write out all that came before, then
+/// writes to the real stream past the filter. A real stream that is a regular file or the null
+/// device gets the bytes as they are. Any other stream, such as the runner's log, gets them
+/// through [`Checked`] (decision-126). A filter that does not drain gets a warning, and the
+/// write fails only if it writes to the stream while the bytes go out. Any other file, another
+/// path to the real stream included (TASK-659, TASK-662), is written as it is.
 pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
     let fds = [stdout.as_fd(), stderr.as_fd()];
     let mut found = None;
-    for (i, (slot, fd)) in streams.iter_mut().zip(fds).enumerate() {
-        let Some(route) = slot else { continue };
-        // The filter's pipe, or the real stream itself by another path, such as `/dev/fd/3`
-        // after `3>&1`. A real stream that takes exact bytes needs neither.
-        if same_file(file.as_fd(), fd)?
-            || (same_file(file.as_fd(), route.original.as_fd())? && !exact_stream(&file)?)
-        {
-            found = Some((i, route));
-            break;
+    for (i, (slot, fd)) in streams.iter().zip(fds).enumerate() {
+        if slot.is_some() && same_file(file.as_fd(), fd)? {
+            found = Some(i);
         }
     }
-    let Some((i, route)) = found else {
-        return Ok(RawOutput(Raw::Exact(file)));
+    // The real standard error, for a warning.
+    let real_stderr = match streams.get(1).and_then(Option::as_ref) {
+        Some(route) => route.original.try_clone()?,
+        None => stderr.as_fd().try_clone_to_owned()?,
+    };
+    let Some((i, route)) = found.and_then(|i| Some((i, streams.get_mut(i)?.as_mut()?))) else {
+        return Ok(RawOutput(Raw::Exact(file, Late::default())));
     };
     // The file holds the pipe open too, and the pump ends only once every write end closes.
     drop(file);
@@ -521,34 +599,52 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     let (writer, pump) = start_pump(&route.original, route.failed.clone())?;
     dup2_stream(i, &writer)?;
     let old = std::mem::replace(&mut route.pump, pump);
-    drained(&old, DRAIN_WAIT)?;
+    let mut waiting = std::mem::take(&mut route.undrained);
+    waiting.push(old);
+    route.undrained = undrained(waiting, DRAIN_WAIT);
+    warn_undrained(&route.undrained, &mut std::fs::File::from(real_stderr))?;
+    let late = Late::new(&route.undrained);
     let file = std::fs::File::from(route.original.try_clone()?);
     Ok(RawOutput(if exact_stream(&file)? {
-        Raw::Exact(file)
+        Raw::Exact(file, late)
     } else {
         let stream = stream_key(file.as_fd());
-        Raw::Checked(Checked::for_stream(file, stream))
+        let mut checked = Checked::for_stream(file, stream);
+        checked.check.late = late;
+        Raw::Checked(checked)
     }))
 }
 
-// Wait for the old pump to end. While it gets text, or writes to the real stream where a slow
-// reader holds it, the wait goes on as any write would. A pump that gets no text and writes none
-// for `wait` means a process still holds its pipe and could write text into the middle of the
-// bytes later, so the write fails rather than run that risk.
-fn drained(old: &Pump, wait: Duration) -> std::io::Result<()> {
+// The pumps of `waiting` that do not drain, each waited for in turn.
+fn undrained(waiting: Vec<Pump>, wait: Duration) -> Vec<Pump> {
+    waiting.into_iter().filter(|p| !drained(p, wait)).collect()
+}
+
+fn warn_undrained(undrained: &[Pump], to: &mut std::fs::File) -> std::io::Result<()> {
+    if undrained.is_empty() {
+        return Ok(());
+    }
+    let stream = stream_key(to.as_fd());
+    write_locked(to, stream, UNDRAINED)
+}
+
+// Wait for the old pump to end, and say whether it did. While it gets text, or writes to the real
+// stream where a slow reader holds it, the wait goes on as any write would. A pump that gets no
+// text and writes none for `wait` means a process still holds its pipe, so the wait ends there.
+fn drained(old: &Pump, wait: Duration) -> bool {
     let step = wait.min(Duration::from_millis(100));
     let mut reads = old.progress.reads.load(Ordering::SeqCst);
     let mut since = std::time::Instant::now();
     loop {
         match old.done.recv_timeout(step) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = old.progress.reads.load(Ordering::SeqCst);
                 if now != reads || old.progress.busy.load(Ordering::SeqCst) {
                     reads = now;
                     since = std::time::Instant::now();
                 } else if since.elapsed() >= wait {
-                    return Err(std::io::Error::other(DRAIN_TIMEOUT));
+                    return false;
                 }
             }
         }
@@ -576,14 +672,19 @@ fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io:
 impl Write for RawOutput {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut self.0 {
-            Raw::Exact(file) => file.write(buf),
+            Raw::Exact(file, late) if late.watched() => {
+                let _all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+                late.check()?;
+                file.write(buf)
+            }
+            Raw::Exact(file, _) => file.write(buf),
             Raw::Checked(checked) => checked.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match &mut self.0 {
-            Raw::Exact(file) => file.flush(),
+            Raw::Exact(file, _) => file.flush(),
             Raw::Checked(checked) => checked.flush(),
         }
     }
@@ -593,7 +694,11 @@ impl RawOutput {
     /// Write the bytes still held for the check.
     pub fn finish(mut self) -> std::io::Result<()> {
         match &mut self.0 {
-            Raw::Exact(file) => file.flush(),
+            Raw::Exact(file, late) => {
+                file.flush()?;
+                let _all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+                late.check()
+            }
             Raw::Checked(checked) => checked.finish(),
         }
     }
@@ -615,10 +720,7 @@ impl<W: Write> Checked<W> {
     pub fn new(to: W) -> Self {
         Checked {
             to,
-            check: Check {
-                first: true,
-                ..Check::default()
-            },
+            check: Check::default(),
         }
     }
 
@@ -630,7 +732,6 @@ impl<W: Write> Checked<W> {
             check: Check {
                 stream: Some(stream),
                 seen,
-                first: true,
                 ..Check::default()
             },
         }
@@ -675,8 +776,10 @@ struct Check {
     // count of writes after this check's last send.
     stream: Option<StreamKey>,
     seen: u64,
-    // No send yet.
-    first: bool,
+    // A send was made.
+    started: bool,
+    // The filters that did not drain, which must not write while these bytes go out.
+    late: Late,
     // A send was refused or failed, so nothing more goes out: tar writes its end after a failed
     // write, and a cut-off write must not start again from its beginning.
     failed: bool,
@@ -699,15 +802,16 @@ impl Check {
     // send. Nothing that runs under it takes `WRITE` again, or waits on a pump.
     fn send(&mut self, buf: Option<&[u8]>, to: &mut dyn Write) -> std::io::Result<()> {
         let mut all = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut written = self.stream.map(|stream| written(&mut all, stream));
+        self.late.check()?;
+        let mut state = self.stream.map(|stream| written(&mut all, stream));
         // Only a write to this same real stream matters here: a filter's text since the last
         // send, or any text before the first. If that left the stream's line open, a line break
         // first keeps these bytes off it, as `write_locked` does: its `#` and these `#[` would
         // read as `##[`. The stream already holds other text there, so the break costs no
         // exactness. After such text, the runner reads what follows as a new line.
-        let first = std::mem::take(&mut self.first);
-        if first || written.as_ref().is_some_and(|w| w.count != self.seen) {
-            if let Some(w) = written.as_deref_mut().filter(|w| w.open) {
+        let first = !std::mem::replace(&mut self.started, true);
+        if first || state.as_ref().is_some_and(|w| w.count != self.seen) {
+            if let Some(w) = state.as_deref_mut().filter(|w| w.open) {
                 to.write_all(b"\n")?;
                 w.open = false;
             }
@@ -734,13 +838,13 @@ impl Check {
             // Set before the write, so a write cut off part way still counts and leaves the
             // line open. The next filtered text starts on a new line, so it never joins these
             // bytes, a cut-off `:` or `#` included, into a command.
-            if let Some(w) = written.as_deref_mut() {
+            if let Some(w) = state.as_deref_mut() {
                 w.open = true;
                 w.count += 1;
                 self.seen = w.count;
             }
             to.write_all(&self.out)?;
-            if let Some(w) = written {
+            if let Some(w) = state {
                 w.open = !matches!(self.out.last(), Some(b'\r' | b'\n'));
             }
         }
@@ -770,10 +874,11 @@ fn pump(
     to: std::fs::File,
     mut n: Neutraliser,
     failed: Option<&Mutex<Option<std::io::Error>>>,
-    progress: &Progress,
+    progress: &Arc<Progress>,
 ) {
     let stream = stream_key(to.as_fd());
     let mut to = Lines::new(to, stream);
+    to.progress = Some(Arc::clone(progress));
     let mut buf = [0u8; 8192];
     let mut out = Vec::new();
     let mut ok = true;
@@ -886,10 +991,10 @@ impl Drop for Routed {
 mod tests {
     use super::{
         drained, failed_code, neutralise, neutralise_hook, pump, start_pump, write_locked, written,
-        Checked, Lines, Neutraliser, Progress, StreamKey, DRAIN_TIMEOUT, LONGEST_LINE, NO_STREAM,
+        Checked, Late, Lines, Neutraliser, Raw, RawOutput, StreamKey, LONGEST_LINE, NO_STREAM,
         WRITE,
     };
-    use std::io::Write;
+    use std::io::{Read, Seek, Write};
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -1061,18 +1166,17 @@ mod tests {
     }
 
     #[test]
-    fn a_drain_that_does_not_end_fails_with_its_error() {
+    fn a_drain_that_does_not_end_says_so() {
         let _serial = serial();
         // A process still holds the old pipe's write end, so the pump never reaches its end.
         let sink = tempfile::tempfile().unwrap();
         let (writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
         let held = writer.try_clone().unwrap();
         drop(writer);
-        let err = drained(&pump, Duration::from_millis(50)).unwrap_err();
-        assert_eq!(err.to_string(), DRAIN_TIMEOUT);
+        assert!(!drained(&pump, Duration::from_millis(50)));
         // Once the last write end closes, the pump ends and the drain succeeds.
         drop(held);
-        drained(&pump, Duration::from_secs(5)).unwrap();
+        assert!(drained(&pump, Duration::from_secs(5)));
     }
 
     #[test]
@@ -1091,32 +1195,101 @@ mod tests {
             let _ = tx.send(());
             progress.busy.store(false, Ordering::SeqCst);
         });
-        drained(&pump, Duration::from_millis(50)).unwrap();
+        assert!(drained(&pump, Duration::from_millis(50)));
     }
 
     #[test]
     fn a_drain_waits_while_text_arrives_and_ends_once_it_stops() {
         // Text with no line end stays in the filter, which writes nothing, but each part is
-        // progress. Parts come slower than the drain looks, and within its limit.
+        // progress. Parts come slower than the drain looks, and well within its limit, so only
+        // a stall of over a second fails this.
         let _serial = serial();
         let sink = tempfile::tempfile().unwrap();
         let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
-        let sending = Duration::from_millis(1200);
+        let sending = Duration::from_millis(2500);
         let sender = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             while start.elapsed() < sending {
                 writer.write_all(b"x").unwrap();
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(100));
             }
             // Held open, with no more text.
             writer
         });
         let start = std::time::Instant::now();
-        let err = drained(&pump, Duration::from_millis(400)).unwrap_err();
-        assert_eq!(err.to_string(), DRAIN_TIMEOUT);
+        assert!(!drained(&pump, Duration::from_millis(1000)));
         assert!(start.elapsed() >= sending, "{:?}", start.elapsed());
         drop(sender.join().unwrap());
-        drained(&pump, Duration::from_secs(5)).unwrap();
+        assert!(drained(&pump, Duration::from_secs(5)));
+    }
+
+    // A pump whose pipe a process still holds, after `before` went in, and the pumps left
+    // undrained.
+    fn held_pump(before: &[u8]) -> (std::io::PipeWriter, Vec<super::Pump>) {
+        let sink = tempfile::tempfile().unwrap();
+        let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
+        writer.write_all(before).unwrap();
+        let left = super::undrained(vec![pump], Duration::from_millis(200));
+        assert_eq!(left.len(), 1);
+        (writer, left)
+    }
+
+    #[test]
+    fn a_filter_that_does_not_drain_and_stays_silent_gets_a_warning_and_exact_bytes() {
+        let _serial = serial();
+        let (writer, left) = held_pump(b"");
+        let mut warned = tempfile::tempfile().unwrap();
+        super::warn_undrained(&left, &mut warned).unwrap();
+        let mut text = Vec::new();
+        warned.seek(std::io::SeekFrom::Start(0)).unwrap();
+        warned.read_to_end(&mut text).unwrap();
+        assert_eq!(text, super::UNDRAINED);
+        super::warn_undrained(&[], &mut warned).unwrap();
+        assert_eq!(warned.metadata().unwrap().len(), text.len() as u64);
+        let mut out = Checked::new(Vec::new());
+        out.check.late = Late::new(&left);
+        out.write_all(b"ab").unwrap();
+        out.write_all(b"cd").unwrap();
+        out.finish().unwrap();
+        assert_eq!(out.sink(), b"abcd");
+        let mut exact = RawOutput(Raw::Exact(tempfile::tempfile().unwrap(), Late::new(&left)));
+        exact.write_all(b"ab").unwrap();
+        exact.finish().unwrap();
+        drop(writer);
+    }
+
+    #[test]
+    fn a_filter_that_does_not_drain_and_writes_during_the_bytes_fails_them() {
+        let _serial = serial();
+        let (mut writer, left) = held_pump(b"");
+        let mut out = Checked::new(Vec::new());
+        out.check.late = Late::new(&left);
+        let mut exact = RawOutput(Raw::Exact(tempfile::tempfile().unwrap(), Late::new(&left)));
+        out.write_all(b"ab").unwrap();
+        exact.write_all(b"ab").unwrap();
+        writer.write_all(b"late\n").unwrap();
+        while left[0].progress.writes.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let err = out.write_all(b"cd").unwrap_err();
+        assert_eq!(err.to_string(), super::LATE_TEXT);
+        assert!(out.finish().is_err());
+        assert_eq!(out.sink(), b"ab");
+        assert!(exact.write_all(b"cd").is_err());
+        assert!(exact.finish().is_err());
+    }
+
+    #[test]
+    fn a_line_that_an_undrained_filter_holds_and_writes_at_its_end_fails_the_bytes() {
+        // The filter holds text with no line end, and writes it out once the pipe closes.
+        let _serial = serial();
+        let (writer, left) = held_pump(b"partial");
+        let mut out = Checked::new(Vec::new());
+        out.check.late = Late::new(&left);
+        out.write_all(b"ab").unwrap();
+        drop(writer);
+        assert!(drained(&left[0], Duration::from_secs(5)));
+        assert!(out.finish().is_err());
     }
 
     #[test]
@@ -1317,7 +1490,7 @@ mod tests {
                 full,
                 Neutraliser::default(),
                 None,
-                &Progress::default(),
+                &std::sync::Arc::default(),
             );
             let _ = tx.send(());
         });
@@ -1346,7 +1519,7 @@ mod tests {
             full,
             Neutraliser::default(),
             Some(&failed),
-            &Progress::default(),
+            &std::sync::Arc::default(),
         );
         assert_eq!(
             failed.into_inner().unwrap().map(|e| e.kind()),

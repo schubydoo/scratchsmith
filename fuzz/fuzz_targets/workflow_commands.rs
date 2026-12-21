@@ -12,11 +12,9 @@
 //! exactly what the filter would change, and it sends the whole input when it refuses nothing.
 
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::actions::{neutralise, neutralise_hook, Checked, Neutraliser};
+// The filter ends a line held `LONGEST_LINE` long, which can change its verdict.
+use scratchsmith::actions::{neutralise, neutralise_hook, Checked, Neutraliser, LONGEST_LINE};
 use std::io::Write;
-
-// The filter ends a line held this long (`actions::LONGEST_LINE`), which can change its verdict.
-const LONGEST_LINE: usize = 64 * 1024;
 
 fn no_command(bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);

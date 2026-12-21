@@ -705,22 +705,27 @@ now.
 
 ### An OCI archive with a workflow command, written to a stream in GitHub Actions
 
-In GitHub Actions, scratchsmith sends its output through a filter that changes workflow
-commands. Through 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive
-through that filter too. When the archive held `##[` or a line that starts with `::`, the filter
-changed those bytes. The compressed layer can hold such bytes by chance, about once in each 5
-to 6 MiB of archive. So any image was at risk, and a big one more often. A label that holds `##[` is one more example. The archive
-was then broken, and the pack still exited `0`.
+In GitHub Actions, scratchsmith sends its output through a filter that changes workflow commands.
+Through 2.6.4, `pack --oci-archive /dev/stdout` (or `/dev/stderr`) sent the archive through that
+filter too. When the archive held `##[` or a line that starts with `::`, the filter changed those
+bytes. The compressed layer can hold such bytes by chance, about once in each 5 to 6 MiB of archive.
+So any image was at risk, and a big one more often. A label that holds `##[` is one more example.
+The archive was then broken, and the pack still exited `0`.
 
-Now the archive does not go through the filter. A stream that the step sends to a file or to
-`/dev/null` gets the exact archive. Any other stream, such as a pipe, can be the runner's log,
-where a workflow command in the archive acts on the job. So scratchsmith checks the archive as it
-writes it. At the first text that the filter changes, the write stops, and the pack fails with
-exit `1`. No working image depends on this case, because the archive was always broken. So in
-GitHub Actions, an archive on a pipe suits only a very small image. Before the archive, the
-filter writes out the text that came before it. A process that scratchsmith started can still
-hold the stream open. If the filter then gets no text and writes none for 5 seconds, the pack
-also fails. In GitHub Actions, the dependable choice is a file path for `--oci-archive`.
+Now the archive at those two paths does not go through the filter. A stream that the step sends to a
+file or to `/dev/null` gets the exact archive. Any other stream, such as a pipe, can be the runner's
+log, where a workflow command in the archive acts on the job. So scratchsmith checks the archive as
+it writes it. At the first text that the filter changes, the write stops, and the pack fails with
+exit `1`. No working image depends on this case: through 2.6.4, the filter changed that text, so
+such an archive was always broken. So in GitHub Actions, an archive on a pipe suits only a very
+small image.
+
+Before the archive, the filter writes out the text that came before it. A process that scratchsmith
+started can still hold the stream open. If the filter then gets no text and writes none for 5
+seconds, the pack warns and writes the archive. If that process writes to the stream while the
+archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. Through 2.6.4, such text
+went into the middle of the archive, so that archive was always broken too. In GitHub Actions, the
+dependable choice is a file path for `--oci-archive`.
 
 ## Tolerances ending in 2.0
 
