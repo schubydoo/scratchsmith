@@ -346,10 +346,10 @@ fn source(layout: &Layout, object: usize) -> String {
         )
         .unwrap();
     }
-    let sum: String = children
-        .iter()
-        .map(|c| format!(" + f{}()", c.index))
-        .collect();
+    let mut sum = String::new();
+    for c in &children {
+        write!(sum, " + f{}()", c.index).unwrap();
+    }
     if object == 0 {
         let expect = total(&layout.libs, 0);
         writeln!(
@@ -436,11 +436,12 @@ fn set_runpath(path: &Path, runpath: &str) {
             .dyns
             .iter()
             .position(|d| {
-                d.d_tag == DT_NEEDED && elf.dynstrtab.get_at(d.d_val as usize) == Some(runpath)
+                d.d_tag == DT_NEEDED
+                    && elf.dynstrtab.get_at(usize::try_from(d.d_val).unwrap()) == Some(runpath)
             })
             .expect("the marker's NEEDED entry");
         // Elf64_Dyn is 16 bytes, its tag the first 8.
-        dynamic.p_offset as usize + index * 16
+        usize::try_from(dynamic.p_offset).unwrap() + index * 16
     };
     bytes[at..at + 8].copy_from_slice(&DT_RUNPATH.to_le_bytes());
     std::fs::write(path, bytes).unwrap();

@@ -23,7 +23,7 @@ impl Rng {
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
     pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+        usize::try_from(self.next() % n as u64).unwrap()
     }
     pub fn chance(&mut self, percent: u64) -> bool {
         self.next() % 100 < percent
@@ -56,7 +56,7 @@ pub fn dir_of<L: Node>(libs: &[L], object: usize) -> &'static str {
     }
 }
 
-/// Does `object` name `lib` in its DT_NEEDED?
+/// Does `object` name `lib` in its `DT_NEEDED`?
 pub fn needs<L: Node>(lib: &L, object: usize) -> bool {
     lib.parent().map_or(0, |p| p + 1) == object || lib.also() == Some(object)
 }

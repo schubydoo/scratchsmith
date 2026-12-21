@@ -304,14 +304,14 @@ fn the_documented_fetch_config_reaches_the_build() {
 // Stored, not deflated, which Go reads like any other zip.
 fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
-    let u16le = |v: usize| (v as u16).to_le_bytes();
+    let u16le = |v: usize| u16::try_from(v).unwrap().to_le_bytes();
     let u32le = |v: u32| v.to_le_bytes();
     for (name, body) in files {
         let name = format!("{prefix}/{name}");
         let mut crc = flate2::Crc::new();
         crc.update(body.as_bytes());
-        let (crc, len) = (crc.sum(), body.len() as u32);
-        let offset = out.len() as u32;
+        let (crc, len) = (crc.sum(), u32::try_from(body.len()).unwrap());
+        let offset = u32::try_from(out.len()).unwrap();
         // version 20, no flags, stored, time 0, date 1980-01-01
         let fixed = [
             &20u16.to_le_bytes()[..],
@@ -339,7 +339,8 @@ fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
         central.extend(u32le(offset));
         central.extend(name.as_bytes());
     }
-    let (cd_offset, cd_size) = (out.len() as u32, central.len() as u32);
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
     out.extend(central);
     out.extend(u32le(0x0605_4b50));
     out.extend([0u8; 4]);
@@ -605,7 +606,7 @@ fn two_packs_of_one_source_give_the_same_layer() {
         assert!(out.status.success(), "{run}: {}", stderr(&out));
         layers.push(layer_digests(&archive));
     }
-    assert!(!layers[0].is_empty());
+    assert!(!layers[0].is_empty(), "no layer in the archive");
     assert_eq!(layers[0], layers[1]);
 }
 
@@ -614,6 +615,7 @@ fn two_packs_of_one_source_give_the_same_layer() {
 // name away. Such a program with --upx and a scan gate is refused; a C program is not Go.
 #[test]
 fn a_go_program_is_told_by_its_build_info_even_stripped() {
+    use scratchsmith::resolver::has_go_build_info;
     if !tool_available_go() {
         skip_required("no go to build a program with");
         return;
@@ -652,7 +654,6 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     std::fs::set_permissions(&no_sections, perms).unwrap();
 
-    use scratchsmith::resolver::has_go_build_info;
     assert!(has_go_build_info(&std::fs::read(&plain).unwrap()));
     assert!(has_go_build_info(&headerless));
     match small_fixture() {
@@ -675,6 +676,34 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
             "{}",
             stderr(&out)
         );
+    }
+}
+
+// Run `cmd` to its end, or kill it after a minute. The output holds its stderr if that is piped.
+fn output_within_a_minute(cmd: &mut Command) -> Output {
+    let mut child = cmd.spawn().unwrap();
+    let reader = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut got = Vec::new();
+            std::io::Read::read_to_end(&mut err, &mut got).unwrap();
+            got
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    Output {
+        status,
+        stdout: Vec::new(),
+        stderr: reader.map(|r| r.join().unwrap()).unwrap_or_default(),
     }
 }
 
@@ -710,47 +739,24 @@ fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
             Some(file) => std::process::Stdio::from(std::fs::File::create(file).unwrap()),
             None => std::process::Stdio::piped(),
         };
-        let mut child = scratchsmith()
-            .args([
-                "pack",
-                "go",
-                "example.com/hello@v1.0.0",
-                "--oci-archive",
-                archive,
-            ])
-            .current_dir(tmp.path())
-            .env("PATH", &path)
-            .env("GOPROXY", &proxy)
-            .env("GOSUMDB", "off")
-            .env("GOMODCACHE", &modcache)
-            .env("GITHUB_ACTIONS", "true")
-            .stdout(std::process::Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
-        let reader = child.stderr.take().map(|mut err| {
-            std::thread::spawn(move || {
-                let mut got = Vec::new();
-                std::io::Read::read_to_end(&mut err, &mut got).unwrap();
-                got
-            })
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                break child.wait().unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        let out = Output {
-            status,
-            stdout: Vec::new(),
-            stderr: reader.map(|r| r.join().unwrap()).unwrap_or_default(),
-        };
+        let out = output_within_a_minute(
+            scratchsmith()
+                .args([
+                    "pack",
+                    "go",
+                    "example.com/hello@v1.0.0",
+                    "--oci-archive",
+                    archive,
+                ])
+                .current_dir(tmp.path())
+                .env("PATH", &path)
+                .env("GOPROXY", &proxy)
+                .env("GOSUMDB", "off")
+                .env("GOMODCACHE", &modcache)
+                .env("GITHUB_ACTIONS", "true")
+                .stdout(std::process::Stdio::null())
+                .stderr(stderr),
+        );
         if let Ok(pid) = std::fs::read_to_string(&pidfile) {
             let _ = Command::new("kill").arg(pid.trim()).status();
             let _ = std::fs::remove_file(&pidfile);

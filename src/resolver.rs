@@ -657,12 +657,12 @@ pub struct Resolution {
     /// (TASK-370, TASK-451).
     pub elf_types: std::collections::BTreeMap<PathBuf, u16>,
     /// The file the resolver read for each library, `--include` and the loader, by real path,
-    /// and what `pack` read of the packed binary: held open, so the stager copies those very
-    /// bytes and never opens the path again (TASK-405), or, past [`MAX_PINS`], the SHA-256 of
-    /// the bytes read, which the staged copy must match (TASK-410).
+    /// and what `pack` read of the packed binary and of an `--add-binary` file: held open, so the
+    /// stager copies those very bytes and never opens the path again (TASK-405), or, past
+    /// [`MAX_PINS`], the SHA-256 of the bytes read, which the staged copy must match (TASK-410).
     pub pins: Pins,
     /// What the resolver read from each library and the loader that is an ELF, by real path, and
-    /// what `pack` read from the packed binary.
+    /// what `pack` read from the packed binary and from an `--add-binary` file.
     /// `pack`'s checks take a library's names, libc and symbol versions from here and never
     /// read the path again, so a file swapped in after the walk cannot change them (TASK-455).
     pub objects: std::collections::BTreeMap<PathBuf, Object>,
@@ -720,8 +720,8 @@ pub(crate) fn read_start(root: &Path, path: &Path) -> Result<(StartFile, Vec<u8>
 }
 
 /// How many files the whole process holds open at most (one count across every resolution,
-/// `--add-binary` ones included), well under the usual limit of 1024 open files. Under a lower
-/// `ulimit -n` it is half of that limit. A file past it is fingerprinted instead.
+/// `--add-binary` ones included), well under the usual limit of 1024 open files. It is never more
+/// than half of `ulimit -n`. A file past it is fingerprinted instead.
 pub const MAX_PINS: usize = 256;
 
 static LIVE_PINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -6558,6 +6558,29 @@ pub(crate) mod tests {
         assert_eq!(edge.unwrap().to.as_ref(), Some(&exe));
         assert!(without > 0);
         assert_eq!(with, without, "the include read the file again");
+    }
+
+    // TASK-614. An added file can need the packed binary. The merge keeps our pin of it and drops
+    // the record from the added file's walk, so our own walk must have left one.
+    #[test]
+    fn the_packed_binary_that_an_added_file_needs_keeps_its_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = canonical(tmp.path());
+        let (app, tool) = (base.join("app"), base.join("tool"));
+        fs::write(&app, dso_named("app")).unwrap();
+        let needs_app = elf_with_entries(1, 1, app.to_str().unwrap()); // DT_NEEDED
+        fs::write(&tool, needs_app).unwrap();
+        let walk = |path: &Path| {
+            let (start, _) = read_start(Path::new("/"), path).unwrap();
+            resolve_start(&start, &Sysroot::new("/"), &[]).unwrap()
+        };
+        let mut res = walk(&app);
+        res.merge(walk(&tool));
+        assert!(res.libs.iter().any(|lib| lib.path == app));
+        assert_eq!(
+            res.objects.get(&app).map(|o| o.info.soname.as_deref()),
+            Some(Some("app"))
+        );
     }
 
     // TASK-563. musl's path file is read inside the root.

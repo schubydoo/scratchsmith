@@ -3,17 +3,23 @@
 //! group of its own, so the limit stops it and every process it started.
 
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
 /// how to get the program when it is not installed. A run past the limit is an error, after
 /// its whole process group is killed. A non-zero exit is returned, not an error: the caller
 /// knows what the step was for. [`Output`] picks the filter its output passes in GitHub Actions.
+///
+/// # Errors
+///
+/// Fails when the program is missing or cannot start, when its output cannot be redirected, and
+/// when it runs past `limit`.
 pub fn run_streaming(
     command: &mut Command,
     what: &str,
@@ -27,18 +33,15 @@ pub fn run_streaming(
         }
         Output::Step => None,
     };
-    match &hook_output {
-        Some(pipe) => {
-            let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
-            command.stdout(out).stderr(err);
-        }
-        None => {
-            let stderr = std::io::stderr()
-                .as_fd()
-                .try_clone_to_owned()
-                .context("duplicating stderr")?;
-            command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
-        }
+    if let Some(pipe) = &hook_output {
+        let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
+        command.stdout(out).stderr(err);
+    } else {
+        let stderr = std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .context("duplicating stderr")?;
+        command.stdout(Stdio::from(stderr)).stderr(Stdio::inherit());
     }
     command.stdin(Stdio::null());
     own_group(command);
@@ -122,9 +125,7 @@ pub(crate) fn wait_within(
     what: &str,
     limit: Duration,
 ) -> Result<Option<ExitStatus>> {
-    let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) else {
-        bail!("{what} has no process id");
-    };
+    let pid = rustix::process::Pid::from_child(child);
     watch(pid);
     let _unwatch = Unwatch(pid);
     // A limit past what `Instant` can hold (a huge `timeout-secs`) means no deadline.
@@ -154,7 +155,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 fn watched() -> MutexGuard<'static, Vec<rustix::process::Pid>> {
-    WATCHED.lock().unwrap_or_else(|e| e.into_inner())
+    WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // Takes the child out of `WATCHED` on every way out of `wait_within`, an error included.
@@ -176,9 +177,7 @@ pub(crate) fn spawn_watched(command: &mut Command) -> std::io::Result<std::proce
         park();
     }
     let child = command.spawn()?;
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        watched.push(pid);
-    }
+    watched.push(rustix::process::Pid::from_child(&child));
     Ok(child)
 }
 
@@ -209,7 +208,8 @@ fn unwatch_reaped(
     mut watched: MutexGuard<'static, Vec<rustix::process::Pid>>,
     child: &std::process::Child,
 ) {
-    watched.retain(|p| p.as_raw_nonzero().get() as u32 != child.id());
+    let pid = rustix::process::Pid::from_child(child);
+    watched.retain(|&p| p != pid);
     if INTERRUPTED.load(Ordering::SeqCst) {
         drop(watched);
         park();
@@ -320,9 +320,9 @@ fn end_by(signal: i32) -> ! {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         let mut set = std::mem::zeroed::<libc::sigset_t>();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
         libc::raise(signal);
     }
     // Still here: as PID 1 of a pid namespace (a container with no init) the kernel drops a
@@ -357,9 +357,8 @@ fn park() -> ! {
 /// Call it only while `child` is unreaped, a zombie included: after the reap that pid is free,
 /// and the kernel can give it to another process group. A group already gone is fine.
 pub(crate) fn kill_group(child: &std::process::Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+    let pid = rustix::process::Pid::from_child(child);
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
 }
 
 pub(crate) fn limit_text(limit: Duration) -> String {
@@ -381,14 +380,14 @@ pub(crate) const STDERR_KEPT: usize = 64 * 1024;
 pub(crate) fn read_tail(pipe: impl std::io::Read, max: usize) -> Vec<u8> {
     let kept = Mutex::new(Vec::new());
     read_tail_into(pipe, max, &kept);
-    kept.into_inner().unwrap_or_else(|e| e.into_inner())
+    kept.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `read_tail` into `kept`, so another thread can take what was read so far while the pipe
 /// is still open. Until the end, `kept` can hold up to `2 * max` bytes: keep its last `max`.
 pub(crate) fn read_tail_into(mut pipe: impl std::io::Read, max: usize, kept: &Mutex<Vec<u8>>) {
     let mut chunk = [0u8; 8192];
-    let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = || kept.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
@@ -433,10 +432,8 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
         _ => {
             let mut out = String::new();
             if all.len() > kept.len() {
-                out.push_str(&format!(
-                    "\n  | …({} earlier lines)",
-                    all.len() - kept.len()
-                ));
+                let earlier = all.len() - kept.len();
+                let _ = write!(out, "\n  | …({earlier} earlier lines)");
             }
             for line in shown {
                 out.push_str("\n  | ");
@@ -447,8 +444,8 @@ pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
     }
 }
 
-/// The argument bytes one exec may carry: half of what ARG_MAX leaves after this process's
-/// environment, which the child inherits. The kernel refuses an exec past ARG_MAX (E2BIG).
+/// The argument bytes one exec may carry: half of what `ARG_MAX` leaves after this process's
+/// environment, which the child inherits. The kernel refuses an exec past `ARG_MAX` (E2BIG).
 pub(crate) fn exec_args_budget() -> usize {
     // The kernel's limit is a quarter of the stack limit, never under 128 KiB or over 6 MiB.
     // Not `sysconf(_SC_ARG_MAX)`: musl's is always 128 KiB, so in the release binary a larger
@@ -517,7 +514,7 @@ pub(crate) mod tests {
         assert!(runs.iter().all(|run| size(run) <= budget), "{runs:?}");
         // One argument over the budget still runs, alone; no argument runs nothing.
         assert_eq!(exec_runs(&args[3..], 1), [&args[3..]]);
-        assert!(exec_runs::<&str>(&[], budget).is_empty());
+        assert_eq!(exec_runs::<&str>(&[], budget), [] as [&[&str]; 0]);
         // A list that fits is one run.
         assert_eq!(exec_runs(&args, size(&args)), [&args[..]]);
     }
@@ -567,7 +564,7 @@ pub(crate) mod tests {
     fn read_tail_keeps_exactly_the_last_max_bytes() {
         let max = 100;
         for len in [max, 2 * max, 2 * max + 1, 3 * max + 7] {
-            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let data: Vec<u8> = (0..251).cycle().take(len).collect();
             let reads = data.chunks(30).map(|c| Ok(c.to_vec())).collect();
             assert_eq!(
                 read_tail(Reads(reads), max),
@@ -576,9 +573,9 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(read_tail(&b"some output"[..], max), b"some output");
-        assert!(read_tail(&b"some output"[..], 0).is_empty());
+        assert_eq!(read_tail(&b"some output"[..], 0), b"");
         // A plain reader fills the whole read buffer, so one read is longer than `max`.
-        let big: Vec<u8> = (0..100_000).map(|i| (i % 251) as u8).collect();
+        let big: Vec<u8> = (0..251).cycle().take(100_000).collect();
         assert_eq!(read_tail(&big[..], 1000), big[big.len() - 1000..]);
     }
 
@@ -736,7 +733,7 @@ pub(crate) mod tests {
 
     #[test]
     fn limit_text_reads_naturally() {
-        assert_eq!(limit_text(Duration::from_secs(30 * 60)), "30 minutes");
+        assert_eq!(limit_text(Duration::from_mins(30)), "30 minutes");
         assert_eq!(limit_text(Duration::from_secs(60)), "1 minute");
         assert_eq!(limit_text(Duration::from_secs(1)), "1 second");
         assert_eq!(limit_text(Duration::from_secs(90)), "90 seconds");
@@ -760,7 +757,10 @@ pub(crate) mod tests {
             assert!(line.starts_with("  | "), "{line}");
         }
         // Only the last lines, and a long line is cut.
-        let many: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let many = (1..=30).fold(String::new(), |mut many, i| {
+            writeln!(many, "line {i}").unwrap();
+            many
+        });
         let got = quote_output(many.as_bytes(), 3);
         assert_eq!(
             got,
@@ -873,13 +873,12 @@ pub(crate) mod tests {
     fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
-        let mut command = match ignore_int {
-            true => {
-                let mut c = Command::new("sh");
-                c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
-                c
-            }
-            false => Command::new(exe),
+        let mut command = if ignore_int {
+            let mut c = Command::new("sh");
+            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
+            c
+        } else {
+            Command::new(exe)
         };
         command
             .args([test, "--exact"])
@@ -912,7 +911,7 @@ pub(crate) mod tests {
     }
 
     fn end(mut reap: Reap, signal: rustix::process::Signal) -> Ended {
-        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        let pid = Pid::from_child(&reap.0);
         rustix::process::kill_process(pid, signal).unwrap();
         let status = exit_of(&mut reap.0);
         Ended { reap, status }
@@ -964,16 +963,7 @@ pub(crate) mod tests {
     fn as_pid_1_a_sigterm_exits_143() {
         // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
         // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
-        let usable = Command::new("unshare")
-            .args(["-Urpf", "--mount-proc", "true"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !usable {
-            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
-            return;
-        }
+
         // Kills the stand-in, and with it every process of its namespace, and `unshare`.
         struct Reap(std::process::Child, Option<Pid>);
         impl Drop for Reap {
@@ -984,6 +974,17 @@ pub(crate) mod tests {
                 let _ = self.0.kill();
                 let _ = self.0.wait();
             }
+        }
+
+        let usable = Command::new("unshare")
+            .args(["-Urpf", "--mount-proc", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !usable {
+            crate::test_support::skip_required("no unprivileged pid namespace for `unshare -Urpf`");
+            return;
         }
         let dir = tempfile::tempdir().unwrap();
         let unshare = Command::new("unshare")
@@ -1029,7 +1030,7 @@ pub(crate) mod tests {
         // nothing, and a SIGTERM still ends it. The wait covers the forward's grace period.
         use std::os::unix::process::ExitStatusExt;
         let mut reap = start("proc::tests::runs_a_hook", &[], true);
-        let pid = Pid::from_raw(reap.0.id() as i32).unwrap();
+        let pid = Pid::from_child(&reap.0);
         rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
         std::thread::sleep(GRACE + Duration::from_millis(1500));
         assert!(

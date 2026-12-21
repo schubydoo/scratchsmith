@@ -588,11 +588,12 @@ fn stage_added_files_with(
     Ok(warnings)
 }
 
-/// Copy each `--add-binary` file into the staged rootfs from what `pack` read of it when it
-/// resolved the file's libraries, never from its path again (TASK-614). `read` holds one read for
-/// each of `files`, in order. The file is always copied, whatever `--symlinks` says: a link left
-/// in its place could dangle or be skipped, and the libraries resolved for its target would then
-/// ship without the program they serve.
+/// Copy each `--add-binary` file into the staged rootfs from the file `pack` held open when it
+/// resolved the file's libraries (TASK-614). Past the cap on held files (`MAX_PINS`, or less under
+/// a low `ulimit -n`) the path is opened again, and the copy must match the digest of that read.
+/// `read` holds one read for each of `files`, in order. The file is always copied, whatever
+/// `--symlinks` says: a link left in its place could dangle or be skipped, and the libraries
+/// resolved for its target would then ship without the program they serve.
 pub(crate) fn stage_added_binaries(
     dest: &Path,
     files: &[AddFile],
@@ -1099,10 +1100,10 @@ pub struct Placement<'a> {
     /// Places the binary at this image path instead of its own, for a program built in a
     /// temporary directory (`pack go`). Its libraries are found as before.
     pub at: Option<&'a Path>,
-    /// The path the user named when `binary` is already its real path, as under `--sysroot`,
-    /// where the binary is found in the root (TASK-339). The link back to the binary goes here;
-    /// with `None`, at `binary`. Ignored when `at` is set: a binary placed with `at` has no
-    /// name of its own in the image to link back.
+    /// The path the user named, as `pack` gives `binary` by its real path, found in the root under
+    /// `--sysroot` (TASK-339). The link back to the binary goes here; with `None`, at `binary`.
+    /// Ignored when `at` is set: a binary placed with `at` has no name of its own in the image
+    /// to link back.
     pub named: Option<&'a Path>,
 }
 
@@ -2310,8 +2311,9 @@ fn copy_from_handle(
                     false => format!("{} bytes read, {copied} copied", read.len),
                 };
                 bail!(
-                    "{} changed in place since scratchsmith read it ({what}), so the copy is \
-                     not the file that was read. Refusing it.",
+                    "{} changed in place since scratchsmith read it ({what}), so the copy may \
+                     differ from what was read. Refusing it. Pack again once nothing writes to \
+                     that file.",
                     printable(src)
                 );
             }
@@ -4385,7 +4387,10 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(
             msg.contains("changed in place since scratchsmith read it")
-                && msg.contains("modification time"),
+                && msg.contains("modification time")
+                // The text of a plain touch too, whose bytes are the ones read.
+                && msg.contains("the copy may differ")
+                && msg.contains("Pack again"),
             "{msg}"
         );
         assert!(!under(&out, &path).exists(), "the refused copy stays");
