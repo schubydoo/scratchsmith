@@ -65,7 +65,7 @@ jobs:
           fi
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: rustfmt, clippy
           rustflags: ""
       - name: Format
@@ -80,8 +80,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   msrv:
-    # Prove the crate still builds on its declared MSRV, not just latest stable.
-    # scratchsmith pins MSRV 1.96 (unlike the sibling repos, which track stable).
+    # Prove the crate still builds on its declared MSRV, not just on the release toolchain.
     name: build (MSRV 1.96)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -93,8 +92,8 @@ jobs:
       # The action is SHA-pinned to a setup-rust-toolchain release (the `# v2.0.1`
       # comment is the pinned tag). The Rust TOOLCHAIN is pinned at the declared MSRV
       # via the `toolchain:` input (Cargo.toml rust-version = 1.96); Renovate is told
-      # not to bump it by the schubydoo/renovate-config preset (`rust` dep off for
-      # this file). rustflags: "" and build-warnings: warn keep the action from
+      # not to bump it by the schubydoo/renovate-config preset (`rust` dep off at this
+      # value). rustflags: "" and build-warnings: warn keep the action from
       # forcing a blanket warning-deny (RUSTFLAGS in v1, CARGO_BUILD_WARNINGS=deny by
       # default in v2) on the MSRV build — a future deprecation warning must not fail
       # it; warnings are denied surgically elsewhere.
@@ -118,7 +117,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           rustflags: ""
       # nextest instead of `cargo test`: same gate, plus a junit.xml (the ci
       # profile in .config/nextest.toml) — the only format Codecov Test Analytics
@@ -205,7 +204,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: llvm-tools-preview
           rustflags: ""
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
@@ -364,7 +363,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           rustflags: ""
       - name: Install zsh and fish
         run: |
@@ -410,7 +409,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           target: x86_64-unknown-linux-musl
           rustflags: ""
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -540,7 +539,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           rustflags: ""
       # -D warnings holds the harness to the main crate's clippy bar: catches warning-only drift
       # (unused import, a newly-#[deprecated] call) that a bare `check` exits 0 on. Deps are
@@ -692,7 +691,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           rustflags: ""
       - name: Build scratchsmith
         run: cargo build --bin scratchsmith
