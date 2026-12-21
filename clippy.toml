@@ -17,4 +17,6 @@ disallowed-methods = [
 disallowed-macros = [
     { path = "std::println", reason = "println! panics on a failed write to stdout, and the release build aborts on a panic (exit 134): write through crate::stdout::Stdout (src/stdout.rs), which keeps the error for main to report as exit 1" },
     { path = "std::print", reason = "print! panics on a failed write to stdout, and the release build aborts on a panic (exit 134): write through crate::stdout::Stdout (src/stdout.rs), which keeps the error for main to report as exit 1" },
+    { path = "std::eprintln", reason = "eprintln! panics on a failed write to stderr, and the release build aborts on a panic (exit 134): write through crate::stderr::line (src/stderr.rs), which drops the error. Test support code whose output libtest must capture may add a commented #[allow(clippy::disallowed_macros)] instead" },
+    { path = "std::eprint", reason = "eprint! panics on a failed write to stderr, and the release build aborts on a panic (exit 134): write through crate::stderr::line (src/stderr.rs), which drops the error. Test support code whose output libtest must capture may add a commented #[allow(clippy::disallowed_macros)] instead" },
 ]

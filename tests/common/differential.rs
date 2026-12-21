@@ -83,6 +83,8 @@ pub fn s(p: &Path) -> String {
 /// Run `check` on each seed from `SCRATCHSMITH_DIFF_SEED` for `SCRATCHSMITH_DIFF_CASES` cases,
 /// then fail with every broken case. `check` returns whether pack succeeded, or the report of
 /// the broken invariant, which starts `seed 0x...: ` for the nightly sweep's summary.
+// libtest captures the print macros only, not a write to std::io::stderr().
+#[allow(clippy::disallowed_macros)]
 pub fn run_cases(
     label: &str,
     default_seed: u64,

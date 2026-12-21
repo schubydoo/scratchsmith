@@ -105,6 +105,36 @@ fn hook_output_is_written_before_the_step_after_the_hook() {
 }
 
 #[test]
+fn a_hook_outlives_a_failed_write_to_stderr() {
+    // TASK-667: the hook filter stopped at a failed write and closed its pipe, so SIGPIPE ended
+    // the hook at a later line, and the pack failed. Now the filter reads on. The hook waits
+    // between its lines, so the filter meets the error before the next one.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"for i in 1 2 3; do echo $i; sleep 0.2; done; : > ended\"]]\n",
+    )
+    .unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(tmp.path().join("ended").exists(), "the hook was cut short");
+}
+
+#[test]
 fn scratchsmith_own_output_keeps_no_add_mask() {
     // TASK-432 (F1): a mask matches any part of a value, so a binary named
     // `::add-mask::sha256:` must not make the runner blank every job output that holds a digest.

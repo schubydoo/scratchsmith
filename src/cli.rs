@@ -586,7 +586,7 @@ fn run_command(command: Command) -> Result<()> {
             format,
         } => {
             for warning in crate::diff::warnings(&before, &after) {
-                eprintln!("warning: {warning}");
+                crate::stderr::line(format_args!("warning: {warning}"));
             }
             let report = crate::diff::build(&before, &after)?;
             emit(&report, format)?;
@@ -604,14 +604,14 @@ fn run_command(command: Command) -> Result<()> {
         } => {
             let report = crate::unpack::run_for(&archive, &output, platform.as_ref())?;
             for warning in &report.warnings {
-                eprintln!("warning: {warning}");
+                crate::stderr::line(format_args!("warning: {warning}"));
             }
             // stderr, so the JSON on stdout stays parseable. The path is archive text.
             for path in &report.stripped_setid {
-                eprintln!(
+                crate::stderr::line(format_args!(
                     "warning: cleared the setuid/setgid bit on {}",
                     crate::unpack::shown_archive_text(path)
-                );
+                ));
             }
             emit(&report, format)?;
             Ok(())
@@ -1334,7 +1334,7 @@ fn index_report(
         // cosign signs a registry image by digest; the push must have returned one.
         let dref = outcome.digest_ref.for_signing()?;
         for line in tag_source_deprecations(&outcome.entries) {
-            eprintln!("warning: {line}");
+            crate::stderr::line(format_args!("warning: {line}"));
         }
         crate::supplychain::cosign_sign(&dref)?;
         Some(dref)

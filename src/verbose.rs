@@ -23,7 +23,7 @@ pub fn on() -> bool {
 /// line or forge another one.
 pub fn line(build: impl FnOnce() -> String) {
     if on() {
-        eprintln!("verbose: {}", format_line(&build()));
+        crate::stderr::line(format_args!("verbose: {}", format_line(&build())));
     }
 }
 
