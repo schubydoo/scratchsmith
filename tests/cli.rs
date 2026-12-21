@@ -639,6 +639,78 @@ fn doctor_exits_1_under_actions_when_stdout_and_stderr_are_full() {
     assert_eq!(out.code(), Some(1));
 }
 
+// TASK-668: std takes EBADF from standard output as a success, so a report to `1< file` was lost
+// and the run exited 0. A closed standard output (`>&-`) still exits 0: the Rust runtime opens
+// /dev/null there before main.
+#[test]
+fn a_report_to_a_read_only_stdout_exits_1_and_to_a_closed_one_exits_0() {
+    for actions in [false, true] {
+        for (redirect, code, stderr) in [
+            (
+                "1</dev/null",
+                1,
+                "error: writing stdout failed: Bad file descriptor (os error 9)\n",
+            ),
+            (">&-", 0, ""),
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("exec \"$0\" lint \"$0\" {redirect}")])
+                .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+                .env_remove("GITHUB_ACTIONS");
+            if actions {
+                cmd.env("GITHUB_ACTIONS", "true");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(code), "{redirect}: {out:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stderr), stderr, "{redirect}");
+        }
+    }
+}
+
+// TASK-667: eprintln! panicked on a failed write (101 in dev, 134 in release). A line that cannot
+// be written to standard error is lost, and the exit code is the one the run earned (decision-128).
+#[test]
+fn a_failed_write_to_stderr_keeps_the_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    let file = file.to_str().unwrap();
+    // `diff` of two files warns twice and succeeds, `lint` fails, and `pack` with no binary is a
+    // usage error.
+    for (args, code) in [
+        (&["diff", file, file][..], 0),
+        (&["lint", "/nonexistent"], 1),
+        (&["pack"], 2),
+    ] {
+        for actions in [false, true] {
+            let full = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("open /dev/full");
+            let (reader, closed) = std::io::pipe().expect("pipe");
+            drop(reader);
+            for stderr in [std::process::Stdio::from(full), closed.into()] {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+                cmd.args(args).env_remove("GITHUB_ACTIONS").stderr(stderr);
+                if actions {
+                    cmd.env("GITHUB_ACTIONS", "true");
+                }
+                let out = cmd.output().expect("failed to run scratchsmith binary");
+                assert_eq!(
+                    out.status.code(),
+                    Some(code),
+                    "{args:?}, Actions: {actions}"
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).contains("no changes"),
+                    code == 0,
+                    "{args:?}, Actions: {actions}: {out:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn doctor_asks_each_tool_its_own_version_command() {
     // Each fake answers only `version`, as cosign does, and fails on `--version`. The real
@@ -3413,6 +3485,60 @@ fn watch_packs_again_when_the_binary_changes() {
 }
 
 #[test]
+fn watch_reports_each_failed_write_of_its_report() {
+    // TASK-668: one failed write muted every later report, and nothing said so while the watch
+    // ran. Each round now tries again, and prints one line when its report is lost.
+    let Some(fixture) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    let read_only = std::fs::File::open("/dev/null").unwrap();
+    for (stdout, reason) in [
+        (full, "No space left on device (os error 28)"),
+        (read_only, "Bad file descriptor (os error 9)"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::copy(fixture, &app).unwrap();
+        let stderr_path = tmp.path().join("stderr");
+        let _child = KillOnDrop(
+            Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--watch", "--oci-archive"])
+                .args([&tmp.path().join("img.tar"), &app])
+                .env_remove("GITHUB_ACTIONS")
+                .stdout(stdout)
+                .stderr(std::fs::File::create(&stderr_path).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let line = format!("error: writing stdout failed: {reason}\n");
+        // The "watching" line follows the round's error line.
+        for round in 1..=2 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let stderr = loop {
+                let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+                if stderr.matches("press Ctrl-C to stop\n").count() >= round {
+                    break stderr;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for round {round}; stderr so far: {stderr}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            };
+            assert_eq!(stderr.matches(&line).count(), round, "{stderr}");
+            let rebuilt = tmp.path().join("app.new");
+            std::fs::copy(fixture, &rebuilt).unwrap();
+            std::fs::rename(&rebuilt, &app).unwrap();
+        }
+    }
+}
+
+#[test]
 fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdout() {
     // TASK-654: in GitHub Actions an archive on stdout redirected to a file goes past the filter
     // unchanged, `##[` from the label included, and each round's report follows its archive.
@@ -3499,7 +3625,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
         return common::skip_required("no /usr/bin/id to pack");
     };
     let tmp = tempfile::tempdir().unwrap();
-    let pack = |out: &std::path::Path, stdout: std::fs::File| {
+    let pack = |out: &std::path::Path, stdout: std::process::Stdio| {
         Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .arg("pack")
             .arg("--oci-archive")
@@ -3510,10 +3636,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .unwrap()
     };
     let file = tmp.path().join("img.tar");
-    let packed = pack(
-        &file,
-        std::fs::File::create(tmp.path().join("report")).unwrap(),
-    );
+    let packed = pack(&file, std::process::Stdio::null());
     assert!(packed.status.success(), "{packed:?}");
     let archive = std::fs::read(&file).unwrap();
 
@@ -3526,7 +3649,7 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .write(true)
             .open(&redirected)
             .unwrap();
-        let out = pack(std::path::Path::new("/dev/stdout"), stdout);
+        let out = pack(std::path::Path::new("/dev/stdout"), stdout.into());
         assert!(out.status.success(), "{out:?}");
         let got = std::fs::read(&redirected).unwrap();
         let rest = got.strip_prefix(kept).expect("the file lost what it held");
@@ -3535,6 +3658,29 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
             .expect("the archive on stdout is not whole");
         let report = std::str::from_utf8(report).unwrap();
         assert!(report.contains("wrote OCI archive /dev/stdout"), "{report}");
+    }
+
+    // Other paths to standard output's file: a second descriptor for it, and a symbolic link.
+    let alias = tmp.path().join("alias");
+    std::os::unix::fs::symlink("/dev/stdout", &alias).unwrap();
+    for out in [std::path::Path::new("/dev/fd/3"), &alias] {
+        let run = Command::new("sh")
+            .args([
+                "-c",
+                "exec \"$0\" pack --oci-archive \"$1\" \"$2\" > \"$3\" 3>&1",
+            ])
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args([out, fixture, &redirected])
+            .env_remove("GITHUB_ACTIONS")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let got = std::fs::read(&redirected).unwrap();
+        let report = got
+            .strip_prefix(archive.as_slice())
+            .unwrap_or_else(|| panic!("the archive at {} is not whole", out.display()));
+        let report = std::str::from_utf8(report).unwrap();
+        assert!(report.contains("wrote OCI archive"), "{report}");
     }
 
     // Standard error usually carries text before the archive, here the `--verbose` lines. A path
@@ -3553,18 +3699,74 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
     assert!(got == archive, "the archive on stderr is not exact");
 
     // Standard output open only for reading (`1< file`) cannot carry the archive, so the path is
-    // opened again for writing, as in 2.6.4. The report to it is lost, but the archive is exact.
+    // opened again for writing, as in 2.6.4. The report to it is lost, which fails the run
+    // (TASK-668), but the archive is exact.
     std::fs::write(&redirected, b"").unwrap();
     let out = pack(
         std::path::Path::new("/dev/stdout"),
-        std::fs::File::open(&redirected).unwrap(),
+        std::fs::File::open(&redirected).unwrap().into(),
     );
-    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "error: writing stdout failed: Bad file descriptor (os error 9)\n"
+    );
     let got = std::fs::read(&redirected).unwrap();
     assert!(
         got == archive,
         "the archive on a read-only stdout is not exact"
     );
+}
+
+// TASK-671: a socket cannot be opened by its /dev path (ENXIO), so an archive to a stream that is
+// one failed. Now it goes through the stream itself, as under GitHub Actions.
+#[test]
+fn an_oci_archive_on_a_stream_that_is_a_socket_is_whole() {
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let Some(fixture) = common::small_fixture() else {
+        return common::skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = |out: &std::path::Path, stdout: Stdio, stderr: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--oci-archive"])
+            .args([out, fixture])
+            .env_remove("GITHUB_ACTIONS")
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap()
+    };
+    let file = tmp.path().join("img.tar");
+    let mut child = pack(&file, Stdio::null(), Stdio::null());
+    assert!(child.wait().unwrap().success());
+    let archive = std::fs::read(&file).unwrap();
+
+    for name in ["/dev/stdout", "/dev/stderr"] {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        // A pack that hangs fails the read, not the whole test run.
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        let theirs = Stdio::from(OwnedFd::from(theirs));
+        let (stdout, stderr) = match name {
+            "/dev/stdout" => (theirs, Stdio::null()),
+            _ => (Stdio::null(), theirs),
+        };
+        let mut child = pack(std::path::Path::new(name), stdout, stderr);
+        // Read to the end first: the archive does not fit in the socket's buffer.
+        let mut got = Vec::new();
+        ours.read_to_end(&mut got).unwrap();
+        let shown = String::from_utf8_lossy(&got[..got.len().min(300)]);
+        assert!(child.wait().unwrap().success(), "{name}: {shown}");
+        // The report follows on standard output. Standard error can hold a warning first.
+        let whole = match name {
+            "/dev/stdout" => got.starts_with(&archive),
+            _ => got.ends_with(&archive),
+        };
+        assert!(whole, "the archive on {name} is not whole: {shown}");
+    }
 }
 
 #[test]
@@ -3761,6 +3963,142 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "grype bare\n");
     let (_, _, asked) = pack("config", &["--sbom", "--config", cfg.to_str().unwrap()]);
     assert_eq!(asked, "syft bare\n");
+}
+
+// TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
+// and are gone after the pack, also when one of the two fails.
+#[test]
+fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("no dpkg database on this host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let failing = format!("{FAKE_RECORD_READER}\n").replace("\nexit 0\n", "\nexit 3\n");
+    assert!(failing.ends_with("exit 3\n"), "{failing}");
+    let ok = FAKE_RECORD_READER;
+    for (name, syft, grype, asked) in [
+        ("both", ok, ok, "syft records\ngrype records\n"),
+        ("no-sbom", &failing, ok, "syft records\n"),
+        ("no-scan", ok, &failing, "syft records\ngrype records\n"),
+    ] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let tools = fake_tools(&dir, &[("syft", syft), ("grype", grype)]);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--sbom", "--scan", "--sbom-file"])
+            .arg(dir.join("sbom.json"))
+            .arg("-o")
+            .arg(dir.join("out"))
+            .arg(bin)
+            .env("PATH", &tools)
+            .env("ASKED", dir.join("asked"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), name == "both", "{name}: {stderr}");
+        let log = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert_eq!(log, asked, "{name}: {stderr}");
+        assert!(dir.join("out/etc/passwd").exists(), "{name}: {stderr}");
+        assert!(!dir.join("out/var/lib/dpkg").exists(), "{name}: {stderr}");
+    }
+}
+
+// TASK-486: the --upx warning points at --smoke, unless the pack already runs it.
+#[test]
+fn the_upx_warning_names_smoke_only_when_it_is_off() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // The fake engine takes the image, and its `run` exits 0.
+    let tools = fake_tools(tmp.path(), &[("upx", "exit 0"), ("docker", "exit 0")]);
+    for (extra, hint) in [(&[][..], true), (&["--smoke"][..], false)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "--upx", "--packages", "none"])
+            .args(extra)
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{extra:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let warnings = report["warnings"].to_string();
+        assert!(warnings.contains("--upx compresses the binary"), "{report}");
+        assert_eq!(warnings.contains("with --smoke"), hint, "{report}");
+    }
+}
+
+// TASK-486: the warnings about the package records come last of the package warnings.
+#[test]
+fn the_package_record_warnings_follow_the_lookup_warnings() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let warnings = |stdout: &[u8], expected: [&str; 2]| {
+        let report: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        for (warning, part) in warnings.iter().zip(expected) {
+            let warning = warning.as_str().unwrap();
+            assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
+        }
+    };
+
+    // `image`: the records stay. An rpm host with a Berkeley DB, whose main file is `Packages`.
+    let tmp = tempfile::tempdir().unwrap();
+    let rpm = fake_rpm(tmp.path());
+    let rpmdb = r#"case "$1" in
+  --exportdb) /bin/cat "$FAKE_HEADERS" ;;
+  --importdb) /bin/cat > /dev/null; /bin/mkdir -p "$3$FAKE_DB"; echo data > "$3$FAKE_DB/Packages" ;;
+esac"#;
+    fake_tools_dir(tmp.path(), &[("rpmdb", rpmdb)]);
+    let out = rpm
+        .command()
+        .args(["pack", "--no-build", "--format", "json"])
+        .args(["--packages", "sbom,image", "-o"])
+        .arg(tmp.path().join("out"))
+        .arg(small_fixture().unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    warnings(
+        &out.stdout,
+        [
+            "--packages sbom: neither --sbom nor --scan is on",
+            "rpm database is a Berkeley DB",
+        ],
+    );
+
+    // The default `sbom`: the records go, and here they cannot be made at all.
+    if !dpkg_host() {
+        skip_required("needs a dpkg host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_RECORD_READER)]);
+    let mine = tmp.path().join("we*rd");
+    std::fs::write(&mine, "mine\n").unwrap();
+    let add = format!("{}:/var/lib/dpkg/status.d/libc6", mine.display());
+    let args = ["--format", "json", "--sbom", "--add-file", &add];
+    let (stdout, _, asked) = pack_with_fakes(tmp.path(), &tools, "default", &args);
+    warnings(
+        stdout.as_bytes(),
+        [
+            "these files were not looked up",
+            "the SBOM and the scan see no package records",
+        ],
+    );
+    // `seen` counts any file there, and this one is the user's.
+    assert_eq!(asked, "syft records\n");
 }
 
 #[test]

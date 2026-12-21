@@ -755,7 +755,7 @@ pub(crate) fn validate_locale_name<'a>(name: &'a str, config: Option<&str>) -> R
     if name.contains('/') || name == "." || name == ".." {
         // The file holds a list, so name the key and quote only the entry.
         let what = match config {
-            Some(at) => format!("`locale` in {at}: {name:?}"),
+            Some(at) => format!("`locale` in {at}: {}", crate::display::quoted(name)),
             None => format!("--locale '{name}'"),
         };
         bail!(crate::error::UsageError(format!(
