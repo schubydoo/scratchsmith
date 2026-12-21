@@ -929,16 +929,16 @@ mod tests {
     fn a_captured_tool_leads_its_own_group_and_a_terminal_one_does_not() {
         // TASK-467. A terminal tool in a group of its own would be a background job, and its
         // read of cosign's login code would stop it (SIGTTIN).
-        let pgid = |io| {
+        let pid_and_group = |io| {
             let script = "read -r _ _ _ _ g _ < /proc/$$/stat; echo $$ $g";
             let out = run_program("sh", &["-c".into(), script.into()], io).unwrap();
             let out = String::from_utf8(out).unwrap();
             let ids: Vec<i32> = out.split_whitespace().map(|n| n.parse().unwrap()).collect();
             (ids[0], ids[1])
         };
-        let (pid, group) = pgid(Io::Captured);
+        let (pid, group) = pid_and_group(Io::Captured);
         assert_eq!(group, pid);
-        let (_, group) = pgid(Io::Terminal);
+        let (_, group) = pid_and_group(Io::Terminal);
         assert_eq!(group, rustix::process::getpgrp().as_raw_nonzero().get());
     }
 

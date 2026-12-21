@@ -742,16 +742,16 @@ fn dpkg_query(root: &Path, flags: &[&str], args: &[&str], ok: &[i32]) -> Result<
 // keeps the credit, and only if it is an owner too; otherwise nobody does.
 fn parse_search(stdout: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let mut diverted: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut diversions: BTreeMap<String, Option<String>> = BTreeMap::new();
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("diversion by ") {
             if let Some((diverter, path)) = rest.split_once(" from: /") {
-                diverted.insert(format!("/{path}"), Some(diverter.to_string()));
+                diversions.insert(format!("/{path}"), Some(diverter.to_string()));
             }
             continue;
         }
         if let Some(path) = line.strip_prefix("local diversion from: /") {
-            diverted.insert(format!("/{path}"), None);
+            diversions.insert(format!("/{path}"), None);
             continue;
         }
         if line.starts_with("local diversion to: ") {
@@ -766,7 +766,7 @@ fn parse_search(stdout: &str) -> Vec<(String, String)> {
             }
         }
     }
-    found.retain(|(package, path)| match diverted.get(path) {
+    found.retain(|(package, path)| match diversions.get(path) {
         None => true,
         Some(diverter) => {
             let name = package.split(':').next().unwrap_or(package);
