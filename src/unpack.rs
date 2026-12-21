@@ -142,8 +142,9 @@ struct StoredLayers<'a> {
 }
 
 impl StoredLayers<'_> {
-    // Read the layer that `descriptor` names, checked against its digest, and apply it to `dest`.
-    // Returns how many entries it extracted.
+    // Read the layer that `descriptor` names and apply it to `dest`. A layer copied to a spool file
+    // of its own is checked against its digest again. A piped archive's uncompressed layer is not:
+    // `read_archive` checked it as it spooled it. Returns how many entries it extracted.
     fn apply(
         &mut self,
         descriptor: &serde_json::Value,

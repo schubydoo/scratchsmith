@@ -1,5 +1,5 @@
-//! The images an archive names: the one for `--platform`, and the check that manifest.json and
-//! index.json name the same image.
+//! The images an archive names: the one to apply (the first, or the one for `--platform`), and the
+//! check that manifest.json and index.json name the same image.
 
 use super::archive::clean_archive_name;
 use super::blobs::{blob, Blobs};

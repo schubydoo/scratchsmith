@@ -46,11 +46,10 @@ pub(super) fn open_dir_in_root(root: &Path, rel: &Path) -> Result<Option<Walked>
     walk_in_root(root, rel, Walk::Lookup, None)
 }
 
-// The same walk for extraction: a missing directory is made, as tar made it, and what the
-// whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above the
-// image root fails too, so a link that leaves the image is refused as tar refused it.
-// As `walk_in_root` with `Walk::Make`. It follows only the symlinks in `own`, the ones this layer
-// wrote (TASK-430).
+// The same walk for extraction, with `Walk::Make`: a missing directory is made, as tar made it, and
+// what the whiteout walk answers with `None` fails instead. A symlink whose `..` would climb above
+// the image root fails too, so a link that leaves the image is refused as tar refused it. The walk
+// follows only the symlinks in `own`, the ones this layer wrote (TASK-430).
 //
 // It first resolves the whole path with one openat2 that follows no symlink and stays beneath
 // the root. That answers what the walk answers when every part is a directory already, and

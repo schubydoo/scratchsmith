@@ -22,7 +22,8 @@ fn a_walk_through_dot_dot_to_a_path_at_the_limit_resolves() {
     assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
 }
 
-// 253 more parts with one of 127 and one of 128 bytes make one byte more.
+// 253 more parts of 256 bytes, then one of 128 and one of 129, each with its `/`, make one byte
+// more.
 #[test]
 fn a_walk_through_dot_dot_to_a_path_past_the_limit_is_refused() {
     let rel = format!(
