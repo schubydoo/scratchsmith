@@ -72,6 +72,8 @@ fn exit_codes_follow_the_v1_contract() {
     assert_eq!(missing, Some(1), "1 on a runtime failure");
 }
 
+// One table: each refusal is a row, and a split would cut the table.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn post_parse_usage_refusals_exit_2() {
     // Each refusal here needs the config or another flag, so clap cannot make it, and the CLI
@@ -1015,7 +1017,7 @@ fn graph_json_is_valid_and_lists_nodes() {
     );
     assert_eq!(v["nodes"][0]["name"], "id");
     assert!(
-        v["nodes"].as_array().map(|a| a.len() >= 2).unwrap_or(false),
+        v["nodes"].as_array().is_some_and(|a| a.len() >= 2),
         "expected the binary plus libraries: {v}"
     );
 }
@@ -1560,9 +1562,7 @@ fn pack_oci_archive_writes_the_file() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        std::fs::metadata(&out)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false),
+        std::fs::metadata(&out).is_ok_and(|m| m.len() > 0),
         "archive not written"
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1735,7 +1735,7 @@ fn oci_config_and_paths(archive: &std::path::Path) -> (serde_json::Value, Vec<St
 }
 
 #[test]
-fn every_other_cli_list_replaces_the_config_files() {
+fn the_cli_image_and_add_lists_replace_the_config_files() {
     // The add-binary source is the fixture, so it must be a glibc program that resolves.
     let Some((bin, _)) = common::glibc_fixture() else {
         skip_required("no dynamic glibc fixture to pack");
@@ -1833,7 +1833,17 @@ fn every_other_cli_list_replaces_the_config_files() {
         has(&paths, "usr/local/bin/from-cli") && !has(&paths, "usr/local/bin/from-file"),
         "{paths:?}"
     );
-    // `locale` and `include` show in their refusals, which name the merged list's entry.
+}
+
+// `locale` and `include` show in their refusals, which name the merged list's entry.
+#[test]
+fn the_cli_locale_and_include_lists_replace_the_config_files() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc fixture to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     for (key, file_value, flag, cli_value) in [
         ("locale", "file/bad", "--locale", "cli/bad"),
         (
@@ -1870,6 +1880,8 @@ fn every_other_cli_list_replaces_the_config_files() {
 
 #[test]
 fn profile_selects_options_and_reports_unknown() {
+    use clap::error::{ContextKind, ErrorKind};
+    use clap::Parser;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -1893,8 +1905,6 @@ fn profile_selects_options_and_reports_unknown() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("--config <FILE>"), "got: {stderr}");
     // The parser names the missing flag; clap's stderr can carry colour codes.
-    use clap::error::{ContextKind, ErrorKind};
-    use clap::Parser;
     let err =
         scratchsmith::cli::Cli::try_parse_from(["scratchsmith", "pack", bin, "--profile", "ci"])
             .unwrap_err();
@@ -2889,6 +2899,8 @@ fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
     );
 }
 
+// The table of causes is the largest part, and every part needs the same fake host and closures.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn the_default_sbom_warns_when_the_records_fail_for_another_cause() {
     // TASK-608. Only rpm 4.11 (no `--exportdb`) drops the records quietly. Any other cause
@@ -3008,7 +3020,7 @@ echo '{"matches":[]}'"#;
     assert!(!scan.contains("SBOM"), "{scan}");
 
     // The text report: one warning line, with rpmdb's terminal escape escaped.
-    rpm.exportdb(r#"printf 'rpmdb: \033[2Jgone\n' >&2; exit 3"#);
+    rpm.exportdb(r"printf 'rpmdb: \033[2Jgone\n' >&2; exit 3");
     let text = pack("text", &["--sbom"], false);
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning:")).collect();
     assert_eq!(lines.len(), 1, "{text}");
@@ -5430,7 +5442,7 @@ fn an_rpmdb_that_ends_its_output_but_not_itself_is_stopped() {
     }
     // TASK-580. rpmdb closes its stdout, after half a header or after a whole export, and runs
     // on. The pack waits for it a few seconds, not for ever, then stops it.
-    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    let linger = r"exec >&-; while :; do /bin/sleep 0.1; done";
     for (export, cause) in [
         (
             r#"/usr/bin/head -c 20 "$FAKE_HEADERS""#,
@@ -5462,7 +5474,7 @@ fn an_rpmdb_that_fails_on_the_stop_after_its_output_is_stopped() {
     }
     // rpmdb ends its output, whole or empty, runs on, and exits 1 on the SIGTERM. That exit is
     // scratchsmith's doing, so the wait stays the cause, and an empty export is no rpm 4.11.
-    let linger = r#"exec >&-; while :; do /bin/sleep 0.1; done"#;
+    let linger = r"exec >&-; while :; do /bin/sleep 0.1; done";
     for export in [r#"/bin/cat "$FAKE_HEADERS""#, ":"] {
         let (out, took) = pack_image_with_export(&format!(
             r#"echo $$ > "$FAKE_PIDFILE"; trap 'exit 1' TERM; {export}; {linger}"#
@@ -5593,6 +5605,7 @@ fn a_pipe_held_outside_rpmdbs_group_is_waited_for_a_fixed_time() {
 
 #[test]
 fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
+    use std::os::unix::process::ExitStatusExt;
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
@@ -5647,7 +5660,6 @@ fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
             kill("-KILL", pid);
         }
     }
-    use std::os::unix::process::ExitStatusExt;
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     assert!(rpmdb_gone, "rpmdb {rpmdb} still runs after the pack ended");
     assert!(

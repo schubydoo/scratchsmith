@@ -1,6 +1,6 @@
 //! Real-ELF fixtures compiled at test time. The unit tests in `src/resolver.rs` drive the
 //! search logic through scripted dependency graphs; these confirm the goblin-backed parser
-//! and resolver agree with what an actual linker emits (DT_RPATH vs DT_RUNPATH, $ORIGIN,
+//! and resolver agree with what an actual linker emits (`DT_RPATH` vs `DT_RUNPATH`, `$ORIGIN`,
 //! versioned sonames). Skipped when no C compiler is available.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
@@ -582,6 +582,83 @@ fn a_missing_library_shows_in_the_graph_and_stops_the_pack() {
         stderr.contains("cannot pack: unresolved dependencies: \"libfoo.so.1\""),
         "{stderr}"
     );
+}
+
+// TASK-686. A relative path starts at the directory of the object's real file, so a file that is
+// there from the current directory, or beside the link that names the binary, is not found.
+#[test]
+fn a_missing_path_names_what_was_read() {
+    for (compiler, available) in [
+        ("cc", cc_available()),
+        ("musl-gcc", tool_available("musl-gcc")),
+    ] {
+        if !available {
+            skip_required(&format!("no {compiler}"));
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let build = |args: &[&str]| {
+            let out = Command::new(compiler).args(args).current_dir(&dir).output();
+            let out = out.expect("run");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{compiler} {args:?}: {stderr}");
+        };
+        for sub in ["lib", "proj", "proj/bin"] {
+            std::fs::create_dir(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            "int foo(void);int main(void){return foo();}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("plain.c"), "int main(void){return 0;}").unwrap();
+        build(&["-shared", "-fPIC", "-o", "lib/libcwd.so", "foo.c"]);
+        build(&["-o", "proj/bin/plain", "plain.c"]);
+        // With no DT_SONAME, the linker records the path as it was given.
+        build(&["-o", "proj/bin/needs", "main.c", "lib/libcwd.so"]);
+        std::os::unix::fs::symlink("proj/bin/plain", dir.join("link")).unwrap();
+
+        let here = dir.to_str().unwrap();
+        let read = |app: &str| {
+            format!(
+                "\"lib/libcwd.so\" (read as \"{here}/proj/bin/lib/libcwd.so\", from the \
+                 directory of \"{here}/proj/bin/{app}\")"
+            )
+        };
+        let include: &[&str] = &["--include", "libgone.so", "--include", "lib/libcwd.so"];
+        for (app, args, want) in [
+            (
+                "link",
+                include,
+                format!("\"libgone.so\", {}", read("plain")),
+            ),
+            ("proj/bin/needs", &[], read("needs")),
+        ] {
+            for (command, prefix) in [
+                (&["graph", "--format", "json"][..], "error: "),
+                (&["pack", "-n", "-o", "rootfs"], "error: cannot pack: "),
+            ] {
+                let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                    .args(command)
+                    .args(args)
+                    .arg(app)
+                    .current_dir(&dir)
+                    .output()
+                    .expect("run scratchsmith");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(1), "{compiler} {app}: {stderr}");
+                let line = format!("{prefix}unresolved dependencies: {want}");
+                assert!(stderr.lines().any(|l| l == line), "{line}\n{stderr}");
+                if command[0] == "graph" {
+                    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                    let missing = report["missing"].as_array().unwrap();
+                    assert_eq!(missing.last().unwrap(), "lib/libcwd.so", "{report}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

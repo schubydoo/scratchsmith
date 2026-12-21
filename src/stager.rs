@@ -1731,7 +1731,7 @@ fn stage_files_at(
     if !resolution.missing.is_empty() {
         bail!(
             "refusing to stage: unresolved dependencies: {}",
-            crate::resolver::missing_for_display(&resolution.missing)
+            resolution.missing_for_display()
         );
     }
 

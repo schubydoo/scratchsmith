@@ -294,10 +294,12 @@ fn compiled<S: Debug>(compiler: &str, args: &[S], out: &Output) {
 /// The lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for b in sha2::Sha256::digest(bytes) {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    hex
 }
 
 /// An OCI archive's files by path, and the manifest of its first image.
@@ -336,26 +338,26 @@ fn stat_fields(stat: &str) -> Vec<&str> {
 /// The start time of the process that `stat` (a /proc/<pid>/stat line) describes. A pid is
 /// reused, but a pid and its start time name one process.
 pub fn start_time(stat: &str) -> Option<String> {
-    stat_fields(stat).get(19).map(|t| t.to_string())
+    stat_fields(stat).get(19).map(ToString::to_string)
 }
 
 /// Is the process that started at `start` gone, given the stat line of its pid (`None` when
 /// the pid is free)? A zombie or a dead task (state X, which the reaper shows between Z and
 /// freeing the pid) counts as gone, and so does a later process on the same pid.
-pub fn gone_since(stat: Option<&str>, start: &str) -> bool {
-    let Some(f) = stat.map(stat_fields) else {
+pub fn gone_since(line: Option<&str>, start: &str) -> bool {
+    let Some(f) = line.map(stat_fields) else {
         return true;
     };
     f.first().is_some_and(|s| s.starts_with(['Z', 'X', 'x'])) || f.get(19) != Some(&start)
 }
 
-/// Read `stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
+/// Call `read_stat` every 50 ms until `gone_since` holds or `limit` passes, and return the last
 /// answer, taken from the same read the loop judged, so no later read can contradict it.
 /// Either cause of the old flake, a reused pid or a task in the dead state (X), counts as gone.
-pub fn waits_gone(stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
+pub fn waits_gone(read_stat: impl Fn() -> Option<String>, start: &str, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     loop {
-        let gone = gone_since(stat().as_deref(), start);
+        let gone = gone_since(read_stat().as_deref(), start);
         if gone || Instant::now() >= until {
             return gone;
         }
@@ -376,9 +378,9 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         .trim()
         .parse()
         .unwrap();
-    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+    let read_stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
     // Read before the kill, while the pid is surely still the `label` process's own.
-    let start = stat()
+    let start = read_stat()
         .as_deref()
         .and_then(start_time)
         .unwrap_or_else(|| panic!("the {label} {pid} ended before the kill"));
@@ -393,7 +395,7 @@ pub fn killing_scratchsmith_stops(mut scratchsmith: Child, pidfile: &Path, label
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        waits_gone(stat, &start, Duration::from_secs(10)),
+        waits_gone(read_stat, &start, Duration::from_secs(10)),
         "the {label} {pid} still runs after scratchsmith was killed"
     );
 }
@@ -416,6 +418,8 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 /// by its own name shares its tag with every checkout that runs on the same daemon, and the
 /// cleanup of one run removes the image that another run is about to start. By default a pack
 /// stages the target of a link at its real path, so the image is the same with the link.
+/// The pack report is not: with no entrypoint set, it has the TASK-564 link warning, because the
+/// link's name differs from the target's.
 pub fn own_name(bin: &Path) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let name = bin.file_name().unwrap().to_str().unwrap();
@@ -451,7 +455,7 @@ impl Drop for DockerCleanup {
 }
 
 pub fn docker_args(what: &[&str]) -> Vec<String> {
-    what.iter().map(|s| s.to_string()).collect()
+    what.iter().map(ToString::to_string).collect()
 }
 
 /// Does `tool` answer `--version`? The generic probe, for a tool with no named helper here.
@@ -465,8 +469,7 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
     Command::new(bin)
         .args(args)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 // The skip helpers live in `src/` so that the library's own unit tests can use them too. A path

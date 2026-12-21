@@ -25,7 +25,7 @@ fn compile(dir: &Path, name: &str, extra: &[&str]) -> std::path::PathBuf {
         "-o".into(),
         out.to_string_lossy().into(),
     ];
-    args.extend(extra.iter().map(|s| s.to_string()));
+    args.extend(extra.iter().map(ToString::to_string));
     cc(&args);
     out
 }

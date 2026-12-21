@@ -414,7 +414,7 @@ fn resolve_libraries(
         resolution.print_hints();
         bail!(
             "cannot pack: unresolved dependencies: {}",
-            resolver::missing_for_display(&resolution.missing)
+            resolution.missing_for_display()
         );
     }
     Ok((resolution, added_libs, added))
