@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{skip_required, small_fixture};
+use common::{skip_optional, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -298,6 +298,51 @@ fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
 }
 
 #[test]
+fn an_oci_archive_on_another_path_to_a_piped_stream_is_checked() {
+    // `3>&1` makes fd 3 the real standard output, past the filter. A path to it is the same
+    // stream, so a command there fails the pack too, where 2.6.4 wrote it out with exit 0.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    for path in ["/dev/fd/3", "/proc/self/fd/3"] {
+        let out = Command::new("sh")
+            .args(["-c", r#"exec "$0" "$@" 3>&1"#])
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--label", "note=##[error]x", "--oci-archive", path])
+            .arg(fixture)
+            .current_dir(tmp.path())
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{path}: {out:?}");
+        assert!(
+            !out.stdout.windows(3).any(|w| w == b"##["),
+            "{path}: a command reached the stream"
+        );
+    }
+}
+
+// Whether `/proc/<pid>/wchan` names what a sleeping child waits on. It reads `0` where the
+// kernel hides it.
+fn wait_channels_show() -> bool {
+    let Ok(mut sleep) = Command::new("sleep").arg("10").spawn() else {
+        return false;
+    };
+    let wchan = format!("/proc/{}/wchan", sleep.id());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut shows = false;
+    while !shows && std::time::Instant::now() < deadline {
+        let now = std::fs::read_to_string(&wchan).unwrap_or_default();
+        shows = !now.is_empty() && now != "0";
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = sleep.kill();
+    let _ = sleep.wait();
+    shows
+}
+
+#[test]
 fn text_before_an_archive_on_stderr_is_written_out_first() {
     // The verbose lines wait in the stderr filter, which waits for room on a full pipe, when
     // the archive starts. The archive must wait for the filter to write them out first. The
@@ -308,6 +353,9 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     let Some(fixture) = small_fixture() else {
         return skip_required("no /usr/bin/id to pack");
     };
+    if !wait_channels_show() {
+        return skip_optional("/proc/<pid>/wchan names no wait on this host");
+    }
     let tmp = tempfile::tempdir().unwrap();
     // Verbose lines name the binary's path, so a long one gives many KiB of text that the
     // filter is still working through when it next takes the lock. With the short path, a
@@ -339,7 +387,6 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     };
     let filler = vec![b'.'; usize::try_from(size).unwrap() - 16];
     writer.write_all(&filler).unwrap();
-    let ours = std::fs::read_link(format!("/proc/self/fd/{}", writer.as_raw_fd())).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["--verbose", "pack", "--oci-archive", "/dev/stderr"])
@@ -349,34 +396,23 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
         .stderr(writer)
         .spawn()
         .unwrap();
-    // scratchsmith puts its filter's pipe on fd 2 at the start, and a new one when the archive
-    // starts. The second change shows that the archive is next. The drain has no time limit
-    // while the filter writes, so no sleep here races its limit.
-    let fd2 = format!("/proc/{}/fd/2", child.id());
+    // Wait until scratchsmith's main thread sleeps for good: on the filter's end with the
+    // drain, or, without it, on the lock that the filter holds while it waits for room, or on
+    // the full pipe. Only a read here lets it go, so a missing drain shows, and the drain has
+    // no time limit while the filter writes. Before the archive, the main thread sleeps only
+    // for moments, so two looks apart rule those out.
+    let wchan = format!("/proc/{}/wchan", child.id());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut seen = vec![ours];
-    while seen.len() < 3 {
-        if let Ok(now) = std::fs::read_link(&fd2) {
-            if !seen.contains(&now) {
-                seen.push(now);
+    let waits = |now: &str| now.contains("futex") || now.contains("pipe");
+    loop {
+        let now = std::fs::read_to_string(&wchan).unwrap_or_default();
+        if waits(&now) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if waits(&std::fs::read_to_string(&wchan).unwrap_or_default()) {
+                break;
             }
         }
         if std::time::Instant::now() > deadline || child.try_wait().unwrap().is_some() {
-            let _ = child.kill();
-            panic!("scratchsmith never started the archive: {seen:?}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    // Then wait until its main thread sleeps: on the filter's end with the drain, or, without
-    // it, on the lock that the filter holds while it waits for room. Only then does a read let
-    // both go, so a missing drain shows.
-    let wchan = format!("/proc/{}/wchan", child.id());
-    loop {
-        let now = std::fs::read_to_string(&wchan).unwrap_or_default();
-        if now.contains("futex") || now.contains("pipe") {
-            break;
-        }
-        if std::time::Instant::now() > deadline {
             let _ = child.kill();
             panic!("scratchsmith's main thread never waited: {now}");
         }

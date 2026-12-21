@@ -141,7 +141,8 @@ A workflow command is a line, such as `::error::`, that the runner acts on. scra
 or later) rewrites the runner's [workflow
 commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
 its own output and in hook output. So a line such as `::error::` or `::group::`, which can hold
-names from the packed binary, does nothing.
+names from the packed binary, does nothing. An OCI archive on standard output or standard error
+is the exception, as the `--oci-archive` part of [Quick start](usage.md#quick-start) explains.
 
 In hook output it keeps a line that starts with `::add-mask::`, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.

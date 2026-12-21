@@ -92,17 +92,18 @@ that the filter changes, scratchsmith stops the write. The pack then fails with 
 error `error: writing the OCI archive /dev/stdout:`, and the archive on that stream is incomplete.
 
 The compressed layer is random-looking data, so it can hold `##[` or a line that starts with `::`
-by chance. So in GitHub Actions, an archive on a pipe can fail for any image, and a big image
-fails more often. A label that holds `##[` is one more cause. The dependable choice is a file
+by chance. For such data, that comes to about one hit in each 5 to 6 MiB of archive. So in GitHub
+Actions, an archive on a pipe suits only a very small image. A label that holds `##[` is one more
+cause. The dependable choice is a file
 path for `--oci-archive`. A stream sent to a file also gets the exact archive, but the wait
 below still applies to it.
 
 Before the archive, scratchsmith waits for the filter to write out the text that came before
-it. While the reader of the stream does not take that text, the pack waits, as any write to the
-stream does. When the filter gets no more text for 5 seconds and the text has no end, the pack
-fails with `the output filter waited 5 seconds for the end of the text before the archive`. A
-process that scratchsmith started and that still holds the stream open causes this. A redirect
-of the stream does not avoid it, so name a file path for `--oci-archive`.
+it. While the filter gets text, the pack waits. It also waits while the reader of the stream has
+not taken the text yet, as any write to the stream does. When the filter gets no text and writes none for 5
+seconds, the pack fails with `the output filter got no text for 5 seconds`. A process that
+scratchsmith started and that still holds the stream open causes this. A redirect of the stream
+to a file or to `/dev/null` does not avoid it, so name a file path for `--oci-archive`.
 
 `pack` stages the image, the archive it hands the engine, and a `pack go` build in directories
 under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700, and 0600 for the archive),
@@ -1695,7 +1696,9 @@ as `::error::` there acts on the job.
 
 A `::` at the start of a line, after any leading whitespace, becomes `:\u003a`. `##[` anywhere
 becomes `#\u0023[`. In `--format json` the change is inside a string, where it reads back as the
-same text. So a JSON parser sees the same values.
+same text. So a JSON parser sees the same values. An OCI archive at `/dev/stdout` or
+`/dev/stderr` is the exception: it goes past the filter, as the `--oci-archive` part of
+[Quick start](#quick-start) explains.
 
 In a hook's output, on standard output or standard error, a line that starts with
 `::add-mask::` (in lowercase), after any leading whitespace, passes through unchanged. So a hook
