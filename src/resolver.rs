@@ -2,13 +2,13 @@
 //! (not by scraping host `ldd`). The correctness core.
 //!
 //! Two halves, both here: `parse_elf_info` reads the raw dynamic-linking facts out of an
-//! ELF, and `resolve_with` turns each soname into a real path by searching DT_RPATH (the
+//! ELF, and `resolve_with` turns each soname into a real path by searching `DT_RPATH` (the
 //! object's own, then its ancestors' — RPATH is transitive, and all of it is ignored when
-//! the object also declares RUNPATH), then its own DT_RUNPATH, then the sysroot default dirs.
+//! the object also declares RUNPATH), then its own `DT_RUNPATH`, then the sysroot default dirs.
 //! Each RPATH or RUNPATH string is split on ':' into entries, and `$ORIGIN`, `$LIB` and
 //! `$PLATFORM` are expanded inside each entry, not searched. After all split entries miss, a
 //! string that holds ':' is also tried whole as one directory, before the default dirs. ld.so
-//! finds a library there only through the image's ld.so.cache, so a DT_NEEDED file counts only
+//! finds a library there only through the image's ld.so.cache, so a `DT_NEEDED` file counts only
 //! when ldconfig caches it under the NEEDED name. An `--include` file there counts as in 1.x.
 
 use crate::display::{escape_for_display, printable, quoted};
@@ -32,17 +32,17 @@ pub enum Linking {
 /// RUNPATH is not inherited by a library's own dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElfInfo {
-    /// Program interpreter (PT_INTERP) — the dynamic loader. Absent for static
-    /// binaries and shared objects. Not listed in DT_NEEDED, so it must be staged
+    /// Program interpreter (`PT_INTERP`) — the dynamic loader. Absent for static
+    /// binaries and shared objects. Not listed in `DT_NEEDED`, so it must be staged
     /// explicitly; omitting it is the "exit 127 in an empty container" bug.
     pub interpreter: Option<String>,
-    /// DT_NEEDED: direct shared-library dependencies, by soname.
+    /// `DT_NEEDED`: direct shared-library dependencies, by soname.
     pub needed: Vec<String>,
-    /// DT_RPATH: deprecated search paths; searched transitively, only when no RUNPATH.
+    /// `DT_RPATH`: deprecated search paths; searched transitively, only when no RUNPATH.
     pub rpaths: Vec<String>,
-    /// DT_RUNPATH: object-local search paths; not inherited by this object's deps.
+    /// `DT_RUNPATH`: object-local search paths; not inherited by this object's deps.
     pub runpaths: Vec<String>,
-    /// DT_SONAME: this object's own soname, if it declares one.
+    /// `DT_SONAME`: this object's own soname, if it declares one.
     pub soname: Option<String>,
     /// 64-bit ELF. Picks the fallback value of `$LIB` (lib64 vs lib) during resolution.
     pub is_64: bool,
@@ -82,7 +82,7 @@ impl std::fmt::Display for Libc {
 }
 
 impl ElfInfo {
-    /// A binary is static when it has neither an interpreter nor any DT_NEEDED
+    /// A binary is static when it has neither an interpreter nor any `DT_NEEDED`
     /// entries — nothing to resolve, so it packs as a single file.
     pub fn linking(&self) -> Linking {
         if self.interpreter.is_none() && self.needed.is_empty() {
@@ -101,7 +101,7 @@ impl ElfInfo {
     }
 
     /// The libc a program loads through: musl for a musl loader, glibc for any other, and
-    /// `None` for a file with no PT_INTERP (a static program or a library).
+    /// `None` for a file with no `PT_INTERP` (a static program or a library).
     pub fn uses_libc(&self) -> Option<Libc> {
         self.interpreter.as_ref().map(|_| match self.is_musl() {
             true => Libc::Musl,
@@ -121,12 +121,20 @@ impl ElfInfo {
 }
 
 /// Read an ELF file and extract its dynamic-linking facts.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, does not parse as an ELF, or is past the [`CopyLimit`].
 pub fn read_elf_info(path: &Path) -> Result<ElfInfo> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", printable(path)))?;
     elf_info_of(path, &bytes)
 }
 
 /// [`read_elf_info`] with the open confined to `root`, as [`read_in_root`] opens it.
+///
+/// # Errors
+///
+/// Fails as [`read_elf_info`] and [`read_in_root`] do.
 pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
     elf_info_of(path, &read_in_root(root, path)?)
 }
@@ -135,6 +143,10 @@ pub fn read_elf_info_in(root: &Path, path: &Path) -> Result<ElfInfo> {
 /// opens inside the root, as the resolver's reads do, so a link swapped in after the walk
 /// cannot lead to a host file (TASK-562). There, anything but a regular file is refused
 /// unread. At `/` this is `std::fs::read`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, and under such a root when it is not a regular file.
 pub fn read_in_root(root: &Path, path: &Path) -> Result<Vec<u8>> {
     if is_host(root) {
         return std::fs::read(path).with_context(|| format!("reading {}", printable(path)));
@@ -192,7 +204,7 @@ impl Copied {
         self.count(what, name)
     }
 
-    /// A DT_RPATH or DT_RUNPATH string: a `:`-separated list, each entry a path.
+    /// A `DT_RPATH` or `DT_RUNPATH` string: a `:`-separated list, each entry a path.
     fn take_list(&mut self, what: &str, list: &str) -> Result<String> {
         for entry in list.split(':') {
             self.check_len(what, entry)?;
@@ -249,6 +261,10 @@ fn over_copy_limit(path: &Path, err: anyhow::Error) -> anyhow::Error {
 
 /// Parse ELF dynamic-linking facts from in-memory bytes. Split from `read_elf_info` so it is
 /// unit-testable — and fuzzable — on arbitrary input (this is the untrusted binary a user packs).
+///
+/// # Errors
+///
+/// Fails when `bytes` do not parse as an ELF, or are past the [`CopyLimit`].
 pub fn parse_elf_info(bytes: &[u8]) -> Result<ElfInfo> {
     Ok(parse_elf(bytes, false)?.0)
 }
@@ -394,6 +410,10 @@ pub struct SymbolVersions {
 
 /// Read the symbol versions of an ELF object. The bytes are untrusted: a malformed version
 /// section is an error, never a panic, and an object without one has empty lists.
+///
+/// # Errors
+///
+/// Fails when `bytes` do not parse as an ELF, or the names are past the [`CopyLimit`].
 pub fn symbol_versions(bytes: &[u8]) -> Result<SymbolVersions> {
     versions_of(&goblin::elf::Elf::parse(bytes).context("not a valid ELF binary")?)
 }
@@ -564,20 +584,21 @@ pub struct ResolvedInterp {
 }
 
 /// One resolved dependency edge: a parent object needed `soname`, which resolved to `to`
-/// (or `None` when it could not be located). Recorded for every DT_NEEDED entry, including
+/// (or `None` when it could not be located). Recorded for every `DT_NEEDED` entry, including
 /// repeats and already-visited targets, so the full graph can be reconstructed without the
 /// per-path deduplication that `libs` applies. Consumed by the `graph` subcommand, by the stager
-/// (`Resolution::opened_paths`), and in `pack` by the working-directory warning and the
-/// `--deny`/`--require` check.
+/// (`Resolution::opened_paths`), in `pack` by the working-directory warning and the
+/// `--deny`/`--require` check, and by the error for unresolved names
+/// (`Resolution::missing_for_display`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
-    /// The DT_NEEDED soname as the loader searched for it.
+    /// The `DT_NEEDED` soname as the loader searched for it.
     pub soname: String,
     /// The child's real path, or `None` when the soname did not resolve.
     pub to: Option<PathBuf>,
-    /// Whether the object's own DT_NEEDED holds the name, not an `--include`.
+    /// Whether the object's own `DT_NEEDED` holds the name, not an `--include`.
     pub declared: bool,
     /// Whether the loader looks for a bare name in the child's own directory, or in the cache
     /// that is built from it, so the image needs the name there. Not when an object already
@@ -1046,11 +1067,19 @@ pub trait LinkInfoSource {
     ///   parse ([`UnparsableElf`]). Nothing is known about its dependencies, so treating it as
     ///   a leaf would drop its whole subtree from the resolution without anything landing in
     ///   `Resolution::missing`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read, is a damaged ELF, or is past the [`CopyLimit`].
     fn read(&self, path: &Path) -> Result<Option<ElfInfo>>;
 
     /// [`LinkInfoSource::read`], and what it kept of the regular file it read: the file held
     /// open while a slot under [`MAX_PINS`] is free, else the SHA-256 of its bytes. A scripted
     /// source keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_pinned(&self, path: &Path) -> Result<(Option<ElfInfo>, Option<Pin>)> {
         Ok((self.read(path)?, None))
     }
@@ -1059,6 +1088,10 @@ pub trait LinkInfoSource {
     /// a link swapped in after the in-root walk still resolves inside it. With `regular_only`,
     /// the same open reads anything but a regular file as `Ok(None)`, and does not wait on a
     /// FIFO. A scripted source opens nothing, so it reads as [`LinkInfoSource::read_pinned`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_pinned_in(
         &self,
         _root: &Path,
@@ -1070,18 +1103,30 @@ pub trait LinkInfoSource {
 
     /// [`LinkInfoSource::read`] with the open confined to `root`, as in
     /// [`LinkInfoSource::read_pinned_in`].
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_in(&self, _root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.read(path)
     }
 
     /// [`LinkInfoSource::read_in`] of a path a stat found regular: a FIFO swapped in since reads
     /// as `Ok(None)`, and is not waited on.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_regular_in(&self, root: &Path, path: &Path) -> Result<Option<ElfInfo>> {
         self.read_in(root, path)
     }
 
     /// [`LinkInfoSource::read_pinned_in`], and the symbol versions from the same read. A
     /// scripted source reads none, and opens nothing, so it reads no regular file either.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LinkInfoSource::read`] does.
     fn read_object_in(&self, root: &Path, path: &Path, regular_only: bool) -> Result<ObjectRead> {
         let (info, pin) = self.read_pinned_in(root, path, regular_only)?;
         Ok(ObjectRead {
@@ -1643,6 +1688,10 @@ fn read_bounded(path: &Path, device_cap: u64) -> Result<Vec<u8>> {
 }
 
 /// Resolve a binary's transitive dependencies against a sysroot, using goblin.
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does.
 pub fn resolve(binary: &Path, sysroot: &Sysroot) -> Result<Resolution> {
     resolve_with(binary, sysroot, &[], &GoblinSource)
 }
@@ -1650,6 +1699,10 @@ pub fn resolve(binary: &Path, sysroot: &Sysroot) -> Result<Resolution> {
 /// Resolve, additionally pulling in `includes` (sonames or paths) as if the binary
 /// had needed them — the `--include` escape hatch for `dlopen`'d plugins the static
 /// graph cannot see.
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does.
 pub fn resolve_with_includes(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1659,6 +1712,12 @@ pub fn resolve_with_includes(
 }
 
 /// Resolve using an explicit link-info source (the testable entry point).
+///
+/// # Errors
+///
+/// Fails when a file cannot be read or parsed, when `binary` is not an ELF, and for input that the
+/// walk refuses: a search path it cannot expand, or a name in an ELF that leads to a file that
+/// must not ship. A name that is not found is no error: [`Resolution::missing`] lists it.
 pub fn resolve_with(
     binary: &Path,
     sysroot: &Sysroot,
@@ -1903,7 +1962,7 @@ struct SearchDirs {
     literals: Vec<PathBuf>,
     /// For each dir in `dirs`, the gap if this resolver searches it but ld.so does not.
     gaps: Vec<Option<Gap>>,
-    /// For each dir in `dirs`, the dirs its entry names under each x86_64 `$PLATFORM` value,
+    /// For each dir in `dirs`, the dirs its entry names under each `x86_64` `$PLATFORM` value,
     /// if the entry names `$PLATFORM`.
     cpu: Vec<Option<CpuEntry>>,
 }
@@ -2834,8 +2893,12 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Refuse a musl binary that v2.3 cannot pack, and give the arch its loader names. Only
-/// `ld-musl-x86_64.so.1` on a 64-bit x86_64 ELF passes. PT_INTERP comes out of the packed
+/// `ld-musl-x86_64.so.1` on a 64-bit `x86_64` ELF passes. `PT_INTERP` comes out of the packed
 /// binary and the message quotes it, so it is escaped.
+///
+/// # Errors
+///
+/// Fails for a loader name of another form, and for any other arch.
 pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str> {
     let interp = info.interpreter.as_deref().unwrap_or_default();
     let Some(arch) = musl_arch(interp) else {
@@ -2867,7 +2930,7 @@ pub fn ensure_packable_musl(path: &Path, info: &ElfInfo) -> Result<&'static str>
 /// musl's loader follows when the program `dlopen`s it (decision-045, Option A). A library names
 /// no loader of its own, so [`resolve`] would walk it by glibc's rules. Here it walks by musl's:
 /// the library's own search path, then the program's (musl's `needed_by` chain ends at the
-/// program for a `dlopen`), then the system dirs of the path file that the program's PT_INTERP
+/// program for a `dlopen`), then the system dirs of the path file that the program's `PT_INTERP`
 /// names. The result carries the [`MuslSearch`] state to merge into the program's resolution.
 /// Neither path is read again.
 pub(crate) fn resolve_musl_library(
@@ -2892,6 +2955,11 @@ pub fn host_machine() -> u16 {
 }
 
 /// `resolve_musl_library` by path, with an explicit link-info source (the testable entry point).
+///
+/// # Errors
+///
+/// Fails as [`resolve_with`] does, and when `program` does not load through musl or `library` names
+/// a loader of its own.
 pub fn resolve_musl_library_with(
     library: &Path,
     program: &Path,
@@ -4529,6 +4597,10 @@ pub fn locate_in(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 /// [`locate_in`] for a file that must exist, with the error that names it.
+///
+/// # Errors
+///
+/// Fails when `path` is missing, or a link in the root leads outside it.
 pub fn locate(root: &Path, path: &Path) -> Result<PathBuf> {
     match under_root(root, path) {
         Some(abs) => canonical_in(root, &abs).ok_or_else(|| {
