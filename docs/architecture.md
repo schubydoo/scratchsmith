@@ -92,7 +92,7 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       time back, and a write through a shared memory map whose time update has not landed yet. At
       most 256 files are held open at once, across the whole pack. That is well under the usual
       limit of 1024 open files. Under a lower limit (`ulimit -n`), at most half of that limit are
-      held. Past that count, `pack` keeps the SHA-256 of the bytes it read, and the staged copy must
+      held, and at least 48 stay free for the rest of the pack. Past that count, `pack` keeps the SHA-256 of the bytes it read, and the staged copy must
       have the same bytes. An NSS module that is also one of those libraries copies from the same
       open file. Any other NSS module copies from the file that its check read, and the copy must
       match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is a
