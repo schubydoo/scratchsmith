@@ -42,6 +42,14 @@ Install those three:
 
 ## Build
 
+For v2.6.4 and older, run this first, in the same shell. The script at those tags does not tell
+cargo-zigbuild which zig to use, so a `ziglang` Python package on your machine would win over the
+zig on your `PATH` (see [Compare](#compare)):
+
+```sh
+export CARGO_ZIGBUILD_ZIG_COMMAND="$(command -v zig)"
+```
+
 From the clean checkout of the tag:
 
 ```sh
@@ -72,8 +80,8 @@ If the bytes differ, check the versions first: `rustc -V`, the zig version and
 match and the bytes still differ, please [open an issue](https://github.com/schubydoo/scratchsmith/issues).
 
 cargo-zigbuild looks for the `ziglang` Python package (`python3 -m ziglang`) before the zig on
-your `PATH`. So on a host that has that package, it can link with another zig. Up to 2.6.4, the
+your `PATH`. So on a host that has that package, it can link with another zig. Up to v2.6.4, the
 script then printed the version of the zig on `PATH`, not the one in use. The script now sets
 `CARGO_ZIGBUILD_ZIG_COMMAND` to the zig on your `PATH`, and prints that zig's path and version. To
-use another zig, set `CARGO_ZIGBUILD_ZIG_COMMAND` to its path yourself. If that path does not
-exist, the script stops.
+use another zig, set `CARGO_ZIGBUILD_ZIG_COMMAND` to its path yourself. If that path is not an
+executable file, the script stops.
