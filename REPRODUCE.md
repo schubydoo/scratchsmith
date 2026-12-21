@@ -67,6 +67,13 @@ cmp scratchsmith-v<ver>-linux-amd64/scratchsmith target/x86_64-unknown-linux-mus
 
 Do the same for `linux-arm64` with `target/aarch64-unknown-linux-musl/release/scratchsmith`.
 
-If the bytes differ, check the versions first: `rustc -V`, `zig version` and
+If the bytes differ, check the versions first: `rustc -V`, the zig version and
 `cargo-zigbuild --version` from the script's output must match the ones pinned at the tag. If they
 match and the bytes still differ, please [open an issue](https://github.com/schubydoo/scratchsmith/issues).
+
+cargo-zigbuild looks for the `ziglang` Python package (`python3 -m ziglang`) before the zig on
+your `PATH`. So on a host that has that package, it can link with another zig. Up to 2.6.4, the
+script then printed the version of the zig on `PATH`, not the one in use. The script now sets
+`CARGO_ZIGBUILD_ZIG_COMMAND` to the zig on your `PATH`, and prints that zig's path and version. To
+use another zig, set `CARGO_ZIGBUILD_ZIG_COMMAND` to its path yourself. If that path does not
+exist, the script stops.
