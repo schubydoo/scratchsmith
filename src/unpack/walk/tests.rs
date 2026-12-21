@@ -4,41 +4,38 @@ use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
 
-// TASK-427 (criterion 3): a link that walks down two directories and back up one with `..`
-// counts the image path as it lands, so a path of exactly MAX_IMAGE_PATH bytes resolves and
-// one byte more is refused.
-#[test]
-fn a_walk_through_dot_dot_counts_the_path_where_it_lands() {
+// TASK-427 (criterion 3): walk `rel` below a link that goes down two directories and back up one
+// with `..`. The link lands on two parts of 256 bytes each, with their `/`.
+fn walk_through_dot_dot(rel: &str) -> Result<Option<Walked>> {
     let long = "x".repeat(255);
-    let link = format!("{long}/{long}/../{long}");
-    // The link lands on two parts of 256 bytes each, with their `/`. Then 254 more make
-    // exactly 64 KiB, and 253 with one part of 127 and one of 128 bytes make one byte more.
-    let at = vec![long.as_str(); 254].join("/");
-    let past = format!(
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = std::fs::canonicalize(tmp.path()).unwrap();
+    std::os::unix::fs::symlink(format!("{long}/{long}/../{long}"), dest.join("s")).unwrap();
+    walk_in_root(&dest, Path::new(&format!("s/{rel}")), Walk::Make, None)
+}
+
+// The image path counts as it lands: 254 more parts of 256 bytes make exactly 64 KiB.
+#[test]
+fn a_walk_through_dot_dot_to_a_path_at_the_limit_resolves() {
+    let rel = vec!["x".repeat(255); 254].join("/");
+    let Walked { image, .. } = walk_through_dot_dot(&rel).unwrap().unwrap();
+    assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
+}
+
+// 253 more parts with one of 127 and one of 128 bytes make one byte more.
+#[test]
+fn a_walk_through_dot_dot_to_a_path_past_the_limit_is_refused() {
+    let rel = format!(
         "{}/{}/{}",
-        vec![long.as_str(); 253].join("/"),
+        vec!["x".repeat(255); 253].join("/"),
         "y".repeat(127),
         "z".repeat(128)
     );
-    for (rel, fits) in [(at, true), (past, false)] {
-        let tmp = tempfile::tempdir().unwrap();
-        let dest = tmp.path().join("out");
-        std::fs::create_dir(&dest).unwrap();
-        std::os::unix::fs::symlink(&link, dest.join("s")).unwrap();
-        let dest = std::fs::canonicalize(&dest).unwrap();
-        let rel = format!("s/{rel}");
-        let walked = walk_in_root(&dest, Path::new(&rel), Walk::Make, None);
-        if fits {
-            let Walked { image, .. } = walked.unwrap().unwrap();
-            assert_eq!(image.as_os_str().len(), MAX_IMAGE_PATH);
-        } else {
-            let err = walked.unwrap_err();
-            assert!(
-                format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
-                "{err:#}"
-            );
-        }
-    }
+    let err = walk_through_dot_dot(&rel).unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("runs past {MAX_IMAGE_PATH} bytes")),
+        "{err:#}"
+    );
 }
 
 fn openat2_tries() -> usize {

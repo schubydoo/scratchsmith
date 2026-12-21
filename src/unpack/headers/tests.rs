@@ -18,30 +18,27 @@ fn refused(layer: &[u8]) -> String {
 fn pax_records_that_runtimes_resolve_another_way_refuse_the_layer() {
     // TASK-314 (F5). tar took the first of a repeated key and used an empty value; Go takes
     // the last and keeps the header's, so the file landed under another name.
-    for (records, header_size, want) in [
-        (vec![("path", "a"), ("path", "b")], 1, "`path` twice"),
+    for (records, body, want) in [
+        (
+            vec![("path", "a"), ("path", "b")],
+            &b"x"[..],
+            "`path` twice",
+        ),
         (
             vec![("linkpath", "a"), ("linkpath", "b")],
-            1,
+            b"x",
             "`linkpath` twice",
         ),
-        (vec![("size", "1"), ("size", "1")], 1, "`size` twice"),
-        (vec![("path", "")], 1, "an empty `path`"),
-        (vec![("size", "x1")], 1, "not a number"),
+        (vec![("size", "1"), ("size", "1")], b"x", "`size` twice"),
+        (vec![("path", "")], b"x", "an empty `path`"),
+        (vec![("size", "x1")], b"x", "not a number"),
         (
             vec![("size", "1")],
-            2,
+            b"xx",
             "a `size` of 1, but its tar header says 2",
         ),
     ] {
-        let (mut h, body) = file("f", b"x");
-        h.set_size(header_size);
-        let body = if header_size == 2 {
-            b"xx".to_vec()
-        } else {
-            body
-        };
-        let err = refused(&raw_layer(vec![pax(&records), (h, body)]));
+        let err = refused(&raw_layer(vec![pax(&records), file("f", body)]));
         assert!(err.contains(want), "{records:?}: {err}");
     }
     // One record of each, agreeing with the header, still unpacks.

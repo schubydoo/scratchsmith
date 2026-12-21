@@ -4,33 +4,17 @@ use crate::unpack::fixtures::{
     tar_with_modes, EVIL, TAR,
 };
 use crate::unpack::run;
-use crate::unpack::scan::LayerEntry;
 use std::io::Cursor;
 
-// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing,
-// so the same layer may hold entries in its directory. Each check is driven on its own,
-// since the scan and the whiteout read the same names.
+// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing. The
+// scan reads the same names, and has its own test.
 #[test]
 fn a_marker_naming_no_file_is_no_deletion() {
     let tmp = tempfile::tempdir().unwrap();
-    let entry = |dir, first| LayerEntry {
-        dir,
-        first,
-        first_dir: dir,
-    };
-    let entries: HashMap<PathBuf, LayerEntry> = [
-        (PathBuf::from("d"), entry(true, 0)),
-        (PathBuf::from("d/f"), entry(false, 1)),
-    ]
-    .into();
-    for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
-        read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
-            .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
-    }
-
     let dest = tmp.path().join("out");
-    std::fs::create_dir_all(dest.join("d")).unwrap();
+    std::fs::create_dir_all(dest.join("d/a")).unwrap();
     std::fs::write(dest.join("d/keep"), b"x").unwrap();
+    std::fs::write(dest.join("d/a/b"), b"x").unwrap();
     let canon = std::fs::canonicalize(&dest).unwrap();
     for stripped in ["", ".", "..", "a/b"] {
         apply_whiteout(
@@ -44,6 +28,7 @@ fn a_marker_naming_no_file_is_no_deletion() {
         )
         .unwrap_or_else(|e| panic!("{stripped:?}: {e:#}"));
         assert!(dest.join("d/keep").exists(), "{stripped:?}");
+        assert!(dest.join("d/a/b").exists(), "{stripped:?}");
     }
 }
 

@@ -700,52 +700,80 @@ fn config_platforms_compare_as_docker_normalizes_them() {
     }
 }
 
-// TASK-316 (F7): `docker load` reads manifest.json when the archive has one.
+// TASK-316 (F7): `docker load` reads manifest.json when the archive has one. The tests from here
+// to `a_manifest_json_path_that_is_no_blob_refuses_the_archive` are its cases.
+
+// What `docker save` writes: both name the same image.
 #[test]
-fn a_manifest_json_that_names_another_image_refuses_the_archive() {
+fn a_manifest_json_that_names_the_same_image_unpacks() {
     let tmp = tempfile::tempdir().unwrap();
     let shown = test_image("amd64", "shown");
-    let hidden = test_image("amd64", "hidden");
-    let arm = test_image("arm64", "arm");
-    let out = |n: &str| tmp.path().join(n);
-
-    // What `docker save` writes: both name the same image.
     let archive = docker_save(
         tmp.path(),
         &[&shown],
         &serde_json::json!([loads(&shown)]),
         &[],
     );
-    run(&archive, &out("same")).unwrap();
-    assert_eq!(std::fs::read(out("same").join("who")).unwrap(), b"shown");
+    let out = tmp.path().join("out");
+    run(&archive, &out).unwrap();
+    assert_eq!(std::fs::read(out.join("who")).unwrap(), b"shown");
+}
 
-    // manifest.json loads an image the index does not list.
+// manifest.json loads an image the index does not list.
+#[test]
+fn a_manifest_json_that_names_an_unlisted_image_refuses_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let hidden = test_image("amd64", "hidden");
     let archive = docker_save(
         tmp.path(),
         &[&shown],
         &serde_json::json!([loads(&hidden)]),
         &[&hidden],
     );
-    let err = run(&archive, &out("other")).unwrap_err();
+    let err = run(&archive, &tmp.path().join("out")).unwrap_err();
     assert!(
         format!("{err:#}").contains("index.json does not"),
         "{err:#}"
     );
+}
 
-    // Both listed, unpack applies the first, docker load the second, for one platform.
-    let archive = docker_save(
+// `docker load` takes `loaded` from manifest.json, and unpack applies another image of `indexed`
+// that the same host runs.
+#[track_caller]
+fn assert_two_images_for_one_host(
+    indexed: &[(&TestImage, Option<&str>)],
+    loaded: &TestImage,
+    platform: Option<&Platform>,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = docker_save_on(
         tmp.path(),
-        &[&shown, &hidden],
-        &serde_json::json!([loads(&hidden)]),
+        indexed,
+        &serde_json::json!([loads(loaded)]),
         &[],
     );
-    let err = run(&archive, &out("second")).unwrap_err();
+    let err = run_for(&archive, &tmp.path().join("out"), platform).unwrap_err();
     assert!(
         format!("{err:#}").contains("a host running the image unpack applies"),
         "{err:#}"
     );
+}
 
-    // A multi-platform archive whose manifest.json lists one platform still unpacks another.
+// Both listed, unpack applies the first, docker load the second, for one platform.
+#[test]
+fn a_manifest_json_that_names_the_second_image_of_a_platform_refuses_the_archive() {
+    let shown = test_image("amd64", "shown");
+    let hidden = test_image("amd64", "hidden");
+    assert_two_images_for_one_host(&[(&shown, None), (&hidden, None)], &hidden, None);
+}
+
+// A multi-platform archive whose manifest.json lists one platform still unpacks another.
+#[test]
+fn a_manifest_json_for_one_platform_leaves_another_to_unpack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
+    let arm = test_image("arm64", "arm");
     let archive = docker_save(
         tmp.path(),
         &[&shown, &arm],
@@ -753,97 +781,86 @@ fn a_manifest_json_that_names_another_image_refuses_the_archive() {
         &[],
     );
     let arm64: Platform = "linux/arm64".parse().unwrap();
-    run_for(&archive, &out("arm"), Some(&arm64)).unwrap();
-    assert_eq!(std::fs::read(out("arm").join("who")).unwrap(), b"arm");
+    let out = tmp.path().join("out");
+    run_for(&archive, &out, Some(&arm64)).unwrap();
+    assert_eq!(std::fs::read(out.join("who")).unwrap(), b"arm");
+}
 
-    // The platform is the one docker load reads, from the config: an index descriptor that
-    // labels the hidden amd64 image arm64 does not hide it.
-    let archive = docker_save_on(
-        tmp.path(),
+// The platform is the one docker load reads, from the config: an index descriptor that
+// labels the hidden amd64 image arm64 does not hide it.
+#[test]
+fn a_descriptor_label_does_not_hide_the_image_that_docker_loads() {
+    let shown = test_image("amd64", "shown");
+    let hidden = test_image("amd64", "hidden");
+    assert_two_images_for_one_host(
         &[
             (&shown, Some("linux/amd64")),
             (&hidden, Some("linux/arm64")),
         ],
-        &serde_json::json!([loads(&hidden)]),
-        &[],
+        &hidden,
+        None,
     );
-    let err = run(&archive, &out("label")).unwrap_err();
-    assert!(
-        format!("{err:#}").contains("a host running the image unpack applies"),
-        "{err:#}"
-    );
+}
 
-    // arm64 with no variant and arm64/v8 are one platform to docker. The descriptor labels
-    // the v8 image s390x, so unpack applies the other one.
+// arm64 with no variant and arm64/v8 are one platform to docker. The descriptor labels
+// the v8 image s390x, so unpack applies the other one.
+#[test]
+fn arm64_with_and_without_v8_are_one_platform_to_manifest_json() {
+    let arm = test_image("arm64", "arm");
     let v8 = test_image_with(
         serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
         "v8",
     );
-    let archive = docker_save_on(
-        tmp.path(),
+    let arm64: Platform = "linux/arm64".parse().unwrap();
+    assert_two_images_for_one_host(
         &[(&arm, Some("linux/arm64")), (&v8, Some("linux/s390x"))],
-        &serde_json::json!([loads(&v8)]),
-        &[],
+        &v8,
+        Some(&arm64),
     );
-    let err = run_for(&archive, &out("v8"), Some(&arm64)).unwrap_err();
-    assert!(
-        format!("{err:#}").contains("a host running the image unpack applies"),
-        "{err:#}"
-    );
+}
 
-    // Docker reads `x86_64` and `Linux` as linux/amd64, so a config that spells them so is
-    // still the platform unpack applies.
+// Docker reads `x86_64` and `Linux` as linux/amd64, so a config that spells them so is
+// still the platform unpack applies.
+#[test]
+fn a_platform_spelled_as_an_alias_does_not_hide_the_image_that_docker_loads() {
+    let shown = test_image("amd64", "shown");
     let spelled = test_image_with(
         serde_json::json!({ "os": "Linux", "architecture": "x86_64" }),
         "spelled",
     );
-    let archive = docker_save(
-        tmp.path(),
-        &[&shown, &spelled],
-        &serde_json::json!([loads(&spelled)]),
-        &[],
-    );
-    let err = run(&archive, &out("spelled")).unwrap_err();
-    assert!(
-        format!("{err:#}").contains("a host running the image unpack applies"),
-        "{err:#}"
-    );
+    assert_two_images_for_one_host(&[(&shown, None), (&spelled, None)], &spelled, None);
+}
 
-    // Docker runs a 386 image on an amd64 host, and an arm/v6 image on an arm/v7 one.
-    for (who, config, beside) in [
-        (
-            "i386",
-            serde_json::json!({ "os": "linux", "architecture": "386" }),
-            &shown,
-        ),
-        (
-            "v6",
-            serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v6" }),
-            &test_image_with(
-                serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v7" }),
-                "v7",
-            ),
-        ),
-    ] {
-        let hidden = test_image_with(config, who);
-        let archive = docker_save(
-            tmp.path(),
-            &[beside, &hidden],
-            &serde_json::json!([loads(&hidden)]),
-            &[],
-        );
-        let err = run(&archive, &out(who)).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("a host running the image unpack applies"),
-            "{who}: {err:#}"
-        );
-    }
+// Docker runs a 386 image on an amd64 host.
+#[test]
+fn a_386_image_beside_an_amd64_one_refuses_the_archive() {
+    let shown = test_image("amd64", "shown");
+    let i386 = test_image("386", "i386");
+    assert_two_images_for_one_host(&[(&shown, None), (&i386, None)], &i386, None);
+}
 
-    // A manifest.json path that is not a verified blob.
+// Docker runs an arm/v6 image on an arm/v7 host.
+#[test]
+fn an_arm_v6_image_beside_an_arm_v7_one_refuses_the_archive() {
+    let arm = |variant: &str| {
+        test_image_with(
+            serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant }),
+            variant,
+        )
+    };
+    let (v7, v6) = (arm("v7"), arm("v6"));
+    assert_two_images_for_one_host(&[(&v7, None), (&v6, None)], &v6, None);
+}
+
+// A manifest.json path that is not a verified blob.
+#[test]
+fn a_manifest_json_path_that_is_no_blob_refuses_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = test_image("amd64", "shown");
     let mut bad = loads(&shown);
     bad["Layers"] = serde_json::json!(["../layer.tar"]);
     let archive = docker_save(tmp.path(), &[&shown], &serde_json::json!([bad]), &[]);
-    let err = run(&archive, &out("path")).unwrap_err();
+    let err = run(&archive, &tmp.path().join("out")).unwrap_err();
     assert!(format!("{err:#}").contains("not a blob"), "{err:#}");
 }
 

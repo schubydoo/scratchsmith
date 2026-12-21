@@ -102,74 +102,92 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
     }
 }
 
-#[test]
-fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
-    // TASK-315 (F6). unpack followed `var/run -> /run`; a runtime that extracts each layer
-    // on its own makes `var/run` a directory over the link instead.
+// A target where a lower layer made `var/run -> /run`, which holds `old.pid`.
+//
+// TASK-315 (F6). unpack followed `var/run -> /run`; a runtime that extracts each layer
+// on its own makes `var/run` a directory over the link instead.
+fn lower_var_run_link() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    let dest = tmp.path();
     let first = tar_entries(&[("var/run", tar::EntryType::Symlink, 0o777, "/run")]);
-    apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
-    std::fs::create_dir_all(dest.join("run")).unwrap();
-    std::fs::write(dest.join("run/old.pid"), b"0").unwrap();
-    for layer in [
-        tar_of(&[("var/run/app.pid", b"1")]),
-        tar_of(&[("var/run/.wh.old.pid", b"")]),
-    ] {
-        let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("a symlink from a lower layer"),
-            "{err:#}"
-        );
-        assert!(!dest.join("run/app.pid").exists());
-        assert!(dest.join("run/old.pid").is_file());
-    }
-    // The layer makes `var/run` itself only after the entry beneath it, so the lower link
-    // is still there when that entry is written (review of PR 722).
-    for kind in [
-        tar::EntryType::Directory,
-        tar::EntryType::Regular,
-        tar::EntryType::Symlink,
-    ] {
-        let target = if kind == tar::EntryType::Symlink {
-            "elsewhere"
-        } else {
-            ""
-        };
-        let layer = tar_entries(&[
-            ("var/run/app.pid", None, 0o644, "1"),
-            ("var/run", Some(kind), 0o755, target),
-        ]);
-        let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("a symlink from a lower layer"),
-            "{kind:?}: {err:#}"
-        );
-        assert!(!dest.join("run/app.pid").exists(), "{kind:?}");
-        assert!(dest
-            .join("var/run")
-            .symlink_metadata()
-            .unwrap()
-            .is_symlink());
-    }
-    // A directory that the layer makes over a lower directory merges with it, so the lower
-    // link beneath that directory is still there (second review of PR 722).
-    let layer = tar_entries(&[
-        ("var/", Some(tar::EntryType::Directory), 0o755, ""),
-        ("var/run/app.pid", None, 0o644, "1"),
-    ]);
-    let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
+    apply_layer(Cursor::new(&first), tmp.path(), &mut Applied::default()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("run")).unwrap();
+    std::fs::write(tmp.path().join("run/old.pid"), b"0").unwrap();
+    tmp
+}
+
+// `layer` is refused over `lower_var_run_link`, and leaves the link and `/run` as they were.
+#[track_caller]
+fn assert_refused_beneath_the_link(layer: &[u8]) {
+    let tmp = lower_var_run_link();
+    let dest = tmp.path();
+    let err = apply_layer(Cursor::new(layer), dest, &mut Applied::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("a symlink from a lower layer"),
         "{err:#}"
     );
+    // The scan's words. The walk would refuse most of these later, in other words.
+    assert!(format!("{err:#}").contains("it lies beneath"), "{err:#}");
     assert!(!dest.join("run/app.pid").exists());
+    assert!(dest.join("run/old.pid").is_file());
     assert!(dest
         .join("var/run")
         .symlink_metadata()
         .unwrap()
         .is_symlink());
-    // A layer that replaces the link with a directory owns what lies beneath it.
+}
+
+#[test]
+fn an_entry_beneath_a_lower_layers_symlink_refuses_the_layer() {
+    assert_refused_beneath_the_link(&tar_of(&[("var/run/app.pid", b"1")]));
+}
+
+#[test]
+fn a_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
+    assert_refused_beneath_the_link(&tar_of(&[("var/run/.wh.old.pid", b"")]));
+}
+
+// The layer makes `var/run` itself only after the entry beneath it, so the lower link
+// is still there when that entry is written (review of PR 722).
+fn var_run_after_its_entry(kind: tar::EntryType, target: &str) -> Vec<u8> {
+    tar_entries(&[
+        ("var/run/app.pid", None, 0o644, "1"),
+        ("var/run", Some(kind), 0o755, target),
+    ])
+}
+
+#[test]
+fn an_entry_before_the_directory_that_replaces_a_lower_symlink_refuses_the_layer() {
+    let layer = var_run_after_its_entry(tar::EntryType::Directory, "");
+    assert_refused_beneath_the_link(&layer);
+}
+
+#[test]
+fn an_entry_before_the_file_that_replaces_a_lower_symlink_refuses_the_layer() {
+    let layer = var_run_after_its_entry(tar::EntryType::Regular, "");
+    assert_refused_beneath_the_link(&layer);
+}
+
+#[test]
+fn an_entry_before_the_symlink_that_replaces_a_lower_symlink_refuses_the_layer() {
+    let layer = var_run_after_its_entry(tar::EntryType::Symlink, "elsewhere");
+    assert_refused_beneath_the_link(&layer);
+}
+
+// A directory that the layer makes over a lower directory merges with it, so the lower
+// link beneath that directory is still there (second review of PR 722).
+#[test]
+fn a_directory_over_a_lower_directory_keeps_the_symlink_beneath_it() {
+    assert_refused_beneath_the_link(&tar_entries(&[
+        ("var/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("var/run/app.pid", None, 0o644, "1"),
+    ]));
+}
+
+// A layer that replaces the link with a directory owns what lies beneath it.
+#[test]
+fn a_layer_that_replaces_a_lower_symlink_with_a_directory_owns_what_lies_beneath() {
+    let tmp = lower_var_run_link();
+    let dest = tmp.path();
     let layer = tar_entries(&[
         ("var/run/", Some(tar::EntryType::Directory), 0o755, ""),
         ("var/run/app.pid", None, 0o644, "1"),
@@ -178,6 +196,27 @@ fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
     assert!(dest.join("var/run").symlink_metadata().unwrap().is_dir());
     assert!(dest.join("var/run/app.pid").is_file());
     assert!(!dest.join("run/app.pid").exists());
+}
+
+// TASK-427: a marker that names no single file (`.wh.`, `.wh..`, `.wh...`) deletes nothing,
+// so the same layer may hold entries in its directory. `apply_whiteout` has its own test.
+#[test]
+fn a_marker_naming_no_file_conflicts_with_no_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let entry = |dir, first| LayerEntry {
+        dir,
+        first,
+        first_dir: dir,
+    };
+    let entries: HashMap<PathBuf, LayerEntry> = [
+        (PathBuf::from("d"), entry(true, 0)),
+        (PathBuf::from("d/f"), entry(false, 1)),
+    ]
+    .into();
+    for marker in ["d/.wh.", "d/.wh..", "d/.wh..."] {
+        read_paths_two_ways(tmp.path(), &entries, &[PathBuf::from(marker)])
+            .unwrap_or_else(|e| panic!("{marker}: {e:#}"));
+    }
 }
 
 #[test]
