@@ -1,12 +1,10 @@
 use super::*;
-use crate::image::hex;
 use crate::unpack::fixtures::{
-    assert_escaped, blob_path, digest_of, loads, oci_archive, padded, tar_of, test_image,
-    test_image_with, TestImage, EVIL, TAR,
+    assert_escaped, blob_path, digest_of, hex_of, layer_descriptor, loads, oci_archive, padded,
+    tar_of, test_image, test_image_with, TestImage, EVIL, TAR,
 };
 use crate::unpack::limits::MAX_JSON_BYTES;
 use crate::unpack::{run, run_for};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 // TASK-427: a manifest.json name under blobs/sha256/ with no digest, or with a `/` in it,
@@ -49,14 +47,11 @@ fn multi_platform_archive(dir: &Path) -> PathBuf {
         let layer = tar_of(&[(name, name.as_bytes())]);
         let config = serde_json::to_vec(&config).unwrap();
         let manifest = serde_json::to_vec(&serde_json::json!({
-            "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
-            "layers": [{
-                "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-            }],
+            "config": { "digest": digest_of(&config) },
+            "layers": [layer_descriptor(TAR, &layer)],
         }))
         .unwrap();
-        let digest = format!("sha256:{}", hex(Sha256::digest(&manifest)));
+        let digest = digest_of(&manifest);
         (digest, vec![manifest, config, layer])
     };
     let (amd64, b) = image("amd64", serde_json::json!({}));
@@ -75,7 +70,7 @@ fn multi_platform_archive(dir: &Path) -> PathBuf {
         }],
     }))
     .unwrap();
-    let inner_digest = format!("sha256:{}", hex(Sha256::digest(&inner)));
+    let inner_digest = digest_of(&inner);
     blobs.push(inner);
     let index = serde_json::json!({ "manifests": [
         { "digest": amd64, "platform": { "os": "linux", "architecture": "amd64" } },
@@ -137,17 +132,14 @@ fn a_platform_that_no_image_or_several_images_match_is_refused() {
     let config = br#"{"os":"linux","architecture":"amd64"}"#.to_vec();
     let manifest = |extra: &str| {
         serde_json::to_vec(&serde_json::json!({
-            "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
-            "layers": [{
-                "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-            }],
+            "config": { "digest": digest_of(&config) },
+            "layers": [layer_descriptor(TAR, &layer)],
             "annotations": { "x": extra },
         }))
         .unwrap()
     };
     let (one, two) = (manifest("1"), manifest("2"));
-    let digest = |b: &[u8]| format!("sha256:{}", hex(Sha256::digest(b)));
+    let digest = |b: &[u8]| digest_of(b);
     let index = serde_json::json!({ "manifests": [
         { "digest": digest(&one) }, { "digest": digest(&two) },
     ]});
@@ -182,11 +174,8 @@ fn named_image(name: &str, config: serde_json::Value) -> (Vec<u8>, [Vec<u8>; 2])
     let layer = tar_of(&[(name, name.as_bytes())]);
     let config = serde_json::to_vec(&config).unwrap();
     let manifest = serde_json::to_vec(&serde_json::json!({
-        "config": { "digest": format!("sha256:{}", hex(Sha256::digest(&config))) },
-        "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "config": { "digest": digest_of(&config) },
+        "layers": [layer_descriptor(TAR, &layer)],
     }))
     .unwrap();
     (manifest, [config, layer])
@@ -577,13 +566,10 @@ fn platform_text_from_the_archive_is_escaped_and_nesting_is_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"a")]);
     let manifest = serde_json::to_vec(&serde_json::json!({
-        "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "layers": [layer_descriptor(TAR, &layer)],
     }))
     .unwrap();
-    let digest = format!("sha256:{}", hex(Sha256::digest(&manifest)));
+    let digest = digest_of(&manifest);
     let index = serde_json::json!({ "manifests": [
         { "digest": digest, "platform": { "os": EVIL, "architecture": "amd64" } },
     ]});
@@ -595,11 +581,11 @@ fn platform_text_from_the_archive_is_escaped_and_nesting_is_bounded() {
     let inner =
         serde_json::to_vec(&serde_json::json!({ "manifests": [{ "digest": digest }] })).unwrap();
     let middle = serde_json::to_vec(&serde_json::json!({
-        "manifests": [{ "digest": format!("sha256:{}", hex(Sha256::digest(&inner))) }],
+        "manifests": [{ "digest": digest_of(&inner) }],
     }))
     .unwrap();
     let index = serde_json::json!({ "manifests": [
-        { "digest": format!("sha256:{}", hex(Sha256::digest(&middle))) },
+        { "digest": digest_of(&middle) },
     ]});
     let archive = oci_archive(tmp.path(), &index, &[&middle, &inner, &manifest, &layer]);
     let err = run_for(&archive, &tmp.path().join("deep"), Some(&p)).unwrap_err();
@@ -638,7 +624,7 @@ fn docker_save_on(
             .iter()
             .map(|(i, platform)| {
                 let mut descriptor = serde_json::json!({
-                    "digest": format!("sha256:{}", hex(Sha256::digest(&i.manifest))),
+                    "digest": digest_of(&i.manifest),
                 });
                 if let Some((os, arch)) = platform.and_then(|p| p.split_once('/')) {
                     descriptor["platform"] =
@@ -873,7 +859,7 @@ fn manifest_for_refuses_a_manifest_or_config_over_the_json_limit() {
     let config_named = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&big_config) },
         "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
+            "mediaType": TAR,
             "digest": digest_of(&image.layer),
         }],
     }))
@@ -926,7 +912,7 @@ fn docker_manifest_agrees_refuses_a_config_over_the_json_limit() {
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&config) },
         "layers": [{
-            "mediaType": "application/vnd.oci.image.layer.v1.tar",
+            "mediaType": TAR,
             "digest": digest_of(&ours.layer),
         }],
     }))
@@ -953,13 +939,10 @@ fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
     let tmp = tempfile::tempdir().unwrap();
     let layer = tar_of(&[("a", b"x")]);
     let manifest = serde_json::to_vec(&serde_json::json!({
-        "layers": [{
-            "mediaType": TAR,
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
+        "layers": [layer_descriptor(TAR, &layer)],
     }))
     .unwrap();
-    let digest = hex(Sha256::digest(&manifest));
+    let digest = hex_of(&manifest);
     let index = serde_json::json!({ "manifests": [
         { "digest": format!("sha256:{digest}"),
           "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" } },
@@ -1039,10 +1022,7 @@ fn a_partial_index_unpacks_without_a_platform_and_fails_with_one() {
     for (i, (second, refusal)) in [
         (
             serde_json::json!({ "digest": absent }),
-            format!(
-                "archive is missing blob sha256:{:?}",
-                hex(Sha256::digest(b"absent"))
-            ),
+            format!("archive is missing blob sha256:{:?}", hex_of(b"absent")),
         ),
         (
             serde_json::json!({}),

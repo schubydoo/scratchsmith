@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::optional;
 use crate::unpack::archive::{read_archive, Layout};
 use crate::unpack::fixtures::{
-    archive_of_layers, digest_of, gzip_of, oci_archive, one_layer_archive, padded, piped,
+    archive_of_layers, digest_of, gzip_of, hex_of, oci_archive, one_layer_archive, padded, piped,
     rewrite_in_place, tar_of, test_image, GZIP_LAYER, TAR,
 };
 use crate::unpack::run;
@@ -30,7 +30,7 @@ fn a_short_spool_region_is_an_unexpected_eof() {
 fn a_json_blob_rewritten_after_the_check_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let body = br#"{"layers":[]}"#;
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
     let path = tmp.path().join("img.tar");
     std::fs::write(
         &path,

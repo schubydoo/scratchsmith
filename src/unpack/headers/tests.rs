@@ -1,5 +1,5 @@
 use crate::unpack::fixtures::{
-    append_sparse, assert_escaped, file, layer_with, pax, raw_layer, tar_of,
+    append_sparse, assert_escaped, ended, file, pax, raw_layer, raw_name, tar_of, tar_raw,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
@@ -199,7 +199,7 @@ fn a_header_only_entry_with_a_size_refuses_the_layer() {
         h.set_mode(0o755);
         h.set_link_name("after").ok();
         h.set_size(512);
-        let err = refused(&layer_with(h, hidden.as_bytes()));
+        let err = refused(&raw_layer(vec![(h, hidden.as_bytes().to_vec())]));
         assert!(err.contains("size that is not 0"), "{kind:?}: {err}");
     }
 }
@@ -212,19 +212,19 @@ fn a_file_entry_whose_name_ends_in_a_slash_refuses_the_layer() {
     h.set_entry_type(tar::EntryType::Regular);
     h.set_mode(0o644);
     h.set_size(1);
-    let err = refused(&layer_with(h.clone(), b"x"));
+    let err = refused(&raw_layer(vec![(h.clone(), b"x".to_vec())]));
     assert!(
         err.contains("ends in `/` but it is not a directory"),
         "{err}"
     );
     // A legacy `\0` entry with data: Go makes it a directory and reads the data as entries.
     h.as_old_mut().linkflag = [0];
-    let err = refused(&layer_with(h.clone(), b"x"));
+    let err = refused(&raw_layer(vec![(h.clone(), b"x".to_vec())]));
     assert!(err.contains("ends in `/`"), "{err}");
     // With no data too: extraction here would replace a lower layer's directory there,
     // which a runtime keeps.
     h.set_size(0);
-    let err = refused(&layer_with(h, b""));
+    let err = refused(&raw_layer(vec![(h, b"".to_vec())]));
     assert!(err.contains("ends in `/`"), "{err}");
 }
 
@@ -238,7 +238,7 @@ fn a_header_that_is_neither_ustar_nor_gnu_refuses_the_layer() {
         h.set_entry_type(kind);
         h.set_mode(0o644);
         h.set_size(1);
-        let err = refused(&layer_with(h, b"x"));
+        let err = refused(&raw_layer(vec![(h, b"x".to_vec())]));
         assert!(err.contains("neither ustar nor GNU"), "{kind:?}: {err}");
     }
 }
@@ -256,7 +256,12 @@ fn a_pax_global_header_is_skipped_as_runtimes_skip_it() {
     h.set_size(body.len() as u64);
     h.set_mode(0o644);
     let mut applied = Applied::default();
-    let count = apply_layer(Cursor::new(&layer_with(h, body)), tmp.path(), &mut applied).unwrap();
+    let count = apply_layer(
+        Cursor::new(&raw_layer(vec![(h, body.to_vec())])),
+        tmp.path(),
+        &mut applied,
+    )
+    .unwrap();
     assert_eq!(count, 1, "only `after` counts");
     assert_eq!(std::fs::read(tmp.path().join("keep")).unwrap(), b"k");
     assert!(tmp.path().join("after").is_file());
@@ -269,10 +274,8 @@ fn a_sparse_layer_entry_fails_before_any_file_is_written() {
     std::fs::create_dir_all(&dest).unwrap();
 
     // GNU sparse, after a plain file that must not be written either.
-    let mut gnu = tar::Builder::new(Vec::new());
-    let mut plain = tar_of(&[("first", b"x")]);
-    plain.truncate(plain.len() - 1024); // drop the end marker
-    gnu.get_mut().append(&mut plain);
+    let mut gnu = tar_of(&[("first", b"x")]);
+    gnu.truncate(gnu.len() - 1024); // drop the end marker
     append_sparse(&mut gnu, "big\x1b[2J", 64 << 30);
 
     // PAX sparse: a regular entry marked by a `GNU.sparse.*` record.
@@ -281,13 +284,9 @@ fn a_sparse_layer_entry_fails_before_any_file_is_written() {
     x.set_entry_type(tar::EntryType::XHeader);
     x.set_path("pax").unwrap();
     x.set_size(record.len() as u64);
-    x.set_cksum();
-    let mut pax = tar::Builder::new(Vec::new());
-    pax.append(&x, &record[..]).unwrap();
-    let mut entry = tar_of(&[("big\x1b[2J", b"map")]);
-    pax.get_mut().append(&mut entry);
+    let pax = tar_raw(vec![(x, record.to_vec()), raw_name(b"big\x1b[2J", b"map")]);
 
-    for layer in [gnu.into_inner().unwrap(), pax.into_inner().unwrap()] {
+    for layer in [ended(gnu), pax] {
         let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
         assert!(err.to_string().contains("refusing sparse entry"), "{err:#}");
         assert_escaped(&err);
@@ -306,17 +305,8 @@ fn a_malformed_pax_record_fails_the_layer() {
     x.set_entry_type(tar::EntryType::XHeader);
     x.set_path("pax").unwrap();
     x.set_size(record.len() as u64);
-    x.set_cksum();
-    let mut ar = tar::Builder::new(Vec::new());
-    ar.append(&x, &record[..]).unwrap();
-    let mut entry = tar_of(&[("f\x1b[2J", b"x")]);
-    ar.get_mut().append(&mut entry);
-    let err = apply_layer(
-        Cursor::new(&ar.into_inner().unwrap()),
-        &dest,
-        &mut Default::default(),
-    )
-    .unwrap_err();
+    let layer = tar_raw(vec![(x, record.to_vec()), raw_name(b"f\x1b[2J", b"x")]);
+    let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("malformed PAX record on entry"),
         "{err:#}"

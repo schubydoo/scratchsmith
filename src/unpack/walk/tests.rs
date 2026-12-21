@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::required;
-use crate::unpack::fixtures::{tar_mixed, tar_of, tar_shapes};
+use crate::unpack::fixtures::{tar_entries, tar_of, tar_shapes};
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
 
@@ -402,28 +402,18 @@ fn a_deep_tree_holds_no_file_descriptor_per_level() {
     let deep = "d/".repeat(300);
     let mut applied = Applied::default();
     // A file at the bottom, and a symlink there whose `..` steps back up through the chain.
-    let mut ar = tar::Builder::new(Vec::new());
-    for (name, body) in [
-        (format!("{deep}f"), &b"f"[..]),
-        (format!("{deep}x/g"), b"g"),
-    ] {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        ar.append_data(&mut header, name, body).unwrap();
-    }
-    let mut header = tar::Header::new_gnu();
-    header.set_entry_type(tar::EntryType::Symlink);
-    header.set_size(0);
-    header.set_mode(0o777);
-    ar.append_link(&mut header, format!("{deep}up"), "../d/x")
-        .unwrap();
-    let mut header = tar::Header::new_gnu();
-    header.set_size(0);
-    header.set_mode(0o644);
-    ar.append_data(&mut header, format!("{deep}up/h"), &b""[..])
-        .unwrap();
-    apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap();
+    let layer = tar_entries(&[
+        (&*format!("{deep}f"), None, 0o644, "f"),
+        (&format!("{deep}x/g"), None, 0o644, "g"),
+        (
+            &format!("{deep}up"),
+            Some(tar::EntryType::Symlink),
+            0o777,
+            "../d/x",
+        ),
+        (&format!("{deep}up/h"), None, 0o644, ""),
+    ]);
+    apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap();
     assert!(dest.join(format!("{deep}f")).is_file());
     assert!(
         dest.join(format!("{deep}x/h")).is_file(),
@@ -479,7 +469,10 @@ fn a_symlink_that_climbs_above_the_root_is_refused() {
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(dest.join("a")).unwrap();
     use tar::EntryType::{Regular, Symlink};
-    let layer = tar_mixed(&[("a/up", Symlink, "../.."), ("a/up/x", Regular, "x")]);
+    let layer = tar_entries(&[
+        ("a/up", Symlink, 0o777, "../.."),
+        ("a/up/x", Regular, 0o644, "x"),
+    ]);
     let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("symlink that leaves the target"),
@@ -494,10 +487,10 @@ fn a_symlink_loop_on_the_way_is_named_as_one() {
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
     use tar::EntryType::{Regular, Symlink};
-    let layer = tar_mixed(&[
-        ("l1", Symlink, "l2"),
-        ("l2", Symlink, "l1"),
-        ("l1/x", Regular, "x"),
+    let layer = tar_entries(&[
+        ("l1", Symlink, 0o777, "l2"),
+        ("l2", Symlink, 0o777, "l1"),
+        ("l1/x", Regular, 0o644, "x"),
     ]);
     let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(

@@ -1,8 +1,8 @@
 use super::*;
 use crate::unpack::blobs::{blob, spool_file};
 use crate::unpack::fixtures::{
-    append_sparse, assert_escaped, blob_path, digest_of, ended, loads, padded, piped, raw_entry,
-    tar_of, tar_of_links, tar_of_raw_names, test_image, TestImage, EVIL,
+    append_sparse, assert_escaped, blob_path, digest_of, ended, hex_of, loads, padded, piped,
+    raw_entry, tar_entries, tar_of, tar_of_raw_names, test_image, TestImage, EVIL,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use crate::unpack::limits::META_MAX;
@@ -18,7 +18,7 @@ fn a_blob_stored_many_times_is_spooled_once() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("dup.tar");
     let body = vec![7u8; 4096];
-    let name = format!("blobs/sha256/{}", hex(Sha256::digest(&body)));
+    let name = blob_path(&body);
     let entries: Vec<(&str, &[u8])> = vec![
         (&name, &body),
         (&name, &body),
@@ -30,12 +30,12 @@ fn a_blob_stored_many_times_is_spooled_once() {
     let Layout { blobs, .. } = read_archive(&path, spool.try_clone().unwrap()).unwrap();
     assert_eq!(blobs.source, Source::File);
     assert_eq!(spool.metadata().unwrap().len(), 0);
-    assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+    assert_eq!(blob(&blobs, &hex_of(&body)).unwrap(), body);
     let fifo = piped(tmp.path(), tar_of(&entries));
     let Layout { blobs, .. } = read_archive(&fifo, spool_file(tmp.path()).unwrap()).unwrap();
     assert_eq!(blobs.source, Source::Pipe);
     assert_eq!(blobs.file.metadata().unwrap().len(), body.len() as u64);
-    assert_eq!(blob(&blobs, &hex(Sha256::digest(&body))).unwrap(), body);
+    assert_eq!(blob(&blobs, &hex_of(&body)).unwrap(), body);
 
     let entries: Vec<(&str, &[u8])> = vec![(&name, &body), (&name, b"not-that-hash")];
     std::fs::write(&path, tar_of(&entries)).unwrap();
@@ -100,27 +100,19 @@ fn read_archive_skips_the_blobs_directory_entry() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ok.tar");
     let body = b"layerbytes";
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
 
-    let mut ar = tar::Builder::new(Vec::new());
-    let mut dir = tar::Header::new_gnu();
-    dir.set_entry_type(tar::EntryType::Directory);
-    dir.set_size(0);
-    dir.set_mode(0o755);
-    dir.set_cksum();
-    ar.append_data(&mut dir, "blobs/sha256/", &b""[..]).unwrap();
-    let mut bh = tar::Header::new_gnu();
-    bh.set_size(body.len() as u64);
-    bh.set_mode(0o644);
-    bh.set_cksum();
-    ar.append_data(&mut bh, format!("blobs/sha256/{digest}"), &body[..])
-        .unwrap();
-    let mut ih = tar::Header::new_gnu();
-    ih.set_size(2);
-    ih.set_mode(0o644);
-    ih.set_cksum();
-    ar.append_data(&mut ih, "index.json", &b"{}"[..]).unwrap();
-    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let layer = tar_entries(&[
+        (
+            "blobs/sha256/",
+            Some(tar::EntryType::Directory),
+            0o755,
+            &b""[..],
+        ),
+        (&blob_path(body), None, 0o644, body),
+        ("index.json", None, 0o644, b"{}"),
+    ]);
+    std::fs::write(&path, layer).unwrap();
 
     let Layout {
         blobs,
@@ -137,20 +129,11 @@ fn read_archive_accepts_dot_slash_entry_names() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("dot.tar");
     let body = b"layerbytes";
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
     let blob = format!("./blobs/sha256/{digest}");
-    // Raw header names: tar's builder normalizes `./` away, so set the bytes by hand.
-    let mut ar = tar::Builder::new(Vec::new());
-    for (name, data) in [(blob.as_str(), &body[..]), ("./index.json", &b"{}"[..])] {
-        let mut h = tar::Header::new_gnu();
-        h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
-        h.set_size(data.len() as u64);
-        h.set_mode(0o644);
-        h.set_entry_type(tar::EntryType::Regular);
-        h.set_cksum();
-        ar.append(&h, data).unwrap();
-    }
-    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    // Raw header names: tar's builder normalizes `./` away.
+    let entries = [(blob.as_str(), &body[..]), ("./index.json", &b"{}"[..])];
+    std::fs::write(&path, tar_of_raw_names(&entries)).unwrap();
     let Layout { blobs, index, .. } = read_archive(&path, spool_file(tmp.path()).unwrap())
         .expect("a ./ prefix names the same file");
     assert!(blobs.contains_key(&digest));
@@ -161,9 +144,9 @@ fn read_archive_accepts_dot_slash_entry_names() {
 fn read_archive_refuses_a_sparse_index_json_without_reading_it() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("sparse.tar");
-    let mut ar = tar::Builder::new(Vec::new());
-    append_sparse(&mut ar, "index.json", 64 << 30);
-    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let mut layer = Vec::new();
+    append_sparse(&mut layer, "index.json", 64 << 30);
+    std::fs::write(&path, ended(layer)).unwrap();
     let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
     assert!(
         err.to_string()
@@ -221,16 +204,15 @@ fn read_archive_skips_unused_sparse_entries_unread() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("sparse.tar");
     let body = b"layerbytes";
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
     let sparse_blob = "0".repeat(64);
-    let mut ar = tar::Builder::new(Vec::new());
-    append_sparse(&mut ar, "oci-layout", 64 << 30);
-    let mut rest = tar_of(&[
+    let mut layer = Vec::new();
+    append_sparse(&mut layer, "oci-layout", 64 << 30);
+    layer.extend(tar_of(&[
         (&format!("blobs/sha256/{digest}"), &body[..]),
         ("index.json", b"{}"),
-    ]);
-    ar.get_mut().append(&mut rest);
-    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    ]));
+    std::fs::write(&path, layer).unwrap();
 
     let Layout {
         blobs,
@@ -240,9 +222,9 @@ fn read_archive_skips_unused_sparse_entries_unread() {
     assert!(blobs.contains_key(&digest));
 
     // At a blob's name it is refused, still unread: reading it expands 64 GiB.
-    let mut ar = tar::Builder::new(Vec::new());
-    append_sparse(&mut ar, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
-    std::fs::write(&path, ar.into_inner().unwrap()).unwrap();
+    let mut layer = Vec::new();
+    append_sparse(&mut layer, &format!("blobs/sha256/{sparse_blob}"), 64 << 30);
+    std::fs::write(&path, ended(layer)).unwrap();
     let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
     assert!(err.to_string().contains("is not one"), "{err}");
 }
@@ -367,7 +349,7 @@ fn a_pipe_archive_has_a_total_budget() {
     )
     .unwrap();
     let body = b"layerbytes";
-    let digest = hex(Sha256::digest(body));
+    let digest = hex_of(body);
     let data = tar_of(&[
         (&format!("blobs/sha256/{digest}"), &body[..]),
         ("index.json", b"{}"),
@@ -627,7 +609,7 @@ fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
         ("blobs/sha256", tar::EntryType::Symlink),
         ("blobs", tar::EntryType::Symlink),
     ] {
-        std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
+        std::fs::write(&path, tar_entries(&[(name, kind, 0o777, "elsewhere")])).unwrap();
         let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("is not one"), "{name}: {err}");
         let read_as = if name.ends_with(".json") {

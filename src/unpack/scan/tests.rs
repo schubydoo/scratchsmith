@@ -1,6 +1,6 @@
 use super::*;
 use crate::unpack::fixtures::{
-    ended, raw_entry, tar_mixed, tar_of, tar_of_links, tar_of_raw_names,
+    ended, raw_entry, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
 };
 use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
@@ -39,24 +39,12 @@ fn the_scan_reads_a_directory_by_its_type() {
 fn a_whiteout_beneath_a_path_the_layer_once_adds_as_a_non_directory_is_refused() {
     use tar::EntryType::{Directory, Regular, Symlink};
     for first in [Symlink, Regular] {
-        let mut ar = tar::Builder::new(Vec::new());
-        let mut h = tar::Header::new_gnu();
-        h.set_entry_type(first);
-        h.set_size(0);
-        h.set_mode(0o777);
-        if first == Symlink {
-            ar.append_link(&mut h, "q", "elsewhere").unwrap();
-        } else {
-            ar.append_data(&mut h, "q", &b""[..]).unwrap();
-        }
-        for (name, kind) in [("q/.wh.x", Regular), ("q/", Directory)] {
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(kind);
-            h.set_size(0);
-            h.set_mode(0o755);
-            ar.append_data(&mut h, name, &b""[..]).unwrap();
-        }
-        let layer = ar.into_inner().unwrap();
+        let target = if first == Symlink { "elsewhere" } else { "" };
+        let layer = tar_entries(&[
+            ("q", first, 0o777, target),
+            ("q/.wh.x", Regular, 0o755, ""),
+            ("q/", Directory, 0o755, ""),
+        ]);
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("q")).unwrap();
         std::fs::write(tmp.path().join("q/x"), b"x").unwrap();
@@ -94,7 +82,7 @@ fn whiteouts_that_runtimes_read_another_way_refuse_the_layer() {
         (tar_of(&[("d/.wh.x", b""), ("d/x", b"x")]), "both deletes"),
         // TASK-347 (F51): a marker beneath a link that the same layer adds.
         (
-            tar_mixed(&[("a", Symlink, "b"), ("a/.wh.x", Regular, "")]),
+            tar_entries(&[("a", Symlink, 0o777, "b"), ("a/.wh.x", Regular, 0o644, "")]),
             "which the same layer adds",
         ),
     ] {
@@ -120,7 +108,7 @@ fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
     // on its own makes `var/run` a directory over the link instead.
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path();
-    let first = tar_of_links(&[("var/run", tar::EntryType::Symlink, "/run")]);
+    let first = tar_entries(&[("var/run", tar::EntryType::Symlink, 0o777, "/run")]);
     apply_layer(Cursor::new(&first), dest, &mut Applied::default()).unwrap();
     std::fs::create_dir_all(dest.join("run")).unwrap();
     std::fs::write(dest.join("run/old.pid"), b"0").unwrap();
@@ -143,26 +131,16 @@ fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
         tar::EntryType::Regular,
         tar::EntryType::Symlink,
     ] {
-        let mut ar = tar::Builder::new(Vec::new());
-        let mut file = tar::Header::new_gnu();
-        file.set_size(1);
-        file.set_mode(0o644);
-        ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
-            .unwrap();
-        let mut own = tar::Header::new_gnu();
-        own.set_entry_type(kind);
-        own.set_size(0);
-        own.set_mode(0o755);
-        if kind == tar::EntryType::Symlink {
-            own.set_link_name("elsewhere").unwrap();
-        }
-        ar.append_data(&mut own, "var/run", &b""[..]).unwrap();
-        let err = apply_layer(
-            Cursor::new(&ar.into_inner().unwrap()),
-            dest,
-            &mut Applied::default(),
-        )
-        .unwrap_err();
+        let target = if kind == tar::EntryType::Symlink {
+            "elsewhere"
+        } else {
+            ""
+        };
+        let layer = tar_entries(&[
+            ("var/run/app.pid", None, 0o644, "1"),
+            ("var/run", Some(kind), 0o755, target),
+        ]);
+        let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("a symlink from a lower layer"),
             "{kind:?}: {err:#}"
@@ -176,23 +154,11 @@ fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
     }
     // A directory that the layer makes over a lower directory merges with it, so the lower
     // link beneath that directory is still there (second review of PR 722).
-    let mut ar = tar::Builder::new(Vec::new());
-    let mut var = tar::Header::new_gnu();
-    var.set_entry_type(tar::EntryType::Directory);
-    var.set_size(0);
-    var.set_mode(0o755);
-    ar.append_data(&mut var, "var/", &b""[..]).unwrap();
-    let mut file = tar::Header::new_gnu();
-    file.set_size(1);
-    file.set_mode(0o644);
-    ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
-        .unwrap();
-    let err = apply_layer(
-        Cursor::new(&ar.into_inner().unwrap()),
-        dest,
-        &mut Applied::default(),
-    )
-    .unwrap_err();
+    let layer = tar_entries(&[
+        ("var/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("var/run/app.pid", None, 0o644, "1"),
+    ]);
+    let err = apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap_err();
     assert!(
         format!("{err:#}").contains("a symlink from a lower layer"),
         "{err:#}"
@@ -204,23 +170,11 @@ fn an_entry_or_whiteout_beneath_a_lower_layers_symlink_refuses_the_layer() {
         .unwrap()
         .is_symlink());
     // A layer that replaces the link with a directory owns what lies beneath it.
-    let mut ar = tar::Builder::new(Vec::new());
-    let mut dir = tar::Header::new_gnu();
-    dir.set_entry_type(tar::EntryType::Directory);
-    dir.set_size(0);
-    dir.set_mode(0o755);
-    ar.append_data(&mut dir, "var/run/", &b""[..]).unwrap();
-    let mut file = tar::Header::new_gnu();
-    file.set_size(1);
-    file.set_mode(0o644);
-    ar.append_data(&mut file, "var/run/app.pid", &b"1"[..])
-        .unwrap();
-    apply_layer(
-        Cursor::new(&ar.into_inner().unwrap()),
-        dest,
-        &mut Applied::default(),
-    )
-    .unwrap();
+    let layer = tar_entries(&[
+        ("var/run/", Some(tar::EntryType::Directory), 0o755, ""),
+        ("var/run/app.pid", None, 0o644, "1"),
+    ]);
+    apply_layer(Cursor::new(&layer), dest, &mut Applied::default()).unwrap();
     assert!(dest.join("var/run").symlink_metadata().unwrap().is_dir());
     assert!(dest.join("var/run/app.pid").is_file());
     assert!(!dest.join("run/app.pid").exists());
@@ -383,10 +337,7 @@ fn a_hard_link_above_the_root_is_refused() {
     h.as_gnu_mut().unwrap().linkname[..target.len()].copy_from_slice(target);
     h.set_size(0);
     h.set_mode(0o644);
-    h.set_cksum();
-    let mut ar = tar::Builder::new(Vec::new());
-    ar.append(&h, &b""[..]).unwrap();
-    let layer = ar.into_inner().unwrap();
+    let layer = tar_raw(vec![(h, Vec::new())]);
     let err = apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err();
     assert!(format!("{err:#}").contains("outside the target"), "{err:#}");
     assert!(!dest.join("b").exists());
@@ -409,21 +360,14 @@ fn a_hard_link_above_the_root_refuses_the_layer_before_its_whiteouts_run() {
         (b"etc/../..", "outside the target"),
         (b"/", "the target itself"),
     ] {
-        let mut ar = tar::Builder::new(Vec::new());
-        let mut wh = tar::Header::new_gnu();
-        wh.set_size(0);
-        wh.set_mode(0o644);
-        ar.append_data(&mut wh, "etc/.wh.gone", &b""[..]).unwrap();
         let mut h = tar::Header::new_gnu();
         h.set_path("b").unwrap();
         h.set_entry_type(tar::EntryType::Link);
         h.as_gnu_mut().unwrap().linkname[..target.len()].copy_from_slice(target);
         h.set_size(0);
         h.set_mode(0o644);
-        h.set_cksum();
-        ar.append(&h, &b""[..]).unwrap();
-        let err =
-            apply_layer(Cursor::new(&ar.into_inner().unwrap()), &dest, &mut applied).unwrap_err();
+        let layer = tar_raw(vec![raw_name(b"etc/.wh.gone", b""), (h, Vec::new())]);
+        let err = apply_layer(Cursor::new(&layer), &dest, &mut applied).unwrap_err();
         assert!(format!("{err:#}").contains(why), "{err:#}");
         assert!(dest.join("etc/gone").is_file(), "{err:#}");
     }
