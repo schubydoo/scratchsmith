@@ -1075,15 +1075,12 @@ pub(crate) mod tests {
             ("hook", "::add-mask::scratchsmith-test-mask"),
             ("step", ":\\u003aadd-mask::scratchsmith-test-mask"),
         ] {
-            let out = Command::new(std::env::current_exe().unwrap())
-                .args(["proc::tests::streams_a_mask", "--exact"])
-                .env(FILTER_STAND_IN, variant)
-                .env("GITHUB_ACTIONS", "true")
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
+            let out = crate::test_support::rerun(
+                "proc::tests::streams_a_mask",
+                [(FILTER_STAND_IN, variant), ("GITHUB_ACTIONS", "true")],
+            )
+            .expect(variant);
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{variant}: {stderr:?}");
             let masks: Vec<&str> = stderr.lines().filter(|l| l.contains("add-mask")).collect();
             assert_eq!(masks, [want], "{variant}: {stderr:?}");
         }

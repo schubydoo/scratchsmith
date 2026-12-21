@@ -5,8 +5,9 @@
 //! `eprintln!("skipping …")` anywhere in `src/` or `tests/`, which leaves these two as the only
 //! ways to skip (or the `required!`/`optional!` macros that call them). It also holds `ended`,
 //! the check that a stopped process is gone, `dso_bytes`, the unit tests' ELF builder,
-//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract, and
-//! `blessing`, which every golden check asks before it rewrites its golden.
+//! `check_schema_goldens`, the check of the JSON Schema goldens of the contract,
+//! `blessing`, which every golden check asks before it rewrites its golden, and `rerun`, which
+//! runs one test again in a process of its own.
 #![allow(dead_code)]
 
 /// Report that a test cannot run, for a thing the CI workflow guarantees. Panics under `CI`.
@@ -228,6 +229,31 @@ pub fn settles(mut gone: impl FnMut() -> bool, within: std::time::Duration) -> b
 pub fn dead(stat: &str) -> bool {
     stat.rsplit_once(") ")
         .is_some_and(|(_, fields)| fields.starts_with(['Z', 'X', 'x']))
+}
+
+/// Run the test `test` of this binary, given by its full path, alone in a child process with
+/// `envs` set: for a test that changes what belongs to the whole process. Returns the child's
+/// output, as `Ok` when the test passed and as `Err` when it failed. Panics when no test ran:
+/// libtest exits 0 when a name matches nothing, so a rename would otherwise pass.
+#[track_caller]
+pub fn rerun<V: AsRef<std::ffi::OsStr>>(
+    test: &str,
+    envs: impl IntoIterator<Item = (&'static str, V)>,
+) -> Result<std::process::Output, std::process::Output> {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .envs(envs)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() && stdout.contains("test result: ok. 1 passed;") {
+        return Ok(out);
+    }
+    assert!(
+        !out.status.success() && stdout.contains("test result: FAILED. 0 passed; 1 failed;"),
+        "the child did not run the test {test} to its end: {out:?}"
+    );
+    Err(out)
 }
 
 /// Whether `BLESS` asks a golden check to rewrite its golden. Panics under `CI`: a rewrite
