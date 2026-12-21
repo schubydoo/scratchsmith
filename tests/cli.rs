@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 mod common;
 use common::small_fixture_str as small_fixture;
 use common::{
-    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, gone, sha256_hex, skip_required,
+    cc, cc_available, fake_rpm, fake_tools, fake_tools_dir, sha256_hex, skip_required,
     walk_contains, FAKE_SYFT, RPM_ROW,
 };
 
@@ -5275,14 +5275,17 @@ fn pack_image_with_export(export: &str) -> (Output, std::time::Duration) {
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid.left")) {
         let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
     }
-    // The pid file is in `tmp`, which this function drops: read it now. The pack kills rpmdb's
-    // group but does not wait for a child it did not start, so the kernel may still be ending
-    // that process when the pack returns: wait for it within a bound, not one look (TASK-656).
+    // The pid file is in `tmp`, which this function drops: read it now. A case that writes `$$`
+    // names rpmdb, which the pack reaps. A case that writes `$!` names rpmdb's background child,
+    // which the pack kills but cannot reap. The pack returns on the end of file of the child's
+    // pipe, and the kernel closes a dying process's files before it makes it a zombie: wait for
+    // it within a bound, not one look (TASK-656).
     if let Ok(pid) = std::fs::read_to_string(tmp.path().join("rpmdb.pid")) {
-        let pid = pid.trim();
+        let number = pid.trim().parse();
+        let number = number.unwrap_or_else(|e| panic!("rpmdb.pid holds {pid:?}, not a pid: {e}"));
         assert!(
-            common::ended(pid.parse().unwrap()),
-            "rpmdb {pid} still runs after the pack ended"
+            common::ended(number),
+            "rpmdb {number} still runs after the pack ended"
         );
     }
     (out, took)
@@ -5622,13 +5625,7 @@ fn a_sigterm_to_the_pack_reaches_rpmdbs_group() {
     let Some((rpmdb, child)) = pids else {
         panic!("the fake rpmdb did not start within 30 s");
     };
-    let ended = |pid: &str| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !gone(pid) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        gone(pid)
-    };
+    let ended = |pid: &str| common::ended(pid.parse().unwrap());
     let (rpmdb_gone, child_gone) = (ended(&rpmdb), ended(&child));
     // Leave nothing behind, whatever the asserts say.
     for (pid, gone) in [(&rpmdb, rpmdb_gone), (&child, child_gone)] {

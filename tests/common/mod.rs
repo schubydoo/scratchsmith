@@ -326,11 +326,6 @@ fn oci_json(blobs: &HashMap<String, Vec<u8>>, name: &str) -> serde_json::Value {
     serde_json::from_slice(blobs.get(name).unwrap_or_else(|| panic!("no {name}"))).unwrap()
 }
 
-/// Is process `pid` gone, or dead and not yet reaped (`test_support::stat_gone`)?
-pub fn gone(pid: impl std::fmt::Display) -> bool {
-    test_support::stat_gone(std::fs::read(format!("/proc/{pid}/stat")))
-}
-
 // The fields after `(comm)` of a /proc/<pid>/stat line: the state (field 3) at index 0, the
 // start time (field 22) at index 19. comm may hold ") ", so split at the last one.
 fn stat_fields(stat: &str) -> Vec<&str> {
@@ -481,4 +476,4 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
 mod test_support;
 // Not every crate calls both, and `dead_code` does not cover an unused re-export.
 #[allow(unused_imports)]
-pub use test_support::{ended, skip_optional, skip_required};
+pub use test_support::{ended, one_page_pipe, skip_optional, skip_required};

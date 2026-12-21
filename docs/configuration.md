@@ -33,7 +33,7 @@ have none), and **a command-line value overrides the file**.
 | `add-binary` | `--add-binary` | Copy a host ELF into the image with the shared libraries it needs (list, same `SRC:DST` or `SRC` form as `add-file`). A program's libraries are resolved by its own loader's rules (glibc's or musl's). An added shared library's libraries follow the rules of the packed binary's libc. They are staged once. These fail the pack: an ELF for another architecture, a program for another loader, and a program or library that uses the other libc. So does a file that uses `$ORIGIN` with a `DST` outside its real directory. See [Usage](usage.md#add-a-program-with-its-libraries). |
 | `locale` | `--locale` | Stage a compiled glibc locale under `/usr/lib/locale` (list). Name it as glibc does, such as `en_US.UTF-8`. glibc only. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `symlinks` | `--symlinks` | What a symlink you name becomes in the image: `copy-all` (default), `preserve`, `copy-unsafe`, or `skip-unsafe`. Covers the packed binary path and each `add-file` source. See [Usage](usage.md) for the mode table. |
-| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). |
+| `include` | `--include` | Force-stage extra libraries by soname or path, for example `dlopen`'d plugins (list). A relative path starts at the binary's directory. |
 | `sysroot` | `--sysroot` | Read the libraries, the loader and the NSS modules under this directory instead of `/`, for example a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64 host (or the other way round). A file under it sits in the image at its path without the prefix. Must be a directory, or the pack fails with exit code `2`. Not with `fetch.cgo` or `--cgo` (exit code `2`). See [Usage](usage.md#pack-against-a-sysroot). |
 | `nss` | `--nss` | Name-service (NSS) modules to stage for glibc name lookups: `files`, `dns`, or `none` (list). Default: `files` and `dns`. Fewer modules trim CVE surface. See [More about `user`, `add-file`, `locale`, `nss` and `deny`](#more-about-user-add-file-locale-nss-and-deny). |
 | `packages` | `--packages` | Where to record the distribution packages that own the bundled files: `report`, `sbom`, `image`, or `none` (list). Default: `report,sbom` (`report` before 2.0, see [Deprecations](deprecations.md#removed-in-200)). See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages). |
@@ -52,7 +52,8 @@ have none), and **a command-line value overrides the file**.
 A key that is not in this table, a value of the wrong type, or a `[fetch]` table without both
 `ecosystem` and `source` fails the pack with exit code 1.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
-directory of the file.
+directory of the file. The exception is `include`: a relative path there starts at the directory of
+the binary.
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 
