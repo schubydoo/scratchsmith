@@ -261,13 +261,13 @@ pub(super) struct TestImage {
 
 pub(super) fn test_image(arch: &str, who: &str) -> TestImage {
     test_image_with(
-        serde_json::json!({ "os": "linux", "architecture": arch }),
+        &serde_json::json!({ "os": "linux", "architecture": arch }),
         who,
     )
 }
 
-pub(super) fn test_image_with(config: serde_json::Value, who: &str) -> TestImage {
-    let config = serde_json::to_vec(&config).unwrap();
+pub(super) fn test_image_with(config: &serde_json::Value, who: &str) -> TestImage {
+    let config = serde_json::to_vec(config).unwrap();
     let layer = tar_of(&[("who", who.as_bytes())]);
     let manifest = serde_json::to_vec(&serde_json::json!({
         "config": { "digest": digest_of(&config) },

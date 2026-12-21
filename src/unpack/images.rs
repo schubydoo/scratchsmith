@@ -1,5 +1,5 @@
-//! The images an archive names: the one for `--platform`, and the check that manifest.json and
-//! index.json name the same image.
+//! The images an archive names: the one to apply (the first, or the one for `--platform`), and the
+//! check that manifest.json and index.json name the same image.
 
 use super::archive::clean_archive_name;
 use super::blobs::{blob, Blobs};
@@ -7,6 +7,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use std::fmt::Write as _;
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
 // any warnings.
@@ -161,23 +162,19 @@ fn platform_parts(
     descriptor: &serde_json::Value,
     manifest: &serde_json::Value,
 ) -> Result<(Option<String>, Option<String>, Option<String>)> {
-    Ok(match descriptor["platform"].as_object() {
-        Some(p) => {
-            let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-            (field("os"), field("architecture"), field("variant"))
-        }
-        None => {
-            let config_digest = strip_sha256(
-                manifest["config"]["digest"]
-                    .as_str()
-                    .context("image manifest has no config descriptor")?,
-            )?;
-            let config = checked_json(&blob(blobs, config_digest)?, Doc::Config)
-                .context("parsing image config")?;
-            let field = |key: &str| config[key].as_str().map(str::to_owned);
-            (field("os"), field("architecture"), field("variant"))
-        }
-    })
+    if let Some(p) = descriptor["platform"].as_object() {
+        let field = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        return Ok((field("os"), field("architecture"), field("variant")));
+    }
+    let config_digest = strip_sha256(
+        manifest["config"]["digest"]
+            .as_str()
+            .context("image manifest has no config descriptor")?,
+    )?;
+    let config =
+        checked_json(&blob(blobs, config_digest)?, Doc::Config).context("parsing image config")?;
+    let field = |key: &str| config[key].as_str().map(str::to_owned);
+    Ok((field("os"), field("architecture"), field("variant")))
 }
 
 // The error for a `platform` that more than one image matches.
@@ -392,7 +389,7 @@ fn first_few(items: impl Iterator<Item = String>) -> String {
     }
     let mut text = shown.join(", ");
     if more > 0 {
-        text.push_str(&format!(" and {more} more"));
+        let _ = write!(text, " and {more} more");
     }
     text
 }

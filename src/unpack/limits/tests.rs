@@ -1,6 +1,6 @@
 use super::*;
 use crate::unpack::fixtures::{tar_entries, tar_raw};
-use crate::unpack::layer::apply_layer;
+use crate::unpack::layer::{apply_layer, Applied};
 use std::io::Cursor;
 
 // TASK-427: the record and meta limits are 64 MiB and 1 MiB.
@@ -43,7 +43,7 @@ fn a_huge_archive_string_yields_a_short_error() {
     for layer in [symlink, escaping] {
         let shown = format!(
             "{:#}",
-            apply_layer(Cursor::new(&layer), &dest, &mut Default::default()).unwrap_err()
+            apply_layer(Cursor::new(&layer), &dest, &mut Applied::default()).unwrap_err()
         );
         assert!(shown.len() < 6 * TAR_ERR_MAX + 256, "{} bytes", shown.len());
         assert!(shown.contains(" bytes)"), "{shown}");
