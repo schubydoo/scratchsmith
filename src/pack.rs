@@ -686,6 +686,7 @@ impl Sink {
     /// The first rule that `opts`, `--watch` and its JSON output break for this sink. Every
     /// sink-versus-option rule lives here, in the order the CLI has always reported them, so a
     /// caller that runs this before staging refuses every one of them before any work.
+    #[must_use]
     pub fn conflict(&self, opts: &PackOptions, watch: bool, json: bool) -> Option<Conflict> {
         let push = matches!(self, Self::Push(_));
         if opts.smoke && matches!(self, Self::Rootfs(_)) {
