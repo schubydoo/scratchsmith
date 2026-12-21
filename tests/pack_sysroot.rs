@@ -1,0 +1,738 @@
+//! Packs against a `--sysroot` root, and other packs that check where each library comes from.
+//! No test here needs a Docker daemon or the network. Most copy the loader and the libraries of
+//! `/usr/bin/id` into a root (`mirror_libraries`) and skip without that program. One also needs
+//! `cc` and the host's CA bundle. On a musl host most of them fail, because they look for glibc.
+
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
+use scratchsmith::pack::PackOptions;
+use scratchsmith::resolver::{resolve, Root, Sysroot};
+use scratchsmith::stager::AddFile;
+use std::path::Path;
+use std::process::Command;
+
+mod common;
+use common::{
+    cc, cc_available, fake_tools, glibc_fixture, skip_optional, skip_required, small_fixture,
+};
+
+// Copy `path` from the host into `root` at the same path, recreating every link on the way
+// with its own value, so the copy resolves the way the host does. An absolute link value is
+// kept as it is: `--sysroot` must resolve it inside the root.
+fn mirror(path: &Path, root: &Path) {
+    use std::path::{Component, PathBuf};
+    let mut at = PathBuf::from("/");
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => at.push(name),
+            // `at` is a real directory here, so `..` is its parent.
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => continue,
+        }
+        let copy = root.join(at.strip_prefix("/").unwrap());
+        let md = std::fs::symlink_metadata(&at).unwrap();
+        if md.file_type().is_symlink() {
+            let value = std::fs::read_link(&at).unwrap();
+            if std::fs::symlink_metadata(&copy).is_err() {
+                std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&value, &copy).unwrap();
+            }
+            mirror(&at.parent().unwrap().join(&value), root);
+            // The rest of the walk goes on through the link's target.
+            at = std::fs::canonicalize(&at).unwrap();
+        } else if md.is_dir() {
+            std::fs::create_dir_all(&copy).unwrap();
+        } else if std::fs::symlink_metadata(&copy).is_err() {
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::copy(&at, &copy).unwrap();
+        }
+    }
+}
+
+// Every entry under `dir`: its path, and a link's value or a file's bytes.
+fn tree(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let md = std::fs::symlink_metadata(&path).unwrap();
+            let what = if md.file_type().is_symlink() {
+                format!("-> {}", std::fs::read_link(&path).unwrap().display())
+            } else if md.is_dir() {
+                todo.push(path.clone());
+                "dir".to_string()
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                format!(
+                    "{} bytes, sum {}",
+                    bytes.len(),
+                    bytes.iter().map(|&b| b as u64).sum::<u64>()
+                )
+            };
+            out.push((path.strip_prefix(dir).unwrap().display().to_string(), what));
+        }
+    }
+    out.sort();
+    out
+}
+
+// Mirror into `root` the loader, the libraries and the NSS modules that `bin` loads on the
+// host, and return the host's resolution.
+fn mirror_libraries(bin: &Path, root: &Path) -> scratchsmith::resolver::Resolution {
+    let resolution = resolve(bin, &Sysroot::new("/")).unwrap();
+    let interp = resolution.interpreter.as_ref().expect("a dynamic fixture");
+    mirror(Path::new(&interp.image_path), root);
+    for lib in &resolution.libs {
+        mirror(&lib.path, root);
+        // The name the loader searches for, a link to the versioned file.
+        let soname = lib.path.parent().unwrap().join(&lib.soname);
+        if soname.exists() {
+            mirror(&soname, root);
+        }
+    }
+    for module in NSS_MODULES {
+        let path = libc_dir(&resolution).join(module);
+        if path.exists() {
+            mirror(&path, root);
+        }
+    }
+    resolution
+}
+
+const NSS_MODULES: [&str; 3] = ["libnss_files.so.2", "libnss_dns.so.2", "libresolv.so.2"];
+
+fn libc_dir(resolution: &scratchsmith::resolver::Resolution) -> std::path::PathBuf {
+    let libc = resolution
+        .libs
+        .iter()
+        .find(|l| l.soname.starts_with("libc.so"));
+    libc.unwrap().path.parent().unwrap().to_path_buf()
+}
+
+// An absolute link under `--sysroot` whose target the root lacks is missing, even when the
+// host has a file there: the host's copy would ship without a word, and for an NSS module it
+// would not match the staged libc.
+#[test]
+fn a_sysroot_link_to_a_file_only_the_host_has_is_missing() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let resolution = mirror_libraries(bin, &root);
+    // Each file moves out of the root to a host directory, and its place in the root becomes
+    // an absolute link to the new host path, which the root does not have.
+    let host_only = tmp.path().join("host-only");
+    std::fs::create_dir_all(&host_only).unwrap();
+    let relink = |host: &Path| {
+        let name = host.file_name().unwrap();
+        let in_root = root.join(host.strip_prefix("/").unwrap());
+        std::fs::rename(&in_root, host_only.join(name)).unwrap();
+        let target = std::fs::canonicalize(host_only.join(name)).unwrap();
+        std::os::unix::fs::symlink(&target, &in_root).unwrap();
+        assert!(in_root.exists(), "the host follows {}", in_root.display());
+    };
+    let opts = PackOptions {
+        sysroot: Root::new(root.clone()),
+        ..Default::default()
+    };
+    let module = libc_dir(&resolution).join("libnss_files.so.2");
+    if module.exists() {
+        relink(&std::fs::canonicalize(&module).unwrap());
+        let report = scratchsmith::pack::stage_only(bin, &tmp.path().join("nss"), &opts).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w == "NSS module not found: libnss_files.so.2"),
+            "{:?}",
+            report.warnings
+        );
+    } else {
+        skip_required("no libnss_files.so.2 beside libc, so the NSS module half does not run");
+    }
+    let lib = resolution
+        .libs
+        .iter()
+        .find(|l| !l.soname.starts_with("libc.so"))
+        .unwrap_or(&resolution.libs[0]);
+    relink(&lib.path);
+    let err = scratchsmith::pack::stage_only(bin, &tmp.path().join("lib"), &opts).unwrap_err();
+    assert!(format!("{err:#}").contains(&lib.soname), "{err:#}");
+}
+
+// TASK-310 (F1): under `--sysroot`, an NSS module that is a link to a file in the root that
+// glibc cannot load, here a registry credential, refuses the pack and does not ship.
+#[test]
+fn a_sysroot_nss_module_linked_to_a_secret_refuses_the_pack() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let resolution = mirror_libraries(bin, &root);
+    let module = root.join(
+        libc_dir(&resolution)
+            .join("libnss_dns.so.2")
+            .strip_prefix("/")
+            .unwrap(),
+    );
+    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
+    let secret: &[u8] = b"{\"auths\":{\"registry\":\"secret-token-nss\"}}";
+    std::fs::write(root.join("root/.docker/config.json"), secret).unwrap();
+    let _ = std::fs::remove_file(&module);
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/root/.docker/config.json", &module).unwrap();
+    let opts = PackOptions {
+        sysroot: Root::new(root.clone()),
+        ..Default::default()
+    };
+    let out = tmp.path().join("out");
+    let err = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap_err();
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("`libnss_dns.so.2`") && err.contains("not an ELF"),
+        "{err}"
+    );
+    assert!(
+        !walkdir::WalkDir::new(&out)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == secret)),
+        "the secret shipped"
+    );
+}
+
+// TASK-370 (F74), TASK-405: a library swapped for a link to a secret after its dependencies
+// were resolved, and before the stager copies it, does not ship. The resolver holds each file
+// it read open, so the copy is the library it read.
+#[test]
+fn a_library_swapped_for_a_secret_after_resolution_does_not_ship() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    mirror_libraries(bin, &root);
+    let resolution = resolve(bin, &Sysroot::new(&root)).unwrap();
+    for lib in &resolution.libs {
+        assert!(
+            resolution.pins.get(&lib.path).is_some(),
+            "{lib:?} is not held"
+        );
+    }
+    if let Some(interp) = &resolution.interpreter {
+        assert!(
+            resolution.pins.get(&interp.source).is_some(),
+            "the loader is not held"
+        );
+    }
+    let lib = &resolution.libs[0];
+    let original = std::fs::read(&lib.path).unwrap();
+    std::fs::create_dir_all(root.join("root/.docker")).unwrap();
+    let secret = root.join("root/.docker/config.json");
+    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
+    std::fs::remove_file(&lib.path).unwrap();
+    std::os::unix::fs::symlink(&secret, &lib.path).unwrap();
+    let out = tmp.path().join("out");
+    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
+    let shipped = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == b"{\"auths\":{}}"));
+    assert!(!shipped, "the secret shipped");
+    let staged = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == original));
+    assert!(staged, "the library the resolver read was not staged");
+}
+
+// TASK-409: an `--include`d file, an ELF or a data file, swapped for a link to a secret after
+// the resolution and before the copy does not ship. The resolver holds it open like a library.
+#[test]
+fn an_include_swapped_for_a_secret_after_resolution_does_not_ship() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let libc = resolve(bin, &Sysroot::new(Path::new("/")))
+        .unwrap()
+        .libs
+        .into_iter()
+        .find(|l| l.soname == "libc.so.6")
+        .expect("id links libc");
+    let elf = base.join("plugins/libplugin.so");
+    let data = base.join("plugins/plugin.conf");
+    std::fs::create_dir_all(elf.parent().unwrap()).unwrap();
+    std::fs::copy(&libc.path, &elf).unwrap();
+    std::fs::write(&data, b"plugin = on\n").unwrap();
+    let includes = [elf.display().to_string(), data.display().to_string()];
+    let resolution = scratchsmith::resolver::resolve_with_includes(
+        bin,
+        &Sysroot::new(Path::new("/")),
+        &includes,
+    )
+    .unwrap();
+    for path in [&elf, &data] {
+        assert!(resolution.pins.get(path).is_some(), "{path:?} is not held");
+    }
+    let originals = [std::fs::read(&elf).unwrap(), std::fs::read(&data).unwrap()];
+    let secret = base.join("secret.json");
+    std::fs::write(&secret, b"{\"auths\":{}}").unwrap();
+    for path in [&elf, &data] {
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(&secret, path).unwrap();
+    }
+    let out = base.join("out");
+    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
+    let files: Vec<Vec<u8>> = walkdir::WalkDir::new(&out)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .collect();
+    assert!(
+        !files.iter().any(|b| b == b"{\"auths\":{}}"),
+        "the secret shipped"
+    );
+    // Each at its own image path: the ELF include is a copy of libc, which stages anyway.
+    for (path, original) in [&elf, &data].into_iter().zip(&originals) {
+        let staged = out.join(resolution.image_path(path).strip_prefix("/").unwrap());
+        assert_eq!(
+            &std::fs::read(&staged).unwrap(),
+            original,
+            "{path:?} was not staged from what the resolver read"
+        );
+    }
+}
+
+// TASK-339 (F46), TASK-331 (F18): a binary, `--add-binary` or `--add-file` named inside
+// `--sysroot` is found as the root sees it. A link in the root that leads to a host file
+// refuses the pack, and the host file does not ship.
+#[test]
+fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(bin, &root);
+    // A host ELF and a host secret outside the root, and links in the root that name them by
+    // their host paths, absolute and through `..`.
+    let host_elf = base.join("host/app");
+    std::fs::create_dir_all(host_elf.parent().unwrap()).unwrap();
+    std::fs::copy(bin, &host_elf).unwrap();
+    std::fs::write(base.join("host/secret"), b"secret").unwrap();
+    std::fs::create_dir_all(root.join("opt")).unwrap();
+    std::os::unix::fs::symlink(&host_elf, root.join("opt/abs")).unwrap();
+    std::os::unix::fs::symlink("../../host/app", root.join("opt/up")).unwrap();
+    std::os::unix::fs::symlink(base.join("host/secret"), root.join("opt/secret")).unwrap();
+    let packs = |binary: &Path, opts: PackOptions| {
+        let out = tmp.path().join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let got = scratchsmith::pack::stage_only(binary, &out, &opts);
+        let shipped = walkdir::WalkDir::new(&out)
+            .into_iter()
+            .flatten()
+            .any(|e| e.file_name() == "secret" || e.path().ends_with("host/app"));
+        (got.map(|_| ()), shipped)
+    };
+    let sysroot = || PackOptions {
+        sysroot: Root::new(root.clone()),
+        ..Default::default()
+    };
+    // The root spelled through a host link to it takes the root's walk too.
+    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+    for link in ["opt/abs", "opt/up"] {
+        let (got, shipped) = packs(&base.join("alias").join(link), sysroot());
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(
+            err.contains("not in the --sysroot root"),
+            "alias/{link}: {err}"
+        );
+        assert!(!shipped, "alias/{link}");
+        let (got, shipped) = packs(&root.join(link), sysroot());
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(err.contains("not in the --sysroot root"), "{link}: {err}");
+        assert!(!shipped, "{link}");
+        let (got, shipped) = packs(
+            bin,
+            PackOptions {
+                add_binaries: vec![scratchsmith::stager::AddFile {
+                    src: root.join(link),
+                    dst: "/usr/local/bin/extra".into(),
+                }],
+                ..sysroot()
+            },
+        );
+        let err = format!("{:#}", got.expect_err(link));
+        assert!(err.contains("--add-binary"), "{link}: {err}");
+        assert!(!shipped, "{link}");
+    }
+    let (got, shipped) = packs(
+        bin,
+        PackOptions {
+            add_files: vec![scratchsmith::stager::AddFile {
+                src: root.join("opt/secret"),
+                dst: "/etc/secret".into(),
+            }],
+            symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
+            ..sysroot()
+        },
+    );
+    let err = format!("{:#}", got.expect_err("an --add-file link to a host file"));
+    assert!(err.contains("--add-file"), "{err}");
+    assert!(!shipped);
+    // A link that stays in the root still packs, from the root's own file.
+    std::fs::create_dir_all(root.join("srv")).unwrap();
+    std::fs::copy(bin, root.join("srv/app")).unwrap();
+    std::os::unix::fs::symlink("/srv/app", root.join("opt/inside")).unwrap();
+    let (got, _) = packs(&root.join("opt/inside"), sysroot());
+    got.expect("a link inside the root packs");
+    // With links kept, the name the user typed links back to the binary, also when the root
+    // is spelled another way.
+    for named in [root.join("opt/inside"), base.join("alias/opt/inside")] {
+        let (got, _) = packs(
+            &named,
+            PackOptions {
+                symlinks: scratchsmith::stager::SymlinkMode::Preserve,
+                ..sysroot()
+            },
+        );
+        got.expect("a link inside the root packs");
+        let out = tmp.path().join("out");
+        let link = std::fs::read_link(out.join("opt/inside"))
+            .unwrap_or_else(|e| panic!("{}: no link back: {e}", named.display()));
+        assert_eq!(link, Path::new("../srv/app"), "{}", named.display());
+    }
+}
+
+// TASK-051 slice 2: a copy of the host's libraries under `--sysroot` stages the same tree as
+// the host itself, so every file read under the root lands at its path without the prefix.
+#[test]
+fn a_sysroot_with_a_copy_of_the_host_libraries_stages_the_same_tree() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    mirror_libraries(bin, &root);
+
+    let host = tmp.path().join("host");
+    let report = scratchsmith::pack::stage_only(bin, &host, &PackOptions::default()).unwrap();
+    assert_eq!(report.sysroot, "/");
+    let under = tmp.path().join("under");
+    let opts = PackOptions {
+        sysroot: Root::new(std::fs::canonicalize(&root).unwrap()),
+        ..Default::default()
+    };
+    let report = scratchsmith::pack::stage_only(bin, &under, &opts).unwrap();
+    assert_eq!(
+        report.sysroot,
+        std::fs::canonicalize(&root).unwrap().display().to_string()
+    );
+    assert_eq!(tree(&under), tree(&host));
+}
+
+// TASK-486: the order of the report's `warnings`, with one each from the CLI, the binary, its
+// libraries, the staged tree, the files the flags add, the package lookup and the image config.
+// tests/cli.rs has the order of the package-record warnings.
+#[test]
+fn the_report_lists_its_warnings_in_the_order_of_the_pack_steps() {
+    if !cc_available() || glibc_fixture().is_none() {
+        return skip_required("no C compiler, or no glibc host");
+    }
+    if !Path::new("/etc/ssl/certs/ca-certificates.crt").is_file() {
+        return skip_required("no CA bundle at /etc/ssl/certs/ca-certificates.crt");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let source = tmp.path().join("prog.c");
+    std::fs::write(
+        &source,
+        "#include <dlfcn.h>\nint main(void){return dlopen(\"x\",2)?0:0;}",
+    )
+    .unwrap();
+    let prog = app.join("prog");
+    cc(&[
+        source.as_os_str(),
+        "-o".as_ref(),
+        prog.as_ref(),
+        "-ldl".as_ref(),
+    ]);
+    let resolution = mirror_libraries(&prog, &root);
+    let _ = std::fs::remove_file(
+        root.join(libc_dir(&resolution).strip_prefix("/").unwrap())
+            .join("libnss_dns.so.2"),
+    );
+    // One needed version becomes GLIBC_2.99, at the same length.
+    let mut bytes = std::fs::read(&prog).unwrap();
+    let at = bytes
+        .windows(11)
+        .position(|w| {
+            w.starts_with(b"GLIBC_2.") && w[8..10].iter().all(u8::is_ascii_digit) && w[10] == 0
+        })
+        .expect("a two-digit GLIBC_2.x version");
+    bytes[at + 8..at + 10].copy_from_slice(b"99");
+    std::fs::write(&prog, bytes).unwrap();
+    let link = app.join("link");
+    std::os::unix::fs::symlink("prog", &link).unwrap();
+    let gone = app.join("gone");
+    std::os::unix::fs::symlink("nowhere", &gone).unwrap();
+    std::fs::create_dir_all(root.join("var/lib/dpkg")).unwrap();
+    std::fs::write(root.join("var/lib/dpkg/status"), "Package: a\n").unwrap();
+    let tools = fake_tools(
+        tmp.path(),
+        &[
+            ("upx", "exit 0"),
+            // The target directory is the last argument.
+            ("localedef", r#"for a; do :; done; mkdir -p "$a""#),
+            // It answers the probe and fails every lookup.
+            ("dpkg-query", r#"[ "$1" = --version ] || exit 2"#),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--format", "json", "--upx", "--ca-certs"])
+        .args(["--user", "0", "--locale", "en_US.UTF-8"])
+        // `sbom` has no reader here, and `report` asks for the lookup.
+        .args(["--packages", "report,sbom", "--sbom-file", "unused.json"])
+        .args(["--symlinks", "skip-unsafe", "--add-file"])
+        .arg(format!("{}:/etc/gone", gone.display()))
+        .arg("--sysroot")
+        .arg(&root)
+        .arg("--oci-archive")
+        .arg(tmp.path().join("image.tar"))
+        .arg(&link)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings: Vec<&str> = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    let expected = [
+        "--sbom-file is set, but --sbom is not on",
+        "binary references dlopen",
+        "--upx compresses the binary",
+        "needs GLIBC_2.99 from ",
+        "NSS module not found: libnss_dns.so.2",
+        "is a link to ",
+        "--ca-certs: --sysroot ",
+        "--add-file: skipped /etc/gone",
+        "--locale en_US.UTF-8: --sysroot ",
+        "staged 1 locale(s), but the image sets no LANG",
+        "--packages sbom: neither --sbom nor --scan is on",
+        "package lookup failed: ",
+        "--user 0 runs the image as root",
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:#?}");
+    for (warning, part) in warnings.iter().zip(expected) {
+        assert!(warning.contains(part), "no {part:?} here: {warnings:#?}");
+    }
+}
+
+// TASK-286: the recipe in docs/usage.md ("A root from a distro image") without the network.
+// An image stands in for the distro image: `pack --oci-archive` writes one that holds this
+// host's libraries, `unpack` extracts it, and a pack against that root stages the same tree
+// as a pack against the host.
+#[test]
+fn a_root_unpacked_from_an_image_packs_like_the_host() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let archive = tmp.path().join("distro.oci.tar");
+    let root = tmp.path().join("root");
+    let host = tmp.path().join("host");
+    let under = tmp.path().join("under");
+    run(&[
+        "pack".as_ref(),
+        "--oci-archive".as_ref(),
+        archive.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    run(&["unpack".as_ref(), archive.as_os_str(), root.as_os_str()]);
+    run(&[
+        "pack".as_ref(),
+        "-n".as_ref(),
+        "-o".as_ref(),
+        host.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    run(&[
+        "pack".as_ref(),
+        "--sysroot".as_ref(),
+        root.as_os_str(),
+        "-n".as_ref(),
+        "-o".as_ref(),
+        under.as_os_str(),
+        fixture.as_os_str(),
+    ]);
+    // The image root holds only what the first pack staged, so the host's alias of the
+    // loader under the library directory is not in it, and ld.so.cache lists one entry
+    // less. Every other file and soname link comes out the same.
+    let staged = |dir: &Path| {
+        tree(dir)
+            .into_iter()
+            .filter(|(path, kind)| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                path != "etc/ld.so.cache" && !(kind.starts_with("->") && name.starts_with("ld-"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(staged(&under), staged(&host));
+}
+
+// `--sysroot` takes a directory, and anything else is a usage error before any pack.
+#[test]
+fn a_sysroot_that_is_not_a_directory_is_a_usage_error() {
+    let bin = env!("CARGO_BIN_EXE_scratchsmith");
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    for root in [file.clone(), tmp.path().join("missing")] {
+        for cmd in ["pack", "graph"] {
+            let mut args = vec![cmd, "--sysroot", root.to_str().unwrap()];
+            if cmd == "pack" {
+                args.extend(["-n", "-o", "/nonexistent/out"]);
+            }
+            args.push(bin);
+            let out = Command::new(bin).args(&args).output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{cmd} {}", root.display());
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("is not a directory"), "{err}");
+        }
+    }
+}
+
+// TASK-426 (TASK-331): an `--add-binary` named by a link inside `--sysroot` is read where the
+// root's link leads, never where the host would follow it: to a path the host lacks, or to a
+// host file at the same path with other content.
+#[test]
+fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(bin, &root);
+    let program = std::fs::read(bin).unwrap();
+    // `/etc/passwd` is a text file on the host, and an ELF in the root.
+    for target in ["/srv/scratchsmith-task-426/app", "/etc/passwd"] {
+        assert!(
+            !Path::new(target).exists() || std::fs::read(target).unwrap() != program,
+            "{target} on the host is the program"
+        );
+        let inside = root.join(target.trim_start_matches('/'));
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        std::fs::copy(bin, &inside).unwrap();
+        let link = root.join("opt/tool");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let out = base.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let opts = PackOptions {
+            sysroot: Root::new(root.clone()),
+            add_binaries: vec![AddFile {
+                src: link,
+                dst: "/usr/local/bin/tool".into(),
+            }],
+            ..Default::default()
+        };
+        scratchsmith::pack::stage_only(bin, &out, &opts)
+            .unwrap_or_else(|e| panic!("{target}: {e:#}"));
+        assert_eq!(
+            std::fs::read(out.join("usr/local/bin/tool")).unwrap(),
+            program,
+            "{target}"
+        );
+    }
+}
+
+// TASK-426 (TASK-278): a library added to a glibc program resolves by glibc's rules. musl's
+// walk is only for a library beside a musl program, and it does not search the host's
+// multiarch directory, so the added library's own dependency would go missing.
+#[test]
+fn a_library_added_to_a_glibc_program_resolves_by_glibc_rules() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let ours = resolve(bin, &Sysroot::new("/")).unwrap();
+    let dir = libc_dir(&ours);
+    let theirs_only = |lib: &Path| {
+        let res = resolve(lib, &Sysroot::new("/")).ok()?;
+        let dep = res
+            .libs
+            .into_iter()
+            .find(|l| !l.soname.starts_with("libc.so") && !ours.libs.contains(l))?;
+        Some(dep.path)
+    };
+    // A host library that needs one the program does not, such as libssl's libcrypto.
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(".so."))
+                && !p.is_symlink()
+                && p.is_file()
+        })
+        .collect();
+    names.sort();
+    let Some((lib, dep)) = names
+        .iter()
+        .take(200)
+        .find_map(|p| theirs_only(p).map(|dep| (p.clone(), dep)))
+    else {
+        return skip_optional("no host library with a dependency the program lacks");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let opts = PackOptions {
+        add_binaries: vec![AddFile {
+            src: lib.clone(),
+            dst: "/usr/lib/extra/libextra.so".into(),
+        }],
+        ..Default::default()
+    };
+    scratchsmith::pack::stage_only(bin, &out, &opts)
+        .unwrap_or_else(|e| panic!("{}: {e:#}", lib.display()));
+    assert!(
+        out.join(dep.strip_prefix("/").unwrap()).is_file(),
+        "{} needs {}, which was not staged",
+        lib.display(),
+        dep.display()
+    );
+}
