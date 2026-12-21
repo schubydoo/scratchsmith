@@ -1,0 +1,64 @@
+//! Render the size + security report as text or JSON (`--format json` for CI gates).
+
+mod diff;
+mod graph;
+mod index;
+mod lint;
+mod pack;
+mod size;
+mod unpack;
+mod verify;
+
+pub use self::diff::{DiffFile, DiffMode, DiffReport};
+pub use self::graph::{DepGraphReport, DepNode};
+pub use self::index::{IndexManifest, IndexReport};
+pub use self::lint::LintReport;
+pub use self::pack::{PackReport, Timings};
+pub use self::size::{human_size, parse_size};
+pub use self::unpack::UnpackReport;
+pub use self::verify::VerifyReport;
+
+use serde::Serialize;
+
+/// A report a subcommand prints with `--format text`; `--format json` serializes it.
+pub trait TextReport {
+    /// The `--format text` rendering. An impl must escape every untrusted name it shows:
+    /// the caller prints the result as it is.
+    fn to_text(&self) -> String;
+}
+
+// An untrusted value for a report line. Names, ids and the interpreter in the graph tree come
+// out of the packed binary and its search paths, so a line break in one would forge a line of
+// the tree.
+fn shown(text: &str) -> std::borrow::Cow<'_, str> {
+    crate::display::escape_if_line_breaking(text)
+}
+
+/// A report that `cli::emit` may print. Only `json_reports!` implements it, so a report with no
+/// schema golden does not compile there.
+pub(crate) trait JsonReport: TextReport + Serialize {}
+
+// Each `--format json` report and the golden of its JSON Schema, `tests/<golden>`.
+macro_rules! json_reports {
+    ($($report:ty => $golden:literal,)+) => {
+        $(impl JsonReport for $report {})+
+
+        #[cfg(test)]
+        fn report_schemas() -> Vec<(&'static str, serde_json::Value)> {
+            vec![$(($golden, tests::schema::<$report>()),)+]
+        }
+    };
+}
+
+json_reports! {
+    PackReport => "pack_report.schema.json",
+    IndexReport => "index_report.schema.json",
+    VerifyReport => "verify_report.schema.json",
+    LintReport => "lint_report.schema.json",
+    DepGraphReport => "graph_report.schema.json",
+    DiffReport => "diff_report.schema.json",
+    UnpackReport => "unpack_report.schema.json",
+}
+
+#[cfg(test)]
+mod tests;

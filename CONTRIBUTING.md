@@ -172,7 +172,7 @@ A change that breaks one of these is wrong, even with every test green:
    The JSON Schemas of the `--format json` reports and of `scratchsmith.toml` are goldens too,
    `tests/*.schema.json`. After a reviewed report or config change, regenerate them with
    `BLESS=1 cargo test --lib schema_golden`. Doc comments are not in them. A new `--format json`
-   report (a new `emit` call) gets a line in `json_reports!` in `src/report.rs`, and does not
+   report (a new `emit` call) gets a line in `json_reports!` in `src/report/mod.rs`, and does not
    compile without one. Under `CI`, each golden check refuses `BLESS`.
    The `usage diff (CLI contract)` job compares the regenerated `tests/scratchsmith.usage.kdl`
    with the spec of the last release and fails on a breaking change. Such a change needs the
