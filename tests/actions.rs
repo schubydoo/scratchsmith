@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{skip_optional, skip_required, small_fixture};
+use common::{fake_tools, skip_optional, skip_required, small_fixture};
 use std::process::Command;
 
 fn run(dir: &std::path::Path, args: &[&str], actions: bool) -> std::process::Output {
@@ -438,5 +438,142 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
         assert!(got[at..].starts_with(&archive), "the archive differs");
     } else {
         assert_eq!(status.code(), Some(1), "{after}");
+    }
+}
+
+#[test]
+fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
+    // TASK-655: the filter's pipe takes the whole output, so scratchsmith's own writes end at
+    // once, and only the filter waits for this reader. Before, the filter's end waited 5 s for
+    // it, then the run exited 0, and the rest of the output was lost.
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("a")).unwrap();
+    std::fs::create_dir(tmp.path().join("b")).unwrap();
+    for i in 0..400 {
+        let name = format!("file-{i}-{}", "x".repeat(80));
+        std::fs::write(tmp.path().join("b").join(name), b"").unwrap();
+    }
+    let plain = run(tmp.path(), &["diff", "a", "b"], false);
+    assert!(plain.status.success(), "{plain:?}");
+    // More than the pipe below holds, and less than the filter's own pipe.
+    assert!(
+        (16 << 10..48 << 10).contains(&plain.stdout.len()),
+        "{}",
+        plain.stdout.len()
+    );
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
+    unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+    let child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["diff", "a", "b"])
+        .env("GITHUB_ACTIONS", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Nothing is read for longer than the filter's 5 s wait.
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = reader.read_to_end(&mut got);
+        let _ = tx.send(got);
+    });
+    let Ok(got) = rx.recv_timeout(std::time::Duration::from_secs(60)) else {
+        let mut child = child;
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("scratchsmith did not end once its output was read");
+    };
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        assert!(
+            got == plain.stdout,
+            "{} of {} bytes",
+            got.len(),
+            plain.stdout.len()
+        );
+    } else {
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("error: "), "{stderr}");
+    }
+}
+
+#[test]
+fn a_process_left_holding_the_stream_cannot_hang_the_end() {
+    // TASK-655: `go install` leaves a process that holds the stderr filter's pipe. The end
+    // waits for a silent one only 5 s with no progress, and for one that keeps writing not at
+    // all, since that text is the holder's.
+    let tmp = tempfile::tempdir().unwrap();
+    let pidfile = tmp.path().join("holder");
+    let holders = [
+        ("silent", "sleep 60", 4),
+        ("writer", "sh -c 'while :; do echo late; done'", 0),
+    ];
+    for (name, holder, at_least) in holders {
+        let go = format!(
+            "case \"$1\" in\n\
+             env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+             install) {holder} </dev/null & echo $! > '{pid}'; exit 3 ;;\n\
+             esac",
+            pid = pidfile.display()
+        );
+        let path = fake_tools(&tmp.path().join(name), &[("go", &go)]);
+        let start = std::time::Instant::now();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(tmp.path())
+            .args([
+                "pack",
+                "go",
+                "example.com/hello@v1.0.0",
+                "-n",
+                "-o",
+                "rootfs",
+            ])
+            .env("PATH", &path)
+            .env("GITHUB_ACTIONS", "true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut err = child.stderr.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut err, &mut got);
+            got
+        });
+        let deadline = start + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let took = start.elapsed();
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            // A holder that writes is gone already, by SIGPIPE.
+            let _ = Command::new("kill")
+                .arg(pid.trim())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = std::fs::remove_file(&pidfile);
+        }
+        let text = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
+        let tail = &text[text.len().saturating_sub(2000)..];
+        let status = status.unwrap_or_else(|| panic!("{name}: the end hung: {tail}"));
+        assert_eq!(status.code(), Some(1), "{name}: {tail}");
+        assert!(text.contains("go install"), "{name}: {tail}");
+        assert!((at_least..30).contains(&took.as_secs()), "{name}: {took:?}");
     }
 }

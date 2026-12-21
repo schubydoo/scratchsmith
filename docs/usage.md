@@ -1733,11 +1733,13 @@ pipe fails too: when `head` (or `grep -q`) exits before scratchsmith ends its ou
 exits 1. `head` exits 0, so the step fails only where `pipefail` is set, as with `shell: bash`. A
 step with no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there
 is no bash), which has no `pipefail`. When the pipe takes the whole output before `head` exits, no
-write fails, so scratchsmith exits 0. At the end, scratchsmith waits only a limited time, at least 5
-seconds, for its workflow-command filter to write the rest of the output. A reader too slow for that
-loses the rest, and no write failed, so scratchsmith keeps its exit code, usually 0. That loss is a
-known bug. A usage error still exits 2. clap's own `--help`, `--version` and parse-error text keeps
-its own exit code.
+write fails, so scratchsmith exits 0. At the end, scratchsmith waits for its workflow-command filter
+to write the rest of the output, for as long as a slow reader takes. A process that scratchsmith
+started can outlive the run and keep the stream open. Then the wait ends after 5 seconds with no new
+text. If the filter then holds the start of a last line with no line break, that text is lost. On
+standard output, scratchsmith then prints an error and exits 1. On standard error, it prints a
+warning and keeps its exit code. A usage error still exits 2. clap's own `--help`, `--version` and
+parse-error text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

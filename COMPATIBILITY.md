@@ -70,6 +70,14 @@ A breaking change to any of these requires a new **major** version. This page is
       wrote nothing after the failed write, as with an output small enough to fit in the pipe of
       scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case shipped as
       a fix under the wrong-exit-`0` rule.
+    - History: in 2.6.0 to 2.6.4, under GitHub Actions, scratchsmith waited at most 5 seconds at
+      the end for its output filter to write the rest of the output. A reader slower than that
+      lost the rest, and the run still exited `0`. From 2.6.5, scratchsmith waits for as long as a
+      slow reader takes. A process that scratchsmith started can still hold the stream open. Then
+      the wait ends after 5 seconds with no new text. The filter can then hold the start of a
+      last line of standard output with no line break. Such a run now exits `1` with an error,
+      where it exited `0`. This shipped as a fix under the wrong-exit-`0` rule. The same loss on
+      standard error gets a warning and keeps the exit code.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
