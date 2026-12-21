@@ -2,7 +2,7 @@ use super::*;
 use crate::image::hex;
 use crate::unpack::fixtures::{
     assert_escaped, blob_path, digest_of, loads, oci_archive, padded, tar_of, test_image,
-    test_image_with, TestImage, EVIL,
+    test_image_with, TestImage, EVIL, TAR,
 };
 use crate::unpack::limits::MAX_JSON_BYTES;
 use crate::unpack::{run, run_for};
@@ -945,4 +945,78 @@ fn docker_manifest_agrees_refuses_a_config_over_the_json_limit() {
     let err = format!("{:#}", run(&archive, &tmp.path().join("b")).unwrap_err());
     assert!(err.contains(&digest_of(&big_config.config)), "{err}");
     assert!(err.contains("over the limit of 4194304 bytes"), "{err}");
+}
+
+#[test]
+fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
+    // TASK-240. Only the first manifest is applied, so say which.
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("a", b"x")]);
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "layers": [{
+            "mediaType": TAR,
+            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
+        }],
+    }))
+    .unwrap();
+    let digest = hex(Sha256::digest(&manifest));
+    let index = serde_json::json!({ "manifests": [
+        { "digest": format!("sha256:{digest}"),
+          "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" } },
+        { "digest": format!("sha256:{digest}"),
+          "platform": { "os": "linux", "architecture": "amd64" } },
+    ]});
+    let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
+    let report = run(&archive, &tmp.path().join("out")).unwrap();
+    let [warning] = &report.warnings[..] else {
+        panic!("one warning: {:?}", report.warnings);
+    };
+    assert_eq!(
+        warning,
+        &format!(
+            "the archive's index lists 2 manifests; unpack applied only the first, \
+             sha256:{digest} for \"linux/arm64/v8\""
+        )
+    );
+
+    // One manifest, as `pack --oci-archive` writes: no warning. No platform: no `for`.
+    let one = serde_json::json!({ "manifests": [{ "digest": format!("sha256:{digest}") }] });
+    let archive = oci_archive(tmp.path(), &one, &[&manifest, &layer]);
+    assert!(run(&archive, &tmp.path().join("one"))
+        .unwrap()
+        .warnings
+        .is_empty());
+    assert_eq!(platform_of(&one["manifests"][0]), "");
+}
+
+// TASK-489: each part that leads to the manifest or its platform is named when it is missing or
+// is not JSON.
+#[test]
+fn a_missing_or_malformed_manifest_part_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    let index_of =
+        |blob: &[u8]| serde_json::json!({ "manifests": [{ "digest": digest_of(blob) }] });
+    let empty = serde_json::json!({ "manifests": [] });
+    let no_config = br#"{"layers":[]}"#;
+    for (index, blob, platform, says) in [
+        (
+            empty,
+            &b"{}"[..],
+            None,
+            "index.json has no manifest descriptor",
+        ),
+        (index_of(b"no"), b"no", None, "parsing image manifest"),
+        (
+            index_of(no_config),
+            no_config,
+            Some(&amd64),
+            "image manifest has no config descriptor",
+        ),
+    ] {
+        let archive = oci_archive(tmp.path(), &index, &[blob]);
+        let err = run_for(&archive, &out, platform).unwrap_err();
+        assert_eq!(err.to_string(), says);
+    }
 }

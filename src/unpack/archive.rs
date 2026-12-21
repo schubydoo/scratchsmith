@@ -63,23 +63,9 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
             );
         };
         let kind = e.header().entry_type();
-        let digest = path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty());
-        let file = digest.is_some() || path == "index.json" || path == "manifest.json";
-        // A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or file at
-        // the blob directories, lets them read other bytes than the entry `unpack` verified.
-        // The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
-        // holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
-        // few header bytes can claim any size: this refuses one before reading it.
-        let dir = path == "blobs" || path == "blobs/sha256";
-        if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
-            bail!(
-                "refusing {} in the OCI archive: image tools read that name as a {}, and the \
-                 entry is not one",
-                shown(&stored, SHOWN_MAX),
-                if file { "file" } else { "directory" }
-            );
-        }
-        if !file {
+        let digest = blob_digest(&path);
+        refuse_misread_kind(kind, &path, &stored)?;
+        if !read_as_file(&path) {
             continue; // unused, so never read
         }
         // Two index.json entries (or `index.json` and `./index.json`) can name two images. Keeping
@@ -157,6 +143,35 @@ pub(super) fn read_archive(archive: &Path, spool: std::fs::File) -> Result<Layou
         index,
         docker_manifest,
     })
+}
+
+// The digest that a cleaned entry name gives, if it is a blob's.
+fn blob_digest(path: &str) -> Option<&str> {
+    path.strip_prefix("blobs/sha256/").filter(|d| !d.is_empty())
+}
+
+// Whether `unpack` and the image tools read the entry of this cleaned name as a file.
+fn read_as_file(path: &str) -> bool {
+    blob_digest(path).is_some() || path == "index.json" || path == "manifest.json"
+}
+
+// A link, directory or GNU sparse entry at a name the image tools open as a file, or a link or
+// file at the blob directories, lets them read other bytes than the entry `unpack` verified.
+// The `blobs/` and `blobs/sha256/` directory entries are what a skopeo/buildah export
+// holds, so those still pass. tar fills a sparse entry's holes with zeros on read, so a
+// few header bytes can claim any size: this refuses one before reading it.
+fn refuse_misread_kind(kind: tar::EntryType, path: &str, stored: &str) -> Result<()> {
+    let file = read_as_file(path);
+    let dir = path == "blobs" || path == "blobs/sha256";
+    if (file && !kind.is_file()) || (dir && !kind.is_dir()) {
+        bail!(
+            "refusing {} in the OCI archive: image tools read that name as a {}, and the \
+             entry is not one",
+            shown(stored, SHOWN_MAX),
+            if file { "file" } else { "directory" }
+        );
+    }
+    Ok(())
 }
 
 // A stored name as `path.Clean` reads it once its leading `/` is dropped, which is where an

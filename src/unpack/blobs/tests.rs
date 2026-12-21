@@ -292,3 +292,28 @@ fn a_manifest_over_the_json_limit_is_refused_before_it_is_read() {
         assert!(!dest.exists(), "{err}");
     }
 }
+
+// TASK-489: a read of a layer that a signal interrupts is tried again.
+#[test]
+fn copy_layer_reads_again_after_an_interrupted_read() {
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, false) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+    let file = tempfile::tempfile().unwrap();
+    copy_layer(
+        (&b"ab"[..]).chain(Interrupted(true)).chain(&b"cd"[..]),
+        &file,
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    Region::new(&file, SPOOL, "ab12", (0, 4))
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"abcd");
+}

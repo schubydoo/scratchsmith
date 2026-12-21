@@ -138,6 +138,10 @@ pub(super) fn apply_layer<R: Read + Seek>(
 ) -> Result<usize> {
     let dest_canon =
         std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
+    let dest = Dest {
+        canon: &dest_canon,
+        given: dest,
+    };
 
     // Pass 1: read the whole layer before changing anything, so a refused layer leaves `dest`
     // as it was. Then honor its whiteouts: `.wh.<name>` deletes `<name>`; `.wh..wh..opq` clears
@@ -153,21 +157,8 @@ pub(super) fn apply_layer<R: Read + Seek>(
         .iter()
         .map(|p| clean_marker_path(p))
         .collect::<Result<Vec<_>>>()?;
-    read_paths_two_ways(&dest_canon, &scan.entries, &markers)?;
-    for path in markers {
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        if let Some(stripped) = name.as_bytes().strip_prefix(b".wh.") {
-            let stripped = OsStr::from_bytes(stripped);
-            let to = Dest {
-                canon: &dest_canon,
-                given: dest,
-            };
-            let parent = path.parent().unwrap_or(Path::new(""));
-            apply_whiteout(to, parent, stripped, applied)?;
-        }
-    }
+    read_paths_two_ways(dest.canon, &scan.entries, &markers)?;
+    apply_whiteouts(dest, &markers, applied)?;
 
     // Pass 2: real files (skip the whiteout markers themselves).
     let mut count = 0usize;
@@ -179,14 +170,12 @@ pub(super) fn apply_layer<R: Read + Seek>(
     // The mask is applied after preserve, so the sticky bit and 0o777 stay as authored.
     ar.set_mask(0o6000);
     ar.set_overwrite(true);
-    // The symlinks this layer writes, by identity. The walk to an entry's parent follows only
-    // these (TASK-430): a path through one of them to a lower layer's link would otherwise get
-    // past pass 1, which reads the path's text only.
-    let mut own_links: std::collections::HashSet<DirId> = std::collections::HashSet::new();
-    // The root, opened at the first entry and held for the pass, so an entry does not open it
-    // again by path.
-    let mut root_fd = None;
-    let mut fast = true;
+    let mut pass = Extraction {
+        dest,
+        root: None,
+        own_links: std::collections::HashSet::new(),
+        fast: true,
+    };
     for entry in ar.entries()? {
         let mut e = entry.map_err(escape_tar_err)?;
         // scan_layer refused every other entry that a runtime reads another way.
@@ -197,11 +186,53 @@ pub(super) fn apply_layer<R: Read + Seek>(
         if is_marker(&path) {
             continue;
         }
-        let rel = entry_rel(&path)?;
+        pass.extract_entry(&mut e, &path, applied)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+// Honor each whiteout marker of a layer, its paths cleaned.
+fn apply_whiteouts(dest: Dest<'_>, markers: &[PathBuf], applied: &mut Applied) -> Result<()> {
+    for path in markers {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if let Some(stripped) = name.as_bytes().strip_prefix(b".wh.") {
+            let stripped = OsStr::from_bytes(stripped);
+            let parent = path.parent().unwrap_or(Path::new(""));
+            apply_whiteout(dest, parent, stripped, applied)?;
+        }
+    }
+    Ok(())
+}
+
+// The second pass over one layer, which writes its entries.
+struct Extraction<'a> {
+    dest: Dest<'a>,
+    // The root, opened at the first entry and held for the pass, so an entry does not open it
+    // again by path.
+    root: Option<OwnedFd>,
+    // The symlinks this layer writes, by identity. The walk to an entry's parent follows only
+    // these (TASK-430): a path through one of them to a lower layer's link would otherwise get
+    // past pass 1, which reads the path's text only.
+    own_links: std::collections::HashSet<DirId>,
+    // Whether `make_dir_in_root` still tries openat2.
+    fast: bool,
+}
+
+impl Extraction<'_> {
+    // Write the entry `e`, which is not a marker, at its `path` in the image.
+    fn extract_entry<R: Read>(
+        &mut self,
+        e: &mut tar::Entry<'_, R>,
+        path: &Path,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        let rel = entry_rel(path)?;
         // Only `/` or `.`: that names `dest` itself, which tar leaves alone.
         let Some(name) = rel.file_name().map(OsStr::to_os_string) else {
-            count += 1;
-            continue;
+            return Ok(());
         };
         // The parent is walked inside the image, so a symlink this layer made earlier is
         // followed as the runtime follows it. tar resolved it on the host. A symlink from an
@@ -209,12 +240,14 @@ pub(super) fn apply_layer<R: Read + Seek>(
         // the walk reaches it through one of this layer's links (TASK-430).
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let extracting = || format!("extracting {}", shown(path.display(), SHOWN_MAX));
-        let root = held_root(&mut root_fd, &dest_canon, parent_rel).with_context(extracting)?;
+        let root =
+            held_root(&mut self.root, self.dest.canon, parent_rel).with_context(extracting)?;
         let Walked {
             dir: parent,
             image: parent_image,
             made,
-        } = make_dir_in_root(root, parent_rel, &own_links, &mut fast).with_context(extracting)?;
+        } = make_dir_in_root(root, parent_rel, &self.own_links, &mut self.fast)
+            .with_context(extracting)?;
         applied.make(made as u64 + 1)?;
         let image = parent_image.join(&name);
         let at = Place {
@@ -223,13 +256,18 @@ pub(super) fn apply_layer<R: Read + Seek>(
             image: &image,
         };
         let kind = e.header().entry_type();
-        replace_existing(at, &dest.join(parent_rel), kind.is_dir(), applied)?;
+        replace_existing(
+            at,
+            &self.dest.given.join(parent_rel),
+            kind.is_dir(),
+            applied,
+        )?;
         // The mask clears the bits on disk; remember where, so the report can say so.
         let setid = e.header().mode().is_ok_and(|m| m & 0o6000 != 0);
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
-            let target = hard_link_in_root(root, &mut e, &path, at)?;
-            link_mode(&mut e, at, &target, applied)?;
+            let target = hard_link_in_root(root, e, path, at)?;
+            link_mode(e, at, &target, applied)?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
@@ -254,15 +292,14 @@ pub(super) fn apply_layer<R: Read + Seek>(
                 let stat =
                     rustix::fs::statat(&parent, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
                         .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
-                own_links.insert(DirId::of(&stat));
+                self.own_links.insert(DirId::of(&stat));
             }
         }
         if kind.is_dir() {
             hold_dir_mode(at, e.header().mode().map_err(escape_tar_err)?, applied)?;
         }
-        count += 1;
+        Ok(())
     }
-    Ok(count)
 }
 
 // Honor one whiteout marker. `stripped` is the marker name minus the `.wh.` prefix, so an

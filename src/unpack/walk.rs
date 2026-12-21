@@ -232,26 +232,12 @@ pub(super) fn walk_in_root_at(
 ) -> Result<Option<Walked>> {
     let make = mode == Walk::Make;
     let strict = mode != Walk::Lookup;
-    use rustix::fs::{FileType, Mode, OFlags};
+    use rustix::fs::FileType;
     use rustix::io::Errno;
     // The loader's limit on symlinks in one path (MAXSYMLINKS).
     const MAX_LINKS: usize = 40;
     let opening = || opening_in(root.path, rel);
-    let open_path = |at: BorrowedFd<'_>, name: &OsStr| {
-        rustix::fs::openat(
-            at,
-            name,
-            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-    };
-    // The directories walked below the root, by name and identity. Only the deepest is held
-    // open, so a deep tree does not run out of file descriptors: `..` opens the parent through
-    // the current directory and checks that it is the one walked through.
-    let mut chain: Vec<(OsString, DirId)> = Vec::new();
-    // The bytes of the image path `chain` spells, each part with its `/`.
-    let mut image_len = 0usize;
-    let mut cur: Option<OwnedFd> = None;
+    let mut chain = Chain::default();
     // `rel` is read one part at a time, so a hostile entry name costs nothing past the first
     // part that is absent. Only the parts a symlink's text adds are queued.
     let mut rest = rel.iter();
@@ -266,25 +252,16 @@ pub(super) fn walk_in_root_at(
             continue;
         }
         if name == ".." {
-            if let Some((gone, _)) = chain.last() {
-                image_len -= gone.len() + 1;
-            }
-            if chain.pop().is_none() {
-                if strict {
-                    bail!(
-                        "refusing to extract through a symlink that leaves the target: {}",
-                        shown(rel.display(), SHOWN_MAX)
-                    );
-                }
-            } else if let (Some(below), Some((_, want))) = (cur.take(), chain.last()) {
-                let up = open_path(below.as_fd(), OsStr::new("..")).with_context(opening)?;
-                check_id(&up, *want, &image_of(&chain))?;
-                cur = Some(up);
+            if !chain.step_up(opening)? && strict {
+                bail!(
+                    "refusing to extract through a symlink that leaves the target: {}",
+                    shown(rel.display(), SHOWN_MAX)
+                );
             }
             continue;
         }
         let last = pending.is_empty() && rest.as_path().as_os_str().is_empty();
-        let at = cur.as_ref().map_or(root.fd, |fd| fd.as_fd());
+        let at = chain.cur.as_ref().map_or(root.fd, |fd| fd.as_fd());
         let fd = match open_path(at, &name) {
             Ok(fd) => fd,
             Err(Errno::NOENT) if make => {
@@ -295,11 +272,7 @@ pub(super) fn walk_in_root_at(
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                match rustix::fs::mkdirat(at, &name, Mode::from_raw_mode(0o777)) {
-                    Ok(()) => made += 1,
-                    Err(Errno::EXIST) => {}
-                    Err(e) => return Err(e).with_context(opening),
-                }
+                made += make_dir(at, &name).with_context(opening)?;
                 open_path(at, &name).with_context(opening)?
             }
             Err(Errno::NOENT) => return Ok(None),
@@ -308,20 +281,18 @@ pub(super) fn walk_in_root_at(
         let stat = rustix::fs::fstat(&fd).with_context(opening)?;
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Directory => {
-                image_len += name.len() + 1;
-                if image_len > MAX_IMAGE_PATH {
+                if chain.len + name.len() + 1 > MAX_IMAGE_PATH {
                     bail!(
                         "refusing {}: its path in the image, with its symlinks resolved, runs \
                          past {MAX_IMAGE_PATH} bytes",
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                chain.push((name, DirId::of(&stat)));
-                cur = Some(fd);
+                chain.step_down((name, DirId::of(&stat)), fd);
             }
             FileType::Symlink => {
                 if own.is_some_and(|own| !own.contains(&DirId::of(&stat))) {
-                    let mut link = image_of(&chain);
+                    let mut link = image_of(&chain.dirs);
                     link.push(&name);
                     bail!(
                         "refusing {}: the path to it follows {}, a symlink from a lower layer or \
@@ -340,13 +311,9 @@ pub(super) fn walk_in_root_at(
                 if links > MAX_LINKS {
                     return Ok(None);
                 }
-                // Read through the link's own handle, so its text is the one just opened.
-                let target = rustix::fs::readlinkat(&fd, "", Vec::new()).with_context(opening)?;
-                let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
+                let target = link_target(&fd).with_context(opening)?;
                 if target.is_absolute() {
-                    chain.clear();
-                    image_len = 0;
-                    cur = None;
+                    chain = Chain::default();
                 }
                 for part in target.iter().rev() {
                     pending.push_front(part.to_os_string());
@@ -357,15 +324,78 @@ pub(super) fn walk_in_root_at(
             _ => return Ok(None),
         }
     }
-    let dir = match cur {
+    let dir = match chain.cur {
         Some(fd) => fd,
         None => rustix::io::fcntl_dupfd_cloexec(root.fd, 0).with_context(opening)?,
     };
     Ok(Some(Walked {
         dir,
-        image: image_of(&chain),
+        image: image_of(&chain.dirs),
         made,
     }))
+}
+
+// The directories a walk went through below the root.
+#[derive(Default)]
+struct Chain {
+    // Each by its name and identity.
+    dirs: Vec<(OsString, DirId)>,
+    // The bytes of the image path `dirs` spells, each part with its `/`.
+    len: usize,
+    // The deepest of `dirs`, or `None` at the root. Only it is held open, so a deep tree does not
+    // run out of file descriptors: `..` opens the parent through the current directory and checks
+    // that it is the one walked through.
+    cur: Option<OwnedFd>,
+}
+
+impl Chain {
+    // Go down into a directory, opened as `fd`.
+    fn step_down(&mut self, dir: (OsString, DirId), fd: OwnedFd) {
+        self.len += dir.0.len() + 1;
+        self.dirs.push(dir);
+        self.cur = Some(fd);
+    }
+
+    // Go up one directory, for a `..`. `false` means the walk is at the root and stays there.
+    fn step_up(&mut self, opening: impl Fn() -> String) -> Result<bool> {
+        let Some((gone, _)) = self.dirs.pop() else {
+            return Ok(false);
+        };
+        self.len -= gone.len() + 1;
+        if let (Some(below), Some((_, want))) = (self.cur.take(), self.dirs.last()) {
+            let up = open_path(below.as_fd(), OsStr::new("..")).with_context(opening)?;
+            check_id(&up, *want, &image_of(&self.dirs))?;
+            self.cur = Some(up);
+        }
+        Ok(true)
+    }
+}
+
+// One part of a walked path: O_PATH, never through a symlink.
+fn open_path(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::openat(
+        at,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// Make a missing part of a path. Returns how many directories that made: none if it exists by now.
+fn make_dir(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<usize> {
+    match rustix::fs::mkdirat(at, name, rustix::fs::Mode::from_raw_mode(0o777)) {
+        Ok(()) => Ok(1),
+        Err(rustix::io::Errno::EXIST) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+// The text of the symlink that `fd` holds, read through its own handle, so it is the one just
+// opened.
+fn link_target(fd: &OwnedFd) -> rustix::io::Result<PathBuf> {
+    let target = rustix::fs::readlinkat(fd, "", Vec::new())?;
+    Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))
 }
 
 // The image path of a walked chain of directories.

@@ -630,6 +630,12 @@ fn read_archive_refuses_a_link_where_image_tools_read_a_file_or_directory() {
         std::fs::write(&path, tar_of_links(&[(name, kind, "elsewhere")])).unwrap();
         let err = read_archive(&path, spool_file(tmp.path()).unwrap()).unwrap_err();
         assert!(err.to_string().contains("is not one"), "{name}: {err}");
+        let read_as = if name.ends_with(".json") {
+            "a file"
+        } else {
+            "a directory"
+        };
+        assert!(err.to_string().contains(read_as), "{name}: {err}");
     }
 }
 

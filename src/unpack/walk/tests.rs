@@ -600,3 +600,69 @@ fn an_entry_path_too_long_or_too_deep_is_refused() {
     )
     .unwrap();
 }
+
+// TASK-489: a link to an absolute path starts the image path over, so its length does too.
+#[test]
+fn an_absolute_link_starts_the_image_path_length_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 200 parts of 256 bytes: one fits in MAX_IMAGE_PATH, two do not.
+    let deep = vec!["x".repeat(255); 200].join("/");
+    let Walked { dir, .. } = walk_in_root(tmp.path(), Path::new(&deep), Walk::Make, None)
+        .unwrap()
+        .unwrap();
+    rustix::fs::symlinkat("/", &dir, "up").unwrap();
+    let rel = format!("{deep}/up/{deep}");
+    let Walked { image, .. } = walk_in_root(tmp.path(), Path::new(&rel), Walk::Make, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(image, Path::new("/").join(&deep));
+}
+
+// TASK-489: 40 symlinks in one path resolve, as in the kernel, and one more does not.
+#[test]
+fn a_walk_follows_forty_symlinks_and_no_more() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("l0")).unwrap();
+    for i in 1..=41 {
+        let link = tmp.path().join(format!("l{i}"));
+        std::os::unix::fs::symlink(format!("l{}", i - 1), link).unwrap();
+    }
+    let walk = |rel, mode| walk_in_root(tmp.path(), Path::new(rel), mode, None);
+    for mode in [Walk::Make, Walk::Lookup] {
+        assert_eq!(walk("l40", mode).unwrap().unwrap().image, Path::new("/l0"));
+    }
+    assert!(walk("l41", Walk::Lookup).unwrap().is_none());
+    assert_eq!(
+        walk("l41", Walk::Make).unwrap_err().to_string(),
+        "too many levels of symlinks in the image resolving \"l41\""
+    );
+}
+
+// TASK-489: a directory that another process made first is not one the walk made.
+#[test]
+fn make_dir_counts_only_what_it_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = open_root(tmp.path()).unwrap();
+    let name = OsStr::new("d");
+    assert_eq!(make_dir(root.as_fd(), name), Ok(1));
+    assert_eq!(make_dir(root.as_fd(), name), Ok(0));
+}
+
+// TASK-489: `..` that lands in another directory than the one walked through stops the walk.
+#[test]
+fn a_step_up_into_a_moved_directory_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+    std::fs::create_dir(tmp.path().join("other")).unwrap();
+    let open = |rel: &str| open_dir(rustix::fs::CWD, tmp.path().join(rel).as_os_str()).unwrap();
+    let id = |fd: &OwnedFd| DirId::of(&rustix::fs::fstat(fd).unwrap());
+    let mut chain = Chain::default();
+    chain.step_down(("a".into(), id(&open("a"))), open("a"));
+    chain.step_down(("b".into(), id(&open("a/b"))), open("a/b"));
+    std::fs::rename(tmp.path().join("a/b"), tmp.path().join("other/b")).unwrap();
+    let err = chain.step_up(|| "opening".to_string()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "\"/a\" moved while unpacking, so unpack stopped"
+    );
+}

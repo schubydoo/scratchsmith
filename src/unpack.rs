@@ -22,17 +22,16 @@ mod walk;
 
 use self::archive::{read_archive, Layout};
 use self::blobs::{
-    blob, gunzip, spool_err, spool_file, spool_for, Region, Rehash, SPOOL, SPOOL_BUF,
+    copy_layer, gunzip, spool_file, spool_for, Blobs, Region, Rehash, SPOOL, SPOOL_BUF,
 };
-use self::images::{docker_manifest_agrees, manifest_for, platform_of, strip_sha256};
-use self::json::{checked_json, Doc};
+use self::images::{docker_manifest_agrees, select_manifest, strip_sha256};
 use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::platform::Platform;
 use crate::report::UnpackReport;
 use anyhow::{bail, Context, Result};
-use std::io::{BufReader, Read, Write as _};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 /// Extract the OCI archive at `archive` into `dest`, applying every layer in order.
@@ -67,33 +66,7 @@ fn run_within(
         hook(archive);
     }
 
-    let mut warnings = Vec::new();
-    let manifest = match platform {
-        Some(platform) => manifest_for(&blobs, &index, platform)?,
-        None => {
-            let manifest_digest = strip_sha256(
-                index["manifests"][0]["digest"]
-                    .as_str()
-                    .context("index.json has no manifest descriptor")?,
-            )?;
-            // Only the first manifest is applied. With more, say which, so an audit of a
-            // multi-platform image does not pass for every platform. The digest named a
-            // verified blob, so it is hex.
-            if let Some(n) = index["manifests"]
-                .as_array()
-                .map(Vec::len)
-                .filter(|&n| n > 1)
-            {
-                warnings.push(format!(
-                    "the archive's index lists {n} manifests; unpack applied only the first, \
-                     sha256:{manifest_digest}{}",
-                    platform_of(&index["manifests"][0])
-                ));
-            }
-            checked_json(&blob(&blobs, manifest_digest)?, Doc::Manifest)
-                .context("parsing image manifest")?
-        }
-    };
+    let (manifest, warnings) = select_manifest(&blobs, &index, platform)?;
     // A multi-arch index (what `scratchsmith index` composes) has `manifests`, not `layers`.
     let Some(layers) = manifest["layers"].as_array() else {
         if manifest.get("manifests").is_some() {
@@ -121,18 +94,63 @@ fn run_within(
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", printable(dest)))?;
     let mut files = 0usize;
     let mut applied = Applied::default();
-    let mut left = total;
+    let mut stored = StoredLayers {
+        blobs: &blobs,
+        spool: &spool,
+        total,
+        left: total,
+    };
     for layer in layers {
+        files += stored.apply(layer, dest, &mut applied)?;
+    }
+    let dest_canon =
+        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
+    settle_links(&dest_canon, &mut applied)?;
+    restore_dir_modes(&dest_canon, &applied.dir_modes)?;
+
+    Ok(UnpackReport {
+        source: archive.display().to_string(),
+        dir: dest.display().to_string(),
+        layers: layers.len(),
+        files,
+        stripped_setid: applied
+            .setid
+            .iter()
+            .map(|p: &PathBuf| p.display().to_string())
+            .collect(),
+        warnings,
+    })
+}
+
+// The image's layers as the archive stores them, and what they may still hold once decompressed.
+struct StoredLayers<'a> {
+    blobs: &'a Blobs,
+    // Where a layer's own spool file goes.
+    spool: &'a Path,
+    total: u64,
+    left: u64,
+}
+
+impl StoredLayers<'_> {
+    // Read the layer that `descriptor` names, checked against its digest, and apply it to `dest`.
+    // Returns how many entries it extracted.
+    fn apply(
+        &mut self,
+        descriptor: &serde_json::Value,
+        dest: &Path,
+        applied: &mut Applied,
+    ) -> Result<usize> {
         let digest = strip_sha256(
-            layer["digest"]
+            descriptor["digest"]
                 .as_str()
                 .context("layer descriptor has no digest")?,
         )?;
-        let media = layer["mediaType"].as_str().unwrap_or_default();
-        let stored = blobs.reader(digest)?;
+        let media = descriptor["mediaType"].as_str().unwrap_or_default();
+        let stored = self.blobs.reader(digest)?;
         let stored_len = stored.len;
-        // The blob is hashed again as it is used, so a blob rewritten since `read_archive`
-        // verified it is refused. The sniffed bytes are the first of that hashed read.
+        // The sniffed bytes start a read that hashes the blob again. A layer spooled below is
+        // checked with it, so a blob rewritten in the archive file since `read_archive` verified
+        // it is refused.
         let mut stored = Rehash::new(stored);
         let mut head = Vec::with_capacity(6);
         (&mut stored)
@@ -152,6 +170,7 @@ fn run_within(
         }
         // Each listing costs at least the blob as stored, which unpack reads through again, so
         // a gzip layer that inflates to nothing is not free (TASK-362).
+        let total = self.total;
         let over = || {
             format!(
                 "the image's layers decompress past {total} bytes ({}) in all; refusing \
@@ -159,7 +178,7 @@ fn run_within(
                 gib(total)
             )
         };
-        if stored_len > left {
+        if stored_len > self.left {
             bail!(over());
         }
         // The layer is read twice, scanned then applied, from a spool file of its own that is
@@ -167,62 +186,31 @@ fn run_within(
         // archive's uncompressed layer is read from the blob spool instead.
         let spooled;
         let tar = if media.ends_with("gzip") {
-            spooled = spool_file(&spool)?;
-            let len = gunzip(
-                std::io::Cursor::new(&head).chain(&mut stored),
-                left,
-                &spooled,
-            )?;
+            spooled = spool_file(self.spool)?;
+            let layer = std::io::Cursor::new(&head).chain(&mut stored);
+            let len = gunzip(layer, self.left, &spooled)?;
             stored.check(digest)?;
             Region::new(&spooled, SPOOL, digest, (0, len))
-        } else if media.ends_with("tar") && blobs.source == Source::File {
+        } else if media.ends_with("tar") && self.blobs.source == Source::File {
             // Copied as it is, so MAX_ENTRY_BYTES, which `read_archive` held it to, bounds it.
-            spooled = spool_file(&spool)?;
-            let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, &spooled);
-            let mut layer = std::io::Cursor::new(&head).chain(&mut stored);
-            let mut chunk = vec![0u8; SPOOL_BUF];
-            loop {
-                let n = match layer.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(anyhow::Error::from(e).context("reading a layer")),
-                };
-                out.write_all(&chunk[..n]).map_err(spool_err)?;
-            }
-            out.flush().map_err(spool_err)?;
-            drop(out);
+            spooled = spool_file(self.spool)?;
+            copy_layer(std::io::Cursor::new(&head).chain(&mut stored), &spooled)?;
             stored.check(digest)?;
             Region::new(&spooled, SPOOL, digest, (0, stored_len))
         } else if media.ends_with("tar") {
-            // A piped archive's blob is in the spool already: read it in place, no second copy.
-            blobs.reader(digest)?
+            // A piped archive's blob is in the spool already: read it in place, with no second
+            // copy and no second hash.
+            self.blobs.reader(digest)?
         } else {
             bail!("unsupported layer media type: {}", shown(media, SHOWN_MAX));
         };
         // An uncompressed layer counts too: listed again, it is written again.
-        left = left
+        self.left = self
+            .left
             .checked_sub(tar.len.max(stored_len))
             .with_context(over)?;
-        files += apply_layer(BufReader::with_capacity(SPOOL_BUF, tar), dest, &mut applied)?;
+        apply_layer(BufReader::with_capacity(SPOOL_BUF, tar), dest, applied)
     }
-    let dest_canon =
-        std::fs::canonicalize(dest).with_context(|| format!("resolving {}", printable(dest)))?;
-    settle_links(&dest_canon, &mut applied)?;
-    restore_dir_modes(&dest_canon, &applied.dir_modes)?;
-
-    Ok(UnpackReport {
-        source: archive.display().to_string(),
-        dir: dest.display().to_string(),
-        layers: layers.len(),
-        files,
-        stripped_setid: applied
-            .setid
-            .iter()
-            .map(|p: &PathBuf| p.display().to_string())
-            .collect(),
-        warnings,
-    })
 }
 
 // The compression a runtime finds in a layer's first bytes, as Docker's `DetectCompression`

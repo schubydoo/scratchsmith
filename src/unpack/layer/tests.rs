@@ -1059,3 +1059,35 @@ fn a_whiteout_beneath_a_lower_file_names_the_file() {
         format!("opening \"{}\"", dest.join("f").display())
     );
 }
+
+// TASK-489: an entry for the root itself is counted and left alone.
+#[test]
+fn a_root_entry_counts_and_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let layer = tar_with_modes(&[
+        ("./", tar::EntryType::Directory, 0o700),
+        ("f", tar::EntryType::Regular, 0o644),
+    ]);
+    let n = apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(n, 2);
+    let mode = std::fs::metadata(tmp.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o755);
+    assert!(tmp.path().join("f").exists());
+}
+
+// TASK-489: an entry can take the inode number of a linked file that is gone, so writing one
+// drops that number's record. An existing directory keeps its inode, which stands in for that.
+#[test]
+fn an_entry_drops_the_link_record_of_its_inode_number() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d");
+    std::fs::create_dir(&dir).unwrap();
+    let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
+    let mut applied = Applied::default();
+    applied.linked.insert(id, true);
+    let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
+    assert!(applied.linked.is_empty());
+}

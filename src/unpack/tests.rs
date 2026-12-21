@@ -87,48 +87,6 @@ fn run_errors_escape_media_types_and_digests() {
 }
 
 #[test]
-fn an_index_of_several_manifests_warns_and_names_the_one_applied() {
-    // TASK-240. Only the first manifest is applied, so say which.
-    let tmp = tempfile::tempdir().unwrap();
-    let layer = tar_of(&[("a", b"x")]);
-    let manifest = serde_json::to_vec(&serde_json::json!({
-        "layers": [{
-            "mediaType": TAR,
-            "digest": format!("sha256:{}", hex(Sha256::digest(&layer))),
-        }],
-    }))
-    .unwrap();
-    let digest = hex(Sha256::digest(&manifest));
-    let index = serde_json::json!({ "manifests": [
-        { "digest": format!("sha256:{digest}"),
-          "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" } },
-        { "digest": format!("sha256:{digest}"),
-          "platform": { "os": "linux", "architecture": "amd64" } },
-    ]});
-    let archive = oci_archive(tmp.path(), &index, &[&manifest, &layer]);
-    let report = run(&archive, &tmp.path().join("out")).unwrap();
-    let [warning] = &report.warnings[..] else {
-        panic!("one warning: {:?}", report.warnings);
-    };
-    assert_eq!(
-        warning,
-        &format!(
-            "the archive's index lists 2 manifests; unpack applied only the first, \
-             sha256:{digest} for \"linux/arm64/v8\""
-        )
-    );
-
-    // One manifest, as `pack --oci-archive` writes: no warning. No platform: no `for`.
-    let one = serde_json::json!({ "manifests": [{ "digest": format!("sha256:{digest}") }] });
-    let archive = oci_archive(tmp.path(), &one, &[&manifest, &layer]);
-    assert!(run(&archive, &tmp.path().join("one"))
-        .unwrap()
-        .warnings
-        .is_empty());
-    assert_eq!(platform_of(&one["manifests"][0]), "");
-}
-
-#[test]
 fn run_refuses_an_index_and_a_manifest_without_layers() {
     // One directory each: `oci_archive` always writes `img.tar`.
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -316,4 +274,21 @@ fn a_layer_whose_bytes_read_as_compressed_data_another_way_is_refused() {
         let archive = one_layer_archive(tmp.path(), media, &blob);
         run(&archive, &tmp.path().join(format!("ok-{}", blob.len()))).unwrap();
     }
+}
+
+// TASK-489: a layer over what is left is refused as that, before its media type is read.
+#[test]
+fn a_stored_layer_over_the_total_is_refused_before_its_media_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("a", b"x")]);
+    let archive = one_layer_archive(tmp.path(), "text/plain", &layer);
+    let out = tmp.path().join("out");
+    let len = layer.len() as u64;
+    let err = run_within(&archive, &out, None, len - 1).unwrap_err();
+    assert!(err.to_string().contains("decompress past"), "{err:#}");
+    let err = run_within(&archive, &out, None, len).unwrap_err();
+    assert!(
+        err.to_string().contains("unsupported layer media type"),
+        "{err:#}"
+    );
 }

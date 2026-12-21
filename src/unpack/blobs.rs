@@ -268,8 +268,25 @@ impl<R: Read> Read for Rehash<R> {
 }
 
 // A sink never fails, so a write error is the spool's.
-pub(super) fn spool_err(err: std::io::Error) -> std::io::Error {
+fn spool_err(err: std::io::Error) -> std::io::Error {
     std::io::Error::new(err.kind(), format!("writing the spool file: {err}"))
+}
+
+// Copy an uncompressed layer as it is to the spool file `out`.
+pub(super) fn copy_layer(mut layer: impl Read, out: &std::fs::File) -> Result<()> {
+    let mut out = std::io::BufWriter::with_capacity(SPOOL_BUF, out);
+    let mut chunk = vec![0u8; SPOOL_BUF];
+    loop {
+        let n = match layer.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(anyhow::Error::from(e).context("reading a layer")),
+        };
+        out.write_all(&chunk[..n]).map_err(spool_err)?;
+    }
+    out.flush().map_err(spool_err)?;
+    Ok(())
 }
 
 // Decompress a gzip layer, refusing one that expands past the cap (decompression bomb).
