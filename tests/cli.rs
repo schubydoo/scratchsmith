@@ -513,10 +513,11 @@ fn doctor_exits_1_on_a_full_stdout() {
         .write(true)
         .open("/dev/full")
         .expect("open /dev/full");
-    // Outside Actions, as under it: println! panicked here (101 in dev, 134 in release).
+    // The same end with or without GITHUB_ACTIONS, so this runs as the environment has it.
+    // Outside Actions, println! panicked here (101 in dev, 134 in release). The closed-pipe
+    // and completions tests below pin the path outside Actions.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .arg("doctor")
-        .env_remove("GITHUB_ACTIONS")
         .stdout(full)
         .output()
         .expect("failed to run scratchsmith binary");
