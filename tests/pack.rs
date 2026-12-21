@@ -2769,6 +2769,11 @@ fn a_root_unpacked_from_an_image_packs_like_the_host() {
     assert_eq!(staged(&under), staged(&host));
 }
 
+// The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
+// multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
+const DEBIAN: &str =
+    "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
+
 // The same recipe against a real distro image: needs skopeo and the network, so it runs weekly
 // in distro-image.yml, or by hand with
 // `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
@@ -2784,10 +2789,13 @@ fn a_root_from_a_distro_image_packs_its_own_program() {
     let root = tmp.path().join("debian");
     let out = tmp.path().join("out");
     let id = root.join("usr/bin/id");
+    // skopeo refuses a reference with both a tag and a digest, and Renovate needs the tag.
+    let (tagged, digest) = DEBIAN.split_once('@').unwrap();
+    let repo = tagged.rsplit_once(':').unwrap().0;
     let copy = Command::new("skopeo")
         // The image is public. A stale stored login would only make the pull fail.
         .args(["copy", "--src-no-creds"])
-        .arg("docker://docker.io/library/debian:bookworm-slim")
+        .arg(format!("docker://{repo}@{digest}"))
         .arg(format!("oci-archive:{}", archive.display()))
         .output()
         .unwrap();
