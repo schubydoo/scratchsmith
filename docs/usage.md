@@ -1734,11 +1734,14 @@ exits 1. `head` exits 0, so the step fails only where `pipefail` is set, as with
 step with no `shell:` key and no `defaults.run.shell` runs `bash -e {0}` (or `sh -e {0}` where there
 is no bash), which has no `pipefail`. When the pipe takes the whole output before `head` exits, no
 write fails, so scratchsmith exits 0. At the end, scratchsmith waits for its workflow-command filter
-to write the rest of the output, for as long as a slow reader takes. A process that scratchsmith
-started can outlive the run and keep the stream open. Then the wait ends after 5 seconds with no new
-text. If the filter then holds the start of a last line with no line break, that text is lost. On
-standard output, scratchsmith then prints an error and exits 1. On standard error, it prints a
-warning and keeps its exit code. A usage error still exits 2. clap's own `--help`, `--version` and
+to write the rest of the output, for as long as a slow reader takes, so a reader that never reads
+holds the run until the step's timeout. A process that scratchsmith started can outlive the run and
+keep the stream open. Then the wait ends after 5 seconds with no progress, or at once when the
+filter gets text from that process. If the filter then holds the start of a last line with no line
+break, that text is lost. When the wait ended after 5 seconds, scratchsmith reports the loss. On
+standard output, it prints an error and exits 1. On standard error, it prints a warning and keeps
+its exit code. When the wait ended on the other process's text, scratchsmith reports nothing,
+because the filter cannot tell whose text the held line is. A usage error still exits 2. clap's own `--help`, `--version` and
 parse-error text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`

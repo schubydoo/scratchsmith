@@ -560,7 +560,8 @@ enum Raw {
     Checked(Checked<std::fs::File>),
 }
 
-// How long [`raw_output`] waits for a filter that gets no text and writes none.
+// How long [`raw_output`] and the end of the run wait for a filter that gets no text and writes
+// none.
 const DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 const UNDRAINED: &[u8] = b"warning: before the archive, the output filter got text from a process \
@@ -1013,7 +1014,7 @@ impl Routed {
     /// Put the real streams back and wait for the filters to write the rest. After a failed
     /// write to the real standard output, or when its filter could not write the end of it,
     /// say so on standard error and return the exit code for a failure: 1, unless `code` is
-    /// already 2.
+    /// already 2. A lost end of standard error only gets a warning and keeps `code`.
     pub fn finish(mut self, code: u8) -> u8 {
         let lost = self.restore();
         // Read after the wait, which a child that outlived the pack can cut short.
