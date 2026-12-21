@@ -359,8 +359,8 @@ impl<F> BlockBytes<F> {
             read,
             size,
             block: block.max(1),
-            blocks: Default::default(),
-            error: Default::default(),
+            blocks: std::cell::RefCell::default(),
+            error: std::cell::RefCell::default(),
         }
     }
 }
@@ -1150,7 +1150,7 @@ pub(crate) mod tests {
             let file = sonames_into(&strings, 0..4096);
             let counted = Counted {
                 bytes: &file,
-                reads: Default::default(),
+                reads: std::cell::Cell::default(),
             };
             let found = climbing_soname_in(&counted, STARTS_HELD).unwrap();
             assert_eq!(found.is_some(), strings.ends_with(b"/.."));
