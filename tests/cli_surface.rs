@@ -45,9 +45,7 @@ fn render(cmd: &clap::Command, out: &mut String) {
         let action = a.get_action();
         let takes_value = matches!(action, ArgAction::Set | ArgAction::Append);
         let multiple = matches!(action, ArgAction::Append)
-            || a.get_num_args()
-                .map(|r| r.max_values() > 1)
-                .unwrap_or(false);
+            || a.get_num_args().is_some_and(|r| r.max_values() > 1);
         let required = a.is_required_set();
         let defaults: Vec<String> = a
             .get_default_values()

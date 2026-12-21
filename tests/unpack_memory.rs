@@ -54,8 +54,8 @@ fn layer_of<W: Write>(name: &str, size: u64, out: W) -> W {
     ar.into_inner().unwrap()
 }
 
-fn json_blob(value: serde_json::Value) -> (String, Vec<u8>) {
-    let bytes = serde_json::to_vec(&value).unwrap();
+fn json_blob(value: &serde_json::Value) -> (String, Vec<u8>) {
+    let bytes = serde_json::to_vec(value).unwrap();
     (digest_of(&bytes[..]), bytes)
 }
 
@@ -115,7 +115,7 @@ fn unpack_peak_rss(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> i64 {
     let mut status = 0;
     // SAFETY: plain out-parameters; the child is ours and not yet reaped.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    let got = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    let got = unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) };
     assert_eq!(got, pid, "wait4: {}", std::io::Error::last_os_error());
     assert!(
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
@@ -141,7 +141,7 @@ fn a_large_unselected_platform_blob_is_not_held_in_memory() {
     let big_digest = digest_of(std::fs::File::open(&big_layer).unwrap());
     let tar = "application/vnd.oci.image.layer.v1.tar";
     let manifest = |digest: &str| {
-        json_blob(serde_json::json!({
+        json_blob(&serde_json::json!({
             "layers": [{ "mediaType": tar, "digest": format!("sha256:{digest}") }],
         }))
     };
@@ -185,7 +185,7 @@ fn a_selected_gzip_layer_is_not_inflated_in_memory() {
     layer_of("big", BIG, &mut enc);
     let gz = enc.finish().unwrap();
     let gz_digest = digest_of(&gz[..]);
-    let manifest = json_blob(serde_json::json!({
+    let manifest = json_blob(&serde_json::json!({
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
             "digest": format!("sha256:{gz_digest}"),
@@ -213,7 +213,7 @@ fn the_spool_is_beside_the_target_not_in_tmpdir() {
     let tmp = scratch();
     let layer = layer_of("f", 3, Vec::new());
     let layer_digest = digest_of(&layer[..]);
-    let manifest = json_blob(serde_json::json!({
+    let manifest = json_blob(&serde_json::json!({
         "layers": [{
             "mediaType": "application/vnd.oci.image.layer.v1.tar",
             "digest": format!("sha256:{layer_digest}"),

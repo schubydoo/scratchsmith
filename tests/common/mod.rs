@@ -338,7 +338,7 @@ fn stat_fields(stat: &str) -> Vec<&str> {
 /// The start time of the process that `stat` (a /proc/<pid>/stat line) describes. A pid is
 /// reused, but a pid and its start time name one process.
 pub fn start_time(stat: &str) -> Option<String> {
-    stat_fields(stat).get(19).map(|t| t.to_string())
+    stat_fields(stat).get(19).map(ToString::to_string)
 }
 
 /// Is the process that started at `start` gone, given the stat line of its pid (`None` when
@@ -453,7 +453,7 @@ impl Drop for DockerCleanup {
 }
 
 pub fn docker_args(what: &[&str]) -> Vec<String> {
-    what.iter().map(|s| s.to_string()).collect()
+    what.iter().map(ToString::to_string).collect()
 }
 
 /// Does `tool` answer `--version`? The generic probe, for a tool with no named helper here.
@@ -467,8 +467,7 @@ fn tool_runs(bin: &str, args: &[&str]) -> bool {
     Command::new(bin)
         .args(args)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 // The skip helpers live in `src/` so that the library's own unit tests can use them too. A path

@@ -16,7 +16,7 @@ use scratchsmith::smoke::smoke_run;
 use scratchsmith::stager::{AddFile, RuntimeExtras};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 mod common;
 use common::{
@@ -31,7 +31,7 @@ use common::{
 static DOCKER: Mutex<()> = Mutex::new(());
 
 fn docker_lock() -> std::sync::MutexGuard<'static, ()> {
-    DOCKER.lock().unwrap_or_else(|e| e.into_inner())
+    DOCKER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // The tag `pack` derives from the name of `bin`, for a test whose guard must exist before the pack.
@@ -1393,9 +1393,7 @@ fn oci_archive_sink_writes_daemonless() {
     assert_eq!(report.archive.as_deref(), Some(out.to_str().unwrap()));
     assert!(report.tag.is_none(), "no image is loaded for --oci-archive");
     assert!(
-        std::fs::metadata(&out)
-            .map(|m| m.len() > 0)
-            .unwrap_or(false),
+        std::fs::metadata(&out).is_ok_and(|m| m.len() > 0),
         "archive not written"
     );
 }

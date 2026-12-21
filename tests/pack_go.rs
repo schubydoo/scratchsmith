@@ -615,6 +615,7 @@ fn two_packs_of_one_source_give_the_same_layer() {
 // name away. Such a program with --upx and a scan gate is refused; a C program is not Go.
 #[test]
 fn a_go_program_is_told_by_its_build_info_even_stripped() {
+    use scratchsmith::resolver::has_go_build_info;
     if !tool_available_go() {
         skip_required("no go to build a program with");
         return;
@@ -653,7 +654,6 @@ fn a_go_program_is_told_by_its_build_info_even_stripped() {
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     std::fs::set_permissions(&no_sections, perms).unwrap();
 
-    use scratchsmith::resolver::has_go_build_info;
     assert!(has_go_build_info(&std::fs::read(&plain).unwrap()));
     assert!(has_go_build_info(&headerless));
     match small_fixture() {
