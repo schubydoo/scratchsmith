@@ -4341,6 +4341,8 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         "/etc/debian_version",
         "--add-file",
         &format!("{}:/etc/mine.conf", mine.display()),
+        "--add-binary",
+        &format!("{bin}:/opt/added"),
         bin,
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -4359,6 +4361,8 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
     // `--add-file` of a file a package owns, and `--tz`, are real ownership lookups.
     assert!(owner_of("/etc/debian_version").is_some(), "{packages:?}");
     assert!(owner_of("/etc/localtime").is_some(), "{packages:?}");
+    // `--add-binary` too, by the file it was read from.
+    assert!(owner_of("/opt/added").is_some(), "{packages:?}");
     // The CA bundle is generated on the host, so no package owns its path. It is credited
     // to the package it is built from, by convention.
     assert_eq!(
