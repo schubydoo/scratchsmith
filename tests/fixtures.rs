@@ -353,6 +353,50 @@ fn an_include_path_with_a_directory_loads_in_the_image() {
     }
 }
 
+// The loader opens a DT_NEEDED name with a directory in it from the working directory, so the
+// image starts only with the right one.
+#[test]
+fn a_needed_relative_path_warns_unless_the_workdir_has_it() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "int foo(void);int main(void){return foo();}",
+    )
+    .unwrap();
+    // With no DT_SONAME, the linker records the path as it was given.
+    run(Command::new("cc").args(["-shared", "-fPIC", "-o", "lib/libfoo.so", "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", "lib/libfoo.so"]));
+
+    let here = dir.to_str().unwrap();
+    let copy = format!("{here}/lib/libfoo.so:/lib/libfoo.so");
+    for (args, warns) in [
+        (vec![], true),
+        (vec!["--workdir", here], false),
+        (vec!["--add-file", &copy], false),
+    ] {
+        let report = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--oci-archive", "app.tar"])
+            .args(&args)
+            .arg("app"));
+        let want = format!("{here}/app needs `lib/libfoo.so`, a path that the loader opens");
+        assert_eq!(report.contains(&want), warns, "{args:?}: {report}");
+        assert_eq!(report.contains(&format!("Set --workdir {here}")), warns);
+    }
+}
+
 #[test]
 fn a_missing_library_shows_in_the_graph_and_stops_the_pack() {
     if !cc_available() {

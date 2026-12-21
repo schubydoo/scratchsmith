@@ -295,6 +295,9 @@ fn build_rootfs(
         },
     )?;
     tree.machine = Some(info.machine);
+    if builds_image {
+        warnings.extend(workdir_warnings(&resolution, dest, opts));
+    }
     warnings.extend(default_includes.warnings);
     // TASK-564 (decision-104): the default entrypoint is the binary's real path, after links.
     // `--cmd` does not silence it: busybox, toybox and the uutils coreutils take an applet as
@@ -340,6 +343,41 @@ fn build_rootfs(
         bundled,
         clock,
     })
+}
+
+// A DT_NEEDED name such as `lib/libx.so`: the resolver reads it from the object's directory, and
+// the loader opens it from the working directory. Warn when the image has no file there. An
+// `--include` name is left out, as the program can open that library by another path.
+fn workdir_warnings(
+    resolution: &resolver::Resolution,
+    dest: &Path,
+    opts: &PackOptions,
+) -> Vec<String> {
+    let workdir = Path::new("/").join(opts.image.workdir.as_deref().unwrap_or("/"));
+    let added = |at: &Path| {
+        let mut files = opts.add_files.iter().chain(&opts.add_binaries);
+        files.any(|f| f.dst == at)
+    };
+    resolution
+        .named_by_path()
+        .map(|(edge, ..)| edge)
+        .filter(|e| Path::new(&e.soname).is_relative() && !opts.includes.contains(&e.soname))
+        .filter(|e| {
+            let at = workdir.join(&e.soname);
+            !stager::is_staged(dest, &at) && !added(&at)
+        })
+        .map(|e| {
+            let from = resolution.image_path(&e.from);
+            format!(
+                "{} needs `{}`, a path that the loader opens from the working directory, and \
+                 the image has no such file under {}. Set --workdir {}",
+                display::printable(&from),
+                display::escape_for_display(&e.soname),
+                display::printable(&workdir),
+                display::printable(from.parent().unwrap_or(Path::new("/"))),
+            )
+        })
+        .collect()
 }
 
 // `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
