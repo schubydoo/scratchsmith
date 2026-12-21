@@ -781,19 +781,35 @@ fn a_process_the_build_leaves_on_stderr_gets_a_warning_or_fails_the_archive() {
         assert_eq!(silent.status.code(), Some(1), "{text}");
     }
 
-    // Without a pause, so a write lands inside even a fast exact archive.
+    // A holder that writes with no pause. Whether one of its writes lands inside the archive
+    // depends on the scheduler: on one CPU the archive often goes out whole between them
+    // (TASK-665). So the pack exits 0 only with the archive whole in the stream, and fails
+    // with the broken-archive error otherwise.
     let writer = "sh -c 'while :; do echo late; done'";
     let broken = "wrote to the stream while scratchsmith wrote the archive there";
+    let command = "the runner would read as a workflow command";
+    let whole_or_broken = |late: &Output, bytes: &[u8], rewritten: bool| {
+        let text = String::from_utf8_lossy(bytes);
+        if late.status.success() {
+            assert!(
+                bytes.windows(archive.len()).any(|w| w == archive),
+                "exit 0 with a broken archive: {text}"
+            );
+        } else {
+            assert_eq!(late.status.code(), Some(1), "{text}");
+            assert!(
+                text.contains(broken) || (rewritten && text.contains(command)),
+                "{text}"
+            );
+        }
+    };
+    let rewritten = scratchsmith::actions::neutralise(&archive) != archive;
     let late = pack("writer", writer, "/dev/stderr", None);
-    let text = String::from_utf8_lossy(&late.stderr);
-    assert_eq!(late.status.code(), Some(1), "{text}");
-    assert!(text.contains(broken), "{text}");
+    whole_or_broken(&late, &late.stderr, rewritten);
     // Standard error in a file gets the exact archive, so only the late text can fail it.
     let file = tmp.path().join("stderr");
     let late = pack("writer", writer, "/dev/stderr", Some(&file));
-    let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
-    assert_eq!(late.status.code(), Some(1), "{text}");
-    assert!(text.contains(broken), "{text}");
+    whole_or_broken(&late, &std::fs::read(&file).unwrap(), false);
 
     let _ = Command::new("go")
         .args(["clean", "-modcache"])
