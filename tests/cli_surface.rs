@@ -20,6 +20,10 @@
 use clap::{ArgAction, CommandFactory};
 use scratchsmith::cli::Cli;
 
+// By path and not through `tests/common`: this crate needs only `blessing`.
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 // Render one command's args in a stable, sorted, contract-relevant form. clap's own
 // auto-generated `--help`/`--version` are skipped: they are clap-managed and would churn
 // the snapshot across clap versions without reflecting our surface.
@@ -116,7 +120,7 @@ fn cli_surface_matches_the_golden_snapshot() {
     let actual = dump();
     let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cli_surface.txt");
 
-    if std::env::var_os("BLESS").is_some() {
+    if test_support::blessing() {
         std::fs::write(golden, &actual).expect("writing the golden snapshot");
         return;
     }
@@ -131,4 +135,27 @@ fn cli_surface_matches_the_golden_snapshot() {
             major changes and need the deprecation cycle in COMPATIBILITY.md.\n  \
          2. Regenerate the golden: BLESS=1 cargo test --test cli_surface\n"
     );
+}
+
+// The test runs itself in a child, since `BLESS` and `CI` belong to the whole process.
+#[test]
+fn bless_is_refused_in_ci() {
+    const CHILD: &str = "SCRATCHSMITH_TEST_BLESS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(test_support::blessing());
+        return;
+    }
+    let child = |ci: &str| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "bless_is_refused_in_ci", "--nocapture"])
+            .envs([(CHILD, "1"), ("BLESS", "1"), ("CI", ci)])
+            .env_remove("SCRATCHSMITH_NO_CI_GATE")
+            .output()
+            .unwrap()
+    };
+    assert!(child("false").status.success());
+    let refused = child("true");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("BLESS and CI are both set"), "{stderr}");
 }

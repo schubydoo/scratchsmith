@@ -17,6 +17,11 @@
 use clap::CommandFactory;
 use scratchsmith::cli::Cli;
 
+// By path and not through `tests/common`: CONTRIBUTING.md has this file copied into
+// the last tag, and one more file to copy is enough.
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 // Help text is not part of the contract and `usage diff --breaking` ignores it, so it stays out
 // of the spec: a help edit needs no BLESS.
 fn strip_help_of_arg(arg: &mut usage::SpecArg) {
@@ -87,7 +92,7 @@ fn usage_spec_matches_the_golden() {
     let actual = spec();
     let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scratchsmith.usage.kdl");
 
-    if std::env::var_os("BLESS").is_some() {
+    if test_support::blessing() {
         std::fs::write(golden, &actual).expect("writing the golden spec");
         return;
     }

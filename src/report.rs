@@ -622,6 +622,32 @@ impl TextReport for UnpackReport {
     }
 }
 
+/// A report that `cli::emit` may print. Only `json_reports!` implements it, so a report with no
+/// schema golden does not compile there.
+pub(crate) trait JsonReport: TextReport + Serialize {}
+
+// Each `--format json` report and the golden of its JSON Schema, `tests/<golden>`.
+macro_rules! json_reports {
+    ($($report:ty => $golden:literal,)+) => {
+        $(impl JsonReport for $report {})+
+
+        #[cfg(test)]
+        fn report_schemas() -> Vec<(&'static str, serde_json::Value)> {
+            vec![$(($golden, tests::schema::<$report>()),)+]
+        }
+    };
+}
+
+json_reports! {
+    PackReport => "pack_report.schema.json",
+    IndexReport => "index_report.schema.json",
+    VerifyReport => "verify_report.schema.json",
+    LintReport => "lint_report.schema.json",
+    DepGraphReport => "graph_report.schema.json",
+    DiffReport => "diff_report.schema.json",
+    UnpackReport => "unpack_report.schema.json",
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1662,25 +1688,18 @@ mod tests {
     }
 
     // The `--format json` contract: each report's JSON Schema, as serde writes it, against
-    // its golden. See `check_schema_goldens` for the failure and the regen. A new report (a
-    // new `emit` call in `cli.rs`) gets a line here.
+    // its golden. See `check_schema_goldens` for the failure and the regen. The list is
+    // `json_reports!`.
     #[test]
     fn report_schema_goldens_match() {
-        fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-            let generator = schemars::generate::SchemaSettings::default()
-                .for_serialize()
-                .into_generator();
-            serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
-        }
-        crate::test_support::check_schema_goldens(vec![
-            ("pack_report.schema.json", schema::<PackReport>()),
-            ("index_report.schema.json", schema::<IndexReport>()),
-            ("verify_report.schema.json", schema::<VerifyReport>()),
-            ("lint_report.schema.json", schema::<LintReport>()),
-            ("graph_report.schema.json", schema::<DepGraphReport>()),
-            ("diff_report.schema.json", schema::<DiffReport>()),
-            ("unpack_report.schema.json", schema::<UnpackReport>()),
-        ]);
+        crate::test_support::check_schema_goldens(report_schemas());
+    }
+
+    pub(super) fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+        let generator = schemars::generate::SchemaSettings::default()
+            .for_serialize()
+            .into_generator();
+        serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
     }
 
     // schemars writes a unit enum three ways, by which variants have a doc comment. The

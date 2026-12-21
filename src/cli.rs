@@ -2,7 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::printable;
-use crate::report::TextReport;
+use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::generate;
@@ -1242,7 +1242,7 @@ fn deliver(request: PackRequest, sink: crate::pack::Sink) -> Result<()> {
 
 // The only place a `--format` report reaches stdout: pretty JSON or its text, one trailing
 // newline.
-fn emit(report: &(impl TextReport + serde::Serialize), format: Format) -> Result<()> {
+fn emit(report: &impl JsonReport, format: Format) -> Result<()> {
     use std::io::Write as _;
     // A failed write is kept for main, which reports it.
     match format {
@@ -1405,6 +1405,7 @@ fn tag_source_deprecations(entries: &[crate::registry::IndexEntry]) -> Vec<Strin
 mod tests {
     use super::*;
     use crate::registry::{IndexEntry, IndexOutcome, PushedDigest};
+    use crate::report::TextReport;
     use clap::error::ErrorKind;
     use clap::CommandFactory;
 
