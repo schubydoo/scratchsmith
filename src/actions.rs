@@ -2328,15 +2328,16 @@ mod tests {
         let (mut writer, pump) =
             start_pump(&std::os::fd::OwnedFd::from(real_writer), None).unwrap();
         let text = "a line of text\n".repeat(8 * size / 15);
-        writer.write_all(text.as_bytes()).unwrap();
-        drop(writer);
+        let start = std::time::Instant::now();
+        // Before the write, which blocks until this reads if the filter's pipe is a small one.
         let reader = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1000));
             let mut got = Vec::new();
             real_reader.read_to_end(&mut got).unwrap();
             got
         });
-        let start = std::time::Instant::now();
+        writer.write_all(text.as_bytes()).unwrap();
+        drop(writer);
         assert_eq!(
             super::end_pumps(vec![(0, pump)], Duration::from_millis(200)),
             [false; 2]
