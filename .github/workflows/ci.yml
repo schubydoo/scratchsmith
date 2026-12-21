@@ -63,6 +63,10 @@ jobs:
             echo "$hits"
             exit 1
           fi
+      # Every job tests on the compiler that ships. It runs here and not in binary-dep-pins.yml,
+      # whose path filter would miss a new workflow file, and which is not a required check.
+      - name: One Rust toolchain
+        run: python3 scripts/check_rust_toolchains.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
