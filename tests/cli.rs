@@ -1735,7 +1735,7 @@ fn oci_config_and_paths(archive: &std::path::Path) -> (serde_json::Value, Vec<St
 }
 
 #[test]
-fn every_other_cli_list_replaces_the_config_files() {
+fn the_cli_image_and_add_lists_replace_the_config_files() {
     // The add-binary source is the fixture, so it must be a glibc program that resolves.
     let Some((bin, _)) = common::glibc_fixture() else {
         skip_required("no dynamic glibc fixture to pack");
@@ -1835,7 +1835,8 @@ fn every_other_cli_list_replaces_the_config_files() {
     );
 }
 
-// `locale` and `include` show in their refusals, which name the merged list's entry.
+// `locale` and `include` show in their refusals, which name the merged list's entry. The fixture
+// is a glibc program, because a musl one refuses `--locale` for another reason.
 #[test]
 fn the_cli_locale_and_include_lists_replace_the_config_files() {
     let Some((bin, _)) = common::glibc_fixture() else {
@@ -2899,7 +2900,7 @@ fn the_default_sbom_retry_keeps_the_owners_rpm_already_named() {
     );
 }
 
-// Most of it is the table of causes, and every part needs the same fake host and closures.
+// The table of causes is the largest part, and every part needs the same fake host and closures.
 #[allow(clippy::too_many_lines)]
 #[test]
 fn the_default_sbom_warns_when_the_records_fail_for_another_cause() {
