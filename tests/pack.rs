@@ -1271,30 +1271,50 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
         .tag
         .unwrap();
     let _image = DockerCleanup::image(&tag);
+    // Declared after the image guard, so it runs first: a container that still runs keeps
+    // `rmi -f` from removing the image.
+    let _smoke = SmokeContainers;
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
+    let left = SmokeContainers::ids().unwrap();
+    assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
+    assert_eq!(outcome.code, None, "{outcome:?}");
+    assert!(!outcome.loader_failed(), "{outcome:?}");
+    assert!(left.is_empty(), "a container was left: {left:?}");
+}
+
+// Removes this process's smoke containers on drop.
+struct SmokeContainers;
+
+impl SmokeContainers {
     // Look only for this process's smoke containers (smoke_run names them
     // scratchsmith-smoke-<pid>-<nanos>). The image is reproducible, so an ancestor filter also
     // matched a parallel run of this test from another checkout, and its `rm -f` killed that
     // run's container before its limit: exit 137 there, "a container was left" here (TASK-568).
-    let left = Command::new("docker")
-        .args([
-            "ps",
-            "-aq",
-            "--filter",
-            &format!("name=scratchsmith-smoke-{}-", std::process::id()),
-        ])
-        .output()
-        .unwrap();
-    let left = String::from_utf8_lossy(&left.stdout).trim().to_string();
-    if !left.is_empty() {
-        let _ = Command::new("docker").args(["rm", "-f", &left]).output();
+    fn ids() -> std::io::Result<Vec<String>> {
+        let out = Command::new("docker")
+            .args([
+                "ps",
+                "-aq",
+                "--filter",
+                &format!("name=scratchsmith-smoke-{}-", std::process::id()),
+            ])
+            .output()?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(String::from)
+            .collect())
     }
-    assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
-    assert_eq!(outcome.code, None, "{outcome:?}");
-    assert!(!outcome.loader_failed(), "{outcome:?}");
-    assert!(left.is_empty(), "a container was left: {left}");
+}
+
+impl Drop for SmokeContainers {
+    fn drop(&mut self) {
+        // No unwrap: a panic here during another panic aborts, and the image guard never runs.
+        for id in Self::ids().unwrap_or_default() {
+            drop(DockerCleanup::container(&id));
+        }
+    }
 }
 
 #[test]
@@ -1976,6 +1996,8 @@ fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
     // registry serves the tag the test later pulls and runs.
     let publish = format!("127.0.0.1:{port}:5000");
+    // Before `docker run`: a run that fails, such as on a taken port, leaves the container.
+    let cleanup = DockerCleanup::container(name);
     let up = Command::new("docker")
         .args(["run", "-d", "--name", name, "-p", &publish, REGISTRY])
         .output()
@@ -1984,7 +2006,6 @@ fn start_registry(name: &str, port: u16) -> Option<DockerCleanup> {
         skip_optional("could not start registry:2");
         return None;
     }
-    let cleanup = DockerCleanup::container(name);
     for _ in 0..40 {
         if registry_serves(port) {
             return Some(cleanup);
