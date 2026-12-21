@@ -1,4 +1,4 @@
-//! The soname check that `pack` runs on every staged ELF reads the DT_SONAME entries as they
+//! The soname check that `pack` runs on every staged ELF reads the `DT_SONAME` entries as they
 //! come, so the memory it holds does not grow with the dynamic section (TASK-605). A counting
 //! allocator measures the peak of the bytes held during the check.
 //!

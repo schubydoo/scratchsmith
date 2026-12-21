@@ -56,7 +56,7 @@ pub fn dir_of<L: Node>(libs: &[L], object: usize) -> &'static str {
     }
 }
 
-/// Does `object` name `lib` in its DT_NEEDED?
+/// Does `object` name `lib` in its `DT_NEEDED`?
 pub fn needs<L: Node>(lib: &L, object: usize) -> bool {
     lib.parent().map_or(0, |p| p + 1) == object || lib.also() == Some(object)
 }

@@ -14,7 +14,7 @@
 //! deliberately.
 //!
 //! After an INTENTIONAL, reviewed surface change, regenerate the golden:
-//!   BLESS=1 cargo test --test cli_surface
+//!   `BLESS=1 cargo test --test cli_surface`
 //! and confirm in review that the diff is additive (minor) or a deliberate major change.
 
 use clap::{ArgAction, CommandFactory};
