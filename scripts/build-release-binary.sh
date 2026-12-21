@@ -19,10 +19,30 @@ cargo_home="$(realpath -m -s "${CARGO_HOME:-$HOME/.cargo}")"
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo"
 
-# Record the toolchain in the log, so a mismatch is easy to spot.
+# cargo-zigbuild tries `python3 -m ziglang` before the zig on PATH, so a host with the ziglang
+# Python package would link with that zig instead (TASK-658). Name the zig on PATH, unless the
+# caller named one. cargo-zigbuild falls back to its own search when the named path does not
+# exist, so check that it does.
+if [[ -z "${CARGO_ZIGBUILD_ZIG_COMMAND:-}" ]]; then
+  CARGO_ZIGBUILD_ZIG_COMMAND="$(command -v zig)" || {
+    echo "::error::no zig on PATH" >&2
+    exit 1
+  }
+  unset CARGO_ZIGBUILD_ZIG_COMMAND_ARGS
+fi
+if [[ ! -e "$CARGO_ZIGBUILD_ZIG_COMMAND" ]]; then
+  echo "::error::CARGO_ZIGBUILD_ZIG_COMMAND=${CARGO_ZIGBUILD_ZIG_COMMAND} does not exist" >&2
+  exit 1
+fi
+export CARGO_ZIGBUILD_ZIG_COMMAND
+
+# Record the toolchain in the log, so a mismatch is easy to spot. The zig version is the one
+# cargo-zigbuild uses.
 rustc -V
 cargo -V
-zig version
+echo "zig: ${CARGO_ZIGBUILD_ZIG_COMMAND} ${CARGO_ZIGBUILD_ZIG_COMMAND_ARGS:-}"
+# shellcheck disable=SC2086 # cargo-zigbuild splits the args on whitespace too.
+"$CARGO_ZIGBUILD_ZIG_COMMAND" ${CARGO_ZIGBUILD_ZIG_COMMAND_ARGS:-} version
 cargo-zigbuild --version
 
 cargo zigbuild --locked --release --target "$target" --bin scratchsmith
