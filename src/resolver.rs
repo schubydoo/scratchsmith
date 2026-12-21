@@ -1804,8 +1804,8 @@ impl<'a> OnceSource<'a> {
     fn new(inner: &'a dyn LinkInfoSource) -> Self {
         OnceSource {
             inner,
-            reads: Default::default(),
-            kept: Default::default(),
+            reads: std::cell::RefCell::default(),
+            kept: std::cell::RefCell::default(),
         }
     }
 
@@ -6274,7 +6274,7 @@ pub(crate) mod tests {
         touch(&real.join("lib64/ld-linux-x86-64.so.2"));
         let root = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &root).unwrap();
-        let source = Recording(Default::default());
+        let source = Recording(std::cell::RefCell::default());
         let (found, _, _) = find_loader(
             &Sysroot::new(&root),
             "/lib64/ld-linux-x86-64.so.2",
@@ -6468,7 +6468,7 @@ pub(crate) mod tests {
                 target: lib.clone(),
                 dir: root.join("app/libs"),
                 link: host,
-                read: Default::default(),
+                read: std::cell::Cell::default(),
             };
             let res = resolve_with(&exe, &Sysroot::new(&root), &[], &src);
             assert!(src.read.get(), "{how}: the arch check read the library");
@@ -7442,7 +7442,7 @@ pub(crate) mod tests {
                 Ok(Some(elf(&[], &[], &[], None)))
             }
         }
-        let source = Recording(Default::default());
+        let source = Recording(std::cell::RefCell::default());
         let res = find_loader(
             &Sysroot::new("/"),
             "/dev/null",
@@ -9167,7 +9167,7 @@ pub(crate) mod tests {
         infos.insert(host.join("libcolon.so.1"), renamed);
         let source = Recording {
             map: MapSource { infos },
-            reads: Default::default(),
+            reads: std::sync::Mutex::default(),
         };
         let res = resolve_with(&exe, &Sysroot::new(&root), &[], &source).unwrap();
 
@@ -9414,7 +9414,7 @@ pub(crate) mod tests {
         fn new(inner: S) -> Self {
             Counting {
                 inner,
-                reads: Default::default(),
+                reads: std::cell::RefCell::default(),
             }
         }
 
@@ -9467,8 +9467,8 @@ pub(crate) mod tests {
         pub(super) fn new(inner: S) -> Self {
             Pinning {
                 inner,
-                pins: Default::default(),
-                open_at: Default::default(),
+                pins: std::cell::RefCell::default(),
+                open_at: std::cell::RefCell::default(),
             }
         }
 
