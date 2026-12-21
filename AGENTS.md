@@ -21,7 +21,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/stager.rs`: copies interpreter + libs, recreates soname symlinks, regenerates `ld.so.cache` (dynamic glibc only, by the host's `ldconfig`, or `src/ldcache.rs` for a foreign-arch `--sysroot` pack; musl gets an `ld-musl-*.path` file when needed), stages glibc NSS/passwd (musl gets passwd and group only).
 - `src/image.rs`: reproducible layer/config, plus the container-engine load (`--runtime` docker/podman/nerdctl) and `write_oci_archive`.
 - `src/registry.rs`: daemonless `--push`, the `index` subcommand (multi-arch image index) and `verify`'s digest lookup via `oci-client`. Docker-config auth includes the identity-token OAuth2 exchange.
-- `src/pack.rs`: orchestration. Delivery goes through a `Sink` enum (`Rootfs`/`EngineLoad`/`OciArchive`/`Push`).
+- `src/pack.rs`: orchestration. Delivery goes through a `Sink` enum (`Rootfs`/`EngineLoad`/`OciArchive`/`Push`). Most of its policy groups are private submodules in `src/pack/`: `add_binary` (what `--add-binary` may add), `target` (`--sysroot` and musl refusals, the strip choice), `glibc` (version gaps), `package_lookup` (`--packages` owners), `locales` and `tag`.
 - `src/supplychain.rs`: SBOM (syft), scan (grype) + image signing/attestation and `verify`'s checks (cosign), shelled out.
 - `src/packages.rs` + `src/rpm.rs`: `--packages`, which package owns each bundled file (dpkg, rpm), and the records for the SBOM and the image.
 - `src/watch.rs`: `pack --watch`.
