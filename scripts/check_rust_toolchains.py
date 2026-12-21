@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Check that every CI job uses the Rust toolchain it should.
+"""Check that every CI job that sets up Rust uses the toolchain it should.
 
 * The release value is the ``toolchain:`` in ``.github/actions/release-build/action.yml``,
   the compiler that builds the shipped binaries. Every other job must pin the same value.
 * The ``msrv`` job in ``ci.yml`` pins ``rust-version`` of ``Cargo.toml`` instead.
 * ``rust-stable-canary.yml`` uses ``stable``, and nothing else may.
+* A toolchain comes only from a setup-rust-toolchain step, the one place Renovate updates. So
+  another toolchain action, a rust image, ``cargo +x``, a rustup command that picks a toolchain
+  and a set ``RUSTUP_TOOLCHAIN`` all fail.
 
-It reads every workflow and composite action, so a new file needs no entry here. Stdlib only.
+It reads every workflow and composite action, so a new file needs no entry here. It cannot see
+a job that runs cargo with no setup step and so gets the runner's own Rust (``audit · deny`` in
+ci.yml, for example), a script that a step calls, or the fuzzing image (.clusterfuzzlite), which
+uses nightly on purpose. Stdlib only, so it reads YAML line by line, in the block style that
+these files use.
 
 Exit codes: ``0`` every toolchain is right; ``1`` one is not, and each is printed.
 """
@@ -21,70 +28,108 @@ RELEASE = ".github/actions/release-build/action.yml"
 CANARY = ".github/workflows/rust-stable-canary.yml"
 MSRV = (".github/workflows/ci.yml", "msrv")
 
-SETUP = re.compile(r"uses:\s*[\"']?actions-rust-lang/setup-rust-toolchain@")
-TOOLCHAIN = re.compile(r"^\s*toolchain:\s*[\"']?([^\"'#]*?)[\"']?\s*(?:#.*)?$")
-JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")
-# The ways around the action's input: `cargo +stable`, `rustup default stable`, RUSTUP_TOOLCHAIN.
-STABLE = re.compile(r"\+stable\b|\b(?:rustup|RUSTUP_TOOLCHAIN|rust-toolchain@).*\bstable\b")
+SETUP = "actions-rust-lang/setup-rust-toolchain"
+# This one installs the newest stable unless its input says `manual`.
+SEMVER = "obi1kenobi/cargo-semver-checks-action"
+OTHER_ACTION = re.compile(r"rust-toolchain@|setup-rust|actions-rs/toolchain@")
+RUST_IMAGE = re.compile(r"(?:^|/)rust(?:lang/rust)?(?::|@sha256:|$)")
+COMMAND = re.compile(
+    r"\b(?:cargo|rustc|rustdoc)\s+\+\S"
+    r"|\brustup\s+(?:-\S+\s+)*(?:default|update|install|override|run|toolchain\s+(?!list\b))"
+    # reproduce.yml carries the setup step's own pin to a second directory.
+    r'|\bRUSTUP_TOOLCHAIN\s*[:=](?!"\$toolchain")'
+)
+KEY = re.compile(r"^(\s*)(- )?([\w-]+):(?:\s+(.*))?$")
+
+
+def check(name: str, text: str, want) -> tuple[list[str], int]:
+    """Return the errors of one file and the number of its setup steps."""
+    errors: list[str] = []
+    setups = 0
+    job = section = key = ""
+    key_indent = 0
+    step: dict | None = None
+
+    def end_step() -> None:
+        nonlocal setups
+        if step is None:
+            return
+        action = step.get("uses", "").partition("@")[0]
+        rules = []
+        if action == SETUP:
+            setups += 1
+            rules.append(("toolchain", want(job)))
+        if action == SEMVER or "rust-toolchain" in step:
+            rules.append(("rust-toolchain", "manual"))
+        for field, value in rules:
+            if step.get(field) != value:
+                found = step.get(field, "not set")
+                errors.append(f"{name}:{step['line']}: {field} is {found}, it must be {value}")
+
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = re.sub(r"(^|\s)#.*$", "", raw)
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        match = KEY.match(line)
+        # A deeper line belongs to the text of a `run:` or a `description:`, not to a new key.
+        if match and not (key in ("run", "description") and indent > key_indent):
+            dash, key, value = match.group(2), match.group(3), (match.group(4) or "").strip("\"' ")
+            if step and indent <= step["indent"]:
+                end_step()
+                step = None
+            if dash and step is None:
+                step = {"indent": indent, "line": number}
+            key_indent = indent + 2 * bool(dash)
+            if key_indent == 2 and not value:
+                job = key
+            if step and key_indent == step["indent"] + 2:
+                section = key
+                if key == "uses":
+                    step["uses"] = value
+                    if OTHER_ACTION.search(value) and not value.startswith(f"{SETUP}@"):
+                        errors.append(f"{name}:{number}: use {SETUP}, not {value}")
+            elif step and section == "with" and key in ("toolchain", "rust-toolchain"):
+                step[key] = value
+            if key in ("container", "image", "uses") and RUST_IMAGE.search(value):
+                errors.append(f"{name}:{number}: a rust image brings its own compiler: {value}")
+        if (key == "run" or "RUSTUP_TOOLCHAIN" in key) and COMMAND.search(line):
+            errors.append(f"{name}:{number}: only a setup step may pick a toolchain: {line.strip()}")
+    end_step()
+    return errors, setups
 
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    files = sorted(
-        p
-        for pattern in ("action.y*ml", ".github/workflows/*.y*ml", ".github/actions/**/action.y*ml")
-        for p in root.glob(pattern)
-    )
+    pin = re.search(r"^ +toolchain: (\d+\.\d+\.\d+)$", (root / RELEASE).read_text("utf-8"), re.M)
+    msrv = re.search(r'^rust-version = "(\d+\.\d+)"$', (root / "Cargo.toml").read_text("utf-8"), re.M)
+    if pin is None or msrv is None:
+        print(f"FAIL no X.Y.Z toolchain in {RELEASE}, or no X.Y rust-version in Cargo.toml")
+        return 1
+
     errors: list[str] = []
-    pins: list[tuple[str, str, int, str]] = []  # file, job, line, value
-    for path in files:
-        name = path.relative_to(root).as_posix()
-        job, setups, values = "", 0, 0
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith("#"):
-                continue
-            if match := JOB.match(line):
-                job = match.group(1)
-            setups += bool(SETUP.search(line))
-            if match := TOOLCHAIN.match(line):
-                values += 1
-                pins.append((name, job, number, match.group(1)))
-            elif name != CANARY and STABLE.search(line):
-                errors.append(f"{name}:{number}: only {CANARY} may use stable Rust: {line.strip()}")
-        if setups != values:
-            # Without the input, the action installs the newest stable.
-            errors.append(
-                f"{name}: {setups} setup-rust-toolchain step(s) but {values} `toolchain:` line(s); "
-                "give each step its own `toolchain:` line"
-            )
+    total = 0
+    for pattern in ("action.y*ml", ".github/workflows/*.y*ml", ".github/actions/**/action.y*ml"):
+        for path in sorted(root.glob(pattern)):
+            name = path.relative_to(root).as_posix()
 
-    release = [value for name, _, _, value in pins if name == RELEASE]
-    if len(release) != 1 or re.fullmatch(r"\d+\.\d+\.\d+", release[0]) is None:
-        print(f"FAIL {RELEASE}: expected one full X.Y.Z toolchain, found {release}")
-        return 1
-    cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
-    msrv = re.search(r'^rust-version = "(\d+\.\d+)"$', cargo, re.MULTILINE)
-    if msrv is None:
-        print('FAIL Cargo.toml: no `rust-version = "X.Y"` line')
-        return 1
+            def want(job: str, name: str = name) -> str:
+                if name == CANARY:
+                    return "stable"
+                return f"{msrv.group(1)}.0" if (name, job) == MSRV else pin.group(1)
 
-    for name, job, number, value in pins:
-        if name == CANARY:
-            want, why = "stable", "the canary must use the newest stable"
-        elif (name, job) == MSRV:
-            want, why = f"{msrv.group(1)}.0", "the msrv job must use rust-version from Cargo.toml"
-        else:
-            want, why = release[0], f"every other job must use the value in {RELEASE}"
-        if value != want:
-            errors.append(f"{name}:{number}: toolchain is {value!r}, not {want!r}: {why}")
-    for name, job in ((CANARY, None), MSRV):
-        if not any(name == n and job in (None, j) for n, j, _, _ in pins):
-            errors.append(f"{name}: no toolchain found{f' in the {job} job' if job else ''}")
+            found, setups = check(name, path.read_text("utf-8"), want)
+            errors += found
+            total += setups
+            if name == CANARY and not setups:
+                errors.append(f"{name}: the canary has no {SETUP} step")
 
+    if not (root / CANARY).exists():
+        errors.append(f"{CANARY}: the canary is gone")
     for error in errors:
         print(f"FAIL {error}")
     if not errors:
-        print(f"OK   {len(pins)} toolchain pins; the release value is {release[0]}")
+        print(f"OK   {total} setup steps; the release toolchain is {pin.group(1)}")
     return 1 if errors else 0
 
 
