@@ -58,6 +58,7 @@ const MASK: &[u8] = b"::add-mask::";
 
 impl Neutraliser {
     /// The filter for a hook's output, which lets a line-leading `::add-mask::` through.
+    #[must_use]
     pub fn for_hooks() -> Self {
         Neutraliser {
             allow_mask: true,
@@ -163,11 +164,13 @@ fn leading_space(bytes: &[u8]) -> Space {
 }
 
 /// Rewrite one whole buffer of scratchsmith's own output.
+#[must_use]
 pub fn neutralise(input: &[u8]) -> Vec<u8> {
     run_whole(Neutraliser::default(), input)
 }
 
 /// Rewrite one whole buffer of a hook's output, which keeps a line-leading `::add-mask::`.
+#[must_use]
 pub fn neutralise_hook(input: &[u8]) -> Vec<u8> {
     run_whole(Neutraliser::for_hooks(), input)
 }
@@ -504,6 +507,7 @@ pub struct Routed {
 
 /// In GitHub Actions, route standard output and standard error through [`Neutraliser`], for
 /// scratchsmith and every child it starts. Elsewhere, or if a pipe cannot be made, `None`.
+#[must_use]
 pub fn route_if_actions() -> Option<Routed> {
     if std::env::var_os("GITHUB_ACTIONS").is_none_or(|v| v != "true") {
         return None;
@@ -1168,6 +1172,7 @@ impl Routed {
     /// write to the real standard output, or when its filter could not write the end of it,
     /// say so on standard error and return the exit code for a failure: 1, unless `code` is
     /// already 2. A lost end of standard error only gets a warning and keeps `code`.
+    #[must_use]
     pub fn finish(mut self, code: u8) -> u8 {
         // scratchsmith's own failed write to the pipe, kept by crate::stdout. Taken first, as its
         // flush must reach the pipe before the swap. One line reports either failure.
