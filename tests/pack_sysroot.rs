@@ -9,7 +9,7 @@
 
 use scratchsmith::pack::PackOptions;
 use scratchsmith::resolver::{resolve, Root, Sysroot};
-use scratchsmith::stager::AddFile;
+use scratchsmith::stager::{AddFile, SymlinkMode};
 use std::path::Path;
 use std::process::Command;
 
@@ -242,7 +242,7 @@ fn a_library_swapped_for_a_secret_after_resolution_does_not_ship() {
     std::fs::remove_file(&lib.path).unwrap();
     std::os::unix::fs::symlink(&secret, &lib.path).unwrap();
     let out = tmp.path().join("out");
-    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
+    scratchsmith::stager::stage(bin, &resolution, &out, SymlinkMode::default()).unwrap();
     let shipped = walkdir::WalkDir::new(&out)
         .into_iter()
         .flatten()
@@ -295,7 +295,7 @@ fn an_include_swapped_for_a_secret_after_resolution_does_not_ship() {
         std::os::unix::fs::symlink(&secret, path).unwrap();
     }
     let out = base.join("out");
-    scratchsmith::stager::stage(bin, &resolution, &out, Default::default()).unwrap();
+    scratchsmith::stager::stage(bin, &resolution, &out, SymlinkMode::default()).unwrap();
     let files: Vec<Vec<u8>> = walkdir::WalkDir::new(&out)
         .into_iter()
         .flatten()
