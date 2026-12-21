@@ -243,7 +243,7 @@ pub(super) fn walk_in_root_at(
     let mut rest = rel.iter();
     let mut pending: VecDeque<OsString> = VecDeque::new();
     let mut links = 0;
-    let mut made = 0;
+    let mut new_dirs = 0;
     while let Some(name) = pending
         .pop_front()
         .or_else(|| rest.next().map(OsStr::to_os_string))
@@ -265,14 +265,14 @@ pub(super) fn walk_in_root_at(
         let fd = match open_path(at, &name) {
             Ok(fd) => fd,
             Err(Errno::NOENT) if make => {
-                if made >= MAX_DIRS_PER_ENTRY {
+                if new_dirs >= MAX_DIRS_PER_ENTRY {
                     bail!(
                         "refusing {}: extracting it makes more than {MAX_DIRS_PER_ENTRY} \
                          directories",
                         shown(rel.display(), SHOWN_MAX)
                     );
                 }
-                made += make_dir(at, &name).with_context(opening)?;
+                new_dirs += make_dir(at, &name).with_context(opening)?;
                 open_path(at, &name).with_context(opening)?
             }
             Err(Errno::NOENT) => return Ok(None),
@@ -331,7 +331,7 @@ pub(super) fn walk_in_root_at(
     Ok(Some(Walked {
         dir,
         image: image_of(&chain.dirs),
-        made,
+        made: new_dirs,
     }))
 }
 

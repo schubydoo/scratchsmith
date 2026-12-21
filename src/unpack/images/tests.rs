@@ -61,11 +61,11 @@ fn multi_platform_archive(dir: &Path) -> PathBuf {
         serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" }),
     );
     blobs.extend(b);
-    let (armv7, b) = image("armv7", serde_json::json!({}));
+    let (nested, b) = image("armv7", serde_json::json!({}));
     blobs.extend(b);
     let inner = serde_json::to_vec(&serde_json::json!({
         "manifests": [{
-            "digest": armv7,
+            "digest": nested,
             "platform": { "os": "linux", "architecture": "arm", "variant": "v7" },
         }],
     }))

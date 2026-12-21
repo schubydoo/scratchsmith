@@ -376,11 +376,11 @@ fn in_child_with_fd_limit(test: &str, limit: u32) -> bool {
         .env(CHILD, "1")
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{text}");
+    let output = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{output}");
     assert!(
-        text.contains("1 passed"),
-        "the child must run the test: {text}"
+        output.contains("1 passed"),
+        "the child must run the test: {output}"
     );
     false
 }
