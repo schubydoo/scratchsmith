@@ -1672,7 +1672,10 @@ post-pack = [["./scripts/notify.sh"]]
   command on standard error before it runs. In GitHub Actions, a workflow command in hook
   output does nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)).
   Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
-  prints the command before the hook can mask anything.
+  prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
+  the whole output of a hook before it goes on, however slow the reader is. A process that the hook
+  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook,
+  and by up to 5 more at the end. To avoid this, send that process's output to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
@@ -1751,8 +1754,9 @@ If the filter then holds the start of a last line with no line break, that text 
 wait ended after 5 seconds, scratchsmith reports the loss. On standard output, it prints an error
 and exits 1. On standard error, it prints a warning and keeps its exit code. When the wait ended on
 the other process's text, scratchsmith reports nothing, because the filter cannot tell whose text
-the held line is. A usage error still exits 2. clap's own `--help`, `--version` and parse-error text
-keeps its own exit code.
+the held line is. A hook's output is the exception. All of it counts as the hook's, so a lost last
+line there always gets the warning. A usage error still exits 2. clap's own `--help`, `--version`
+and parse-error text keeps its own exit code.
 
 A container that a `run:` step starts with `docker run`, such as the [`:toolbox`
 image](#run-pack-in-a-container-the-toolbox-image), does not see the runner's variables, so pass

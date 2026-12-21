@@ -231,8 +231,9 @@ struct StreamRoute {
     // Standard output's only: a failed write there fails the run.
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
     pump: Pump,
-    // Earlier pumps that did not drain: a process still holds their pipes. The next archive
-    // waits for them again, and watches them while it is written.
+    // Earlier pumps that did not drain, a hook's included: a process still holds their pipes.
+    // The next archive and the end of the run wait for them again, and the archive watches them
+    // while it is written.
     undrained: Vec<Pump>,
 }
 
@@ -261,6 +262,8 @@ struct Progress {
     emptied_reads: AtomicU64,
     // Set while it holds the start of a line whose end has not come.
     held: AtomicBool,
+    // A hook's pump: all its text is the hook's, or of a process that the hook left behind.
+    hook: bool,
 }
 
 // After the swap, scratchsmith's own text left in the pipe fits in the largest pipe (1 MiB by
@@ -290,9 +293,10 @@ impl Progress {
     }
 
     // Text it read and never wrote, for a pump whose wait ended: the start of a line whose end
-    // never came. After holder text, that start may be the holder's, so it does not count.
+    // never came. After holder text, that start may be the holder's, so it does not count,
+    // except in a hook's output, where a process that the hook left behind counts too.
     fn unsent(&self) -> bool {
-        self.held.load(Ordering::SeqCst) && !self.holder_text()
+        self.held.load(Ordering::SeqCst) && (self.hook || !self.holder_text())
     }
 }
 
@@ -346,9 +350,11 @@ impl<W: Write> Lines<W> {
             n.break_line();
         }
         if let Some(progress) = &self.progress {
-            progress
-                .held
-                .store(!self.pending.is_empty(), Ordering::SeqCst);
+            // `n` can hold back a last `:` or `#` that is no command yet.
+            progress.held.store(
+                !(self.pending.is_empty() && n.held.is_empty()),
+                Ordering::SeqCst,
+            );
         }
         Ok(())
     }
@@ -395,7 +401,7 @@ fn write_counted(
 /// one pipe, read by the hook filter, which writes to the real standard error.
 pub struct HookOutput {
     writer: std::io::PipeWriter,
-    done: mpsc::Receiver<()>,
+    pump: Pump,
 }
 
 impl HookOutput {
@@ -407,12 +413,33 @@ impl HookOutput {
         ))
     }
 
-    /// Close this end of the pipe and wait for the filter to write the rest. A process the hook
-    /// left running may still hold the pipe, so the wait has a limit.
+    /// Close this end of the pipe and wait for the filter to write the rest, for as long as a
+    /// slow reader takes (TASK-664). A process the hook left running may still hold the pipe, so
+    /// the wait for its text has a limit. The end of the run then waits for the filter again, and
+    /// warns about a last line that it could not write.
     pub fn finish(self) {
-        let HookOutput { writer, done } = self;
+        let Some(pump) = self.end(DRAIN_WAIT) else {
+            return;
+        };
+        let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stderr) = &mut streams[1] {
+            stderr.undrained.push(pump);
+        }
+    }
+
+    // The pump back when it does not end. Its holder's text can still be the hook's last words
+    // (TASK-443), so that gets the rest of `wait`, and no more, or a heartbeat has no end.
+    fn end(self, wait: Duration) -> Option<Pump> {
+        let HookOutput { writer, pump } = self;
         drop(writer);
-        let _ = done.recv_timeout(Duration::from_secs(5));
+        pump.progress.mark_swap();
+        let start = std::time::Instant::now();
+        let pump = undrained(vec![pump], wait).pop()?;
+        let rest = wait.saturating_sub(start.elapsed());
+        match pump.done.recv_timeout(rest) {
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(pump),
+            _ => None,
+        }
     }
 }
 
@@ -422,21 +449,8 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let Some(sink) = HOOK_SINK.get() else {
         return Ok(None);
     };
-    let (reader, writer) = std::io::pipe()?;
-    let to = std::fs::File::from(sink.try_clone()?);
-    let (tx, done) = mpsc::channel();
-    // Must not read the environment: see the thread rule on `registry::registry_clients`.
-    std::thread::spawn(move || {
-        pump(
-            reader,
-            to,
-            Neutraliser::for_hooks(),
-            None,
-            &std::sync::Arc::default(),
-        );
-        let _ = tx.send(());
-    });
-    Ok(Some(HookOutput { writer, done }))
+    let (writer, pump) = start_filter(sink, Neutraliser::for_hooks(), None)?;
+    Ok(Some(HookOutput { writer, pump }))
 }
 
 /// Standard output and standard error, routed through [`Neutraliser`] until
@@ -524,20 +538,25 @@ fn start_pump(
     original: &OwnedFd,
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
 ) -> std::io::Result<(std::io::PipeWriter, Pump)> {
+    start_filter(original, Neutraliser::default(), failed)
+}
+
+fn start_filter(
+    original: &OwnedFd,
+    n: Neutraliser,
+    failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
+) -> std::io::Result<(std::io::PipeWriter, Pump)> {
     let (reader, writer) = std::io::pipe()?;
     let to = std::fs::File::from(original.try_clone()?);
     let (tx, done) = mpsc::channel();
-    let progress = Arc::new(Progress::default());
+    let progress = Arc::new(Progress {
+        hook: n.allow_mask,
+        ..Progress::default()
+    });
     let shown = Arc::clone(&progress);
     // Must not read the environment: see the thread rule on `registry::registry_clients`.
     std::thread::spawn(move || {
-        pump(
-            reader,
-            to,
-            Neutraliser::default(),
-            failed.as_deref(),
-            &shown,
-        );
+        pump(reader, to, n, failed.as_deref(), &shown);
         let _ = tx.send(());
     });
     Ok((writer, Pump { done, progress }))
@@ -1303,6 +1322,82 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_a_hook_left_writing_does_not_hold_the_hooks_end() {
+        // TASK-664: its text can be the hook's last words, so it gets the wait's limit, and no
+        // more. The filter then holds text that it never wrote, whose loss gets a warning.
+        use std::sync::atomic::AtomicBool;
+        let _serial = serial();
+        let sink = std::os::fd::OwnedFd::from(tempfile::tempfile().unwrap());
+        let (writer, pump) = super::start_filter(&sink, Neutraliser::for_hooks(), None).unwrap();
+        let mut held = writer.try_clone().unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = std::sync::Arc::clone(&stop);
+        // It gives up in the end, so a wait with no limit ends too, and fails below.
+        let beat = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !stopped.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+                held.write_all(b"beat").unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let hook = super::HookOutput { writer, pump };
+        let pump = hook.end(Duration::from_millis(500));
+        let pump = pump.expect("the wait went on until the process ended");
+        assert!(pump.progress.holder_text() && pump.progress.unsent());
+        stop.store(true, Ordering::SeqCst);
+        beat.join().unwrap();
+    }
+
+    #[test]
+    fn a_hooks_end_waits_for_a_slow_reader() {
+        // TASK-664: what scratchsmith writes next comes after the hook's output.
+        let _serial = serial();
+        let (mut real_reader, real_writer) = std::io::pipe().unwrap();
+        let sink = std::os::fd::OwnedFd::from(real_writer);
+        let (mut writer, pump) =
+            super::start_filter(&sink, Neutraliser::for_hooks(), None).unwrap();
+        // More than the real pipe holds. The write ends only once the filter took most of it.
+        let text = "a line of text\n".repeat(8000);
+        writer.write_all(text.as_bytes()).unwrap();
+        while !pump.progress.busy.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            let mut got = Vec::new();
+            real_reader.read_to_end(&mut got).unwrap();
+            got
+        });
+        let hook = super::HookOutput { writer, pump };
+        assert!(hook.end(Duration::from_millis(200)).is_none());
+        drop(sink);
+        assert!(reader.join().unwrap() == text.as_bytes());
+    }
+
+    #[test]
+    fn a_hooks_end_waits_for_the_last_words_of_a_process_it_left() {
+        // TASK-443: text after the pipe was empty ends the drain, but not the hook's wait.
+        let _serial = serial();
+        let sink = std::os::fd::OwnedFd::from(tempfile::tempfile().unwrap());
+        let (writer, pump) = super::start_filter(&sink, Neutraliser::for_hooks(), None).unwrap();
+        let mut held = writer.try_clone().unwrap();
+        let process = std::thread::spawn(move || {
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(300));
+                held.write_all(b"word ").unwrap();
+            }
+        });
+        let hook = super::HookOutput { writer, pump };
+        assert!(hook.end(Duration::from_secs(30)).is_none());
+        process.join().unwrap();
+        let mut sink = std::fs::File::from(sink);
+        let mut got = String::new();
+        sink.seek(std::io::SeekFrom::Start(0)).unwrap();
+        sink.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "word word word word ");
+    }
+
+    #[test]
     fn a_drain_waits_while_the_pump_writes() {
         // A pump held in a write to a slow reader is still making progress, so no timeout.
         let _serial = serial();
@@ -1791,13 +1886,14 @@ mod tests {
         let _serial = serial();
         let (mut real_reader, real_writer) = std::io::pipe().unwrap();
         // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
-        unsafe {
+        let size = unsafe {
             libc::fcntl(
                 std::os::fd::AsRawFd::as_raw_fd(&real_writer),
                 libc::F_SETPIPE_SZ,
                 4096,
             )
         };
+        assert_eq!(size, 4096, "{}", std::io::Error::last_os_error());
         let (mut writer, pump) =
             start_pump(&std::os::fd::OwnedFd::from(real_writer), None).unwrap();
         let text = "a line of text\n".repeat(2000);
@@ -1826,7 +1922,12 @@ mod tests {
     #[test]
     fn the_end_tells_which_stream_lost_a_line_that_a_holder_kept_from_ending() {
         let _serial = serial();
-        for (before, lost) in [(&b"no end"[..], true), (b"an end\n", false)] {
+        // The last one is all held back by the filter, as it can still turn into a command.
+        for (before, lost) in [
+            (&b"no end"[..], true),
+            (b"an end\n", false),
+            (b"an end\n##", true),
+        ] {
             let sink = tempfile::tempfile().unwrap();
             let (mut writer, pump) = start_pump(&std::os::fd::OwnedFd::from(sink), None).unwrap();
             writer.write_all(before).unwrap();

@@ -441,13 +441,23 @@ fn text_before_an_archive_on_stderr_is_written_out_first() {
     }
 }
 
+// A pipe that holds one page. In a bigger one, the output of the two tests below fits, and they
+// pass with no wait at all.
+fn one_page_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
+    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
+    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+    assert_eq!(size, 4096, "{}", std::io::Error::last_os_error());
+    (reader, writer)
+}
+
 #[test]
 fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     // TASK-655: the filter's pipe takes the whole output, so scratchsmith's own writes end at
     // once, and only the filter waits for this reader. Before, the filter's end waited 5 s for
     // it, then the run exited 0, and the rest of the output was lost.
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("a")).unwrap();
     std::fs::create_dir(tmp.path().join("b")).unwrap();
@@ -463,9 +473,7 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
         "{}",
         plain.stdout.len()
     );
-    let (mut reader, writer) = std::io::pipe().unwrap();
-    // SAFETY: fcntl on a pipe this test owns, with integer arguments only.
-    unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+    let (mut reader, writer) = one_page_pipe();
     let child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .current_dir(tmp.path())
         .args(["diff", "a", "b"])
@@ -491,17 +499,108 @@ fn a_reader_slower_than_the_filters_wait_still_gets_all_of_stdout() {
     };
     let out = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
-        assert!(
-            got == plain.stdout,
-            "{} of {} bytes",
-            got.len(),
-            plain.stdout.len()
-        );
-    } else {
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("error: "), "{stderr}");
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        got == plain.stdout,
+        "{} of {} bytes",
+        got.len(),
+        plain.stdout.len()
+    );
+}
+
+#[test]
+fn a_reader_slower_than_the_filters_wait_still_gets_all_of_a_hooks_output() {
+    // TASK-664: the hook's pipe takes its whole output, so the hook ends at once, and only the
+    // hook filter waits for this reader. Before, that wait ended after 5 s, the run exited 0,
+    // and the rest of the hook's output was lost with no word. The hook runs last, so nothing
+    // else on standard error keeps the run waiting.
+    use std::io::Read;
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let text: String = (0..400)
+        .map(|i| format!("line {i} {}\n", "x".repeat(80)))
+        .collect();
+    std::fs::write(tmp.path().join("text"), &text).unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npost-pack = [[\"cat\", \"text\"]]\n",
+    )
+    .unwrap();
+    let (mut reader, writer) = one_page_pipe();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    // Nothing is read for longer than a 5 s wait, or until a run that did not wait ends.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < until && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    let mut got = String::new();
+    reader.read_to_string(&mut got).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{got}");
+    assert!(
+        got.ends_with(&text),
+        "{} bytes of the hook's {}",
+        got.len(),
+        text.len()
+    );
+}
+
+#[test]
+fn a_hooks_last_line_that_a_process_it_left_keeps_from_ending_gets_a_warning() {
+    // TASK-664: the filter holds `no end` until its line ends, which the silent process prevents
+    // for longer than the run waits.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // In a file, as scratchsmith prints a hook's command.
+    std::fs::write(
+        tmp.path().join("hook.sh"),
+        "echo whole; printf 'no end'; sleep 60 & echo $! > holder\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"sh\", \"hook.sh\"]]\n",
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    // Standard error goes to a file, which has no end to wait for.
+    let file = tmp.path().join("stderr");
+    let status = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--config", "s.toml", "-n", "-o", "rootfs"])
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&file).unwrap())
+        .status()
+        .unwrap();
+    let took = start.elapsed();
+    let holder = std::fs::read_to_string(tmp.path().join("holder")).unwrap();
+    let killed = Command::new("kill").arg(holder.trim()).status().unwrap();
+    assert!(killed.success(), "the process ended before the run");
+    let stderr = std::fs::read_to_string(&file).unwrap();
+    assert!(status.success(), "{stderr}");
+    assert!(took.as_secs() < 40, "{took:?}");
+    assert!(stderr.contains("\nwhole\n"), "{stderr}");
+    assert!(!stderr.contains("no end"), "{stderr}");
+    assert!(
+        stderr.contains("warning: the output filter could not write the end of stderr"),
+        "{stderr}"
+    );
 }
 
 #[test]
