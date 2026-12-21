@@ -93,7 +93,8 @@ impl Plan {
     pub fn run(&self, stage: Stage, binary: &Path, report: Option<&Path>) -> Result<()> {
         let binary = std::path::absolute(binary)?;
         for argv in self.commands(stage) {
-            eprintln!("running the {stage} hook {argv:?}");
+            let shown = crate::display::quoted_list(argv);
+            eprintln!("running the {stage} hook {shown}");
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]).env(BINARY_ENV, &binary);
             match report {
@@ -102,14 +103,14 @@ impl Plan {
             };
             let status = crate::proc::run_streaming(
                 &mut command,
-                &format!("the {stage} hook {argv:?}"),
+                &format!("the {stage} hook {shown}"),
                 "a relative path in [hooks] is read from the directory where you run \
                  scratchsmith, and a bare name from PATH",
                 self.limit,
                 crate::proc::Output::Hook,
             )?;
             if !status.success() {
-                bail!("the {stage} hook {argv:?} failed ({status})");
+                bail!("the {stage} hook {shown} failed ({status})");
             }
         }
         Ok(())

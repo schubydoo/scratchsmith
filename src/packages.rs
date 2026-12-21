@@ -815,14 +815,20 @@ fn parse_records(stdout: &str) -> Result<Vec<(String, String)>> {
         // A stanza names the package bare. A qualified name here would take a second
         // qualifier below (`name:arch:arch`), so only one part is a name in this field.
         if name.contains(':') || !is_package_name(name) {
-            bail!("dpkg reported a package name that is not one: {name:?}");
+            bail!(
+                "dpkg reported a package name that is not one: {}",
+                crate::display::quoted(name)
+            );
         }
         // The second architecture of a name is qualified. The architecture goes into the
         // file name too, so it gets the same character check as the name.
         let file = if records.iter().any(|(f, _)| f == name) {
             let arch = field("Architecture").unwrap_or("unknown");
             if arch.contains(':') || !is_package_name(arch) {
-                bail!("dpkg reported an architecture that is not one: {arch:?}");
+                bail!(
+                    "dpkg reported an architecture that is not one: {}",
+                    crate::display::quoted(arch)
+                );
             }
             format!("{name}:{arch}")
         } else {

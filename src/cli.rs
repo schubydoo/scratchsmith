@@ -1113,7 +1113,12 @@ fn select_sink(flags: SinkFlags, request: &PackRequest) -> Result<crate::pack::S
     if let crate::pack::Sink::Push(reference) = &sink {
         reference
             .parse::<oci_client::Reference>()
-            .with_context(|| format!("invalid image reference {reference:?}"))
+            .with_context(|| {
+                format!(
+                    "invalid image reference {}",
+                    crate::display::quoted(reference)
+                )
+            })
             .map_err(usage)?;
         if request.opts.push_untagged {
             crate::registry::untagged_reference(reference).map_err(usage)?;
