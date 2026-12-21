@@ -127,10 +127,13 @@ struct Dlib {
 
 // The sonames that ldconfig caches for one directory, creating the soname links it would.
 fn search_dir(root: &Path, dir: &Path, machine: u16, signed: bool) -> Result<Vec<Vec<u8>>> {
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let Ok(listing) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
-    let mut names: Vec<_> = read.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+    let mut names: Vec<_> = listing
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .collect();
     names.sort();
 
     let mut dlibs: Vec<Dlib> = Vec::new();
@@ -663,15 +666,15 @@ fn skipped(name: &[u8]) -> bool {
 /// `_dl_cache_libcmp`: runs of digits compare as numbers and sort after other characters.
 /// `signed` is the target's C `char`, which decides how bytes above 0x7f compare.
 pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
-    let at = |s: &[u8], i: usize| -> i32 {
-        let c = s.get(i).copied().unwrap_or(0);
+    let at = |name: &[u8], pos: usize| -> i32 {
+        let byte = name.get(pos).copied().unwrap_or(0);
         if signed {
-            i32::from(c.cast_signed())
+            i32::from(byte.cast_signed())
         } else {
-            i32::from(c)
+            i32::from(byte)
         }
     };
-    let digit = |c: i32| (i32::from(b'0')..=i32::from(b'9')).contains(&c);
+    let digit = |ch: i32| (i32::from(b'0')..=i32::from(b'9')).contains(&ch);
     let (mut i, mut j) = (0, 0);
     while at(a, i) != 0 {
         let (c1, c2) = (at(a, i), at(b, j));
@@ -680,13 +683,15 @@ pub(crate) fn libcmp(a: &[u8], b: &[u8], signed: bool) -> Ordering {
                 return Ordering::Greater;
             }
             // C `int` arithmetic, wrapping as the compiled loader does.
-            let run = |s: &[u8], k: &mut usize| {
-                let mut v = 0i32;
-                while digit(at(s, *k)) {
-                    v = v.wrapping_mul(10).wrapping_add(at(s, *k) - i32::from(b'0'));
-                    *k += 1;
+            let run = |name: &[u8], pos: &mut usize| {
+                let mut value = 0i32;
+                while digit(at(name, *pos)) {
+                    value = value
+                        .wrapping_mul(10)
+                        .wrapping_add(at(name, *pos) - i32::from(b'0'));
+                    *pos += 1;
                 }
-                v
+                value
             };
             let (v1, v2) = (run(a, &mut i), run(b, &mut j));
             if v1 != v2 {
