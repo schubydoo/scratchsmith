@@ -1,0 +1,224 @@
+//! Bound what the tar crate reads of the OCI archive before `read_archive` sees an entry.
+
+use super::limits::{MAX_PIPE_BYTES, META_MAX};
+use std::io::Read;
+
+// The OCI archive as tar reads it, charging every byte tar takes to `max` (the archive budget),
+// headers and skipped entries too, and following the tar structure as it passes, so a meta entry
+// over `META_MAX` fails before tar reads its body (TASK-363). It walks the archive as tar 0.4
+// does: a PAX header's `size` sets the length of the next entry that is not an extension header,
+// a GNU sparse header's extension blocks come before its data, and the first zero block ends it.
+// Where tar itself refuses a header, it stops following, since tar stops there too.
+pub(super) struct TarGuard<R> {
+    inner: R,
+    read: u64,
+    max: u64,
+    pipe: bool,
+    // Where the next header or sparse extension block starts, while it still follows tar.
+    next: Option<u64>,
+    at: Block,
+    block: Vec<u8>,
+    // The body of a PAX header that tar is reading, and where its data ends.
+    pax: Option<(Vec<u8>, u64)>,
+    // A read PAX header that applies to the next entry: the `size` it sets, if any.
+    pending: Option<Option<u64>>,
+}
+
+#[derive(Clone, Copy)]
+enum Block {
+    Header,
+    // A GNU sparse extension block, with the blocks the chain may still take and the length of
+    // the data that follows the chain.
+    SparseExt { left: u64, size: u64 },
+}
+
+impl<R: Read> TarGuard<R> {
+    pub(super) fn new(inner: R, max: u64, pipe: bool) -> Self {
+        TarGuard {
+            inner,
+            read: 0,
+            max,
+            pipe,
+            next: Some(0),
+            at: Block::Header,
+            block: Vec::with_capacity(512),
+            pax: None,
+            pending: None,
+        }
+    }
+
+    // Follow `data`, the bytes tar just read, which end at `self.read`.
+    fn follow(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        let mut pos = self.read - data.len() as u64;
+        while !data.is_empty() {
+            let Some(next) = self.next else {
+                return Ok(());
+            };
+            if pos < next {
+                let n = usize::try_from(next - pos).map_or(data.len(), |gap| gap.min(data.len()));
+                if let Some((body, end)) = &mut self.pax {
+                    if pos < *end {
+                        let keep = usize::try_from(*end - pos).map_or(n, |left| left.min(n));
+                        body.extend_from_slice(&data[..keep]);
+                    }
+                }
+                pos += n as u64;
+                data = &data[n..];
+                continue;
+            }
+            let n = (512 - self.block.len()).min(data.len());
+            self.block.extend_from_slice(&data[..n]);
+            pos += n as u64;
+            data = &data[n..];
+            if self.block.len() == 512 {
+                let block = std::mem::take(&mut self.block);
+                match self.at {
+                    Block::Header => self.header(&block, pos)?,
+                    Block::SparseExt { left, size } => self.sparse_ext(&block, pos, left, size)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // A header block that ends at `end`.
+    fn header(&mut self, block: &[u8], end: u64) -> std::io::Result<()> {
+        if block.iter().all(|&b| b == 0) {
+            self.next = None;
+            return Ok(());
+        }
+        let header = tar::Header::from_byte_slice(block);
+        let sum = block[..148]
+            .iter()
+            .chain(&block[156..])
+            .fold(0u32, |a, &b| a + u32::from(b))
+            + 8 * 32;
+        let Ok(mut size) = header.entry_size() else {
+            self.next = None;
+            return Ok(());
+        };
+        if header.cksum().ok() != Some(sum) {
+            self.next = None;
+            return Ok(());
+        }
+        let kind = header.entry_type();
+        let recognized = header.as_gnu().is_some() || header.as_ustar().is_some();
+        let extension = kind.is_gnu_longname()
+            || kind.is_gnu_longlink()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions();
+        if let Some((body, _)) = self.pax.take() {
+            self.pending = Some(pax_size(&body));
+        }
+        if !extension {
+            if let Some(Some(pax)) = self.pending {
+                size = pax;
+            }
+        }
+        let buffered = recognized
+            && (kind.is_gnu_longname() || kind.is_gnu_longlink() || kind.is_pax_local_extensions());
+        if buffered && size > META_MAX {
+            let what = if kind.is_pax_local_extensions() {
+                "PAX header"
+            } else if kind.is_gnu_longname() {
+                "GNU long name"
+            } else {
+                "GNU long link"
+            };
+            return Err(std::io::Error::other(format!(
+                "refusing a {what} of {size} bytes in the OCI archive, over the limit of \
+                 {META_MAX}; an OCI layout's names are a few hundred bytes"
+            )));
+        }
+        if !buffered {
+            // tar hands this entry to `read_archive`, with any PAX header before it.
+            self.pending = None;
+        }
+        if recognized && kind.is_pax_local_extensions() {
+            self.pax = Some((Vec::new(), end + size));
+        }
+        if !buffered && kind.is_gnu_sparse() {
+            match header.as_gnu() {
+                Some(gnu) if gnu.is_extended() => {
+                    self.next = Some(end);
+                    self.at = Block::SparseExt {
+                        left: META_MAX / 512,
+                        size,
+                    };
+                    return Ok(());
+                }
+                Some(_) => {}
+                None => {
+                    self.next = None;
+                    return Ok(());
+                }
+            }
+        }
+        self.after(end, size);
+        Ok(())
+    }
+
+    // A sparse extension block that ends at `end`.
+    fn sparse_ext(&mut self, block: &[u8], end: u64, left: u64, size: u64) -> std::io::Result<()> {
+        if left == 0 {
+            return Err(std::io::Error::other(format!(
+                "refusing a GNU sparse entry in the OCI archive whose extension blocks run past \
+                 {META_MAX} bytes"
+            )));
+        }
+        // `isextended`, at byte 504 of an extension block.
+        if block[504] == 1 {
+            self.next = Some(end);
+            self.at = Block::SparseExt {
+                left: left - 1,
+                size,
+            };
+        } else {
+            self.after(end, size);
+        }
+        Ok(())
+    }
+
+    // The next header follows `size` bytes of data that start at `start`, padded to a block.
+    fn after(&mut self, start: u64, size: u64) {
+        self.at = Block::Header;
+        self.next = size
+            .checked_add(511)
+            .and_then(|padded| start.checked_add(padded & !511));
+    }
+}
+
+// The `size` a PAX header sets, read as tar 0.4 reads it: the first `size` record, and none
+// when a record before it is malformed or its value is not a number.
+fn pax_size(body: &[u8]) -> Option<u64> {
+    for record in tar::PaxExtensions::new(body) {
+        let record = record.ok()?;
+        if record.key() != Ok("size") {
+            continue;
+        }
+        return record.value().ok()?.parse().ok();
+    }
+    None
+}
+
+impl<R: Read> Read for TarGuard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > self.max {
+            return Err(std::io::Error::other(if self.pipe {
+                format!("the piped OCI archive runs past {MAX_PIPE_BYTES} bytes (16 GiB); refusing")
+            } else {
+                "the OCI archive grew while unpack read it; refusing".to_string()
+            }));
+        }
+        self.follow(&buf[..n])?;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;

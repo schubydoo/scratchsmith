@@ -1,0 +1,306 @@
+//! Read a whole layer before it changes anything, and refuse one that a container runtime would
+//! place another way.
+
+use super::blobs::SPOOL_BUF;
+use super::headers::{is_sparse, read_two_ways};
+use super::limits::{escape_tar_err, shown, MAX_IMAGE_PATH, SHOWN_MAX};
+use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+
+// An entry's path inside the image, read as tar reads it: leading `/` and `.` parts drop, and a
+// `..` part is refused loudly, since a silently-dropped entry ships a rootfs that does not match
+// the image.
+pub(super) fn entry_rel(path: &Path) -> Result<PathBuf> {
+    let mut rel = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(n) => rel.push(n),
+            Component::ParentDir => bail!(
+                "refusing to extract an entry that escapes the target: {}",
+                shown(path.display(), SHOWN_MAX)
+            ),
+            _ => {}
+        }
+    }
+    Ok(rel)
+}
+
+// A whiteout marker's path, cleaned inside the image root as Docker cleans it (Go's
+// `filepath.Clean`): `.` parts drop, and `..` takes back the part before it, so
+// `etc/../etc/.wh.keep` deletes `etc/keep` (TASK-250). A rooted path cannot climb above `/`,
+// so `/../etc/.wh.keep` is `/etc/.wh.keep`, and the leading `/` then drops as an entry's does.
+// A relative path whose `..` climbs above the root is refused, as Docker refuses it.
+pub(super) fn clean_marker_path(path: &Path) -> Result<PathBuf> {
+    let rooted = path.has_root();
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(n) => clean.push(n),
+            Component::ParentDir if !clean.pop() && !rooted => bail!(
+                "refusing a whiteout that leaves the image root: {}",
+                shown(path.display(), SHOWN_MAX)
+            ),
+            _ => {}
+        }
+    }
+    Ok(clean)
+}
+
+// What one layer holds, read before anything is written: its whiteout markers as stored, and
+// every other entry's path in the image with whether it is a directory, and where it first
+// comes in the tar and what it is there, since extraction goes in tar order.
+pub(super) struct LayerScan {
+    pub(super) markers: Vec<PathBuf>,
+    pub(super) entries: HashMap<PathBuf, LayerEntry>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lower {
+    Link,
+    Dir,
+    Other,
+}
+
+pub(super) struct LayerEntry {
+    // A directory at every point the layer adds the path, so a later directory entry does not
+    // hide an earlier file or symlink that a whiteout beneath it would act through (TASK-429).
+    pub(super) dir: bool,
+    pub(super) first: usize,
+    pub(super) first_dir: bool,
+}
+
+// A whiteout marker, matched on the name's bytes, so a name that is not UTF-8 is one too
+// (TASK-311, TASK-343).
+pub(super) fn is_marker(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.as_bytes().starts_with(b".wh."))
+}
+
+// Read one layer's tar end to end, refusing what the extraction would get wrong, and return
+// a `LayerScan` of it. A truncated entry fails as tar reads past it. tar stops at the
+// first zero block, but a reader that goes on (GNU tar `--ignore-zeros`) would find whatever
+// follows, so the rest must be zeros too. An entry with a `..` part, or a hard link whose name
+// climbs above the root, fails here too, before a whiteout deletes anything (TASK-255). A
+// sparse entry fails here, before any file is written: tar expands its holes, so a few header
+// bytes can claim any size on disk, and no layer writer emits one (Go's archive/tar, which
+// Docker and BuildKit use, cannot).
+pub(super) fn scan_layer<R: Read>(mut tar: R) -> Result<LayerScan> {
+    let mut whiteouts = Vec::new();
+    let mut entries: HashMap<PathBuf, LayerEntry> = HashMap::new();
+    for entry in tar::Archive::new(&mut tar).entries()? {
+        let mut e = entry.map_err(escape_tar_err).context("reading layer")?;
+        if read_two_ways(&mut e, "a layer")? {
+            continue;
+        }
+        let path = e.path()?.into_owned();
+        if path.as_os_str().len() > MAX_IMAGE_PATH {
+            bail!(
+                "refusing entry {} in a layer: its path runs past {MAX_IMAGE_PATH} bytes",
+                shown(path.display(), SHOWN_MAX)
+            );
+        }
+        let sparse = is_sparse(&mut e).with_context(|| {
+            format!(
+                "refusing a malformed PAX record on entry {} in a layer",
+                shown(path.display(), SHOWN_MAX)
+            )
+        })?;
+        if sparse {
+            bail!(
+                "refusing sparse entry {} in a layer",
+                shown(path.display(), SHOWN_MAX)
+            );
+        }
+        if is_marker(&path) {
+            whiteouts.push(path);
+        } else {
+            let rel = entry_rel(&path)?;
+            if e.header().entry_type().is_hard_link() {
+                hard_link_rel(&e, &path)?;
+            }
+            // The legacy form of a directory, as tar unpacks it (TASK-324).
+            let dir = e.header().entry_type().is_dir() || e.path_bytes().ends_with(b"/");
+            let first = entries.len();
+            entries
+                .entry(rel)
+                .and_modify(|seen| seen.dir &= dir)
+                .or_insert(LayerEntry {
+                    dir,
+                    first,
+                    first_dir: dir,
+                });
+        }
+    }
+    // `tar` now stands where tar stopped reading.
+    let mut rest = vec![0u8; SPOOL_BUF];
+    loop {
+        let n = match tar.read(&mut rest) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(anyhow::Error::from(e).context("reading layer")),
+        };
+        if rest[..n].iter().any(|&b| b != 0) {
+            bail!("layer has data after the end of its tar archive; refusing");
+        }
+    }
+    Ok(LayerScan {
+        markers: whiteouts,
+        entries,
+    })
+}
+
+// Refuse a layer whose whiteouts or entries a runtime places another way, before it changes
+// anything. Runtimes disagree here among themselves, so unpack shows no tree for it.
+// - An opaque marker at the image root (TASK-321): unpack cleared every lower layer, which an
+//   overlay runtime keeps.
+// - A marker and an entry for the same path, or beneath it (TASK-330): one runtime deletes the
+//   lower files and another merges them back.
+// - A marker beneath a symlink or file that this layer adds (TASK-347): unpack applied the
+//   marker before the layer's own entries existed.
+// - A marker or entry beneath a symlink that an earlier layer made (TASK-315): unpack followed
+//   it, where a runtime that extracts each layer on its own does not. This reads the path's text
+//   only, so an entry that reaches that link through the layer's own link is refused later, by
+//   the walk that makes its parent (TASK-430).
+pub(super) fn read_paths_two_ways(
+    dest: &Path,
+    entries: &HashMap<PathBuf, LayerEntry>,
+    markers: &[PathBuf],
+) -> Result<()> {
+    // Every entry and each directory above it, to find a marker that names one.
+    let mut held: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    for path in entries.keys() {
+        held.extend(path.ancestors().filter(|a| !a.as_os_str().is_empty()));
+    }
+    // What a path in the image was before this layer: a symlink, a directory, or neither.
+    // Cached, since many entries share their parents. Read only after every shorter part has
+    // passed, so the read never follows a lower link.
+    let mut lower: HashMap<PathBuf, Lower> = HashMap::new();
+    let mut lower_at = |rel: &Path| -> Lower {
+        *lower.entry(rel.to_path_buf()).or_insert_with(|| {
+            match std::fs::symlink_metadata(dest.join(rel)) {
+                Ok(m) if m.file_type().is_symlink() => Lower::Link,
+                Ok(m) if m.is_dir() => Lower::Dir,
+                _ => Lower::Other,
+            }
+        })
+    };
+    // The parts above `rel`, shortest first: `a`, `a/b` for `a/b/c`.
+    let above = |rel: &Path| -> Vec<PathBuf> {
+        let mut parts: Vec<PathBuf> = rel
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .collect();
+        parts.reverse();
+        parts
+    };
+    for marker in markers {
+        let shown_marker = || shown(marker.display(), SHOWN_MAX);
+        let parent = marker.parent().unwrap_or(Path::new(""));
+        let name = marker.file_name().map_or(&b""[..], |n| n.as_bytes());
+        if name == b".wh..wh..opq" && parent.as_os_str().is_empty() {
+            bail!(
+                "refusing a layer with an opaque whiteout at the image root ({}): runtimes \
+                 disagree on whether it clears the layers below",
+                shown_marker()
+            );
+        }
+        let stripped = &name[b".wh.".len().min(name.len())..];
+        if !stripped.is_empty() && stripped != b"." && stripped != b".." && name != b".wh..wh..opq"
+        {
+            let target = parent.join(OsStr::from_bytes(stripped));
+            if held.contains(target.as_path()) {
+                bail!(
+                    "refusing a layer that both deletes {} and holds an entry there: runtimes \
+                     disagree on whether the lower files stay",
+                    shown(target.display(), SHOWN_MAX)
+                );
+            }
+        }
+        for part in above(marker) {
+            if entries.get(&part).is_some_and(|e| !e.dir) {
+                bail!(
+                    "refusing whiteout {}: it lies beneath {}, which the same layer adds as a \
+                     file or symlink",
+                    shown_marker(),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+            if lower_at(&part) == Lower::Link {
+                bail!(
+                    "refusing whiteout {}: it lies beneath {}, a symlink from a lower layer, \
+                     which runtimes do not all follow",
+                    shown_marker(),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+        }
+    }
+    for (path, entry) in entries {
+        for part in above(path) {
+            // This layer replaces that path itself before the entry, so what lies beneath is
+            // its own. Made after it, the lower link is still there when the entry is written.
+            // A directory over a lower directory merges with it and keeps what lies beneath,
+            // so the deeper parts are checked as if the layer had not made it.
+            let replaced = entries.get(&part).is_some_and(|e| {
+                e.first < entry.first && (!e.first_dir || lower_at(&part) != Lower::Dir)
+            });
+            if replaced {
+                break;
+            }
+            if lower_at(&part) == Lower::Link {
+                bail!(
+                    "refusing entry {}: it lies beneath {}, a symlink from a lower layer, which \
+                     runtimes do not all follow",
+                    shown(path.display(), SHOWN_MAX),
+                    shown(part.display(), SHOWN_MAX)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// A hard link entry's link name and its path inside the image. tar refused a target outside
+// `dest`. A `..` that pops past the image root still fails, as it does for an entry. These
+// checks read only the name, so `scan_layer` runs them before the layer changes anything
+// (TASK-255). A symlink on the way is caught later, in pass 2.
+pub(super) fn hard_link_rel<R: Read>(
+    e: &tar::Entry<'_, R>,
+    path: &Path,
+) -> Result<(PathBuf, PathBuf, OsString)> {
+    let Some(src) = e.link_name().map_err(escape_tar_err)? else {
+        bail!(
+            "hard link {} has no target",
+            shown(path.display(), SHOWN_MAX)
+        );
+    };
+    let shown_src = || shown(src.display(), SHOWN_MAX);
+    let mut rel = PathBuf::new();
+    for part in src.components() {
+        match part {
+            Component::Normal(n) => rel.push(n),
+            Component::ParentDir if !rel.pop() => {
+                bail!("refusing a hard link to {} outside the target", shown_src())
+            }
+            _ => {}
+        }
+    }
+    let Some(name) = rel.file_name().map(OsStr::to_os_string) else {
+        bail!("refusing a hard link to {}, the target itself", shown_src());
+    };
+    rel.pop();
+    Ok((src.into_owned(), rel, name))
+}
+
+#[cfg(test)]
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping, and the lib build without cfg(test) still checks production code.
+#[allow(clippy::disallowed_methods)]
+mod tests;
