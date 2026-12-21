@@ -82,6 +82,7 @@ A breaking change to any of these requires a new **major** version. This page is
       it exited `0`. When the wait ends on the other process's text, the run reports nothing,
       because the filter cannot tell whose text the held line is. This shipped as a fix under the
       wrong-exit-`0` rule. The same loss on standard error gets a warning and keeps the exit code.
+      For a hook's output, that holds also when the wait ended on the other process's text.
     - History: up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for
       reading (`1< file`) lost its output and still exited `0`. From 2.6.5, such a run exits `1`
       with `error: writing stdout failed:`. That covers `pack --oci-archive /dev/stdout 1< file`

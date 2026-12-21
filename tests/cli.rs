@@ -3425,6 +3425,9 @@ fn watch_packs_again_when_the_binary_changes() {
                 "--watch",
             ])
             .arg(&app)
+            // Under Actions each stream has a filter of its own, so the "watching" line on stderr
+            // can come before the report on stdout.
+            .env_remove("GITHUB_ACTIONS")
             .stdout(std::fs::File::create(&stdout_path).unwrap())
             .stderr(std::fs::File::create(&stderr_path).unwrap())
             .spawn()
