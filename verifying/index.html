@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!--
+    docs.yml publishes a copy at /scratchsmith/<page>/ for each page of docs/. The site keeps its
+    pages under a version, so a link with no version was a 404, and published release notes hold
+    such links. The script keeps the #anchor, which a meta refresh drops.
+  -->
+  <title>Scratchsmith</title>
+  <link rel="canonical" href="https://schubydoo.github.io/scratchsmith/latest/verifying/">
+  <noscript>
+    <meta http-equiv="refresh" content="1; url=../latest/verifying/">
+  </noscript>
+  <script>
+    window.location.replace("../latest/verifying/" + window.location.search + window.location.hash);
+  </script>
+</head>
+<body>
+  Redirecting to <a href="../latest/verifying/">the latest version of this page</a>…
+</body>
+</html>
