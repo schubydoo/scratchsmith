@@ -2275,6 +2275,72 @@ fn a_musl_pack_refuses_glibc_only_options_and_runs_no_ldconfig() {
     );
 }
 
+// TASK-742. `graph` reports a library of another arch in the words of `pack`, and still exits 0.
+// `pack` refuses a musl program with `--sysroot`, so there only `graph` can say it.
+#[test]
+fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .output()
+            .expect("run scratchsmith");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    for musl in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let app = if musl {
+            build_musl_app(&dir)
+        } else {
+            build_fixture(&dir, "app", "-Wl,--enable-new-dtags")
+        };
+        let lib = dir.join("libfoo.so.1");
+        let mut bytes = std::fs::read(&lib).unwrap();
+        // e_machine is the little-endian u16 at offset 18 of the ELF header.
+        bytes[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+        std::fs::write(&lib, bytes).unwrap();
+        let (app, root) = (app.to_str().unwrap(), dir.to_str().unwrap());
+
+        let rootfs = dir.join("rootfs");
+        let (_, stderr) = run(&["pack", "-n", "-o", rootfs.to_str().unwrap(), app]);
+        let of_pack: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .filter(|line| line.contains("which is a 64-bit RISCV library"))
+            .collect();
+        assert_eq!(of_pack.len(), 1, "musl {musl}: {stderr}");
+        let effect = if musl {
+            "musl does not check the machine of a library, so the program can fail to start"
+        } else {
+            "the loader will not load it and the image cannot start"
+        };
+        assert!(of_pack[0].contains(effect), "{}", of_pack[0]);
+
+        let mut graphs = vec![vec!["graph", app]];
+        if musl {
+            let interp = read_elf_info(Path::new(app)).unwrap().interpreter.unwrap();
+            let loader = dir.join(interp.trim_start_matches('/'));
+            std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+            std::fs::copy(&interp, loader).unwrap();
+            graphs.push(vec!["graph", "--sysroot", root, app]);
+        }
+        for args in graphs {
+            let (text, _) = run(&args);
+            let line = format!("\nwarning: {}\n", of_pack[0]);
+            assert!(text.ends_with(&line), "{args:?}: {text}");
+            let (json, _) = run(&[&args[..], &["--format", "json"]].concat());
+            let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(report["warnings"], serde_json::json!(of_pack), "{args:?}");
+        }
+    }
+}
+
 // `graph` and `lint` name the libc for a musl binary, and lint says it cannot read fortify,
 // so `--fail-on no-fortify` warns there (plan 025, D12 and D13).
 #[test]

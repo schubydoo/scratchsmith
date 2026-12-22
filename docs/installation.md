@@ -95,6 +95,9 @@ Pull the signed image:
 docker pull ghcr.io/schubydoo/scratchsmith:latest
 ```
 
+From v2.7.0 on, each release is also on Docker Hub, as `docker.io/scratchsmith/scratchsmith`. It has
+the same tags and the same digests. A release reaches GHCR first.
+
 `:latest` is a minimal `FROM scratch` image. It runs every subcommand that needs no external
 tool, `index` included. It does **not** run `pack`, because a scratch image carries none of the
 tools `pack` needs. To run `pack` inside a container, pull
