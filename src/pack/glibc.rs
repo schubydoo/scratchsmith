@@ -1,17 +1,18 @@
-//! The glibc version gaps: the `GLIBC_` versions that a packed object needs and the staged
-//! libraries do not define.
+//! The version gaps that glibc's loader refuses: the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions
+//! that a packed object needs and the staged libraries do not define.
 
 use super::object_of;
 use crate::display;
-use crate::resolver;
+use crate::resolver::{self, release_after};
 use std::collections::HashMap;
 use std::path::Path;
 
 // Resolution matches sonames, not symbol versions, so a binary built against a newer glibc
 // than this host's resolves, stages and packs, and then ld.so refuses to start it ("version
-// `GLIBC_2.38' not found"). Read the `GLIBC_` versions that the binary and each staged library
-// need, and warn for each one the staged object it names does not define. A warning, not a
-// failure: failing would change the exit code, which the v2 line keeps.
+// `GLIBC_2.38' not found"). A C++ binary and libstdc++ are the same case (TASK-701). Read the
+// versions that the binary and each staged library need, and warn for each one the staged object
+// it names does not define. A warning, not a failure: failing would change the exit code, which
+// the v2 line keeps.
 // `objects` is the binary and each added file, as named to the user, with the versions from the
 // one read of it. Nothing is read here: a library's versions, and the loader's, are the ones the
 // resolver read (TASK-455, TASK-614).
@@ -39,8 +40,12 @@ pub(super) fn glibc_version_warnings(
     glibc_gaps(&objects, &provided)
 }
 
-// One warning for each object that needs a `GLIBC_` version its named object does not
-// define, naming the highest such version. An object it names that is not staged is skipped:
+const GLIBC: &str = "GLIBC_";
+// glibc's own versions, and the two sets of libstdc++. Each set has an order of its own.
+const FAMILIES: [&str; 3] = [GLIBC, "GLIBCXX_", "CXXABI_"];
+
+// One warning for each object and family where the object needs a version its named object does
+// not define, naming the highest such version. An object it names that is not staged is skipped:
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
 // is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
 // accepts any version from it.
@@ -48,12 +53,13 @@ fn glibc_gaps(
     objects: &[(&Path, &resolver::SymbolVersions)],
     provided: &HashMap<String, &[String]>,
 ) -> Vec<String> {
-    let staged = provided.get("libc.so.6").and_then(|defined| {
+    let newest = |file: &str, family: &str| {
+        let defined = provided.get(file)?;
         defined
             .iter()
-            .filter_map(|v| resolver::glibc_release(v))
+            .filter_map(|v| release_after(family, v))
             .max()
-    });
+    };
     let dotted = |release: &[u32]| {
         release
             .iter()
@@ -62,30 +68,40 @@ fn glibc_gaps(
             .join(".")
     };
     let mut warnings = Vec::new();
-    for (path, versions) in objects {
+    let checks = objects
+        .iter()
+        .flat_map(|(path, versions)| FAMILIES.map(|family| (path, versions, family)));
+    for (path, versions, family) in checks {
         let missing = versions.needed.iter().filter(|(file, version)| {
-            version.starts_with("GLIBC_")
+            version.starts_with(family)
                 && provided
                     .get(file)
                     .is_some_and(|defined| !defined.is_empty() && !defined.contains(version))
         });
-        // The highest numbered version names the glibc to pack on. A name with no number
+        // The highest numbered version names the library to pack with. A name with no number
         // (`GLIBC_ABI_DT_RELR`) is reported only when it is the only one missing.
         let Some((file, version)) =
-            missing.max_by_key(|(_, version)| resolver::glibc_release(version))
+            missing.max_by_key(|(_, version)| release_after(family, version))
         else {
             continue;
         };
-        let staged_note = staged
-            .as_ref()
+        let number = release_after(family, version);
+        // libc.so.6 names glibc's release, whichever of its files lacks the version.
+        let holder = if family == GLIBC { "libc.so.6" } else { file };
+        let newest = newest(holder, family);
+        let version = display::escape_for_display(version);
+        let file = display::escape_for_display(file);
+        let staged_note = newest
             .map(|r| {
                 format!(
-                    " (the newest version the staged libc.so.6 defines is GLIBC_{})",
-                    dotted(r)
+                    " (the newest version the staged {} defines is {family}{})",
+                    display::escape_for_display(holder),
+                    dotted(&r)
                 )
             })
             .unwrap_or_default();
-        let fix = match resolver::glibc_release(version) {
+        let fix = match number {
+            _ if family != GLIBC => format!("Pack on a host whose {file} defines {version}"),
             Some(r) => format!("Pack on a host whose glibc is {} or newer", dotted(&r)),
             None => "Pack on a host with a newer glibc".to_string(),
         };
@@ -93,8 +109,6 @@ fn glibc_gaps(
             "{} needs {version} from {file}, which the staged {file} does not define{staged_note}, \
              so it will not start. {fix}",
             display::printable(path),
-            version = display::escape_for_display(version),
-            file = display::escape_for_display(file),
         ));
     }
     warnings
@@ -147,7 +161,7 @@ pub(super) mod tests {
                     ("ld-linux-x86-64.so.2", "GLIBC_2.3"),
                 ]),
             ),
-            // Not glibc's, and from a file this pack did not stage: neither is checked here.
+            // From files this pack did not stage: neither is checked here.
             (
                 PathBuf::from("/app/cxx"),
                 versions(&[
@@ -188,6 +202,60 @@ pub(super) mod tests {
         let odd = vec![(Path::new("/app/a\nb"), &odd_versions)];
         let warnings = glibc_gaps(&odd, &provided);
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_libstdcxx_version_the_staged_one_lacks_warns_once_per_family() {
+        let dir = tempfile::tempdir().unwrap();
+        let cxx = "libstdc++.so.6";
+        let staged = [
+            "libstdc++.so.6",
+            "GLIBCXX_3.4",
+            "GLIBCXX_3.4.9",
+            "GLIBCXX_3.4.30",
+            "GLIBCXX_LDBL_3.4",
+            "CXXABI_1.3",
+            "CXXABI_1.3.13",
+            "CXXABI_TM_1",
+        ];
+        let res = with_read_libs(dir.path(), vec![(cxx, read_object(None, &[], &staged))]);
+        let warn = |needed: &[&str]| {
+            let needed: Vec<_> = needed.iter().map(|v| (cxx, *v)).collect();
+            let read = read_object(None, &needed, &[]);
+            glibc_version_warnings(&[(Path::new("/app"), &read.versions)], &res)
+        };
+        // Every version is there, the names with no number too.
+        assert_eq!(warn(&staged[1..]), Vec::<String>::new());
+        // By number, 3.4.32 is above 3.4.4. Each family has its own line.
+        assert_eq!(
+            warn(&[
+                "GLIBCXX_3.4.32",
+                "GLIBCXX_3.4.4",
+                "CXXABI_1.3.15",
+                "CXXABI_FLOAT128",
+            ]),
+            [
+                "/app needs GLIBCXX_3.4.32 from libstdc++.so.6, which the staged libstdc++.so.6 \
+                 does not define (the newest version the staged libstdc++.so.6 defines is \
+                 GLIBCXX_3.4.30), so it will not start. Pack on a host whose libstdc++.so.6 \
+                 defines GLIBCXX_3.4.32",
+                "/app needs CXXABI_1.3.15 from libstdc++.so.6, which the staged libstdc++.so.6 \
+                 does not define (the newest version the staged libstdc++.so.6 defines is \
+                 CXXABI_1.3.13), so it will not start. Pack on a host whose libstdc++.so.6 \
+                 defines CXXABI_1.3.15",
+            ]
+        );
+        // A missing name with no number still stops the start.
+        let float = warn(&["CXXABI_1.3", "CXXABI_FLOAT128"]);
+        assert_eq!(float.len(), 1, "{float:?}");
+        assert!(
+            float[0].starts_with("/app needs CXXABI_FLOAT128 from libstdc++.so.6,"),
+            "{float:?}"
+        );
+        // A version name is the file's own text, so it is escaped.
+        let odd = warn(&["CXXABI_\x1b[2J"]);
+        assert!(odd[0].contains("needs CXXABI_\\u{1b}[2J from"), "{odd:?}");
+        assert!(!odd[0].contains('\x1b'), "{odd:?}");
     }
 
     #[test]
