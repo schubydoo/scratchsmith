@@ -9,9 +9,9 @@ name: Docs
 #     opt-in via the selector and carries a version-warning banner.
 # After each deploy it also writes a redirect page at the site root for every page of `latest`
 # (mike/page-redirect.html), so a link with no version, such as /scratchsmith/usage/, still works.
-# The build writes llms.txt into each version (scripts/llms_txt.py). The same step copies the one of
-# `latest` to the site root, with links to `latest`.
-# Pull requests only build with --strict (link/config validation), never deploy.
+# The build writes llms.txt into each version (scripts/llms_txt.py). The redirect step also copies
+# the one of `latest` to the site root, with links to `latest`.
+# Pull requests only build with --strict (link, config and llms.txt validation), never deploy.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
 # Scorecard). pip caching is deliberately NOT used (a cache-poisoning vector in
