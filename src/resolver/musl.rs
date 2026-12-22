@@ -3,10 +3,11 @@
 //! (`resolve_musl_library`), so the glibc walk in `resolver.rs` runs as before.
 
 use super::{
-    arch_effect, arch_fits, arch_label, arch_of, canonical_in, dirs_for_display, exists_in,
-    find_lib, from_build, is_bare, load_interpreter, locate, names_token, open_in, push_unique,
-    refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
-    Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
+    arch_effect, arch_fits, arch_label, arch_of, build_include_hint, canonical_in,
+    dirs_for_display, exists_in, find_lib, from_build, is_bare, load_interpreter, locate,
+    names_token, open_in, push_unique, refuse_unless_library, refuse_unless_regular, reroot,
+    DepEdge, ElfInfo, GoblinSource, Hit, Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib,
+    StartFile, Sysroot, WalkItem,
 };
 use crate::display::{escape_for_display, printable};
 use anyhow::{bail, Result};
@@ -571,8 +572,10 @@ impl<'a> MuslWalk<'a> {
         let root = self.root();
         let declared = i < object.declared;
         let built = from_build(&self.resolution.build_includes, name, declared);
-        let found = built.map(|at| (at, None));
-        let found = found.or_else(|| self.find(object, name));
+        let found = match built {
+            Some(at) => exists_in(root, &at).then_some((at, None)),
+            None => self.find(object, name),
+        };
         let walked = found.and_then(|(found, system_dir)| {
             let real = canonical_in(root, &found)?;
             Some((Hit { real, found }, system_dir))
@@ -663,6 +666,10 @@ impl<'a> MuslWalk<'a> {
                  written. {fix}",
                 escape_for_display(name)
             );
+            push_unique(&mut self.resolution.hints, hint);
+        }
+        if from_build(&self.resolution.build_includes, name, declared).is_some() {
+            let hint = build_include_hint(name, self.root());
             push_unique(&mut self.resolution.hints, hint);
         }
         push_unique(&mut self.resolution.missing, name.to_owned());

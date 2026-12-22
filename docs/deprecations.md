@@ -49,7 +49,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 | [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
-| [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, that names a file from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot`, the absolute path of a copy in the root |
+| [A relative `--include` path with `pack go`](#go-relative-include) (or in the `include` key), such as `--include ../../lib/libplugin.so`, which is read from the temporary directory of the build | 2.7.0 | Read from `/usr/local/bin` | The absolute path that the warning names, or with `--sysroot`, the absolute path of a copy in the root |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
@@ -238,10 +238,9 @@ from starting.
 
 `--include` reads a relative path from the directory of the binary. `pack go` builds the program in
 a new directory under `$TMPDIR`, or `/tmp`, so `../../lib/libplugin.so` is `/tmp/lib/libplugin.so` by
-default. Every local user can put a file there. 2.x still reads the path there, with or without
-`--cgo`, and warns. If no file is there, 2.7.0 and later read the path from `/usr/local/bin`, the
-program's directory in the image, with no warning. 3.0 reads it only from there, as
-`pack github` does.
+default. Every local user can put a file there. 2.x still reads the path only there, with or without
+`--cgo`, and warns when it names a file. 3.0 reads it from `/usr/local/bin`, the program's directory
+in the image, as `pack github` does.
 
 An absolute path has the same meaning in 2.x and 3.0. With `--sysroot`, it is read under the root,
 so first copy the file into the root.

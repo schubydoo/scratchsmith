@@ -936,6 +936,7 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
         .unwrap();
     assert!(built.status.success(), "{built:?}");
     std::os::unix::fs::symlink("libfoo.so.1", at("temp/lib/libfoo.so")).unwrap();
+    std::os::unix::fs::symlink("lib", at("temp/liblink")).unwrap();
     std::fs::write(at("fetch.toml"), "include = [\"../../lib/libfoo.so\"]\n").unwrap();
     let modcache = at("modcache");
     let pack = |name: &str, args: &[&str]| {
@@ -954,6 +955,10 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
             .output()
             .unwrap();
         let said = stderr(&out);
+        if name == "missing" {
+            assert_eq!(out.status.code(), Some(1), "{said}");
+            return (vec![], said);
+        }
         assert!(out.status.success(), "{name}: {said}");
         (layer_digests(&archive), said)
     };
@@ -976,6 +981,22 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
         assert_eq!(same, layers, "{args:?}");
         assert!(said.contains(&instead), "{args:?}: {said}");
     }
+    let twice = [relative, relative].concat();
+    let (_, said) = pack("twice", &twice);
+    assert_eq!(said.matches("is relative").count(), 1, "{said}");
+    // A directory link on the path stays in the image.
+    let by_link = at("temp/liblink/libfoo.so");
+    let (layers, _) = pack("absolute-link", &["--include", &by_link]);
+    let (same, said) = pack("relative-link", &["--include", "../../liblink/libfoo.so"]);
+    assert_eq!(same, layers);
+    assert!(said.contains(&by_link), "{said}");
+    let (_, said) = pack("missing", &["--include", "../../lib/libmiss.so"]);
+    let hint =
+        "note: the --include (or `include` key) path \"../../lib/libmiss.so\" is relative, so it \
+                is read from the temporary directory of the Go build, and it names no file there. \
+                Write an absolute path instead\n";
+    assert!(said.contains(hint), "{said}");
+    assert!(!said.contains("deprecated"), "{said}");
     let root = at("root");
     let (_, said) = pack("sysroot", &[&relative[..], &["--sysroot", &root]].concat());
     let copy = "Copy the file into the --sysroot root and write its absolute path instead";

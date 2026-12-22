@@ -504,7 +504,7 @@ fn read_binary(real: &Path, shown: &Path, opts: &PackOptions) -> Result<(StartFi
     let (mut start, bytes) = resolver::read_start(root, real, shown)?;
     if let Some(source) = &opts.source {
         start.place_at(root, &source.image_path);
-        // Up to 2.6.5 a relative `--include` was read from there. `pack github` is newer.
+        // 2.x reads a relative `--include` from there. `pack github` never did.
         if source.report.ecosystem == crate::fetch::Ecosystem::Go {
             start.built_at = Some(real.to_path_buf());
         }
@@ -3406,13 +3406,8 @@ mod tests {
         relative_includes_of_a_go_program("musl-gcc", true);
     }
 
-    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
-        let version = std::process::Command::new(compiler)
-            .arg("--version")
-            .output();
-        required!(version.ok(), "no cc or no musl-gcc");
-        let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // A program and libraries in `base`, as `pack go` leaves them. Returns the roots to pack against.
+    fn plant_libraries_to_include(compiler: &str, musl: bool, base: &Path) -> Vec<Root> {
         for dir in [
             "scratchsmith-x",
             "lib",
@@ -3433,6 +3428,7 @@ mod tests {
         let shared = ["-shared", "-fPIC"];
         cc("int foo(void) { return 0; }", &shared, "lib/libfoo.so");
         cc("int bar(void) { return 0; }", &shared, "lib/libbar.so");
+        std::os::unix::fs::symlink("lib", base.join("liblink")).unwrap();
         // A DT_NEEDED without the directory.
         let bar = ["-L", &at("lib"), "-Wl,--no-as-needed", "-lbar"];
         let needs_bar = [&shared[..], &bar].concat();
@@ -3455,8 +3451,20 @@ mod tests {
             // The file of the build's directory wins over this one.
             let other = "int foo(void) { return 1; } int other;";
             cc(other, &shared, "root/usr/local/lib/libfoo.so");
+            cc(other, &shared, "root/usr/local/lib/libthere.so");
             sysroots.push(Root::new(base.join("root")));
         }
+        sysroots
+    }
+
+    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+        let version = std::process::Command::new(compiler)
+            .arg("--version")
+            .output();
+        required!(version.ok(), "no cc or no musl-gcc");
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let sysroots = plant_libraries_to_include(compiler, musl, &base);
         for (n, sysroot) in sysroots.into_iter().enumerate() {
             let packed = |program: &str, include: &str, source| {
                 let opts = PackOptions {
@@ -3470,7 +3478,7 @@ mod tests {
                 let result = pack(&program, &opts, Sink::Rootfs(out.path().into()));
                 let staged = crate::walk(out.path()).into_iter().flatten();
                 let mut staged: Vec<_> = staged
-                    .filter(|e| e.file_type().is_file())
+                    .filter(|e| !e.file_type().is_dir())
                     .filter_map(|e| {
                         let name = e.path().strip_prefix(out.path()).ok()?.to_owned();
                         let ours = Path::new("/").join(name);
@@ -3488,6 +3496,13 @@ mod tests {
                 Ok(vec![lib("libfoo.so")]),
                 "{n}"
             );
+            // The program can open the library by the path that names it, directory link included.
+            let linked = base.join("liblink/libfoo.so");
+            assert_eq!(
+                packed("tool", "../liblink/libfoo.so", go()),
+                Ok(vec![lib("libfoo.so"), linked]),
+                "{n}"
+            );
             // Its own search path is that of the same file by its absolute path.
             assert_eq!(
                 packed("tool", "../lib/libown.so", go()),
@@ -3495,7 +3510,30 @@ mod tests {
                 "{n}"
             );
             // The program itself ships in any case.
-            assert_eq!(packed("tool", "./tool", go()), Ok(vec![]), "{n}");
+            for &ecosystem in Ecosystem::ALL {
+                let source = Some(fetched_by(ecosystem));
+                assert_eq!(packed("tool", "./tool", source), Ok(vec![]), "{n}");
+            }
+            // One path has one meaning: no file there is no file, also when the image's place has one.
+            let err = packed("tool", "../lib/libthere.so", go()).unwrap_err();
+            let read = format!("(read as \"{}\")", lib("libthere.so").display());
+            assert!(err.contains(&read), "{n}: {err}");
+            let opts = PackOptions {
+                sysroot: sysroot.clone(),
+                source: go(),
+                ..PackOptions::default()
+            };
+            let program = base.join("scratchsmith-x/tool");
+            let (start, _) = read_binary(&program, &program, &opts).unwrap();
+            let there = ["../lib/libthere.so".to_owned()];
+            let walked = resolver::resolve_start(&start, &opts.sysroot(), &there).unwrap();
+            let hint = walked.hints.join(" ");
+            assert!(hint.contains("Write an absolute path"), "{n}: {hint}");
+            assert_eq!(hint.contains("in the --sysroot root"), n == 1, "{hint}");
+            if n == 1 {
+                let github = Some(fetched_by(Ecosystem::Github));
+                packed("tool", "../lib/libthere.so", github).unwrap();
+            }
             for (program, include, missing) in [
                 ("tool", "../lib/libinherits.so", "libbar.so"),
                 ("needs", "../lib/libfoo.so", "../lib/libfoo.so"),

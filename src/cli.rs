@@ -435,9 +435,9 @@ pub struct PackArgs {
     #[arg(long = "symlinks", value_name = "MODE")]
     pub symlinks: Option<crate::stager::SymlinkMode>,
     /// Force-stage an extra library (soname or path), e.g. a dlopen'd plugin; repeatable.
-    /// A relative path starts at the directory of the binary's real file, or at
-    /// `/usr/local/bin` for a program from a source. For `go`, a file that it names from the
-    /// temporary directory of the build comes first, which is deprecated.
+    /// A relative path starts at the directory of the binary's real file. For `github`, that is
+    /// `/usr/local/bin`. For `go`, it is the temporary directory of the build, which is
+    /// deprecated, so write an absolute path there.
     #[arg(long = "include", value_name = "LIB")]
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
