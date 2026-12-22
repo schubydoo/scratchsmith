@@ -1909,7 +1909,8 @@ fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
     // A killed test run runs no guard, so the registry ends by itself and `--rm` removes it with
-    // its volume. The limit is far above what a test needs.
+    // its volume. The limit is far above what a test needs. A test that
+    // passes it sees refused connections.
     let up = Command::new("docker")
         .args(["run", "-d", "--rm", "--name", name, "-p", publish])
         .args(["--entrypoint", "timeout", REGISTRY, "600"])
