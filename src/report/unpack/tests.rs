@@ -57,5 +57,5 @@ fn a_privileged_path_reads_differently_from_every_other_name() {
     let (path, mode, warning) = shown(b"/a\xfe", 0o2011);
     assert_eq!((path.as_str(), mode.as_str()), (r"/a\xfe", "2011"));
     assert!(warning.contains("\"/a\u{fffd}\" (mode 2011,"), "{warning}");
-    assert_eq!(shown("/caf\u{e9}".as_bytes(), 0o4755).0, "/caf\u{e9}");
+    assert_eq!(shown("/\u{e9}".as_bytes(), 0o4755).0, "/\u{e9}");
 }
