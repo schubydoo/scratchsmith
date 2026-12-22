@@ -20,21 +20,20 @@ use std::sync::{Mutex, PoisonError};
 
 mod common;
 use common::{
-    cc, cc_available, docker_args, docker_available, fake_tools, grype_available, own_name,
+    cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
     skip_optional, skip_required, small_fixture, strip_available, syft_available, tool_available,
-    upx_available, DockerCleanup, FAKE_SYFT,
+    unique_name, upx_available, DockerCleanup, FAKE_SYFT,
 };
 
-// The Docker tests of one process pack the same binary into the same derived tag, so they must
-// not run concurrently or one test's cleanup deletes another's image. Serialize them. `own_name`
-// keeps the tag apart from the one of another process.
+// One Docker test of a process at a time: they share the daemon, and the smoke runs have time
+// limits. `own_name` keeps their image tags apart.
 static DOCKER: Mutex<()> = Mutex::new(());
 
 fn docker_lock() -> std::sync::MutexGuard<'static, ()> {
     DOCKER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// The tag `pack` derives from the name of `bin`, for a test whose guard must exist before the pack.
+// The tag `pack` derives from the name of `bin`.
 fn derived_tag(bin: &Path) -> String {
     let name = bin.file_name().unwrap().to_str().unwrap();
     format!("scratchsmith/{name}:packed")
@@ -201,6 +200,7 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
         add_files: vec![scratchsmith::stager::AddFile {
             src: own,
             dst: "/etc/ssl/cert.pem".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -208,6 +208,48 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
     let pem = out.join("etc/ssl/cert.pem");
     assert!(!std::fs::symlink_metadata(&pem).unwrap().is_symlink());
     assert_eq!(std::fs::read(&pem).unwrap(), b"my roots");
+}
+
+#[test]
+fn ca_certs_packs_with_an_added_file_or_link_above_a_bundle_link() {
+    // TASK-726. Both packs worked before the links existed.
+    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let tmp = tempfile::tempdir().unwrap();
+    let own = tmp.path().join("own");
+    std::fs::write(&own, b"mine").unwrap();
+    let link = tmp.path().join("certs");
+    std::os::unix::fs::symlink("/etc/ssl/certs", &link).unwrap();
+    let stage = |src: &Path, dst: &str, out: &str| {
+        let out = tmp.path().join(out);
+        let opts = PackOptions {
+            extras: RuntimeExtras {
+                ca_certs: true,
+                ..Default::default()
+            },
+            add_files: vec![scratchsmith::stager::AddFile {
+                src: src.into(),
+                dst: dst.into(),
+                bare: false,
+            }],
+            symlinks: scratchsmith::stager::SymlinkMode::Preserve,
+            ..Default::default()
+        };
+        let report = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap();
+        let mut warnings = report.warnings;
+        warnings.retain(|w| w.contains("is not linked to the CA bundle"));
+        (out, warnings)
+    };
+    let (out, warnings) = stage(&own, "/etc/pki", "file");
+    assert_eq!(std::fs::read(out.join("etc/pki")).unwrap(), b"mine");
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+
+    // Rocky's link, the other way round. The bundle's link lands beside the bundle, not in /etc/pki.
+    let (out, warnings) = stage(&link, "/etc/pki/tls/certs", "link");
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_link(out.join("etc/ssl/certs/ca-bundle.crt")).unwrap(),
+        Path::new("ca-certificates.crt")
+    );
 }
 
 #[test]
@@ -288,6 +330,7 @@ fn add_binary_refuses_a_file_that_is_not_an_elf() {
         add_binaries: vec![AddFile {
             src: script.clone(),
             dst: "/run.sh".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -304,6 +347,7 @@ fn add_binary_refuses_a_file_that_is_not_an_elf() {
         add_binaries: vec![AddFile {
             src: tmp.path().join("missing"),
             dst: "/missing".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -327,6 +371,7 @@ fn add_binary_copies_a_symlinked_program_whatever_symlinks_says() {
         add_binaries: vec![AddFile {
             src: link,
             dst: "/bin/my-id".into(),
+            bare: false,
         }],
         symlinks: scratchsmith::stager::SymlinkMode::Preserve,
         ..Default::default()
@@ -682,7 +727,7 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         return;
     }
     let _g = docker_lock();
-    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
+    let (_own, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
     let opts = PackOptions {
         extras: RuntimeExtras {
             init: true,
@@ -694,7 +739,6 @@ fn init_wraps_the_entrypoint_with_tini_and_still_runs() {
         .expect("pack --init")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     // Entrypoint is wrapped so tini is pid 1.
     let ep = Command::new("docker")
@@ -727,7 +771,7 @@ fn a_tmp_image_lets_the_default_user_create_a_file_in_tmp() {
         return;
     }
     let _g = docker_lock();
-    let (_dir, touch) = own_name(touch);
+    let (_own, touch) = own_name(touch);
     let touch_in_tmp = |tmp: bool| {
         let opts = PackOptions {
             extras: RuntimeExtras {
@@ -772,7 +816,7 @@ fn an_added_bash_runs_in_the_image_with_no_include() {
         return;
     }
     let _g = docker_lock();
-    let (_dir, fixture) = own_name(fixture);
+    let (_own, fixture) = own_name(fixture);
     let opts = PackOptions {
         add_binaries: vec![AddFile::parse("/usr/bin/bash:/bin/bash").unwrap()],
         ..Default::default()
@@ -781,7 +825,6 @@ fn an_added_bash_runs_in_the_image_with_no_include() {
         .expect("pack id with bash added")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
     let run = Command::new("docker")
         .args([
             "run",
@@ -856,12 +899,11 @@ fn packs_a_binary_that_runs_in_docker() {
         return;
     }
     let _g = docker_lock();
-    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
+    let (_own, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
     let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack should succeed")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     let run = Command::new("docker")
         .args(["run", "--rm", &tag, "--version"])
@@ -901,12 +943,11 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
         return;
     }
     let _g = docker_lock();
-    let (_dir, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
+    let (_own, bin) = own_name(Path::new(env!("CARGO_BIN_EXE_scratchsmith")));
     let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack should succeed")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     let run = Command::new("docker")
         .args(["run", "--rm", "--network", "none", "--read-only", &tag])
@@ -1092,8 +1133,8 @@ fn upx_packed_image_smoke_runs() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_dir, bin) = own_name(bin);
     let _g = docker_lock();
+    let (_own, bin) = own_name(bin);
     // upx compresses the binary; smoke:true runs the image once and bails if the loader could
     // not start it — so a successful return proves the compressed image still starts.
     let opts = PackOptions {
@@ -1101,12 +1142,8 @@ fn upx_packed_image_smoke_runs() {
         smoke: true,
         ..Default::default()
     };
-    // The tag is derived from the binary's name, so the guard exists before the pack: a
-    // failed smoke run returns an error with the image already loaded.
-    let tag = derived_tag(&bin);
-    let _image = DockerCleanup::image(&tag);
     let report = scratchsmith::pack::run(&bin, &opts).expect("upx pack + smoke-run should succeed");
-    assert_eq!(report.tag.as_deref(), Some(tag.as_str()));
+    assert_eq!(report.tag, Some(derived_tag(&bin)));
     assert_eq!(report.smoke_ok, Some(true));
     assert!(report.size.upx, "size report should flag upx");
 }
@@ -1122,7 +1159,7 @@ fn image_config_is_reflected_in_docker_inspect() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_dir, bin) = own_name(bin);
+    let (_own, bin) = own_name(bin);
     let cfg = ImageConfig {
         entrypoint: vec![],
         cmd: vec!["--version".into()],
@@ -1142,7 +1179,6 @@ fn image_config_is_reflected_in_docker_inspect() {
     .expect("pack")
     .tag
     .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     let inspect = |fmt: &str| {
         let out = Command::new("docker")
@@ -1173,7 +1209,7 @@ fn config_file_applies_and_cli_overrides_it() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_dir, fixture) = own_name(fixture);
+    let (_own, fixture) = own_name(fixture);
     let packed = fixture.to_str().unwrap(); // the (small) binary to pack
     let tag = &derived_tag(&fixture);
     let tmp = tempfile::tempdir().unwrap();
@@ -1184,8 +1220,7 @@ fn config_file_applies_and_cli_overrides_it() {
     )
     .unwrap();
 
-    // Config only: values come from the file. The guard exists before the pack, so a failed
-    // pack or assertion still removes the image.
+    // Config only: values come from the file.
     let first = DockerCleanup::image(tag);
     let ok = Command::new(bin)
         .args(["pack", "--config", toml.to_str().unwrap(), packed])
@@ -1217,7 +1252,6 @@ fn config_file_applies_and_cli_overrides_it() {
     drop(first);
 
     // CLI --user and --label override the config values (a non-empty CLI list replaces).
-    let _second = DockerCleanup::image(tag);
     let cli = Command::new(bin)
         .args([
             "pack",
@@ -1258,12 +1292,11 @@ fn smoke_run_passes_for_a_plain_binary() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_dir, bin) = own_name(bin);
+    let (_own, bin) = own_name(bin);
     let tag = scratchsmith::pack::run(&bin, &PackOptions::default())
         .expect("pack")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     // `id` with no args prints `uid=…` — proves the smoke-run mechanism starts the binary.
     let outcome = smoke_run(Runtime::Docker, &tag, None, &[], 15).expect("smoke run");
@@ -1289,19 +1322,15 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
         skip_required("sleep not present");
         return;
     }
-    let (_dir, sleep) = own_name(sleep);
+    let (_own, sleep) = own_name(sleep);
     let tag = scratchsmith::pack::run(&sleep, &PackOptions::default())
         .expect("pack sleep")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
-    // Declared after the image guard, so it runs first: a container that still runs keeps
-    // `rmi -f` from removing the image.
-    let _smoke = SmokeContainers(std::process::id());
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
-    let left = SmokeContainers::ids(std::process::id()).unwrap();
+    let left = smoke_containers(&tag);
     assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
     assert_eq!(outcome.code, None, "{outcome:?}");
     assert!(!outcome.loader_failed(), "{outcome:?}");
@@ -1325,30 +1354,24 @@ fn a_smoke_run_that_exits_125_asks_docker_whether_the_container_started() {
     std::fs::write(&src, "int main(void) { return 125; }\n").unwrap();
     let built = tmp.path().join("exit125");
     cc(&[src.as_os_str(), "-o".as_ref(), built.as_os_str()]);
-    let (_dir, bin) = own_name(&built);
-    let name = bin.file_name().unwrap().to_str().unwrap();
-    let _image = DockerCleanup::image(&format!("scratchsmith/{name}:packed"));
+    let (_own, bin) = own_name(&built);
+    let tag = derived_tag(&bin);
     // Docker finds no user of that name in the image, so it makes the container and stops there.
     for (extra, code, warns) in [
         (&[][..], 0, false),
         (&["--user", "nosuchuser"][..], 0, true),
         (&["--entrypoint", "/missing"][..], 1, false),
     ] {
-        let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "--smoke"])
             .args(extra)
             .arg(&bin)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
+            .output()
             .unwrap();
-        let pid = pack.id();
-        let _smoke = SmokeContainers(pid);
-        let out = pack.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{extra:?}: {stderr}");
         assert_eq!(stderr.contains("exited 125"), warns, "{extra:?}: {stderr}");
-        let left = SmokeContainers::ids(pid).unwrap();
+        let left = smoke_containers(&tag);
         assert!(left.is_empty(), "{extra:?} left a container: {left:?}");
     }
 }
@@ -1368,9 +1391,8 @@ fn a_sigterm_during_a_smoke_run_leaves_no_container() {
         skip_required("sleep not present");
         return;
     }
-    let (_dir, sleep) = own_name(sleep);
-    let name = sleep.file_name().unwrap().to_str().unwrap();
-    let _image = DockerCleanup::image(&format!("scratchsmith/{name}:packed"));
+    let (_own, sleep) = own_name(sleep);
+    let tag = derived_tag(&sleep);
     let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--smoke", "--cmd", "600"])
         .arg(&sleep)
@@ -1378,53 +1400,78 @@ fn a_sigterm_during_a_smoke_run_leaves_no_container() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let pid = pack.id();
-    let _smoke = SmokeContainers(pid);
     // The pack ends at its 15 s limit by itself, so this ends too.
     let mut seen = false;
     while !seen && pack.try_wait().unwrap().is_none() {
-        seen = !SmokeContainers::ids(pid).unwrap().is_empty();
+        seen = !smoke_containers(&tag).is_empty();
     }
     let _ = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
+        .args(["-TERM", &pack.id().to_string()])
         .status();
     let status = pack.wait().unwrap();
     assert!(seen, "no smoke container was seen");
     assert_eq!(status.signal(), Some(15), "{status}");
-    let left = SmokeContainers::ids(pid).unwrap();
+    let left = smoke_containers(&tag);
     assert!(left.is_empty(), "a container was left: {left:?}");
 }
 
-// Removes the smoke containers of the scratchsmith process with this pid on drop.
-struct SmokeContainers(u32);
-
-impl SmokeContainers {
-    // Look only for that process's smoke containers (smoke_run names them
-    // scratchsmith-smoke-<pid>-<random>). The image is reproducible, so an ancestor filter also
-    // matched a parallel run of this test from another checkout, and its `rm -f` killed that
-    // run's container before its limit: exit 137 there, "a container was left" here (TASK-568).
-    fn ids(pid: u32) -> std::io::Result<Vec<String>> {
-        let out = Command::new("docker")
-            .args([
-                "ps",
-                "-aq",
-                "--filter",
-                &format!("name=scratchsmith-smoke-{pid}-"),
-            ])
-            .output()?;
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(String::from)
-            .collect())
-    }
+// The containers made from the image `tag`. Not by an ancestor filter: the image is reproducible, so
+// that also matches the containers of a parallel run of this test (TASK-568).
+fn smoke_containers(tag: &str) -> Vec<String> {
+    let out = Command::new("docker")
+        .args(["ps", "-a", "--format", "{{.Image}} {{.Names}}"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "docker ps failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| line.split_once(' ').is_some_and(|(image, _)| image == tag))
+        .map(String::from)
+        .collect()
 }
 
-impl Drop for SmokeContainers {
-    fn drop(&mut self) {
-        // No unwrap: a panic here during another panic aborts, and the image guard never runs.
-        for id in Self::ids(self.0).unwrap_or_default() {
-            drop(DockerCleanup::container(&id));
+// A fake docker logs what it is asked to do, so this test needs no daemon.
+#[test]
+fn a_killed_test_leaves_no_image() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    const LOG: &str = "SCRATCHSMITH_CLEANUP_LOG";
+    if std::env::var_os(LOG).is_some() {
+        let _image = DockerCleanup::image("scratchsmith/killed-test:packed");
+        // The whole process group, as nextest does.
+        let _ = Command::new("/bin/sh")
+            .args(["-c", "kill -KILL 0"])
+            .status();
+        unreachable!("SIGKILL did not end the test");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log");
+    let docker = r#"echo "$*" >> "$SCRATCHSMITH_CLEANUP_LOG"
+[ "$1" = ps ] && printf 'other-tag 1\nscratchsmith/killed-test:packed 2\nid-of-scratchsmith/killed-test:packed 3\n'"#;
+    // The cleanup outlives this test, so its PATH never leads to the real docker.
+    let tools = [
+        ("docker", docker),
+        ("sh", r#"exec /bin/sh "$@""#),
+        ("cat", "exec /bin/cat"),
+        ("sleep", r#"exec /bin/sleep "$@""#),
+    ];
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["a_killed_test_leaves_no_image", "--exact"])
+        .env("PATH", fake_tools_dir(tmp.path(), &tools))
+        .env(LOG, &log)
+        .process_group(0)
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{status}");
+    let want =
+        "ps -a --format {{.Image}} {{.ID}}\nrm -f -v 2\nrmi -f scratchsmith/killed-test:packed\n";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let got = std::fs::read_to_string(&log).unwrap_or_default();
+        if got == want {
+            break;
         }
+        assert!(std::time::Instant::now() < deadline, "{got}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -1443,12 +1490,11 @@ fn smoke_run_proves_nss_lookups_work_in_image() {
         skip_required("getent not present");
         return;
     }
-    let (_dir, getent) = own_name(getent);
+    let (_own, getent) = own_name(getent);
     let tag = scratchsmith::pack::run(&getent, &PackOptions::default())
         .expect("pack getent")
         .tag
         .unwrap();
-    let _image = DockerCleanup::image(&tag);
 
     let outcome =
         smoke_run(Runtime::Docker, &tag, None, &["hosts", "localhost"], 15).expect("smoke run");
@@ -1718,8 +1764,8 @@ fn engine_load_sink_via_pack() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_dir, bin) = own_name(bin);
-    let tag = scratchsmith::pack::pack(
+    let (_own, bin) = own_name(bin);
+    scratchsmith::pack::pack(
         &bin,
         &PackOptions::default(),
         scratchsmith::pack::Sink::EngineLoad,
@@ -1727,7 +1773,6 @@ fn engine_load_sink_via_pack() {
     .expect("engine-load sink")
     .tag
     .expect("an image tag");
-    let _image = DockerCleanup::image(&tag);
 }
 
 // TASK-564: a link to busybox named `id`. busybox picks its applet from the name it runs as, so
@@ -1750,10 +1795,10 @@ fn a_link_to_busybox_warns_and_its_fix_runs_the_applet() {
     let tmp = tempfile::tempdir().unwrap();
     let id = tmp.path().join("id");
     std::os::unix::fs::symlink(busybox, &id).unwrap();
-    // The link must be named `id`, so the pack's own tag is the same in every process. Load the
-    // image under a tag of this process instead.
+    // The link must be named `id`, so the pack's own tag is the same in every run. Load the
+    // image under a tag of this run instead.
     let archive = tmp.path().join("image.tar");
-    let tag = format!("scratchsmith/id-applet-{}:packed", std::process::id());
+    let tag = format!("scratchsmith/{}:packed", unique_name("id-applet"));
     let run = |opts: &PackOptions| {
         let sink = scratchsmith::pack::Sink::OciArchive(archive.clone());
         let report = scratchsmith::pack::pack(&id, opts, sink).unwrap();
@@ -1952,8 +1997,7 @@ fn signing_path(dir: &Path) -> std::ffi::OsString {
 fn registry_digest(port: u16, repo: &str, tag: &str) -> String {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    // A response that kept the socket open would hang the test, and a killed test runs no
-    // cleanup guard.
+    // A response that kept the socket open would hang the test.
     s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
     write!(
@@ -1981,23 +2025,20 @@ const REGISTRY: &str =
     "docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 
 // Starts the throwaway registry `name` on a loopback port and waits until it serves. Returns its
-// guard and the port. The container's name holds the pid and Docker picks the port, so the tests
-// of another checkout on the same daemon have their own registry. A failed `docker run` (the
+// guard and the port. The container's name is unique and Docker picks the port, so the tests of
+// another checkout on the same daemon have their own registry. A failed `docker run` (the
 // pull needs the network) skips the test, and a registry that never serves panics. Call it with
 // `docker_lock()` held, so the guard runs before the lock is released.
 fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
-    let name = &format!("{name}-{}", std::process::id());
-    let _ = Command::new("docker")
-        .args(["rm", "-f", "-v", name])
-        .output();
+    let name = &unique_name(name);
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
     // registry serves the image that the test later checks.
     let publish = "127.0.0.1::5000";
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
-    // A killed test run runs no guard, so the registry ends by itself and `--rm` removes it with
-    // its volume. The limit is far above what a test needs. A test that runs longer sees refused
-    // connections.
+    // A test run whose whole container is killed runs no guard, so the registry ends by itself and
+    // `--rm` removes it with its volume. The limit is far above what a test needs. A test that runs
+    // longer sees refused connections.
     let up = Command::new("docker")
         .args(["run", "-d", "--rm", "--name", name, "-p", publish])
         .args(["--entrypoint", "timeout", REGISTRY, "600"])
@@ -2165,7 +2206,10 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let Some((mut cleanup, port)) = start_registry("ss-test-reg") else {
         return;
     };
-    let reference = &*format!("localhost:{port}/scratchsmith/test:v1");
+    // Unique, as a later registry can get the same port, and the image is reproducible: the cleanup
+    // of this run must not remove what another run pulled.
+    let repo = &*unique_name("scratchsmith/test");
+    let reference = &*format!("localhost:{port}/{repo}:v1");
 
     let report = scratchsmith::pack::pack(
         bin,
@@ -2185,7 +2229,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     .expect("re-push should succeed (blobs already present)");
 
     // The `--push` flag path through the CLI (a distinct tag on the same registry).
-    let cli_ref = &*format!("localhost:{port}/scratchsmith/test:cli");
+    let cli_ref = &*format!("localhost:{port}/{repo}:cli");
     let cli = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--push", cli_ref, bin.to_str().unwrap()])
         .output()
@@ -2202,7 +2246,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("asked");
     let sbom = tmp.path().join("sbom.json");
-    let signed_ref = &*format!("localhost:{port}/scratchsmith/test:signed");
+    let signed_ref = &*format!("localhost:{port}/{repo}:signed");
     let signed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args([
             "pack",
@@ -2223,8 +2267,8 @@ fn push_to_local_registry_is_pullable_and_runnable() {
         "cli --push --sign failed: {}",
         String::from_utf8_lossy(&signed.stderr)
     );
-    let digest = registry_digest(port, "scratchsmith/test", "signed");
-    let by_digest = format!("localhost:{port}/scratchsmith/test@{digest}");
+    let digest = registry_digest(port, repo, "signed");
+    let by_digest = format!("localhost:{port}/{repo}@{digest}");
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         format!(
@@ -2234,10 +2278,9 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     );
 
     // The pushed image pulls and runs, by the digest the registry stored for the tag.
-    let (repo_ref, tag) = reference.rsplit_once(':').unwrap();
-    let repo = repo_ref.split_once('/').unwrap().1;
-    let by_digest = format!("{repo_ref}@{}", registry_digest(port, repo, tag));
-    cleanup.0.push(docker_args(&["rmi", "-f", &by_digest]));
+    let digest = registry_digest(port, repo, "v1");
+    let by_digest = format!("localhost:{port}/{repo}@{digest}");
+    cleanup.add(&format!("docker rmi -f '{by_digest}'"));
     let pull = Command::new("docker")
         .args(["pull", &by_digest])
         .output()

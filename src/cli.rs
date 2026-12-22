@@ -328,10 +328,10 @@ pub struct PackArgs {
     /// Fail the pack if grype finds a vuln at or above this severity (implies --scan).
     #[arg(long = "scan-fail-on", value_enum, value_name = "SEVERITY")]
     pub scan_fail_on: Option<crate::supplychain::Severity>,
-    /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from
-    /// /etc/ssl/cert.pem). Read from the first of these that exists:
+    /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, with links from the paths where
+    /// the TLS clients of other distributions look). Read from the first of these that exists:
     /// /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt,
-    /// /etc/ssl/certs/ca-bundle.crt.
+    /// /etc/ssl/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem.
     #[arg(long = "ca-certs")]
     pub ca_certs: bool,
     /// Add the resolved local timezone (/etc/localtime).
@@ -366,8 +366,8 @@ pub struct PackArgs {
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
     /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
-    /// host (or the other way round). A file under it sits in the image without the prefix.
-    /// Not with --cgo.
+    /// host (or the other way round). A file under it sits in the image without the prefix,
+    /// but until 3.0 an --add-file or --add-binary SRC with no DST keeps it. Not with --cgo.
     #[arg(long = "sysroot", value_name = "DIR")]
     pub sysroot: Option<PathBuf>,
     /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
@@ -719,11 +719,8 @@ fn run_command(command: Command) -> Result<()> {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
             // stderr, so the JSON on stdout stays parseable. The path is archive text.
-            for path in &report.stripped_setid {
-                crate::stderr::line(format_args!(
-                    "warning: cleared the setuid/setgid bit on {}",
-                    crate::unpack::shown_archive_text(path)
-                ));
+            for path in &report.privileged_paths {
+                crate::stderr::line(format_args!("warning: {}", path.warning()));
             }
             emit(&report, format)?;
             Ok(())

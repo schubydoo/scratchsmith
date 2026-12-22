@@ -35,29 +35,53 @@ A breaking change to any of these requires a new **major** version. This page is
   of them are required, their defaults and accepted values, and the names of the outputs and what
   each one holds. The rules for a flag hold for an input. The CLI contract covers what you put in
   `args`. `version` keeps its form (a tag or `latest`), but which releases the action accepts
-  follows the security exception below. The `report` output follows the rule for `--format json`.
+  follows the security exception below. The action passes a new CLI flag by default only to a
+  release that has it. The `report` output follows the rule for `--format json`.
 - **Exit codes**:
     - `0` on success.
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
       error from clap, or a refusal made after the parse. Examples are `--watch --format json`,
       `pack` with no binary, and a config value that conflicts with a flag.
-    - `1` on any other failure, such as a failed pack. A failed write of a command's output to
-      standard output is a failure too, under GitHub Actions or not. scratchsmith then prints
-      `error: writing stdout failed: <reason>` on standard error and exits `1`. Both come at the end
-      of the command, so a push still completes. Outside Actions, `pack --watch` prints the line
-      after each round whose report it could not write, and goes on. Under Actions, it does not
-      print the line while it watches. An archive written to standard output (`pack --oci-archive
-      /dev/stdout`) is the exception. A failed write of it fails the pack at once with `error:
-      writing the OCI archive ...`, and the exit is still `1`. A watch ended by Ctrl-C ends by that
-      signal (or, as PID 1, its `128`+n exit). A run that already exits `2` for a usage error still
-      exits `2`. A write to a closed pipe counts too: after `head` exits, the next write into
-      `| head` fails. clap's own text (`--help`, `--version` and a parse error) is not covered and
-      keeps its own exit code. Up to 2.6.4, outside Actions, such a write ended the run with a
-      panic, which in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
-      That abort was a crash, not an exit code the contract promises. A failed write of a message to
-      standard error does not change the exit code, under GitHub Actions or not.
+    - `1` on any other failure, such as a failed pack.
+    - A failed write of a command's output to standard output is a failure too, under GitHub Actions
+      or not. scratchsmith then prints `error: writing stdout failed: <reason>` on standard error and
+      exits `1`. Both come at the end of the command, so a push still completes.
+        - Outside Actions, `pack --watch` prints the line after each round whose report it could not
+          write, and goes on. Under Actions, it does not print the line while it watches. A watch
+          ended by Ctrl-C ends by that signal (or, as PID 1, its `128`+n exit).
+        - An archive written to standard output (`pack --oci-archive /dev/stdout`) is the exception.
+          A failed write of it fails the pack at once with `error: writing the OCI archive ...`, and
+          the exit is still `1`.
+        - A run that already exits `2` for a usage error still exits `2`.
+        - A write to a closed pipe counts too: after `head` exits, the next write into `| head`
+          fails.
+        - clap's own text (`--help`, `--version` and a parse error) is not covered and keeps its own
+          exit code.
+        - Outside GitHub Actions, from 2.6.5, a run with standard output open only for reading
+          (`1< file`) exits `1` with `error: writing stdout failed:`. That covers
+          `pack --oci-archive /dev/stdout 1< file` too. It still writes the whole archive to the
+          file, but its report is lost, so it exits `1`. A closed standard output
+          (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
+        - Under GitHub Actions, the wait at the end for scratchsmith's own output filter: from 2.6.5,
+          scratchsmith waits for as long as a slow reader takes. A process that scratchsmith started
+          can still hold the stream open. If it does, the wait ends after 5 seconds with no progress,
+          or at once when the filter can tell that it gets text from that process. After the 5
+          seconds, the filter can still hold the start of a last line of standard output with no line
+          break. Such a run exits `1` with an error. When the wait ends on
+          the other process's text, the run reports nothing, because the filter cannot tell whose
+          text the held line is. The same loss on standard error keeps the exit code and gets a
+          warning, unless the run prints the error for standard output. For a hook's output, that
+          holds also when the wait ended on the other process's text.
+        - A failed write of a message to standard error does not change the exit code, under GitHub
+          Actions or not.
+    - `pack --smoke --runtime nerdctl`: from 2.7.0, a run that nerdctl ends with exit code `1` exits
+      `1` if nerdctl's messages show that the container never started.
+    - Config files: for `scratchsmith.toml` the `0`/`1`/`2` rule holds. A value that parses and is then
+      refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
+      exits `1`, for example a value of the wrong type or an unknown key. A nested
+      `[profile.a.profile.b]` table is refused when the file loads, so it exits `1` too.
 
-  The exceptions and history:
+  The exceptions (the [history](#history-of-the-exit-codes) is below):
     - Signals: a run ended by a signal sent to scratchsmith (not a crash's own SIGABRT) still
       ends by that signal. New: as PID 1 of a pid namespace, where the kernel drops that
       signal, it exits `128` plus the signal number, once a tool or hook has started. This is
@@ -65,40 +89,71 @@ A breaking change to any of these requires a new **major** version. This page is
     - `pack go` exception: one command-line refusal exits `1`. If no file named `go` exists,
       `pack go` with no source exits `1`. A file of that name can be packed, so this counts as a
       missing file.
-    - History: before 2.0.0, a refusal made after the parse exited `1`. That change is a 2.0.0
-      break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
-      refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
-    - History: in 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to
-      standard output did not fail the run. When scratchsmith wrote nothing more, the run exited
-      `0`, and the output was lost. When it wrote again, the run aborted (SIGABRT, which a shell
-      reports as `134`). That abort was a crash, not an exit code the contract promises. From 2.6.4
-      both cases exit `1`. That covers a closed pipe too. In a step with `pipefail`, such as
-      `shell: bash`, `scratchsmith ... | head` or `| grep -q` passed before when scratchsmith
-      wrote nothing after the failed write, as with an output small enough to fit in the pipe of
-      scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case shipped as
-      a fix under the wrong-exit-`0` rule.
-    - History: in 2.6.0 to 2.6.4, under GitHub Actions, scratchsmith waited at most 5 seconds at the
-      end for its output filter to write the rest of the output. A reader slower than that lost the
-      rest, and the run still exited `0`. From 2.6.5, scratchsmith waits for as long as a slow
-      reader takes. A process that scratchsmith started can still hold the stream open. If it does,
-      the wait ends after 5 seconds with no progress, or at once when the filter can tell that it
-      gets text from that process. After the 5 seconds, the filter can still hold the start of a
-      last line of standard output with no line break. Such a run now exits `1` with an error, where
-      it exited `0`. When the wait ends on the other process's text, the run reports nothing,
-      because the filter cannot tell whose text the held line is. This shipped as a fix under the
-      wrong-exit-`0` rule. The same loss on standard error keeps the exit code and gets a
-      warning, unless the run prints the error for standard output.
-      For a hook's output, that holds also when the wait ended on the other process's text.
-    - History: up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for
-      reading (`1< file`) lost its output and still exited `0`. From 2.6.5, such a run exits `1`
-      with `error: writing stdout failed:`. That covers `pack --oci-archive /dev/stdout 1< file`
-      too. It still writes the whole archive to the file, but its report is lost, so it exits `1`
-      where it exited `0`. This shipped as a fix under the wrong-exit-`0` rule. A closed standard
-      output (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
-    - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
-      refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
-      exits `1`, for example a value of the wrong type or an unknown key. A nested
-      `[profile.a.profile.b]` table is refused when the file loads, so it exits `1` too.
+
+### History of the exit codes
+
+<details>
+<summary>Before 2.0.0: a refusal made after the parse</summary>
+
+Before 2.0.0, a refusal made after the parse exited `1`. That change is a 2.0.0 break. It had no
+deprecation cycle, because 1.x promised only a non-zero code for these refusals. The 2.0.0 migration
+notes in [docs/deprecations.md](docs/deprecations.md) list it.
+
+</details>
+
+<details>
+<summary>2.6.0 to 2.6.3, under GitHub Actions: a failed write to standard output</summary>
+
+In 2.6.0 to 2.6.3, under GitHub Actions, a failed write of a command's output to standard output did
+not fail the run. When scratchsmith wrote nothing more, the run exited `0`, and the output was lost.
+When it wrote again, the run aborted (SIGABRT, which a shell reports as `134`). That abort was a
+crash, not an exit code the contract promises. From 2.6.4 both cases exit `1`. That covers a closed
+pipe too. In a step with `pipefail`, such as `shell: bash`, `scratchsmith ... | head` or `| grep -q`
+passed before when scratchsmith wrote nothing after the failed write, as with an output small enough
+to fit in the pipe of scratchsmith's own output filter. Such a step now fails. Only the exit-`0` case
+shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details>
+<summary>Up to 2.6.4, outside GitHub Actions: a failed write to standard output</summary>
+
+Up to 2.6.4, outside Actions, a failed write of a command's output to standard output ended the run
+with a panic, which in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
+That abort was a crash, not an exit code the contract promises.
+
+</details>
+
+<details>
+<summary>2.6.0 to 2.6.4, under GitHub Actions: a slow reader of the output</summary>
+
+In 2.6.0 to 2.6.4, under GitHub Actions, scratchsmith waited at most 5 seconds at the end for its
+output filter to write the rest of the output. A reader slower than that lost the rest, and the run
+still exited `0`. From 2.6.5, the wait follows the rule in the list above, and a run that loses the
+start of a last line of standard output after the 5 seconds exits `1`, where it exited `0`. This
+shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details>
+<summary>Up to 2.6.4, outside GitHub Actions: standard output open only for reading</summary>
+
+Up to 2.6.4, outside GitHub Actions, a run whose standard output was open only for reading
+(`1< file`) lost its output and still exited `0`. `pack --oci-archive /dev/stdout 1< file` lost only
+its report. From 2.6.5, such a run exits `1`. This shipped as a fix under the wrong-exit-`0` rule.
+
+</details>
+
+<details>
+<summary>Up to 2.6.5: a smoke run whose container nerdctl never started</summary>
+
+Up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0` although
+nerdctl never started the container, as with `--user` and a name that the image does not have.
+nerdctl exits `1` for its own failure, and scratchsmith read that as the program's exit code. From
+2.7.0, the rule in the list above holds, and such a run exits `1`. This shipped as a fix under the
+wrong-exit-`0` rule.
+
+</details>
 
 ## What is *not* a contract (can change in any release)
 
@@ -120,6 +175,11 @@ A breaking change to any of these requires a new **major** version. This page is
 | **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
+Neither the fix of a wrong exit `0` nor the security exception allows the removal or rename of a flag,
+config key, JSON field, or Action input or output, or a changed default.
+
+### The fix of a wrong exit `0`
+
 A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
 returned an error. The run dropped that error and exited `0`. A minor or patch can make such a run
 exit `1`. The rule applies only when the run did not deliver what the command line asked for, such
@@ -132,7 +192,7 @@ fail is a major change. The rule does not cover input that scratchsmith accepted
 That is tightened validation and a major change, or the security exception. It does not cover a
 change between two non-zero codes. A crash, such as an abort by SIGABRT, is not an exit code that
 the contract promises. So making a crash exit `1` needs no exception, and it is not a use of this
-rule. Each use needs a fix changeset that names the old and the new code, and a History entry
+rule. Each use needs a `patch` changeset that names the old and the new code, and a History entry
 under the exit codes.
 
 ## The deprecation cycle
@@ -158,7 +218,9 @@ report). A warning on stdout corrupts a JSON parse or a downstream pipe. Warning
 stderr, which never breaks a consumer.
 
 **Defaults are special:** a default value cannot be cleanly "deprecated". **A changed default
-is always a major change.** We do not try to warn our way around it.
+is always a major change.** A notice can come first, but the change still waits for the next major.
+
+### The security exception
 
 **Security exceptions:** some input is the attack itself, such as an ELF that names a host
 secret as a library to copy into the image. A minor/patch can refuse that input without a
@@ -247,7 +309,17 @@ change:
   surfaces `pub`-API changes as a heads-up, and the maintainer's release preflight reads its
   log. It is not a gate, because the library is out of contract.
 
+## Reporting a compatibility regression
+
+If an upgrade within a major version breaks a documented CLI flag, config key, JSON field, Action
+input or output, or exit code, that is a bug. Please
+[open an issue](https://github.com/schubydoo/scratchsmith/issues) with the failing invocation
+and the versions involved.
+
 ## Breaking changes in 2.0.0
+
+<details>
+<summary>What changed, and which changes had no warning</summary>
 
 Each item below warned on stderr before 2.0, from the release that the Deprecations page names,
 with five exceptions:
@@ -305,9 +377,4 @@ The [Deprecations](docs/deprecations.md) page lists what to write instead.
   `--watch --format json`, `pack` with no binary, and one `--add-file` image path given twice.
   This had no warning before 2.0. A script that tests for exactly `1` must also accept `2`.
 
-## Reporting a compatibility regression
-
-If an upgrade within a major version breaks a documented CLI flag, config key, JSON field, Action
-input or output, or exit code, that is a bug. Please
-[open an issue](https://github.com/schubydoo/scratchsmith/issues) with the failing invocation
-and the versions involved.
+</details>

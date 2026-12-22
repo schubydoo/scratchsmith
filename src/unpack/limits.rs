@@ -42,8 +42,8 @@ pub(super) const MAX_DIRS_PER_ENTRY: usize = 1024;
 // filesystem's inodes or directory blocks (TASK-352).
 pub(super) const MAX_IMAGE_ENTRIES: u64 = 4_000_000;
 
-// The most bytes of image paths that the setuid/setgid and held directory-mode records may
-// take in all (TASK-351).
+// The most bytes of image paths that the setuid/setgid, held directory-mode and hard link name
+// records may take in all (TASK-351).
 pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
 // The most a pipe may yield in all. A pipe reports no length to bound the entries by, and every

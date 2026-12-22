@@ -39,6 +39,7 @@ and `cargo test` still passes:
 - `cosign` with `sign --signing-config`: the test that signs a pushed image with a local key
 - `tini`: the `--init` tests. With `tini` absent, a companion test instead checks that
   `--init` *fails loudly*.
+- `jq`: the test of the documented comparison of two `unpack` reports
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, and with a
   pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
 - `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` ones also need `cc`, and the
@@ -54,7 +55,7 @@ These are strict in CI:
 
 - a `cosign` with `sign --signing-config`
 - `cc`, `go`, and from `musl-tools`: `musl-gcc`, musl's loader at `/lib` and its `libc.so`
-- `strip`, `upx`, Docker, `getent`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft`,
+- `strip`, `upx`, Docker, `getent`, `jq`, `localedef`, `mkfifo`, `setsid`, `sleep`, `syft`,
   `unshare -r` and `unshare -Urpf --mount-proc`
 - the binaries `/usr/bin/id`, `/usr/bin/bash` and `/usr/bin/touch`, and a host `libc.so.6`
 - a dpkg database (`dpkg-query` with `/var/lib/dpkg/status`)
@@ -141,11 +142,9 @@ A change that breaks one of these is wrong, even with every test green:
   and outputs, and exit codes are SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
-  exceptions need no deprecation cycle in a minor or patch. The security exception refuses input
-  that is the attack itself, or a flag combination whose gate passes what it never checked, that
-  no working image or gate depends on. The fix of a wrong exit `0` turns that exit `0` into exit
-  `1`. Neither allows a removal, a rename or a changed default. See
-  **[COMPATIBILITY.md](COMPATIBILITY.md)** for both.
+  exceptions need no deprecation cycle in a minor or patch: the
+  [security exception](COMPATIBILITY.md#the-security-exception) and the
+  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
 
 ## Making a change
 
@@ -186,6 +185,15 @@ A change that breaks one of these is wrong, even with every test green:
    cargo with no such step, on the Rust of the runner.
    A new file under `src/` needs a component in `codecov.yml`, unless its folder is listed there.
    `scripts/check_codecov_components.py` checks this.
+   `scripts/check_doc_lists.py` compares lists in the docs with the code, such as the
+   architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links in the
+   Markdown files that lead to a file or heading of this repository, and
+   `scripts/check_changesets.py` checks the changesets. Where a script cannot be sure, it only
+   warns. Any other fault fails the `lint` job.
+   Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
+   name a function, type or constant (Rust or Python) or a Rust module that your branch removed.
+   `scripts/prose_words.py` counts the net words of prose that your
+   branch adds.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.
@@ -236,7 +244,7 @@ knope document-change    # scaffolds .changeset/<slug>.md
 ```
 
 …or hand-write a fragment with front-matter `default: patch|minor|major|perf|security|deprecated`
-and a one-line summary. A `major` fragment bumps the major version, so read
+and a one-line summary as a heading. A `major` fragment bumps the major version, so read
 [COMPATIBILITY.md](COMPATIBILITY.md) before you write one. A deprecation ships two fragments:
 one `minor` for the warning that it adds, and one `deprecated` for the notice.
 
@@ -245,9 +253,10 @@ A docs-only PR needs none even when users read those docs (`README.md`, `docs/`)
 **`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
 
 > Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
-> picks up a merged fragment, and that fragment ships once the PR merges. The changeset
-> check itself is **advisory**: a non-blocking sticky-comment nudge. Add a fragment anyway,
-> because fragments are the source of truth for the version bump and `CHANGELOG.md`.
+> picks up a merged fragment, and that fragment ships once the PR merges. The check for a
+> missing fragment is **advisory**: a non-blocking sticky-comment nudge. Add a fragment anyway,
+> because fragments are the source of truth for the version bump and `CHANGELOG.md`. A malformed
+> fragment fails the `lint` job.
 
 [knope]: https://knope.tech
 

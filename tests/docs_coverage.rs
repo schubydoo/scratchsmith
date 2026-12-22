@@ -1,7 +1,7 @@
 //! Every user-facing switch is documented: each long flag of each subcommand, each
 //! `scratchsmith.toml` key, and each GitHub Action input and output. A new one that reaches no
 //! doc fails here, in the PR that adds it, instead of in a late docs audit. The other way round,
-//! each `pack go` command line in a code block is valid.
+//! each `scratchsmith pack go` command is valid.
 
 // A test fixture needs no owner-only dir (clippy.toml).
 #![allow(clippy::disallowed_methods)]
@@ -124,8 +124,12 @@ fn every_documented_pack_go_command_parses() {
         let l = l.trim_start().trim_start_matches("- run: ");
         l.starts_with("scratchsmith pack go ").then_some(l)
     });
+    // One in running text is between two backticks, and may go on in the next line.
+    let inline = docs
+        .split('`')
+        .filter(|span| span.starts_with("scratchsmith pack go "));
     let (mut found, mut with_cgo) = (0, false);
-    for line in commands {
+    for line in commands.chain(inline) {
         found += 1;
         let cli =
             Cli::try_parse_from(line.split_whitespace()).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -139,7 +143,7 @@ fn every_documented_pack_go_command_parses() {
         scratchsmith::fetch::parse_source_spec(source).unwrap_or_else(|e| panic!("{line}: {e}"));
         with_cgo |= pack.cgo;
     }
-    assert!(found >= 5, "only {found} commands found");
+    assert!(found >= 6, "only {found} commands found");
     assert!(with_cgo, "the docs lost their --cgo demo");
 }
 

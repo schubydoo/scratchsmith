@@ -318,36 +318,68 @@ fn the_tar_guard_carries_a_pax_size_past_a_long_name_or_link() {
     }
 }
 
-// TASK-422 (criterion 1): a PAX global header keeps its own size, and the entry after it
-// does not take the size from the PAX header before it, since tar hands that PAX header to
-// the global header.
+// TASK-753: tar refuses a PAX global header between an extension header and its member, and
+// reads nothing after it, so the guard needs no rule for the size of the entries that follow.
 #[test]
-fn a_global_header_keeps_its_own_size_and_takes_the_pax_size_before_it() {
-    let bytes = ended(
-        [
-            raw_entry(tar::EntryType::XHeader, "pax", 13, b"13 size=1024\n"),
-            raw_entry(
-                tar::EntryType::XGlobalHeader,
-                "global",
-                12,
-                b"12 path=abc\n",
-            ),
-            // Not 1024 bytes, so an entry that took the PAX size would stop on a fake.
-            raw_entry(
-                tar::EntryType::Regular,
-                "data",
-                1536,
-                &[fake_long_name(), fake_long_name(), fake_long_name()].concat(),
-            ),
-            raw_entry(tar::EntryType::Regular, "after", 1, b"x"),
+fn tar_stops_at_a_global_header_after_an_extension_header() {
+    for (kind, body) in [
+        (tar::EntryType::XHeader, &b"13 size=1024\n"[..]),
+        (tar::EntryType::GNULongName, b"data\0"),
+        (tar::EntryType::GNULongLink, b"data\0"),
+    ] {
+        let global = raw_entry(
+            tar::EntryType::XGlobalHeader,
+            "global",
+            12,
+            b"12 path=abc\n",
+        );
+        let rest = [&global[512..], &entry_of_fakes("data")].concat();
+        let bytes = [
+            raw_entry(kind, "extension", body.len() as u64, body),
+            global[..512].to_vec(),
+            rest.clone(),
         ]
-        .concat(),
-    );
-    guard_passes(&bytes, "global header");
+        .concat();
+        let mut left = &bytes[..];
+        let err = guarded_names(&mut left, u64::MAX, Source::File).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("pax global extensions entry found between"),
+            "{kind:?}: {err}"
+        );
+        assert_eq!(left.len(), rest.len(), "{kind:?}");
+    }
+}
+
+// TASK-753: tar takes a header checksum summed over signed bytes, as some old tars wrote it, so
+// the guard follows such a header and still refuses the long name after it.
+#[test]
+fn the_tar_guard_follows_a_header_with_a_signed_checksum() {
+    let mut first = raw_entry(tar::EntryType::Regular, "\u{e9}", 1, b"x");
+    first[148..156].fill(b' ');
+    let sum: i64 = first[..512]
+        .iter()
+        .map(|b| i64::from(b.cast_signed()))
+        .sum();
+    first[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let after = raw_entry(tar::EntryType::Regular, "after", 1, b"x");
+    let bytes = ended([first.clone(), after].concat());
     assert_eq!(
         guarded_names(&mut &bytes[..], u64::MAX, Source::File).unwrap(),
-        ["global", "data", "after"]
+        ["\u{e9}", "after"]
     );
+
+    let big = META_MAX + 1;
+    let long = raw_entry(tar::EntryType::GNULongName, "././@LongLink", big, &[]);
+    let bytes = [first, long].concat();
+    for chunks in READS {
+        let err = guard_reads(&bytes, chunks).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("refusing a GNU long name of {big} bytes")),
+            "reads of {chunks:?}: {err}"
+        );
+    }
 }
 
 // TASK-422 (criterion 1): the guard reads a PAX header's records from its body only, as tar
