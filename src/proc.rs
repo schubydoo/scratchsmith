@@ -191,7 +191,8 @@ fn copy_step_output(
 }
 
 // `write_all` that waits for a slow reader when `to` is non-blocking, as a stderr that scratchsmith
-// inherits can be.
+// inherits can be. The wait has no limit, as a blocking stderr has none: `drain_relays` bounds it
+// at a signal.
 fn write_waiting(to: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) {
     use rustix::event::{poll, PollFd, PollFlags};
     while !bytes.is_empty() {

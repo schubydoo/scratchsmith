@@ -1,8 +1,9 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
 //! connection out over plain TCP. Landlock version 4, which this uses, has no rule for `listen`,
-//! Multipath TCP, UDP or Unix sockets, and a kernel without "landlock: Fix TCP Fast Open connection bypass" lets
-//! `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
-//! people's modules. `libc` has the numbers of these system calls but no wrappers for them.
+//! Multipath TCP, UDP or Unix sockets, and a kernel without "landlock: Fix TCP Fast Open
+//! connection bypass" lets `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler
+//! runs on code from other people's modules. `libc` has the numbers of these system calls but no
+//! wrappers for them.
 
 use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
