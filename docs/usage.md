@@ -1639,7 +1639,7 @@ With Docker's containerd image store, a `docker save` archive of a multi-arch im
 `--platform`. Its index lists every platform of the image, but the archive holds only the images
 that were on the host. `unpack` skips a missing image if its index entry names another platform. If
 the entry matches the platform that you ask for, or names no platform, `unpack` exits `1`. A
-`--platform` with no variant matches every variant, so give the variant, such as `linux/arm/v7`, to
+`--platform` with no variant can match several variants, so give the variant, such as `linux/arm/v7`, to
 pick the one that the archive holds.
 
 <details markdown="1">
@@ -2443,10 +2443,11 @@ it with `rm -f` before it ends. A SIGKILL to scratchsmith leaves the container. 
 with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
 `docker rm -f` with that name removes it.
 
-Ctrl-Z is not passed on. It pauses scratchsmith and every tool in its process group, such as
-`cosign sign` or `strip`. A tool in a process group of its own runs on, and so does a hook or the
-`go` command. But one that prints a lot, such as grype, waits until scratchsmith reads its output
-again. Every time limit goes on in the pause, and a tool that still runs past its limit is stopped
+Ctrl-Z is not passed on. It pauses scratchsmith and the tools in its process group, such as
+`cosign sign` or `strip`. The container of a `--smoke` run goes on, and its program can get the
+Ctrl-Z from the engine. A tool in a process group of its own runs on, and so does a hook or the
+`go` command. But a tool whose output scratchsmith reads, such as grype, waits once it has printed
+a lot. Every time limit goes on in the pause, and a tool that still runs past its limit is stopped
 as soon as you resume scratchsmith.
 
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
