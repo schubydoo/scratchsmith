@@ -621,7 +621,7 @@ jobs:
     name: fuzz harness check
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~35s; 10-minute floor
+    timeout-minutes: 10 # the 10-minute floor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

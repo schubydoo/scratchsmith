@@ -58,8 +58,9 @@ struct Spec {
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
     platform: Option<String>,
-    // Also unpack with `--platform` (`unpack::run_for`): the index's own platform when it
-    // parses as one, else `linux/amd64`, so both the match and the refusal run.
+    // Also unpack with `--platform` (`unpack::run_for`): the platform of the last image in
+    // `images` when it parses as one, else the first descriptor's, else `linux/amd64`, so both
+    // the match and the refusal run.
     select: bool,
     // Feed the archive through a pipe, not a file, so the blobs go to the spool.
     piped: bool,
