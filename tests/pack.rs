@@ -229,6 +229,7 @@ fn ca_certs_packs_with_an_added_file_or_link_above_a_bundle_link() {
             add_files: vec![scratchsmith::stager::AddFile {
                 src: src.into(),
                 dst: dst.into(),
+                bare: false,
             }],
             symlinks: scratchsmith::stager::SymlinkMode::Preserve,
             ..Default::default()
