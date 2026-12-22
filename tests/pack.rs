@@ -2079,7 +2079,7 @@ fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
         return;
     };
     let Some(cosign) = offline_cosign() else {
-        skip_optional("no cosign that signs offline");
+        skip_required("no cosign that signs offline");
         return;
     };
     let _g = docker_lock();

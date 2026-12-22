@@ -70,6 +70,14 @@ jobs:
         run: python3 scripts/check_rust_toolchains.py
       - name: Every source file has a Codecov component
         run: python3 scripts/check_codecov_components.py
+      # They run here and not in docs.yml, whose path filter misses a code change that makes a list
+      # false, and whose strict build passes a link to a missing anchor.
+      - name: Changesets
+        run: python3 scripts/check_changesets.py
+      - name: Links in the Markdown files
+        run: python3 scripts/check_markdown_links.py
+      - name: Lists in the docs agree with the code
+        run: python3 scripts/check_doc_lists.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
@@ -124,7 +132,10 @@ jobs:
     name: test
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 15 # about 3x the slowest of 12 green runs (~4.5 min)
+    # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install.
+    # .github/actions/apt-install stops a slow download after about 7 min. The dpkg step after it has
+    # no limit of its own.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,24 +150,19 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest
-      # upx isn't preinstalled; the --upx pack tests skip without it.
-      # ⚠️ Required by tests/common::skip_required — dropping this step FAILS the upx tests
-      # under CI rather than skipping them. That is the point: a skip reads as a pass.
-      - name: Install upx
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends upx-ucl
+      # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
       # The musl fixtures in tests/fixtures.rs build a dynamic musl program with musl-gcc, which
       # needs binutils for the assembler.
-      # ⚠️ Required by tests/common::skip_required, like upx above.
-      - name: Install musl-tools
-        run: sudo apt-get install -y --no-install-recommends musl-tools binutils
       # tests/cross_arch.rs builds an arm64 program and packs it from the cross root at
       # /usr/aarch64-linux-gnu, then runs the staged tree with `qemu-aarch64 -L`. No binfmt
-      # handler is needed for that, and --no-install-recommends keeps qemu-user-binfmt out.
-      # ⚠️ Required by tests/common::skip_required, like upx above.
-      - name: Install the arm64 cross toolchain and qemu-user
-        run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      # handler is needed for that, and the action installs no recommended package, so
+      # qemu-user-binfmt stays out.
+      # ⚠️ Required by tests/common::skip_required — dropping one of these FAILS its tests
+      # under CI rather than skipping them. That is the point: a skip reads as a pass.
+      - name: Install upx, musl-tools, the arm64 cross toolchain and qemu-user
+        uses: $/.github/actions/apt-install
+        with:
+          packages: upx-ucl musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       # Registers an arm64 emulator with binfmt_misc, so `--smoke` of an arm64 image runs here.
       # The coverage job does not, so it runs the same test's missing-emulator path.
       - name: Register an arm64 emulator for --smoke
@@ -165,12 +171,17 @@ jobs:
           platforms: arm64
       # syft isn't preinstalled. The `--packages sbom` test compares two real SBOMs, and
       # nothing else exercises the guard that takes the package records out of the image.
-      # ⚠️ Required by tests/common::skip_required, like upx above.
+      # ⚠️ Required by tests/common::skip_required, like the apt packages above.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # tests/pack.rs signs a pushed image with the real cosign and a local key, and compares
+      # cosign's own error text. The action's SHA also fixes the cosign version.
+      # ⚠️ Required by tests/common::skip_required, like the apt packages above.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # tests/pack_go.rs builds a module from a file:// proxy with the host's Go, so `pack go`
       # runs end to end. cache off: the repo has no go.sum for the cache key.
-      # ⚠️ Required by tests/common::skip_required, like upx above.
+      # ⚠️ Required by tests/common::skip_required, like the apt packages above.
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -178,7 +189,7 @@ jobs:
           cache: false
       # tests/differential.rs runs each packed rootfs with `unshare -r chroot`, and Ubuntu's
       # AppArmor can restrict unprivileged user namespaces.
-      # ⚠️ Required by tests/common::skip_required, like upx above.
+      # ⚠️ Required by tests/common::skip_required, like the apt packages above.
       - name: Allow unprivileged user namespaces
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -211,7 +222,7 @@ jobs:
     name: coverage
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # about 3x the slowest of 12 green runs (~6 min)
+    timeout-minutes: 25 # as for the test job: the slowest of 134 green runs took 15.6 min
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -227,24 +238,21 @@ jobs:
       # Enforce the line floor (baseline ~94.5%) and emit lcov. cargo-llvm-cov
       # writes lcov.info before the threshold check, so the upload still runs on a
       # floor failure.
-      # upx isn't preinstalled; without it the --upx pack tests skip and their lines look uncovered.
+      # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
       # tini is here only, so the --init path is covered and the test job still runs the
       # tini-absent refusal.
-      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
-      - name: Install upx and tini
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends upx-ucl tini
-      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
-      - name: Install musl-tools
-        run: sudo apt-get install -y --no-install-recommends musl-tools binutils
       # No setup-qemu step here, so the arm64 --smoke test takes its missing-emulator path.
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
-      - name: Install the arm64 cross toolchain and qemu-user
-        run: sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Install upx, tini, musl-tools, the arm64 cross toolchain and qemu-user
+        uses: $/.github/actions/apt-install
+        with:
+          packages: upx-ucl tini musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

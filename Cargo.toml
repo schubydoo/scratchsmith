@@ -50,7 +50,9 @@ clap = { version = "4.6", features = ["derive"] }
 anyhow = "1.0"
 goblin = "0.10"
 tempfile = "3"
-tar = "0.4"
+# `src/unpack/tar_guard.rs` must read an archive as this version does. Compare the two before a
+# bump.
+tar = "0.4.47"
 flate2 = "1.0"
 sha2 = "0.11"
 walkdir = "3.0"

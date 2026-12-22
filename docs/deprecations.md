@@ -117,7 +117,7 @@ image's passwd, finds none, and does not start the container, so the pack does n
 
 </summary>
 
-docker and podman exit with code 125 when they cannot run the image at all. A program can also
+docker and podman exit with code 125 for most failures of their own. A program can also
 exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
 engine whether the container started. If it did, the 125 is the program's own: the smoke run
 passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
@@ -243,7 +243,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -346,6 +346,8 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
+    - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 
 </details>
 
@@ -855,7 +857,21 @@ nothing, because it checked the realm it used.
 ### The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
-name, its JSON files, its size, and a change to it while `unpack` runs.
+name, its JSON files, its tar headers, its size, and a change to it while `unpack` runs.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An OCI archive with a PAX global header after an extension header
+
+</summary>
+
+This is [the same case as in a layer](#a-pax-global-header-between-an-extension-header-and-its-entry),
+among the entries of the archive itself. Through 2.6.5, `unpack` accepted such an archive, as
+`docker load` does. Now it refuses the archive with the same error, and exits `1` before it
+writes any file.
+
+</details>
 
 <details markdown="1">
 <summary markdown="block">
@@ -1166,12 +1182,34 @@ entries another way, so the tree it wrote was not the image that runs:
   bit. A blank directory mode, which Go reads as 0, ended the layer midway.
 
 Now `unpack` refuses a layer with any of these but the PAX global header, and exits `1` before
-it writes or deletes any file for that layer. It skips a PAX global header, as Docker does. The
-same checks apply to the entries of the OCI archive itself. Each refused entry is one that a
-runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar writers emit
-none of them, so no working image depends on the old reading. A prefix or mode that both readers
-agree on, such as a GNU header whose times parse, or a blank mode on an entry that is not a
-directory, still unpacks.
+it writes or deletes any file for that layer. It skips a PAX global header, as Docker does, but
+[not one between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
+The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
+is one that a runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar
+writers emit none of them, so no working image depends on the old reading. A prefix or mode that
+both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
+not a directory, still unpacks.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A PAX global header between an extension header and its entry
+
+</summary>
+
+An extension header (a PAX header, a GNU long name or a GNU long link) describes the entry after
+it. Tar readers disagree when a PAX global header stands between the two. Docker drops the
+extension header, but GNU tar and Python's `tarfile` apply it to the entry. So one layer can show
+Docker one file name and show another name to a check that uses such a reader. Through 2.6.5,
+`unpack` read it as Docker does and exited `0`.
+
+Now `unpack` refuses the layer and exits `1` before it writes or deletes any file for that layer.
+The error comes from the tar library:
+`pax global extensions entry found between an extension entry and the member it describes`.
+Docker still accepts such an image. We found no tool that writes one: we looked at archives from
+Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.
 
 </details>
 
