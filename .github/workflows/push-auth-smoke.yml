@@ -3,14 +3,15 @@ name: Push auth smoke (live GHCR)
 # Manual, opt-in end-to-end proof that `pack --push --sign` authenticates to a REAL token-auth
 # registry (GHCR), completes the daemonless round-trip (pack -> push -> pull -> run), and that
 # the cosign signature and SBOM attestation it creates both verify, with cosign and with
-# `scratchsmith verify` (which must also reject a wrong identity or issuer). This exercises the
+# `scratchsmith verify` (which must also reject a wrong identity or issuer). It does so for a
+# packed file and for a Go program that `pack go` builds. This exercises the
 # username/password -> registry-token exchange path against real GHCR; the identity-token
 # refresh-grant path is covered deterministically by the unit tests in src/registry.rs (a live
 # identity-token source isn't reproducible here).
 #
 # workflow_dispatch ONLY: a push creates a package in this account's GHCR namespace, so it must
-# never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with a
-# FIXED tag, kept separate from the real `scratchsmith` package. GITHUB_TOKEN can neither delete
+# never run unattended. It targets a dedicated throwaway package (`<repo>-authtest`) with
+# FIXED tags, kept separate from the real `scratchsmith` package. GITHUB_TOKEN can neither delete
 # a package nor reliably make it private, so the final step self-cleans by deleting the whole
 # throwaway package using a separate PAT secret, GHCR_CLEANUP_TOKEN (a fine-grained/classic PAT
 # with delete:packages). Without that secret the cleanup step warns and skips, and the package
@@ -35,8 +36,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Dedicated throwaway package + fixed tag (overwritten each run).
+  # Dedicated throwaway package + fixed tags (overwritten each run). The Go image is a tag of
+  # the same package, so the one delete at the end removes it too.
   PUSH_REF: ghcr.io/${{ github.repository }}-authtest:smoke
+  GO_REF: ghcr.io/${{ github.repository }}-authtest:smoke-go
 
 jobs:
   push-ghcr:
@@ -69,6 +72,11 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Install syft (for --sbom)
         uses: $/.github/actions/install-syft
+      - name: Install Go (for pack go)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       - name: Pack a tiny binary, push it to GHCR, sign it, and attest its SBOM
         run: |
           set -euo pipefail
@@ -153,6 +161,31 @@ jobs:
             echo "::error::verify --sbom on an index exited $got, not 2"
             exit 1
           fi
+      # The same round trip for a program that `pack go` builds, with the example module of
+      # docs/usage.md. Last, so a Go or module proxy outage does not hide the results above.
+      - name: Pack a Go module with pack go, push it to GHCR, sign it, and attest its SBOM
+        run: |
+          set -euo pipefail
+          report=$(./target/release/scratchsmith pack go \
+            golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b \
+            --push "$GO_REF" --sign --sbom --format json)
+          jq -e '.interpreter == null and .source.ecosystem == "go"' <<<"$report" >/dev/null \
+            || { echo "::error::not a static Go pack: $report"; exit 1; }
+      - name: Pull the Go image back from GHCR and run it
+        run: |
+          set -euo pipefail
+          docker pull "$GO_REF"
+          out=$(docker run --rm "$GO_REF")
+          echo "$out"
+          [ "$out" = "Hello, world!" ] || { echo "::error::unexpected output from the Go image"; exit 1; }
+      - name: Verify the Go image with cosign and with scratchsmith verify
+        run: |
+          set -euo pipefail
+          id='^https://github\.com/.+/\.github/workflows/push-auth-smoke\.yml@'
+          issuer=https://token.actions.githubusercontent.com
+          cosign verify "$GO_REF" --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer"
+          ./target/release/scratchsmith verify "$GO_REF" --sbom \
+            --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer"
       # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even
       # if an earlier step failed. GITHUB_TOKEN can't delete packages, so this uses a separate
       # PAT secret; without it, warn and skip rather than fail the run. `keep_package` skips it.
@@ -175,4 +208,4 @@ jobs:
           fi
       - name: Note the kept package
         if: always() && inputs.keep_package
-        run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF, it stays in GHCR. Delete the package by hand when done."
+        run: echo "::notice::keep_package is set, so cleanup was skipped. If this run pushed $PUSH_REF or $GO_REF, they stay in GHCR. Delete the package by hand when done."

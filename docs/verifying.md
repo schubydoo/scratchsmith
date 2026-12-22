@@ -172,4 +172,4 @@ cosign verify-attestation "$IMAGE" --type cyclonedx <identity flags as above> \
 
 Scratchsmith's `push-auth-smoke` workflow runs the same `cosign verify` and
 `cosign verify-attestation` checks, and `scratchsmith verify`, with its own workflow identity,
-against an image it packs, pushes to GHCR and signs.
+against two images it packs, pushes to GHCR and signs: a packed binary and a `pack go` build.
