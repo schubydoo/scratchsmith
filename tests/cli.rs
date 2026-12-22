@@ -4471,6 +4471,86 @@ fn with_small_tmpdir(
     can.then(|| mounted(script).unwrap())
 }
 
+// The private directory would be an entry in the output directory, as one of another user is.
+#[test]
+fn an_output_directory_that_is_the_tmpdir_is_staged_in_place() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    std::os::unix::fs::symlink("out", base.join("link")).unwrap();
+    let path = fake_tools(base, &[("syft", FAKE_SYFT)]);
+    // Without `exists`, the pack makes the directory.
+    for (tmpdir, output, exists) in [
+        ("out", "out", true),
+        ("out", "out", false),
+        ("out/.", "out", true),
+        ("link", "out", true),
+        ("out", "link", true),
+        ("", ".", true),
+    ] {
+        let out = base.join("out");
+        if exists {
+            std::fs::create_dir(&out).unwrap();
+        }
+        let tmpdir_path = if tmpdir.is_empty() {
+            String::new()
+        } else {
+            base.join(tmpdir).display().to_string()
+        };
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "--packages", "none", "--sbom", "-o", output])
+            .args(["--sbom-file", &base.join("s.json").display().to_string()])
+            .arg(bin)
+            .current_dir(if output == "." { &out } else { base })
+            .env("TMPDIR", tmpdir_path)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        let case = format!("TMPDIR={tmpdir} -o {output}: {said}");
+        assert_eq!(run.status.code(), Some(0), "{case}");
+        assert!(said.contains("(it is the output directory)"), "{case}");
+        assert!(said.contains("Set TMPDIR to another"), "{case}");
+        assert!(out.join(&bin[1..]).exists(), "{case}");
+        let names = std::fs::read_dir(&out).unwrap().flatten();
+        let mut hidden = names.filter(|e| e.file_name().as_encoded_bytes().starts_with(b"."));
+        assert!(hidden.next().is_none(), "{case}");
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+}
+
+// The reservation for the tools is larger than any file that the pack writes.
+#[test]
+fn a_file_size_limit_does_not_end_a_pack_that_stays_below_it() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // Not in `/tmp`: a tmpfs gets no reservation.
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let out = Command::new("sh")
+        // 8 MiB, in blocks of 512 bytes.
+        .args(["-c", r#"ulimit -f 16384; exec "$0" "$@""#])
+        .args([env!("CARGO_BIN_EXE_scratchsmith"), "pack", "-n", "-o"])
+        .args(["out", "--packages", "none", "--sbom", "--sbom-file"])
+        .args(["sbom.json", bin])
+        .current_dir(tmp.path())
+        .env("TMPDIR", tmp.path())
+        .env("PATH", fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        (out.status.code(), &*said),
+        (Some(0), ""),
+        "{:?}",
+        out.status
+    );
+}
+
 // decision-150: the same when the temporary directory has room for a part of the rootfs only.
 #[test]
 fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {

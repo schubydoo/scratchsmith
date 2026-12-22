@@ -142,8 +142,8 @@ the pack fills it, the pack fails. Another user who can write there can still ch
 is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
 two names is copied twice.
 
-The pack warns and stages in the output directory itself if it cannot make the private folder, or if
-one of these does not fit:
+The pack warns and stages in the output directory itself if that is `$TMPDIR`, if it cannot make the
+private folder, or if one of these does not fit:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite

@@ -799,8 +799,10 @@ to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` re
 copies the finished tree into `DIR`. If `DIR` is not empty when the copy starts, or holds an entry
 that the pack is about to copy, it exits `1`. It does the same if a directory that it made is
 replaced, or holds something before its files are in it. `DIR` is empty when the pack starts, so no
-working pack depends on that. A change to an entry after its copy is not noticed. The
-[fallback](#output-staged-in-place) still stages in `DIR`.
+working pack depends on that. With `--sbom` and `HOME=DIR`, syft puts its cache in `DIR`. Through
+2.6.5 the cache stayed in the tree, and now the pack exits `1`: set `HOME` to another directory. A
+change to an entry after its copy is not noticed. The [fallback](#output-staged-in-place) still
+stages in `DIR`.
 
 </details>
 

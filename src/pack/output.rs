@@ -64,11 +64,23 @@ impl<'a> Output<'a> {
         Ok(Self { path, dir })
     }
 
+    /// The private directory for the stage. An error when it would be in the output directory, as
+    /// with `TMPDIR=out -o out`: `fill` could not tell it from an entry of another user.
+    pub(super) fn private_dir(&self) -> Result<tempfile::TempDir> {
+        // The `.` keeps an empty `$TMPDIR`, which is the current directory, a path.
+        let temp = rustix::fs::stat(std::env::temp_dir().join("."));
+        let held = rustix::fs::fstat(&self.dir).map_err(std::io::Error::from)?;
+        if temp.is_ok_and(|temp| file_id(&temp) == file_id(&held)) {
+            bail!(StageInPlace::Same);
+        }
+        Ok(crate::tempdir::private_tempdir(".tmp")?)
+    }
+
     /// Fail when a copy of the staged tree at `rootfs` does not fit, as when `$TMPDIR` is on the
     /// same file system and that has room for one tree.
     pub(super) fn room_for_copy(&self, rootfs: &Path) -> Result<()> {
         if lacks_room(&self.dir, tree_size(rootfs)) {
-            bail!(NoRoom::Copy);
+            bail!(StageInPlace::Copy);
         }
         Ok(())
     }
@@ -135,7 +147,8 @@ impl<'a> Output<'a> {
         } else {
             "twice the rootfs, with the rootfs at its size before --strip or --upx"
         };
-        let warning = if let Some(NoRoom::Copy) = why.downcast_ref() {
+        let cause = why.downcast_ref();
+        let warning = if let Some(StageInPlace::Copy) = cause {
             format!(
                 "cannot copy the rootfs into {shown} beside the private directory in {temp} \
                  ({reason}), so the pack stages it in {shown} itself. Free room on the file \
@@ -143,10 +156,14 @@ impl<'a> Output<'a> {
                  directory on another one with room for {need}"
             )
         } else {
+            let other = match cause {
+                Some(StageInPlace::Same) => "another",
+                _ => "a",
+            };
             format!(
                 "cannot stage the rootfs in a private directory in {temp} ({reason}), so the pack \
-                 stages it in {shown} itself. Set TMPDIR to a writable directory with room for \
-                 {need}"
+                 stages it in {shown} itself. Set TMPDIR to {other} writable directory with room \
+                 for {need}"
             )
         };
         if !self.is_shared() {
@@ -335,29 +352,31 @@ impl std::fmt::Display for SbomFile {
     }
 }
 
-/// Why the pack leaves the private directory, although no write failed there.
+/// Why the pack does not stage in a private directory, although no write failed there.
 #[derive(Debug)]
-enum NoRoom {
+enum StageInPlace {
+    Same,
     Copy,
     Tools,
 }
 
-impl std::fmt::Display for NoRoom {
+impl std::fmt::Display for StageInPlace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Same => "it is the output directory",
             Self::Copy => "no room for the copy",
             Self::Tools => "too little room for the tools that work there",
         })
     }
 }
 
-impl std::error::Error for NoRoom {}
+impl std::error::Error for StageInPlace {}
 
 /// Whether `err`, from a stage in the private directory `work`, came because `work` is out of
 /// room. After the failure of a tool, the kernel answers that.
 pub(super) fn is_out_of_room(err: &anyhow::Error, work: &Path) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-    if err.is::<NoRoom>() {
+    if err.is::<StageInPlace>() {
         return true;
     }
     if is_tool_failure(err) {
@@ -385,7 +404,7 @@ pub(super) fn room_for_tools(rootfs: &Path) -> Result<()> {
     // small tree.
     let need = tree_size(rootfs).saturating_mul(4).saturating_add(16 << 20);
     if lacks_room(&File::open(rootfs)?, need) {
-        bail!(NoRoom::Tools);
+        bail!(StageInPlace::Tools);
     }
     Ok(())
 }
@@ -410,11 +429,12 @@ fn lacks_room(dir: impl std::os::fd::AsFd, need: u64) -> bool {
     if rustix::fs::fstatfs(&dir).is_ok_and(|s| s.f_type == TMPFS) {
         return false;
     }
-    // A file with no name, so its room is free again at once.
+    // A file with no name, so its room is free again at once. It keeps its size: one past
+    // `ulimit -f` would end the pack by SIGXFSZ.
     let flags = OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC;
     let probe = rustix::fs::openat(&dir, c".", flags, Mode::RUSR | Mode::WUSR);
     let reserved =
-        probe.and_then(|probe| rustix::fs::fallocate(&probe, FallocateFlags::empty(), 0, need));
+        probe.and_then(|probe| rustix::fs::fallocate(&probe, FallocateFlags::KEEP_SIZE, 0, need));
     matches!(reserved, Err(Errno::NOSPC | Errno::DQUOT))
 }
 

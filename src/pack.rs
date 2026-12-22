@@ -1343,8 +1343,7 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let output = Output::open(out_dir)?;
     let started = Instant::now();
-    let staged = crate::tempdir::private_tempdir(".tmp").map_err(anyhow::Error::from);
-    let staged = staged.and_then(|work| {
+    let staged = output.private_dir().and_then(|work| {
         let dest = work.path().join("rootfs");
         let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
             // Nothing is in the output directory yet, and the private one goes away here.
