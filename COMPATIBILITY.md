@@ -125,7 +125,7 @@ as its output, image, push or signature. Output that did not reach its reader, a
 included, counts as not delivered. It also applies only when nothing told the user. A documented
 tolerance, or one announced by a warning, is behavior, not a dropped error. Examples are a
 best-effort default, a warn-and-continue and a fallback, such as the default `sbom` that turns off
-when the rpm package records fail, with a warning unless the cause is rpm 4.11. To make such a run
+when the package records fail, with a warning unless the cause is rpm 4.11. To make such a run
 fail is a major change. The rule does not cover input that scratchsmith accepted and now refuses.
 That is tightened validation and a major change, or the security exception. It does not cover a
 change between two non-zero codes. A crash, such as an abort by SIGABRT, is not an exit code that

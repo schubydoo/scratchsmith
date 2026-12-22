@@ -82,7 +82,7 @@ fn no_database_warning(apk: bool, whose: &str) -> String {
 // - an explicit `sbom` or `image` FAILS. The user asked for an SBOM or an image that
 //   carries the package data, and shipping one without it would look the same from outside;
 // - a default `sbom` whose records fail (rpm 4.11 has no `rpmdb --exportdb`) is turned off,
-//   and the owners that lookup found are kept, so the report still names them. Only
+//   and the report still names the owners: rpm's are kept, dpkg's are looked up again. Only
 //   rpm 4.11 goes quietly; any other cause warns, since the SBOM and the scan see no packages.
 //   Records that then cannot be made (an `--add-file` on their path, no host os-release, an
 //   rpm database rpm cannot build) are left out with a warning in `finish_staging`, for the
@@ -141,7 +141,8 @@ pub(super) fn lookup_owners(
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
     // the records, also when the text report has no `report`. When only the rpm records failed,
     // the owners are kept. Any other failure, dpkg's failed `-s` included, retries once without
-    // the records. Both warn, and only rpm 4.11 stays quiet. A failure that repeats warns below.
+    // the records. Both warn, also for a `-S` that fails only the first time, and only rpm 4.11
+    // stays quiet. A failure that repeats warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {

@@ -1,9 +1,9 @@
-# Weekly run of the distro-image recipe in docs/usage.md ("A root from a distro image"):
-# tests/pack.rs a_root_from_a_distro_image_packs_its_own_program copies debian:bookworm-slim
-# with skopeo, unpacks it and packs its own `id` against that root. The test is #[ignore]d in
-# ci.yml because it needs the network and skopeo, so this is the only place it runs.
-# A PR that changes tests/pack.rs runs it too, because the image digest is pinned there. NOT a
-# required check, but Renovate merges a digest update itself and waits for every check of the PR.
+# Run of the distro-image recipe in docs/usage.md ("A root from a distro image"), weekly and on a
+# PR that changes tests/pack.rs, where the image digest is pinned. The test
+# a_root_from_a_distro_image_packs_its_own_program copies debian:bookworm-slim with skopeo,
+# unpacks it and packs its own `id` against that root. It is #[ignore]d in ci.yml because it needs
+# the network and skopeo, so this is the only place it runs. NOT a required check, but Renovate
+# merges a digest update itself and waits for every check of the PR.
 name: Distro image recipe
 
 on:
@@ -21,7 +21,7 @@ permissions: {}
 jobs:
   recipe:
     name: distro image recipe
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true # a draft skips this; ready_for_review re-fires it (see ci.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -48,4 +48,4 @@ jobs:
         shell: bash
         run: |
           cargo test --test pack -- --ignored --exact a_root_from_a_distro_image_packs_its_own_program | tee "$RUNNER_TEMP/recipe.log"
-          grep -q '1 passed' "$RUNNER_TEMP/recipe.log"
+          grep -q 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/recipe.log"
