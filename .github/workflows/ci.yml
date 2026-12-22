@@ -70,6 +70,14 @@ jobs:
         run: python3 scripts/check_rust_toolchains.py
       - name: Every source file has a Codecov component
         run: python3 scripts/check_codecov_components.py
+      # They run here and not in docs.yml, whose path filter misses a code change that makes a list
+      # false, and whose strict build passes a link to a missing anchor.
+      - name: Changesets
+        run: python3 scripts/check_changesets.py
+      - name: Links in the Markdown files
+        run: python3 scripts/check_markdown_links.py
+      - name: Lists in the docs agree with the code
+        run: python3 scripts/check_doc_lists.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
