@@ -1904,7 +1904,7 @@ fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
         .args(["rm", "-f", "-v", name])
         .output();
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
-    // registry serves the tag the test later pulls and runs.
+    // registry serves the image that the test later checks.
     let publish = "127.0.0.1::5000";
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
@@ -1951,6 +1951,108 @@ fn registry_serves(port: u16) -> bool {
     .is_ok()
         && s.read_exact(&mut head).is_ok()
         && &head == b"HTTP/1."
+}
+
+// The real `cosign` on PATH, when it can sign with no Sigstore service (`--signing-config`).
+fn offline_cosign() -> Option<String> {
+    let help = Command::new("cosign")
+        .args(["sign", "--help"])
+        .output()
+        .ok()?;
+    if !String::from_utf8_lossy(&help.stdout).contains("--signing-config") {
+        return None;
+    }
+    let found = Command::new("sh")
+        .args(["-c", "command -v cosign"])
+        .output()
+        .ok()?;
+    Some(String::from_utf8(found.stdout).ok()?.trim().to_string())
+}
+
+// TASK-703: a real signature on an image that has no tag, made and checked by its digest.
+// scratchsmith signs keyless, which needs Sigstore's public services. A wrapper gives the real
+// cosign a local key instead, and a proxy that refuses every connection keeps it offline.
+#[test]
+fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let Some(cosign) = offline_cosign() else {
+        skip_optional("no cosign that signs offline");
+        return;
+    };
+    let _g = docker_lock();
+    let Some((_cleanup, port)) = start_registry("ss-test-reg-sign") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // No transparency log and no timestamp service.
+    std::fs::write(
+        dir.join("signing.json"),
+        r#"{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json"}"#,
+    )
+    .unwrap();
+    let keys = Command::new(&cosign)
+        .arg("generate-key-pair")
+        .current_dir(dir)
+        .env("COSIGN_PASSWORD", "")
+        .output()
+        .unwrap();
+    assert!(keys.status.success(), "{keys:?}");
+    // The identity flags need a certificate, which a key signature does not have.
+    let wrapper = format!(
+        "cd '{dir}'\n\
+         export COSIGN_PASSWORD= HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=localhost\n\
+         verb=$1; shift\n\
+         case $verb in\n\
+         sign) set -- --key cosign.key --signing-config signing.json \"$@\" ;;\n\
+         verify) set -- --key cosign.pub --insecure-ignore-tlog \"$1\" ;;\n\
+         esac\n\
+         exec '{cosign}' $verb \"$@\"",
+        dir = dir.display()
+    );
+    let tools = fake_tools(dir, &[("cosign", &wrapper)]);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .env("PATH", &tools)
+            .env("HOME", dir)
+            .output()
+            .unwrap()
+    };
+    let repo = &*format!("localhost:{port}/scratchsmith/untagged");
+    let push = |extra: &[&str]| {
+        let mut args = vec!["pack", "--packages", "none", "--format", "json"];
+        args.extend(["--push", repo, "--push-untagged"]);
+        args.extend(extra);
+        args.push(bin.to_str().unwrap());
+        let out = run(&args);
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["pushed"].as_str().unwrap().to_string()
+    };
+    let verify = |image: &str| {
+        let identity = ["--certificate-identity", "x"];
+        let issuer = ["--certificate-oidc-issuer", "https://example.com"];
+        run(&[&["verify", image][..], &identity, &issuer].concat())
+    };
+
+    // The same image, first with no signature, so the check is seen to fail.
+    let pushed = push(&[]);
+    assert!(pushed.starts_with(&format!("{repo}@sha256:")), "{pushed}");
+    let unsigned = verify(&pushed);
+    assert_eq!(unsigned.status.code(), Some(1), "{unsigned:?}");
+    let said = String::from_utf8_lossy(&unsigned.stderr);
+    assert!(said.contains("no signatures found"), "{said}");
+    assert_eq!(push(&["--sign"]), pushed);
+    let signed = verify(&pushed);
+    assert!(signed.status.success(), "{signed:?}");
 }
 
 #[test]

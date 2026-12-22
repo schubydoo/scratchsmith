@@ -14,7 +14,9 @@ use scratchsmith::stager::{
 use std::path::Path;
 
 mod common;
-use common::{skip_required, small_fixture, strip_available, upx_available, walk_contains};
+use common::{
+    cc, cc_available, skip_required, small_fixture, strip_available, upx_available, walk_contains,
+};
 
 #[test]
 fn stages_a_real_binary_into_a_runnable_tree() {
@@ -203,8 +205,8 @@ fn a_batched_strip_matches_a_strip_per_file_byte_for_byte() {
 #[test]
 fn strip_and_the_size_report_cover_the_nss_modules() {
     // TASK-243: the modules ship in the image, so they are stripped and counted too.
-    if !strip_available() {
-        skip_required("no strip");
+    if !strip_available() || !cc_available() {
+        skip_required("no strip or no C compiler");
         return;
     }
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
@@ -225,6 +227,24 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         },
     )
     .expect("stage");
+    // A distro strips its modules, so one built here, with symbols, takes the staged one's place.
+    let staged = walkdir::WalkDir::new(&dest)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| e.file_type().is_file() && e.file_name() == "libnss_dns.so.2")
+        .expect("no staged NSS module");
+    let src = tmp.path().join("nss.c");
+    std::fs::write(&src, "int scratchsmith_nss(void) { return 0; }\n").unwrap();
+    let built = tmp.path().join("libnss_dns.so.2");
+    cc(&[
+        "-g".as_ref(),
+        "-shared".as_ref(),
+        "-fPIC".as_ref(),
+        "-o".as_ref(),
+        built.as_os_str(),
+        src.as_os_str(),
+    ]);
+    std::fs::copy(&built, staged.path()).unwrap();
     let report = strip_and_measure_with(
         &dest,
         &tree,
@@ -241,7 +261,7 @@ fn strip_and_the_size_report_cover_the_nss_modules() {
         .iter()
         .find(|e| e.path.ends_with("libnss_dns.so.2"))
         .unwrap_or_else(|| panic!("no NSS module in the report: {:?}", report.entries));
-    assert!(module.after <= module.before, "{module:?}");
+    assert!(module.after < module.before, "{module:?}");
     // nsswitch.conf and passwd are not shared objects, so they are neither stripped nor listed.
     assert!(
         !report.entries.iter().any(|e| e.path.ends_with("passwd")),
@@ -288,5 +308,66 @@ fn upx_compresses_the_binary_only() {
         "upx should shrink the binary: {} -> {}",
         binary.before,
         binary.after
+    );
+}
+
+// TASK-703: strip and upx in one pass, and the result still runs. The strip must come first: it
+// refuses a program that upx compressed.
+#[test]
+fn strip_and_upx_together_give_a_program_that_runs() {
+    if !upx_available() || !strip_available() || !cc_available() {
+        skip_required("no upx, strip or C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app.c");
+    // Data that compresses, since upx refuses a program it cannot make smaller.
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         static const char pad[1 << 18] = {1};\n\
+         __attribute__((noinline)) static int only_in_symtab(int i) { return pad[i]; }\n\
+         int main(int argc, char **argv) { (void)argv; printf(\"runs %d\\n\", only_in_symtab(argc)); }\n",
+    )
+    .unwrap();
+    let bin = tmp.path().join("app");
+    cc(&["-o".as_ref(), bin.as_os_str(), src.as_os_str()]);
+    let resolution = resolve(&bin, &Sysroot::new("/")).expect("resolution");
+    let dest = tmp.path().join("rootfs");
+    let tree = stage(&bin, &resolution, &dest, SymlinkMode::CopyAll).expect("stage");
+
+    let report = strip_and_measure_with(
+        &dest,
+        &tree,
+        &resolution,
+        SizeOptions {
+            extra: &[],
+            strip: Some("strip"),
+            upx: true,
+        },
+    )
+    .expect("strip and upx");
+
+    assert!(report.stripped && report.upx);
+    let app = dest.join(tree.entrypoint.strip_prefix("/").unwrap());
+    let has = |path: &Path, text: &[u8]| {
+        let bytes = std::fs::read(path).unwrap();
+        bytes.windows(text.len()).any(|w| w == text)
+    };
+    assert!(has(&app, b"UPX!"), "upx did not compress the program");
+    let ran = std::process::Command::new(&app).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "runs 0\n", "{ran:?}");
+    // Unpacked again, it is the stripped program.
+    let plain = tmp.path().join("plain");
+    let unpacked = std::process::Command::new("upx")
+        .args(["-q", "-d", "-o"])
+        .args([&plain, &app])
+        .output()
+        .unwrap();
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    assert!(has(&bin, b"only_in_symtab"));
+    assert!(
+        !has(&plain, b"only_in_symtab"),
+        "the symbols are still there"
     );
 }
