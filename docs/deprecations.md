@@ -205,11 +205,12 @@ that is the same stream, so it holds the archive and then the warning.
 
 </summary>
 
-Until 3.0, the file lands at `/srv/root/etc/app.conf`, where no program looks for it. If you name
-that path as the `DST`, `pack` warns too, but 3.0 keeps the file there.
+With the command in the table, the file lands at `/srv/root/etc/app.conf` in the image, where no
+program looks for it.
 
-A program [whose `$ORIGIN` works only there](usage.md#add-a-program-with-its-libraries) gets no
-warning. Name that path as its `DST` before 3.0.
+One kind of program needs the path with the prefix, for
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
+says. Any other file with such a `DST` gets a plain warning, and 3.0 does not move it.
 
 </details>
 

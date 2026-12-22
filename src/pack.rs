@@ -985,17 +985,20 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
-    // A program that needs the prefix for its `$ORIGIN` (see `origin_fits`) is at its right place.
-    let files = opts.add_files.iter().map(|add| (add, "--add-file"));
-    let binaries = opts.add_binaries.iter().zip(added);
-    let binaries = binaries.filter(|(_, read)| resolver::origin_leads(&read.object.info));
-    let binaries = binaries.map(|(add, _)| (add, "--add-binary"));
-    for (add, flag) in files.chain(binaries) {
+    let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
+    let binaries = opts.add_binaries.iter().zip(added).map(|(add, read)| {
+        let needs_prefix = !resolver::origin_leads(&read.object.info);
+        (add, "--add-binary", needs_prefix)
+    });
+    for (add, flag, needs_prefix) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
-        if staged_meta(dest, &add.dst).is_some() {
-            if let Some(line) = sysroot_prefix_deprecation(root, add, flag) {
-                crate::stderr::line(format_args!("warning: {line}"));
-            }
+        if staged_meta(dest, &add.dst).is_none() {
+            continue;
+        }
+        match sysroot_prefix_warning(root, add, flag, needs_prefix) {
+            // A deprecation, so on standard error like every other.
+            Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
+            line => warnings.extend(line),
         }
     }
     if opts.extras.ca_certs {
@@ -1006,26 +1009,42 @@ fn stage_requested_files(
     Ok((extras, warnings))
 }
 
-// The deprecation line for a source under the `--sysroot` root that lands in the image at its host
-// path, prefix included (TASK-690, decision-141). It judges the place, not the absent DST: a DST
-// that repeats SRC is as wrong. On standard error like every deprecation.
-fn sysroot_prefix_deprecation(root: &Path, add: &AddFile, flag: &str) -> Option<String> {
-    if add.dst != add.src {
+// The warning for a source under the `--sysroot` root that lands in the image at its host path,
+// prefix included (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only
+// that one is a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path
+// with the prefix (see `origin_fits`): there a DST that repeats SRC is right.
+fn sysroot_prefix_warning(
+    root: &Path,
+    add: &AddFile,
+    flag: &str,
+    needs_prefix: bool,
+) -> Option<String> {
+    if add.dst != add.src || (needs_prefix && !add.bare) {
         return None;
     }
     // Not a plain prefix test: a host link can spell the root another way.
     let src = resolver::under_root(root, &add.src)?;
     let place = Path::new("/").join(src.strip_prefix(root).ok()?);
+    // A host link into the root can make the two the same path.
     if place == add.dst {
         return None;
     }
+    let shown = display::printable(&add.src);
     let place = display::printable(&place);
-    Some(format!(
-        "{flag} {} lands in the image at its full host path, --sysroot prefix included. This \
-         default for a SRC with no DST is deprecated, and 3.0 will put the file at {place}. Set \
-         DST to {place} now",
-        display::printable(&add.src)
-    ))
+    let lands = format!(
+        "{flag} {shown} lands in the image at its full host path, --sysroot prefix included"
+    );
+    let default = "This default for a SRC with no DST is deprecated, and 3.0 will";
+    Some(if !add.bare {
+        format!("{lands}. Set DST to {place}")
+    } else if needs_prefix {
+        format!(
+            "{lands}. {default} drop the prefix. pack accepts its `$ORIGIN` only at the path with \
+             the prefix, so set DST to {shown} now"
+        )
+    } else {
+        format!("{lands}. {default} put the file at {place}. Set DST to {place} now")
+    })
 }
 
 // What the tree holds at an image path. Read inside the image: a link this pack staged (an
@@ -3044,6 +3063,7 @@ mod tests {
             add_binaries: vec![AddFile {
                 src: base.join("tool"),
                 dst: "/usr/local/bin/tool".into(),
+                bare: false,
             }],
             ..opts
         };
@@ -3159,6 +3179,7 @@ mod tests {
             add_binaries: vec![AddFile {
                 src: lib.clone(),
                 dst: "/opt/libadded.so".into(),
+                bare: false,
             }],
             ..PackOptions::default()
         };
