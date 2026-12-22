@@ -58,7 +58,7 @@ pub struct SmokeOutcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// `None`: not asked, because the engine does not use this exit code for a failure of its own.
+    /// `None`: not asked. Only a 125 is asked about, and with nerdctl also a 1.
     pub engine_says_started: Option<Started>,
 }
 
@@ -155,7 +155,7 @@ pub fn smoke_run(
     let stop = || container.stop();
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
-    // nerdctl exits 1 for a failure of its own, where docker and podman exit 125 (TASK-746).
+    // nerdctl exits 1 when it cannot run the image, where docker and podman exit 125 (TASK-746).
     if outcome.code == Some(125) || (runtime == Runtime::Nerdctl && outcome.code == Some(1)) {
         outcome.engine_says_started = Some(container.started(&outcome.stderr));
     }
@@ -273,11 +273,13 @@ fn is_start_time(answer: &str) -> bool {
     })
 }
 
-// Read nerdctl's answer, `State.Status` and `State.Error`. `Never` fails the pack, so it needs proof.
+// Read nerdctl's answer, `State.Status` and `State.Error`. `Never` fails the pack, so anything
+// less than clear is `Unclear`.
 fn nerdctl_started(got: &SmokeOutcome, run_stderr: &str) -> Started {
     if got.code != Some(0) {
-        // `run` made no container. nerdctl logs its own failures as fatal. Without that line, the
-        // container may have run, and something else removed it since.
+        // `run` made no container, or something else removed it since. nerdctl logs its own
+        // failures as fatal, which tells the two apart. That is an inference: a program can print
+        // `level=fatal` too, as one with logrus does (TASK-762).
         let never = got.stderr.contains("no such object") && run_stderr.contains("level=fatal");
         return if never {
             Started::Never

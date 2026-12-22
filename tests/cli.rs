@@ -4231,8 +4231,8 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
 
 // A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
 // `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
-// `none`. Its `rm`
-// prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then too.
+// `none`. Its `rm` prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then
+// too.
 const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
 case "$1" in
 run) echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
@@ -4360,7 +4360,7 @@ fn a_nerdctl_smoke_run_that_exits_1_fails_only_when_the_container_never_started(
         assert_eq!(stderr.contains("may not have run"), warns, "{case}");
         assert!(calls.last().unwrap().starts_with("rm -f "), "{calls:?}");
     }
-    // docker and podman never exit 1 for a failure of their own, so they are not asked.
+    // docker and podman are asked only after a 125.
     for engine in ["docker", "podman"] {
         let (stderr, calls) = smoke_with_fake(engine, "1", "none", "");
         assert!(
