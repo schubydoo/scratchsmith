@@ -2168,7 +2168,8 @@ that root sees it, and names the root.
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
 directory, set the `--workdir` that the warning names. If it warned that a file will not start, do
-what that warning says. Otherwise, the program probably opens that library with `dlopen`. See [Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+what that warning says. Otherwise, the program probably opens that library with `dlopen`. See
+[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
 and the pack fails if the binary cannot start. See
