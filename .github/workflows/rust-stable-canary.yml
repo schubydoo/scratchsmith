@@ -46,16 +46,17 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Install upx, musl-tools, the arm64 cross toolchain and qemu-user
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends upx-ucl musl-tools binutils \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+        uses: $/.github/actions/apt-install
+        with:
+          packages: upx-ucl musl-tools binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       - name: Register an arm64 emulator for --smoke
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
       - name: Install syft
         uses: $/.github/actions/install-syft
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

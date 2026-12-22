@@ -5,7 +5,7 @@ Scratchsmith keeps its contract in
 Only a major version can change it, except for the security refusals that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
-[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#classifying-a-change)
+[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
 allows. Nothing else on it disappears without notice. This page lists everything on the way out,
 and what you write instead.
 
@@ -15,12 +15,11 @@ This page has four lists, one for each kind of change:
   refuses them or changes their result. When a run prints a deprecation warning, look here.
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
-- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): a minor or patch
-  release can refuse input that is the attack itself, or a flag pair whose gate passes what it
-  never checked. When a command fails, or gives another result, after an upgrade to a minor or
-  patch release, look here first. Such a release can also turn a wrong exit `0` into exit `1`. The
-  exit code history in
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#what-is-a-stable-contract-frozen-within-a-major-version)
+- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
+  patch release refuses under the security exception. When a command fails, or gives another
+  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  turn a wrong exit `0` into exit `1`. The exit code history in
+  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
   ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
@@ -46,8 +45,9 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
 | [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
-| [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
+| [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
+| [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
 
@@ -116,7 +116,7 @@ image's passwd, finds none, and does not start the container, so the pack does n
 
 </summary>
 
-docker and podman exit with code 125 when they cannot run the image at all. A program can also
+docker and podman exit with code 125 for most failures of their own. A program can also
 exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
 engine whether the container started. If it did, the 125 is the program's own: the smoke run
 passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
@@ -169,9 +169,10 @@ Drop `--upx` for such a program now.
 
 </summary>
 
-In 3.0, the default entrypoint for such a link becomes the path you name, and the image keeps that
-path as a link to the binary. [Usage](usage.md#image-metadata-and-entrypoint) explains the problem
-and has the rules of the warning.
+In 3.0, the default entrypoint for a link that `pack` warns about becomes the path you name, and the
+image keeps that path as a link to the binary. Any other link keeps the real path.
+[Usage](usage.md#image-metadata-and-entrypoint) explains the problem and has the rules of the
+warning.
 
 - To keep the 2.x result in 3.0, set the real path: `--entrypoint /bin/busybox`.
 - To get the 3.0 result now, set `--symlinks copy-unsafe --entrypoint /usr/bin/id`.
@@ -196,6 +197,25 @@ that is the same stream, so it holds the archive and then the warning.
 
 </details>
 
+<details markdown="1" id="sysroot-source-no-dst">
+<summary markdown="block">
+
+### A source under `--sysroot` with no `DST`: the image gets a path of the build host
+
+</summary>
+
+With the command in the table, the file lands at `/srv/root/etc/app.conf` in the image, where no
+program looks for it.
+
+One kind of program needs the path with the prefix, for
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
+says. Any other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
+
+If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
+another `DST` or leave the entry out.
+
+</details>
+
 <a id="tolerances-ending-in-20"></a>
 
 ## Tolerances
@@ -210,9 +230,9 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and one flag pair made a gate pass what it never checked.
-COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-That rule covers only input that no working image (for the flag pair, no working gate) depends on.
+Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+[security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
+in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
 seven groups, by what the case is about:
 
@@ -222,7 +242,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -325,6 +345,8 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
+    - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
 
 </details>
 
@@ -834,7 +856,21 @@ nothing, because it checked the realm it used.
 ### The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
-name, its JSON files, its size, and a change to it while `unpack` runs.
+name, its JSON files, its tar headers, its size, and a change to it while `unpack` runs.
+
+<details markdown="1">
+<summary markdown="block">
+
+#### An OCI archive with a PAX global header after an extension header
+
+</summary>
+
+This is [the same case as in a layer](#a-pax-global-header-between-an-extension-header-and-its-entry),
+among the entries of the archive itself. Through 2.6.5, `unpack` accepted such an archive, as
+`docker load` does. Now it refuses the archive with the same error, and exits `1` before it
+writes any file.
+
+</details>
 
 <details markdown="1">
 <summary markdown="block">
@@ -1145,12 +1181,34 @@ entries another way, so the tree it wrote was not the image that runs:
   bit. A blank directory mode, which Go reads as 0, ended the layer midway.
 
 Now `unpack` refuses a layer with any of these but the PAX global header, and exits `1` before
-it writes or deletes any file for that layer. It skips a PAX global header, as Docker does. The
-same checks apply to the entries of the OCI archive itself. Each refused entry is one that a
-runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar writers emit
-none of them, so no working image depends on the old reading. A prefix or mode that both readers
-agree on, such as a GNU header whose times parse, or a blank mode on an entry that is not a
-directory, still unpacks.
+it writes or deletes any file for that layer. It skips a PAX global header, as Docker does, but
+[not one between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
+The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
+is one that a runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar
+writers emit none of them, so no working image depends on the old reading. A prefix or mode that
+both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
+not a directory, still unpacks.
+
+</details>
+
+<details markdown="1">
+<summary markdown="block">
+
+#### A PAX global header between an extension header and its entry
+
+</summary>
+
+An extension header (a PAX header, a GNU long name or a GNU long link) describes the entry after
+it. Tar readers disagree when a PAX global header stands between the two. Docker drops the
+extension header, but GNU tar and Python's `tarfile` apply it to the entry. So one layer can show
+Docker one file name and show another name to a check that uses such a reader. Through 2.6.5,
+`unpack` read it as Docker does and exited `0`.
+
+Now `unpack` refuses the layer and exits `1` before it writes or deletes any file for that layer.
+The error comes from the tar library:
+`pax global extensions entry found between an extension entry and the member it describes`.
+Docker still accepts such an image. We found no tool that writes one: we looked at archives from
+Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.
 
 </details>
 

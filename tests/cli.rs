@@ -1622,6 +1622,117 @@ fn unpack_round_trips_an_oci_archive() {
     assert_eq!(report["stripped_setid"], serde_json::json!([]));
 }
 
+// An OCI archive of one layer, from (path, mode, uid, gid).
+fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
+    let blob = |ar: &mut tar::Builder<Vec<u8>>, name: &str, owner: (u32, u64, u64), body: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(owner.0);
+        header.set_uid(owner.1);
+        header.set_gid(owner.2);
+        ar.append_data(&mut header, name, body).unwrap();
+    };
+    let mut layer = tar::Builder::new(Vec::new());
+    for &(name, mode, uid, gid) in files {
+        blob(&mut layer, name, (mode, uid, gid), b"x");
+    }
+    let layer = layer.into_inner().unwrap();
+    let manifest = serde_json::to_vec(&serde_json::json!({ "layers": [{
+        "mediaType": "application/vnd.oci.image.layer.v1.tar",
+        "digest": format!("sha256:{}", sha256_hex(&layer)),
+    }]}))
+    .unwrap();
+    let index = serde_json::to_vec(&serde_json::json!({ "manifests": [
+        { "digest": format!("sha256:{}", sha256_hex(&manifest)) },
+    ]}))
+    .unwrap();
+    let mut archive = tar::Builder::new(Vec::new());
+    let plain = (0o644, 0, 0);
+    blob(&mut archive, "index.json", plain, &index);
+    for body in [&manifest, &layer] {
+        let name = format!("blobs/sha256/{}", sha256_hex(body));
+        blob(&mut archive, &name, plain, body);
+    }
+    archive.into_inner().unwrap()
+}
+
+#[test]
+fn the_documented_comparison_shows_each_setuid_change() {
+    // TASK-392. Runs the commands of docs/usage.md and compares the output with its example.
+    if Command::new("jq").arg("--version").output().is_err() {
+        return skip_required("no jq");
+    }
+    let docs = include_str!("../docs/usage.md");
+    let (before, after) = docs.split_once("privileged_paths[]' old.json").unwrap();
+    let start = before.rfind("```sh\n").unwrap() + "```sh\n".len();
+    let len = docs[start..].find("```").unwrap();
+    let recipe = &docs[start..start + len];
+    let example = after.split_once("```text\n").unwrap().1;
+    let example = example.split_once("```").unwrap().0;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let old = archive_of_owned(&[
+        ("usr/bin/ping", 0o755, 0, 0),
+        ("usr/bin/su", 0o4755, 0, 0),
+        ("usr/bin/tool", 0o4755, 1000, 1000),
+        ("usr/bin/wall", 0o2755, 0, 5),
+    ]);
+    let new = archive_of_owned(&[
+        ("usr/bin/ping", 0o4755, 0, 0),
+        ("usr/bin/su", 0o4755, 0, 0),
+        ("usr/bin/tool", 0o4755, 0, 0),
+        ("usr/bin/wall", 0o4755, 0, 5),
+    ]);
+    std::fs::write(tmp.path().join("old.tar"), old).unwrap();
+    std::fs::write(tmp.path().join("new.tar"), new).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let path = format!(
+        "{}:{}",
+        bin.parent().unwrap().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let shell = |script: &str| {
+        Command::new("bash")
+            .args(["-c", script])
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let out = shell(recipe);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), example, "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: cleared the setuid/setgid bit on \"/usr/bin/tool\" (mode 4755, owner 0:0)"
+        ),
+        "{stderr}"
+    );
+    // No list to compare is a failure, not a match with another empty side: a report of 2.6.5,
+    // or a failed unpack's.
+    let compare = &recipe[recipe.find("diff <(").unwrap()..];
+    let empty = "{\"privileged_paths\":[]}";
+    let old_format = "{\"stripped_setid\":[]}";
+    for (old, new, code) in [
+        (empty, empty, 0),
+        (old_format, old_format, 1),
+        (old_format, empty, 1),
+        (empty, old_format, 1),
+        ("", "", 1),
+        ("", empty, 1),
+        (empty, "", 1),
+    ] {
+        std::fs::write(tmp.path().join("old.json"), old).unwrap();
+        std::fs::write(tmp.path().join("new.json"), new).unwrap();
+        let got = shell(compare).status.code();
+        assert_eq!(got, Some(code), "{old:?} {new:?}");
+    }
+    // The trees alone do not show it.
+    let trees = shell("scratchsmith diff --exit-code old new");
+    assert_eq!(trees.status.code(), Some(0));
+}
+
 #[test]
 fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
     // TASK-240. The warning goes to stderr, so `--format json` on stdout stays as it was.
@@ -4247,20 +4358,21 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
     }
 }
 
-// A fake engine. It logs each call to `$FAKE_LOG`, its `run` exits `$FAKE_RUN`, and its `inspect`
-// prints `$FAKE_STARTED`, or fails as for no container when that is `none`. With `$FAKE_RM`, its
-// `rm` fails with that text.
+// A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
+// `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
+// `none`. Its `rm` prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then
+// too.
 const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
 case "$1" in
-run) echo "words of the run" >&2; exit "$FAKE_RUN" ;;
+run) echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
 inspect) if [ "$FAKE_STARTED" = none ]; then echo "no such object" >&2; exit 1; fi
     echo "$FAKE_STARTED" ;;
-rm) if [ -n "$FAKE_RM" ]; then echo "$FAKE_RM" >&2; exit 1; fi ;;
+rm) if [ -z "$FAKE_RM" ]; then echo "$3"; exit; fi
+    echo "$FAKE_RM" >&2; case "$0" in */nerdctl) ;; *) exit 1 ;; esac ;;
 esac"#;
 
-// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the standard error and the logged calls. The
-// pack must pass.
-fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
+fn fake_smoke(engine: &str, envs: &[(&str, &str)]) -> (std::process::Output, Vec<String>) {
     let bin = small_fixture().expect("checked by the caller");
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log");
@@ -4269,15 +4381,24 @@ fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String
         .arg(bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
-        .env("FAKE_RUN", code)
-        .env("FAKE_STARTED", started)
-        .env("FAKE_RM", rm)
+        .envs(envs.iter().copied())
         .output()
         .unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    (out, calls.lines().map(String::from).collect())
+}
+
+// `fake_smoke` for a pack that must pass: the standard error and the logged calls.
+fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+    let envs = [
+        ("FAKE_RUN", code),
+        ("FAKE_STARTED", started),
+        ("FAKE_RM", rm),
+    ];
+    let (out, calls) = fake_smoke(engine, &envs);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{engine} {code} {started}: {stderr}");
-    let calls = std::fs::read_to_string(&log).unwrap();
-    (stderr, calls.lines().map(String::from).collect())
+    (stderr, calls)
 }
 
 // TASK-415: a 125 warns only when the engine does not say that the container started. The
@@ -4287,7 +4408,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // What each engine answered on a real host: a start time, and its zero value.
+    // What each engine answered on a real host for a container that ran, and one that did not.
     for (engine, ran, never) in [
         (
             "docker",
@@ -4299,7 +4420,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             "2026-12-22 01:13:17.789920954 -0800 PST",
             "0001-01-01 00:00:00 +0000 UTC",
         ),
-        ("nerdctl", "2026-12-22T09:13:36.631634126Z", ""),
+        ("nerdctl", "exited|", "|failed to create shim task"),
     ] {
         for (code, started, warns) in [
             ("125", ran, false),
@@ -4317,6 +4438,9 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             );
             let run = calls.iter().find(|c| c.starts_with("run ")).unwrap();
             assert!(!run.contains("--rm"), "{case}: {run}");
+            // TASK-751: `docker` can be podman, whose `rm -f` else waits 10 s.
+            let no_wait = run.contains("--stop-timeout 0");
+            assert_eq!(no_wait, engine != "nerdctl", "{case}: {run}");
             let name = run
                 .split(' ')
                 .find(|a| a.starts_with("scratchsmith-smoke-"))
@@ -4332,21 +4456,66 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
     }
 }
 
+// TASK-746: nerdctl exits 1 for its own failure, as a program can. Only a clear answer that the
+// container never started fails the pack.
+#[test]
+fn a_nerdctl_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    let fatal = "level=fatal msg=\"no users found\"";
+    for (says, answer, code, warns) in [
+        ("", "exited|", 0, false),
+        (fatal, "none", 1, false),
+        (fatal, "|failed to create shim task", 1, false),
+        ("", "none", 0, true),
+        (fatal, "|", 0, true),
+    ] {
+        let envs = [
+            ("FAKE_RUN", "1"),
+            ("FAKE_SAYS", says),
+            ("FAKE_STARTED", answer),
+        ];
+        let (out, calls) = fake_smoke("nerdctl", &envs);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let case = format!("{says:?} {answer:?}: {stdout}{stderr}");
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        assert_eq!(stdout.contains("smoke-run ok"), code == 0, "{case}");
+        let failed = stderr.contains("nerdctl did not start the container");
+        assert_eq!(failed, code == 1, "{case}");
+        assert_eq!(stderr.contains("may not have run"), warns, "{case}");
+        assert!(calls.last().unwrap().starts_with("rm -f "), "{calls:?}");
+    }
+    // docker and podman are asked only after a 125.
+    for engine in ["docker", "podman"] {
+        let (stderr, calls) = smoke_with_fake(engine, "1", "none", "");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("inspect ")),
+            "{calls:?}"
+        );
+        assert_eq!(stderr, "", "{engine}");
+    }
+}
+
 // TASK-415: a container that stays is named, and one that was never made is no failure.
 #[test]
 fn a_smoke_container_that_is_not_removed_is_named() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    let (stderr, _) = smoke_with_fake("docker", "0", "", "the daemon is busy");
-    assert!(
-        stderr.contains("Remove it with `docker rm -f scratchsmith-smoke-"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("the daemon is busy"), "{stderr}");
-    let gone = "Error: No such container: scratchsmith-smoke-1-2";
-    let (stderr, _) = smoke_with_fake("docker", "0", "", gone);
-    assert!(!stderr.contains("did not remove"), "{stderr}");
+    for engine in ["docker", "nerdctl"] {
+        let (stderr, _) = smoke_with_fake(engine, "0", "", "the daemon is busy");
+        let fix = format!("Remove it with `{engine} rm -f scratchsmith-smoke-");
+        assert!(stderr.contains(&fix), "{stderr}");
+        assert!(stderr.contains("the daemon is busy"), "{stderr}");
+        for gone in ["Error: No such container: scratchsmith-smoke-1-2", ""] {
+            let (stderr, _) = smoke_with_fake(engine, "0", "", gone);
+            assert_eq!(stderr, "", "{engine} {gone:?}");
+        }
+    }
 }
 
 // TASK-415: the engine owns the container, so a signal that ends the pack must also remove it.

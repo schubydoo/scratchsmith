@@ -200,6 +200,7 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
         add_files: vec![scratchsmith::stager::AddFile {
             src: own,
             dst: "/etc/ssl/cert.pem".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -287,6 +288,7 @@ fn add_binary_refuses_a_file_that_is_not_an_elf() {
         add_binaries: vec![AddFile {
             src: script.clone(),
             dst: "/run.sh".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -303,6 +305,7 @@ fn add_binary_refuses_a_file_that_is_not_an_elf() {
         add_binaries: vec![AddFile {
             src: tmp.path().join("missing"),
             dst: "/missing".into(),
+            bare: false,
         }],
         ..Default::default()
     };
@@ -326,6 +329,7 @@ fn add_binary_copies_a_symlinked_program_whatever_symlinks_says() {
         add_binaries: vec![AddFile {
             src: link,
             dst: "/bin/my-id".into(),
+            bare: false,
         }],
         symlinks: scratchsmith::stager::SymlinkMode::Preserve,
         ..Default::default()
@@ -2070,7 +2074,7 @@ fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
         return;
     };
     let Some(cosign) = offline_cosign() else {
-        skip_optional("no cosign that signs offline");
+        skip_required("no cosign that signs offline");
         return;
     };
     let _g = docker_lock();
