@@ -25,7 +25,8 @@ struct CgoFlags {
 }
 
 impl CgoFlags {
-    // `replaces_table` says that a source on the command line dropped the `[fetch]` table.
+    // `replaces_table` says that the source is from the command line, which drops any `[fetch]`
+    // table.
     fn build(self, replaces_table: bool) -> Result<Cgo> {
         match (self.cgo, self.confine) {
             (true, true) => Ok(Cgo::Confined),

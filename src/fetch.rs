@@ -507,7 +507,7 @@ fn go_install(
         ),
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
-    let (mut command, what, output, hint) = if cgo == Cgo::Confined {
+    let (mut command, output, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
         let mut command = go_command_at(go_in_its_root(&all)?);
         crate::stderr::line(format_args!("downloading the modules of {target}"));
@@ -519,14 +519,18 @@ fn go_install(
             ". With --cgo-confine the build reads little more than the system's folders such \
                     as /usr, the Go root and the module cache, so it finds no compiler, header or \
                     library elsewhere";
-        let what = "go install with --cgo-confine";
-        (command, what, crate::proc::Output::Private, hint)
+        (command, crate::proc::Output::Private, hint)
     } else {
-        (go_command(), "go install", crate::proc::Output::Step, "")
+        (go_command(), crate::proc::Output::Step, "")
     };
     command.args(["install", target]).envs(settings);
     crate::stderr::line(format_args!("building {target} with go install"));
-    let status = crate::proc::run_streaming(&mut command, what, &go_hint(), limit, output)?;
+    let status = crate::proc::run_streaming(&mut command, "go install", &go_hint(), limit, output)
+        .map_err(|e| match cgo {
+            // The kernel can refuse the confinement in the child, as under a seccomp profile.
+            Cgo::Confined if e.is::<std::io::Error>() => e.context("building with --cgo-confine"),
+            _ => e,
+        })?;
     if !status.success() {
         bail!("go install {target} failed ({status}); its messages are above{hint}");
     }

@@ -1147,40 +1147,83 @@ fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
     }
 }
 
-// The build's last output is still in its pipe when a signal has ended it, here behind a slow
-// reader of scratchsmith's stderr. The text fits in the two pipes, so the build ends at once.
-#[test]
-fn a_signal_loses_no_output_of_a_confined_build() {
-    use std::io::{BufRead, BufReader, Read};
-    use std::os::unix::process::ExitStatusExt;
-    if !can_confine() {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let script = "trap 'seq 1 20000; echo the last words; exit 1' TERM\n\
-                  echo started\n\
-                  sleep 60 &\n\
-                  wait";
-    let mut pack = pack_with_go_root(tmp.path(), script)
-        .arg("--cgo-confine")
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut reader = BufReader::new(pack.stderr.take().unwrap());
+// A confined pack whose build runs `script`, with a stderr pipe of one page. Returns it once the
+// build printed `started`, with that pipe, which nothing reads any more.
+fn started_with_a_small_stderr(
+    tmp: &Path,
+    script: &str,
+) -> (std::process::Child, std::io::BufReader<std::io::PipeReader>) {
+    use std::io::BufRead;
+    let (reader, writer, _) = common::one_page_pipe();
+    let mut command = pack_with_go_root(tmp, script);
+    let pack = command.arg("--cgo-confine").stderr(writer).spawn();
+    // It holds the pipe's write end.
+    drop(command);
+    let mut reader = std::io::BufReader::new(reader);
     let mut line = String::new();
     while line != "started\n" {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0, "it never started");
     }
-    // SAFETY: a plain system call on the pid of a child that this test has not reaped.
+    (pack.unwrap(), reader)
+}
+
+fn terminate(pack: &std::process::Child) {
+    // SAFETY: a plain system call on the pid of a child that the test has not reaped.
     unsafe { libc::kill(i32::try_from(pack.id()).unwrap(), libc::SIGTERM) };
+}
+
+// The build's last output is still in its pipe when a signal has ended it, here behind a slow
+// reader of scratchsmith's stderr. The text is more than that stderr holds, and it fits in the
+// pipes on the way, so the build ends at once. It waits in a loop of its own: a `sleep` that the
+// signal meets before its exec would live on until the SIGKILL.
+#[test]
+fn a_signal_loses_no_output_of_a_confined_build() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = "trap 'seq 1 2000; echo the last words; exit 1' TERM\n\
+                  echo started\n\
+                  while :; do :; done";
+    let (mut pack, mut reader) = started_with_a_small_stderr(tmp.path(), script);
+    terminate(&pack);
     std::thread::sleep(std::time::Duration::from_millis(700));
     let mut rest = String::new();
     reader.read_to_string(&mut rest).unwrap();
     let status = pack.wait().unwrap();
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     let end = &rest[rest.len().saturating_sub(100)..];
-    assert!(end.ends_with("\n20000\nthe last words\n"), "{end}");
+    assert!(end.ends_with("\n2000\nthe last words\n"), "{end}");
+}
+
+// Nobody reads scratchsmith's stderr any more, so the copy of the output can never end.
+#[test]
+fn a_stuck_stderr_does_not_hold_up_the_end_by_a_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut pack, _unread) = started_with_a_small_stderr(tmp.path(), "echo started\nexec yes");
+    // Until the pipes are full.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    terminate(&pack);
+    let status = loop {
+        if let Some(status) = pack.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(8) {
+            pack.kill().unwrap();
+            pack.wait().unwrap();
+            panic!("scratchsmith still ran 8 s after the signal");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
 }
 
 // A seccomp profile can refuse one of the calls that the child makes. The error must say which
@@ -1197,10 +1240,31 @@ fn a_refused_confinement_names_the_flag() {
         let out = pack.arg("--cgo-confine").output().unwrap();
         let said = stderr(&out);
         assert_eq!(out.status.code(), Some(1), "{said}");
-        let error = "error: running go install with --cgo-confine: Operation not permitted";
+        let error = "error: building with --cgo-confine: running go install: Operation not \
+                     permitted";
         assert!(said.contains(error), "{said}");
         assert!(!said.contains("built"), "{said}");
     }
+}
+
+// The missing program is `go`, so the message names that alone.
+#[test]
+fn a_go_in_the_go_root_that_cannot_run_is_named_go_install() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut pack = pack_with_go_root(tmp.path(), "echo built");
+    let broken = Command::new("sed")
+        .args(["-i", "1s|.*|#!/no/such/interpreter|"])
+        .arg(tmp.path().join("goroot/bin/go"))
+        .status();
+    assert!(broken.unwrap().success());
+    let out = pack.arg("--cgo-confine").output().unwrap();
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let error = "\nerror: go install not found, or its #! interpreter is missing; ";
+    assert!(said.contains(error), "{said}");
 }
 
 // The confinement is of a cgo build, so with cgo off it is refused, not ignored. The flag and the

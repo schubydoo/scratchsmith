@@ -35,7 +35,7 @@ pub fn run_streaming(
     };
     // Dropped on every way out, which waits for the rest of the step's output.
     let relay = match output {
-        Output::Private => Some(Relay::start().context("making a pipe for the step's output")?),
+        Output::Private => Some(Relay::start().context("starting the copy of the step's output")?),
         Output::Step | Output::Hook => None,
     };
     if let Some(pipe) = &hook_output {
@@ -155,7 +155,7 @@ impl Drop for Relay {
 // failed write loses its text and stops nothing (decision-128).
 fn copy_step_output(
     mut pipe: std::io::PipeReader,
-    to: &mut impl std::io::Write,
+    to: &mut (impl std::io::Write + AsFd),
     step_ended: &AtomicBool,
 ) {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -180,11 +180,31 @@ fn copy_step_output(
         match pipe.read(&mut chunk[..most]) {
             Ok(0) => return,
             Ok(len) => {
-                let _ = to.write_all(&chunk[..len]);
+                write_waiting(to, &chunk[..len]);
                 left = left.map(|left| left - len as u64);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && left.is_none() => {}
+            Err(_) => return,
+        }
+    }
+}
+
+// `write_all` that waits for a slow reader when `to` is non-blocking, as a stderr that scratchsmith
+// inherits can be.
+fn write_waiting(to: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) {
+    use rustix::event::{poll, PollFd, PollFlags};
+    while !bytes.is_empty() {
+        match to.write(bytes) {
+            Ok(0) => return,
+            Ok(len) => bytes = &bytes[len..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut room = [PollFd::new(to, PollFlags::OUT)];
+                if rustix::io::retry_on_intr(|| poll(&mut room, None)).is_err() {
+                    return;
+                }
+            }
             Err(_) => return,
         }
     }
@@ -495,8 +515,8 @@ fn printed(command: &[String], until: Instant) -> bool {
 }
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, copy the rest of their output, run the `AtSignal` commands, then end scratchsmith by `signal`, so the exit status is the
-// one it had with no handler.
+// left, copy the rest of a private step's output, run the `AtSignal` commands, then end
+// scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -931,15 +951,26 @@ pub(crate) mod tests {
 
     #[test]
     fn the_output_of_an_ended_step_is_copied_whole() {
-        let text: Vec<u8> = (0..251).cycle().take(30_000).collect();
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        rustix::io::ioctl_fionbio(&reader, true).unwrap();
-        std::io::Write::write_all(&mut writer, &text).unwrap();
-        let mut copied = Vec::new();
-        copy_step_output(reader, &mut copied, &AtomicBool::new(true));
-        assert!(copied == text, "{} bytes", copied.len());
-        // The pipe had no end: this writer still held it.
-        drop(writer);
+        // Also to a non-blocking stderr whose reader is slow.
+        for non_blocking in [false, true] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            rustix::io::ioctl_fionbio(&reader, true).unwrap();
+            let (mut stderr, mut to, page) = crate::test_support::one_page_pipe();
+            rustix::io::ioctl_fionbio(&to, non_blocking).unwrap();
+            // In two pages, which every pipe holds.
+            let text: Vec<u8> = (0..251).cycle().take(page + page / 2).collect();
+            std::io::Write::write_all(&mut writer, &text).unwrap();
+            let copy = std::thread::spawn(move || {
+                copy_step_output(reader, &mut to, &AtomicBool::new(true));
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let mut copied = Vec::new();
+            std::io::Read::read_to_end(&mut stderr, &mut copied).unwrap();
+            copy.join().unwrap();
+            assert!(copied == text, "{non_blocking}: {} bytes", copied.len());
+            // The step's pipe had no end: this writer still held it.
+            drop(writer);
+        }
     }
 
     #[test]
