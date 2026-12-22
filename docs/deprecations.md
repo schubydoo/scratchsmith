@@ -222,7 +222,7 @@ seven groups, by what the case is about:
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
-| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
+| [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 | [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
@@ -836,7 +836,7 @@ nothing, because it checked the realm it used.
 ### The archive that `unpack` reads
 
 These cases are about the archive itself: the image that its `index.json` and `manifest.json`
-name, its JSON files, its size, and a change to it while `unpack` runs.
+name, its JSON files, its tar headers, its size, and a change to it while `unpack` runs.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1163,11 +1163,11 @@ entries another way, so the tree it wrote was not the image that runs:
 Now `unpack` refuses a layer with any of these but the PAX global header, and exits `1` before
 it writes or deletes any file for that layer. It skips a PAX global header, as Docker does, but
 [not one between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry).
-The same checks apply to the entries of the OCI archive itself. Each refused entry is one that a
-runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar writers emit
-none of them, so no working image depends on the old reading. A prefix or mode that both readers
-agree on, such as a GNU header whose times parse, or a blank mode on an entry that is not a
-directory, still unpacks.
+The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
+is one that a runtime reads as different files than `unpack` did, and Docker's and BuildKit's tar
+writers emit none of them, so no working image depends on the old reading. A prefix or mode that
+both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
+not a directory, still unpacks.
 
 </details>
 

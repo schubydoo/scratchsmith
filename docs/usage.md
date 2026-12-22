@@ -1910,7 +1910,7 @@ These cases are fine or need care:
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
 Docker does. It refuses one between an extension header and the entry that it describes, because
-tar readers disagree on which entry the extension header then belongs to.
+some tar readers apply the extension header to that entry and Docker drops it.
 
 </details>
 
