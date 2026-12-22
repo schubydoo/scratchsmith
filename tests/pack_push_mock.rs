@@ -186,8 +186,8 @@ fn a_missing_cosign_fails_sign_before_anything_is_pushed() {
     }
 }
 
-// TASK-703: with --push-untagged there is no tag to sign, so cosign gets the digest that the
-// manifest was pushed to. `tests/pack.rs` makes and checks a real signature.
+// TASK-703: cosign signs the digest that the manifest was pushed to, also when the push makes no
+// tag. `tests/pack.rs` makes and checks a real signature.
 #[test]
 fn an_untagged_push_is_signed_by_its_digest() {
     let Some(bin) = small_fixture() else {

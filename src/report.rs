@@ -38,7 +38,8 @@ fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 /// schema golden does not compile there.
 pub(crate) trait JsonReport: TextReport + Serialize {
     /// The golden of the report's JSON Schema, `tests/<GOLDEN>`. It has no default, so an impl
-    /// written by hand without one does not compile either.
+    /// written by hand without one does not compile either. Only `json_reports!` also registers it
+    /// for the comparison.
     #[cfg_attr(not(test), allow(dead_code))]
     const GOLDEN: &'static str;
 }

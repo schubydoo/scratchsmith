@@ -311,8 +311,8 @@ fn upx_compresses_the_binary_only() {
     );
 }
 
-// TASK-703: `--strip` with `--upx`. The strip comes first, since strip refuses a program that
-// upx compressed, and the result still runs.
+// TASK-703: strip and upx in one pass, and the result still runs. The strip must come first: it
+// refuses a program that upx compressed.
 #[test]
 fn strip_and_upx_together_give_a_program_that_runs() {
     if !upx_available() || !strip_available() || !cc_available() {
