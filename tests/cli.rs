@@ -4567,7 +4567,8 @@ fn a_failed_package_lookup_warns_unless_the_records_need_it() {
 fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
     // TASK-450 keeps the rpm owners when only their records fail. dpkg's half is unchanged: a
     // failed `dpkg-query -s` runs the whole lookup again without records, and the report
-    // names the same packages as a lookup that never asked for them.
+    // names the same packages as a lookup that never asked for them. TASK-721: it warns, as the
+    // SBOM and the scan see no packages.
     if small_fixture().is_none() {
         skip_required("no id binary to pack");
         return;
@@ -4586,9 +4587,9 @@ fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
         "echo \"$1\" >> \"$ASKED\"\n[ \"$1\" = -s ] && {{ echo 'status unreadable' >&2; exit 2; }}\nexec {real} \"$@\""
     );
     let tools = fake_tools(tmp.path(), &[("dpkg-query", &wrapper), ("syft", FAKE_SYFT)]);
-    let packages = |stdout: &str| {
+    let packages = |stdout: &str, warnings: &[&str]| {
         let report: serde_json::Value = serde_json::from_str(stdout).unwrap();
-        assert_eq!(report["warnings"], serde_json::json!([]), "{stdout}");
+        assert_eq!(report["warnings"], serde_json::json!(warnings), "{stdout}");
         assert!(report["packages"].as_array().is_some_and(|p| !p.is_empty()));
         report["packages"].clone()
     };
@@ -4599,7 +4600,7 @@ fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
         "report",
         &[&json[..], &["--sbom", "--packages", "report"]].concat(),
     );
-    let expected = packages(&stdout);
+    let expected = packages(&stdout, &[]);
     assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 1, "{asked}");
     let (stdout, _, asked) = pack_with_fakes(
         tmp.path(),
@@ -4607,7 +4608,9 @@ fn the_default_sbom_retry_on_dpkg_asks_again_as_before() {
         "default",
         &[&json[..], &["--sbom"]].concat(),
     );
-    assert_eq!(packages(&stdout), expected);
+    let warning = "--packages: the package records failed, so the SBOM has no package records: \
+                   dpkg-query -s failed (exit status: 2): status unreadable";
+    assert_eq!(packages(&stdout, &[warning]), expected);
     assert_eq!(asked.lines().filter(|l| *l == "-s").count(), 1, "{asked}");
     assert_eq!(asked.lines().filter(|l| *l == "-S").count(), 2, "{asked}");
 }
