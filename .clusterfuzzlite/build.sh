@@ -47,9 +47,9 @@ for d in fuzz/*.dict; do
 done
 
 # Seed corpora, one per format. Only a target whose entry point parses a concrete format gains
-# from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured) synthesise their
-# own structure, so a raw seed is noise — leave them unseeded. Generated here from the image,
-# never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
+# from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured, ld_cache,
+# walk_in_root) synthesise their own structure, so a raw seed is noise — leave them unseeded.
+# Generated here from the image, never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
 
 # ELF seeds for the two goblin parsers: a real dynamic exec plus link-variant ELFs, so mutation
 # reaches resolver's interpreter/RPATH/RUNPATH/$ORIGIN/soname branches and lint's hardening
