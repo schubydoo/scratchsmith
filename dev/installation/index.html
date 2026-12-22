@@ -928,6 +928,8 @@ and provenance first (see <a href="../verifying/">Verifying releases</a>):</p>
 <p>Pull the signed image:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:latest
 </code></pre></div>
+<p>From v2.7.0 on, each release is also on Docker Hub, as <code>docker.io/scratchsmith/scratchsmith</code>. It has
+the same tags and the same digests. A release reaches GHCR first.</p>
 <p><code>:latest</code> is a minimal <code>FROM scratch</code> image. It runs every subcommand that needs no external
 tool, <code>index</code> included. It does <strong>not</strong> run <code>pack</code>, because a scratch image carries none of the
 tools <code>pack</code> needs. To run <code>pack</code> inside a container, pull

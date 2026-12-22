@@ -901,7 +901,7 @@ release built this way. v2.1.0 and older carry Build Level 2 provenance, signed 
 <code>knope-release.yml</code>. For those, leave out <code>--signer-workflow</code>. <code>--source-ref</code> accepts only a run on
 the <code>main</code> branch, where every release is built, so keep it for every version. It needs <code>gh</code> 2.68.0
 or newer.</p>
-<p>The Build Level 3 provenance covers the tarballs and the SBOM, not the GHCR image. The image packs
+<p>The Build Level 3 provenance covers the tarballs and the SBOM, not the container image. The image packs
 the same release binaries. It carries its own cosign signature, which the <code>cosign verify</code> command
 below checks, and BuildKit provenance and SBOM attestations in the registry, which are not Level 3.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># SLSA Build L3 provenance, from the release workflow on main</span>
@@ -921,6 +921,10 @@ below checks, and BuildKit provenance and SBOM attestations in the registry, whi
 <a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v&lt;ver&gt;'</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
+<p>From v2.7.0 on, <code>docker.io/scratchsmith/scratchsmith</code> holds the same images with the same digests.
+The release workflow signs them there too, under the same identity, and the copy includes the
+BuildKit attestations. To check an image from Docker Hub, put that name in place of
+<code>ghcr.io/schubydoo/scratchsmith</code>. Nothing else in the image commands changes.</p>
 <p>The image check accepts only the release workflow at the <code>v&lt;ver&gt;</code> tag. <code>&lt;ver&gt;</code> can be a
 pre-release such as <code>2.6.0-rc.1</code>: its image is signed at its own <code>v2.6.0-rc.1</code> tag and gets only
 that version tag, never <code>:latest</code> or <code>:X.Y</code>. For a floating tag such as <code>:latest</code> or <code>:X.Y</code>, accept
