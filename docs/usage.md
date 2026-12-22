@@ -1968,6 +1968,7 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or
   SIGQUIT, scratchsmith passes the same signal to the running command and every process in its
   process group. They get 2 seconds to clean up and end, then scratchsmith kills what is left.
+  Ctrl-Z [does not pause it](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
   If scratchsmith gets SIGKILL, the kernel kills the running command, but a process that it
   started runs on. Cancelling a GitHub Actions run stops the step's shell, not scratchsmith:
   scratchsmith and the hook go on until they finish, unless the runner's
@@ -2386,6 +2387,11 @@ or Ctrl-\ reaches them and the processes they started directly. scratchsmith pas
 or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
 that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
 2 seconds.
+
+Ctrl-Z is not passed on. It pauses scratchsmith, and `cosign sign` and `cosign attest` with it. A
+tool in a process group of its own runs on, and so does a hook or the `go` command. Every time limit
+goes on too. When you resume scratchsmith, a tool that has ended counts as usual, and one that still
+runs past its limit is stopped at once.
 
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
 SIGINT, stays ignored.
