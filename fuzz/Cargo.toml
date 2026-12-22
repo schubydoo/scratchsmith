@@ -162,3 +162,10 @@ path = "fuzz_targets/github_archive.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stage_files"
+path = "fuzz_targets/stage_files.rs"
+test = false
+doc = false
+bench = false

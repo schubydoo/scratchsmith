@@ -191,6 +191,7 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
         layers: 1,
         files: 1,
         stripped_setid: vec![],
+        privileged_paths: vec![],
         warnings: vec![],
     }
     .to_text();

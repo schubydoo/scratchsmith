@@ -8,7 +8,8 @@ use std::io::Read;
 // over `META_MAX` fails before tar reads its body (TASK-363). It walks the archive as tar 0.4
 // does: a PAX header's `size` sets the length of the next entry that is not an extension header,
 // a GNU sparse header's extension blocks come before its data, and the first zero block ends it.
-// Where tar itself refuses a header, it stops following, since tar stops there too.
+// tar reads nothing after a header that it refuses, so what the guard makes of the bytes after
+// one does not count.
 pub(super) struct TarGuard<R> {
     inner: R,
     read: u64,
@@ -94,16 +95,18 @@ impl<R: Read> TarGuard<R> {
             return Ok(());
         }
         let header = tar::Header::from_byte_slice(block);
-        let sum = block[..148]
-            .iter()
-            .chain(&block[156..])
-            .fold(0u32, |a, &b| a + u32::from(b))
-            + 8 * 32;
+        let summed = || block[..148].iter().chain(&block[156..]);
+        let sum = summed().fold(0, |a, &b| a + i64::from(b)) + 8 * 32;
+        // Some old tars summed signed bytes, and tar takes that sum too.
+        let signed = summed().fold(0, |a, &b| a + i64::from(b.cast_signed())) + 8 * 32;
         let Ok(mut size) = header.entry_size() else {
             self.next = None;
             return Ok(());
         };
-        if header.cksum().ok() != Some(sum) {
+        if !header
+            .cksum()
+            .is_ok_and(|c| [sum, signed].contains(&i64::from(c)))
+        {
             self.next = None;
             return Ok(());
         }
@@ -137,7 +140,8 @@ impl<R: Read> TarGuard<R> {
             )));
         }
         if !buffered {
-            // tar hands this entry to `read_archive`, with any PAX header before it.
+            // tar hands this entry to `read_archive`, with any PAX header before it. It refuses
+            // a global header that follows a PAX header, long name or long link.
             self.pending = None;
         }
         if recognized && kind.is_pax_local_extensions() {

@@ -38,7 +38,8 @@ pub struct StagedTree {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // each is one flag, and they combine freely
 pub struct RuntimeExtras {
-    /// TLS CA bundle at /etc/ssl/certs/ca-certificates.crt, linked from /etc/ssl/cert.pem.
+    /// TLS CA bundle at /etc/ssl/certs/ca-certificates.crt, linked from the paths where the TLS
+    /// clients of other distributions look.
     pub ca_certs: bool,
     /// The resolved local timezone at /etc/localtime.
     pub tz: bool,
@@ -110,32 +111,72 @@ impl ExtrasFrom<'_> {
 /// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-// Where `--ca-certs` looks for the bundle, in order: the Debian path, then the RHEL family's.
-const CA_BUNDLE_SOURCES: [&str; 3] = [
+// Where `--ca-certs` looks for the bundle, in order: the Debian path, the RHEL family's, then
+// openSUSE's.
+const CA_BUNDLE_SOURCES: [&str; 4] = [
     CA_BUNDLE,
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
 ];
 
-/// Where Alpine's OpenSSL and curl look for the CA bundle. `--ca-certs` links it to
-/// [`CA_BUNDLE`], the way Alpine's own `ca-certificates-bundle` package does.
-pub const CA_BUNDLE_LINK: &str = "/etc/ssl/cert.pem";
+// Where TLS clients look for the CA bundle when not at `CA_BUNDLE`. `--ca-certs` links each.
+const CA_BUNDLE_LINKS: [&str; 6] = [
+    // Alpine's OpenSSL and curl.
+    "/etc/ssl/cert.pem",
+    // The RHEL family: Rocky 9's curl, the OpenSSL of Rocky and Fedora, and Fedora 45's curl.
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/tls/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    // openSUSE: its link in /etc, and the file that its OpenSSL reads.
+    "/etc/ssl/ca-bundle.pem",
+    "/var/lib/ca-certificates/ca-bundle.pem",
+];
 
-/// Link [`CA_BUNDLE_LINK`] to the staged bundle, with the relative value Alpine uses.
+/// Link each path where a TLS client may look to the staged bundle, by a relative value. Returns
+/// a warning for each link that was not made.
 ///
-/// Run after `--add-file` and `--add-binary`, so a file the user put at that path is kept and
-/// no link is made. That combination worked before the link existed, and still does.
+/// Run after `--add-file` and `--add-binary`, so what the user put at such a path, or above it, is
+/// kept and no link is made. Those packs worked before the links existed, and still do.
 ///
 /// # Errors
 ///
-/// Fails when the link or its directory cannot be made.
-pub fn stage_ca_bundle_link(dest: &Path) -> Result<()> {
-    let link = Path::new(CA_BUNDLE_LINK);
-    if is_staged(dest, link) {
-        return Ok(());
+/// Fails when a link or its directory cannot be made.
+pub fn stage_ca_bundle_links(dest: &Path) -> Result<Vec<String>> {
+    let bundle = resolved(dest, Path::new(CA_BUNDLE))?;
+    let mut warnings = Vec::new();
+    let mut made = Vec::new();
+    for link in CA_BUNDLE_LINKS {
+        let skipped =
+            |why: &str| format!("--ca-certs: {link} is not linked to the CA bundle: {why}");
+        // Dry first: a file above the link is the user's, and no reason to fail.
+        let at = match resolved(dest, Path::new(link)) {
+            Ok(at) => at,
+            Err(err) => {
+                warnings.push(skipped(&format!("{err:#}")));
+                continue;
+            }
+        };
+        // A staged directory link can lead two of the paths to one place.
+        if made.contains(&at) {
+            continue;
+        }
+        if is_staged(dest, &at) {
+            warnings.push(skipped("the image already has that path"));
+            continue;
+        }
+        let dir = at.parent().context("the CA link has no directory")?;
+        place_symlink(dest, &at, &relative_link_value(dir, &bundle))?;
+        made.push(at);
     }
-    let dir = link.parent().context("the CA link has no directory")?;
-    place_symlink(dest, link, &relative_link_value(dir, Path::new(CA_BUNDLE)))
+    Ok(warnings)
+}
+
+// `image` with each staged link in its directory followed. The final name is not.
+fn resolved(dest: &Path, image: &Path) -> Result<PathBuf> {
+    let name = image.file_name().context("the path names no file")?;
+    let dir = image.parent().unwrap_or(Path::new("/"));
+    Ok(image_dir(dest, dir, false)?.join(name))
 }
 
 /// Inject the requested runtime extras into the staged rootfs, from the host.
@@ -229,15 +270,16 @@ fn find_ca_bundle(
     }
     let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
     let Some(src) = on_host.into_iter().find(|src| src.is_file()) else {
-        let [first, second, third] = CA_BUNDLE_SOURCES;
+        let [first, second, third, fourth] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
             format!(", in --sysroot {} or on this host", printable(from.root))
         } else {
             String::new()
         };
         bail!(
-            "--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}. Install \
-             ca-certificates, or drop --ca-certs and use --add-file BUNDLE:{CA_BUNDLE}"
+            "--ca-certs: CA bundle not found at {first}, {second}, {third} or \
+             {fourth}{tried}. Install ca-certificates, or drop --ca-certs and use --add-file \
+             BUNDLE:{CA_BUNDLE}"
         );
     };
     Ok((src, from.host_note("--ca-certs", "CA bundle")))
@@ -413,6 +455,8 @@ pub struct AddFile {
     pub src: PathBuf,
     /// Where it lands inside the image (absolute).
     pub dst: PathBuf,
+    /// The spec named no `DST`, so `dst` is `src`.
+    pub bare: bool,
 }
 
 impl AddFile {
@@ -433,7 +477,8 @@ impl AddFile {
     ///
     /// As [`AddFile::parse`].
     pub fn parse_as(spec: &str, flag: &str) -> Result<AddFile> {
-        let (src, dst) = spec.rsplit_once(':').unwrap_or((spec, spec));
+        let named = spec.rsplit_once(':');
+        let (src, dst) = named.unwrap_or((spec, spec));
         let shown = crate::display::escape_if_line_breaking;
         if src.is_empty() || dst.is_empty() {
             bail!(
@@ -466,6 +511,7 @@ impl AddFile {
         Ok(AddFile {
             src: PathBuf::from(src),
             dst: dst_path.to_path_buf(),
+            bare: named.is_none(),
         })
     }
 }

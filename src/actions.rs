@@ -182,14 +182,32 @@ fn run_whole(mut n: Neutraliser, input: &[u8]) -> Vec<u8> {
     out
 }
 
-// Every write to the real streams takes this lock and holds whole lines, so a line from one
-// filter never continues a line from the other. Each real stream has its own state, found by
+// Every write of a filter to the real streams takes this lock, by [`lock_write`], and holds whole
+// lines, so a line from one filter never continues a line from the other. The panic hook takes it
+// too, but not on a thread that holds it already. Each real stream has its own state, found by
 // its device and inode, so standard output and standard error on one pipe (`2>&1`) share it.
 // `open` is set while the last write left the stream's line open, which only a filter's last
 // write can do: the next write, from another filter, then starts on a new line. The count of
 // writes lets a check of raw bytes ([`Check`]) see that another writer put text between two of
 // its writes.
 static WRITE: Mutex<Vec<Written>> = Mutex::new(Vec::new());
+
+std::thread_local!(static HOLDS_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+// [`WRITE`], locked by this thread, which `HOLDS_WRITE` tells the panic hook.
+struct WriteGuard(MutexGuard<'static, Vec<Written>>);
+
+fn lock_write() -> WriteGuard {
+    let all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    HOLDS_WRITE.set(true);
+    WriteGuard(all)
+}
+
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        HOLDS_WRITE.set(false);
+    }
+}
 
 struct Written {
     stream: StreamKey,
@@ -439,11 +457,11 @@ fn write_counted(
     if bytes.is_empty() {
         return Ok(());
     }
-    let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = lock_write();
     if let Some(progress) = progress {
         progress.writes.fetch_add(1, Ordering::SeqCst);
     }
-    let state = written(&mut all, stream);
+    let state = written(&mut all.0, stream);
     state.count += 1;
     if state.open {
         to.write_all(b"\n")?;
@@ -600,11 +618,16 @@ fn route() -> std::io::Result<Routed> {
             }
             _ => format!("thread '{name}' {info}\n"),
         };
-        let _ = write_locked(
-            &mut &stderr,
-            stream_key(stderr.as_fd()),
-            &neutralise(text.as_bytes()),
-        );
+        let text = neutralise(text.as_bytes());
+        // A thread that holds `WRITE`, as it does while an archive goes to another path of a
+        // stream, would wait for itself, so its message goes out without the lock, on a new line.
+        // Any other thread waits: a message inside a filter's write would split a line, and the
+        // rest of that line could then start with a command.
+        let _ = if HOLDS_WRITE.get() {
+            (&stderr).write_all(&[b"\n", &text[..]].concat())
+        } else {
+            write_locked(&mut &stderr, stream_key(stderr.as_fd()), &text)
+        };
     }));
     Ok(Routed {
         originals,
@@ -693,10 +716,7 @@ impl<W: Write> Exact<W> {
     }
 
     fn send(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let _all = self
-            .late
-            .watched()
-            .then(|| WRITE.lock().unwrap_or_else(PoisonError::into_inner));
+        let _all = self.late.watched().then(lock_write);
         self.late.check()?;
         self.file.write(buf)
     }
@@ -733,7 +753,7 @@ impl<W: Write> Write for Exact<W> {
 // before the first byte, so a filter's text waits until the streams are past the last one.
 struct Behind {
     streams: Vec<OwnedFd>,
-    _all: MutexGuard<'static, Vec<Written>>,
+    _all: WriteGuard,
 }
 
 impl Behind {
@@ -865,7 +885,7 @@ fn raw_output_within(file: std::fs::File, wait: Duration) -> std::io::Result<Raw
         } else {
             let behind = Behind {
                 streams: apart,
-                _all: WRITE.lock().unwrap_or_else(PoisonError::into_inner),
+                _all: lock_write(),
             };
             Raw::Apart(exact, behind)
         }));
@@ -1053,8 +1073,8 @@ impl<W: Write> Checked<W> {
     }
 
     fn for_stream(to: W, stream: StreamKey) -> Self {
-        let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-        let seen = written(&mut all, stream).count;
+        let mut all = lock_write();
+        let seen = written(&mut all.0, stream).count;
         Checked {
             to,
             check: Check {
@@ -1137,9 +1157,9 @@ impl Check {
             // The last byte is out, so late text breaks nothing (decision-128).
             return Ok(());
         }
-        let mut all = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock_write();
         self.late.check()?;
-        let mut state = self.stream.map(|stream| written(&mut all, stream));
+        let mut state = self.stream.map(|stream| written(&mut all.0, stream));
         // Only a write to this same real stream matters here: a filter's text since the last
         // send, or any text before the first. If that left the stream's line open, a line break
         // first keeps these bytes off it, as `write_locked` does: its `#` and these `#[` would
@@ -1728,6 +1748,64 @@ mod tests {
         // TASK-679: the two filters are two threads, so the hook's first output could go out first.
         let envs = [(ORDER_STAND_IN, "1"), ("GITHUB_ACTIONS", "true")];
         crate::test_support::rerun("actions::tests::makes_a_hooks_pipe", envs).unwrap();
+    }
+
+    #[test]
+    fn a_panic_under_the_write_lock_ends_the_process() {
+        // TASK-745: the panic hook waited for the lock that its own thread held.
+        // When another thread holds the lock, the hook must wait, or it splits that thread's line.
+        const STAND_IN: &str = "SCRATCHSMITH_PANIC_STAND_IN";
+        let Some(holder) = std::env::var_os(STAND_IN) else {
+            let test = "actions::tests::a_panic_under_the_write_lock_ends_the_process";
+            for (holder, line) in [("this", ""), ("other", "a line ::error::x\n")] {
+                let out = crate::test_support::rerun(test, [(STAND_IN, holder)]).unwrap_err();
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(stderr.contains("on purpose #\\u0023[error]x"), "{stderr}");
+                assert!(stderr.contains(line), "{stderr}");
+            }
+            return;
+        };
+        // The time limit. An abort reports no test result, so `rerun` fails.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(20));
+            std::process::abort();
+        });
+        let mut real = std::fs::File::from(std::io::stderr().as_fd().try_clone_to_owned().unwrap());
+        // Dropped after the lock, as its filters may need the lock to end.
+        let _routed = super::route().unwrap();
+        let _all = if holder == "this" {
+            Some(super::lock_write())
+        } else {
+            // A lock that this thread gave back does not count.
+            drop(super::lock_write());
+            let (locked, is_locked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _all = super::lock_write();
+                real.write_all(b"a line").unwrap();
+                locked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                real.write_all(b" ::error::x\n").unwrap();
+            });
+            is_locked.recv().unwrap();
+            None
+        };
+        panic!("on purpose ##[error]x");
+    }
+
+    #[test]
+    fn a_pump_is_busy_before_its_read_empties_the_pipe() {
+        // An empty pipe with a pump that is not busy means that the text is written out. A pump
+        // that is busy only after the read breaks this for a moment, so one round proves little.
+        let _serial = serial();
+        let sink = OwnedFd::from(tempfile::tempfile().unwrap());
+        let (mut writer, pump) = start_pump(&sink, None).unwrap();
+        for round in 1..=20_000 {
+            writer.write_all(b"\n").unwrap();
+            while !pump.caught_up() {
+                std::hint::spin_loop();
+            }
+            assert_eq!(pump.progress.writes.load(Ordering::SeqCst), round);
+        }
     }
 
     #[test]

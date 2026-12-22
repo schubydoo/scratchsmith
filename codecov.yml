@@ -150,7 +150,7 @@ component_management:
       name: fetch (pack go source builds, pack github downloads)
       paths:
         - src/fetch.rs
-        - src/fetch/**
+        - src/fetch/
     - component_id: proc
       name: proc (child processes, signals)
       paths:

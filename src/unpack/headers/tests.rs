@@ -264,6 +264,43 @@ fn a_pax_global_header_is_skipped_as_runtimes_skip_it() {
     assert!(tmp.path().join("after").is_file());
 }
 
+// TASK-753: Go drops an extension header that a PAX global header follows, and GNU tar applies it
+// to the entry after both. tar refuses the pair, so the scan fails before `first` is written.
+#[test]
+fn a_global_header_after_an_extension_header_refuses_the_layer() {
+    let header = |kind, body: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_path("extension").unwrap();
+        h.set_entry_type(kind);
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        (h, body.to_vec())
+    };
+    for (kind, body) in [
+        (tar::EntryType::XHeader, &b"14 path=other\n"[..]),
+        (tar::EntryType::GNULongName, b"other\0"),
+        (tar::EntryType::GNULongLink, b"other\0"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let layer = raw_layer(vec![
+            raw_name(b"first", b"x"),
+            header(kind, body),
+            header(tar::EntryType::XGlobalHeader, b"13 comment=a\n"),
+        ]);
+        let err =
+            apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("pax global extensions entry found between"),
+            "{kind:?}: {err:#}"
+        );
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "{kind:?}"
+        );
+    }
+}
+
 #[test]
 fn a_sparse_layer_entry_fails_before_any_file_is_written() {
     let tmp = tempfile::tempdir().unwrap();

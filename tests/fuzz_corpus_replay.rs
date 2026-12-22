@@ -10,8 +10,8 @@
 //!   `cd .. && cargo llvm-cov --test fuzz_corpus_replay -- --ignored`
 //!
 //! Only the byte-in targets are replayable here; `resolve_graph`, `unpack_structured`,
-//! `ld_cache`, `walk_in_root` and `github_archive` take `Arbitrary`-structured input, so measure
-//! those with `cargo +nightly fuzz coverage` (also from `fuzz/`).
+//! `ld_cache`, `walk_in_root`, `stage_files` and `github_archive` take `Arbitrary`-structured
+//! input, so measure those with `cargo +nightly fuzz coverage` (also from `fuzz/`).
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.

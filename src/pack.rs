@@ -9,7 +9,7 @@ mod tag;
 mod target;
 
 use self::add_binary::add_binary_libs;
-use self::glibc::glibc_version_warnings;
+use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
 use self::tag::image_tag;
@@ -478,7 +478,7 @@ fn version_gaps(
         .zip(std::iter::once(start).chain(added))
         .map(|(name, read)| (name, &read.object.versions))
         .collect();
-    glibc_version_warnings(&objects, resolution)
+    symbol_version_warnings(&objects, resolution)
 }
 
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so
@@ -985,12 +985,104 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
-    if opts.extras.ca_certs {
-        stager::stage_ca_bundle_link(dest)?;
-    }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
+    // After the locales, which can take the place that a warning names. Before the CA link, which
+    // yields to an added file.
+    let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
+    debug_assert_eq!(opts.add_binaries.len(), added.len());
+    let binaries = opts.add_binaries.iter().zip(added).map(|(add, read)| {
+        let needs_prefix = !resolver::origin_leads(&read.object.info);
+        (add, "--add-binary", needs_prefix)
+    });
+    for (add, flag, needs_prefix) in files.chain(binaries) {
+        // `--symlinks skip-unsafe` can leave a source out.
+        if staged_meta(dest, &add.dst).is_none() {
+            continue;
+        }
+        match sysroot_prefix_warning(dest, root, add, flag, needs_prefix) {
+            // A deprecation, so on standard error like every other.
+            Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
+            line => warnings.extend(line),
+        }
+    }
+    if opts.extras.ca_certs {
+        warnings.extend(stager::stage_ca_bundle_links(dest)?);
+    }
     Ok((extras, warnings))
+}
+
+// The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
+// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
+// a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path with the prefix
+// (see `origin_fits`): there a DST with the prefix is right.
+fn sysroot_prefix_warning(
+    dest: &Path,
+    root: &Path,
+    add: &AddFile,
+    flag: &str,
+    needs_prefix: bool,
+) -> Option<String> {
+    if needs_prefix && !add.bare {
+        return None;
+    }
+    // Not a plain prefix test: a host link can spell the root another way.
+    let src = resolver::under_root(root, &add.src)?;
+    let below = under_prefix(root, &add.dst);
+    let rel = if add.bare {
+        src.strip_prefix(root).ok()?
+    } else {
+        below?
+    };
+    let place = Path::new("/").join(rel);
+    // A host link into the root can make the two the same path.
+    if place == add.dst {
+        return None;
+    }
+    let taken = staged_meta(dest, &place).is_some();
+    let place = display::printable(&place);
+    let shown = display::printable(&add.src);
+    let at = if add.bare {
+        "its full host path".to_string()
+    } else {
+        display::printable(&add.dst)
+    };
+    // A host link to a path inside the root can lead a bare SRC there, and then its path has no
+    // prefix.
+    let prefix = if below.is_some() {
+        ", --sysroot prefix included"
+    } else {
+        ""
+    };
+    let lands = format!("{flag} {shown} lands in the image at {at}{prefix}.");
+    let default = "This default for a SRC with no DST is deprecated";
+    // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
+    let use_another = format!(
+        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
+         or leave the entry out"
+    );
+    Some(match (add.bare, taken) {
+        (true, _) if needs_prefix => format!(
+            "{lands} {default}, and 3.0 will drop the prefix. pack accepts its `$ORIGIN` only at \
+             the path with the prefix, so set DST to {shown} now"
+        ),
+        (true, true) => format!("{lands} {default}. {use_another}"),
+        // The place that 3.0 gives a link's source is open too (TASK-755).
+        (true, false) if below.is_none() => format!("{lands} {default}. Set DST to {place} now"),
+        (true, false) => format!(
+            "{lands} {default}, and 3.0 will put the file at {place}. Set DST to {place} now"
+        ),
+        (false, true) => format!("{lands} {use_another}"),
+        (false, false) => format!("{lands} Set DST to {place}"),
+    })
+}
+
+// The part of `dst` below the `--sysroot` root, when `dst` starts with a path of the root itself.
+// Not `under_root`: a host link to a directory in the root, such as `/opt/app`, does not make the
+// image path `/opt/app/x` hold the prefix.
+fn under_prefix<'a>(root: &Path, dst: &'a Path) -> Option<&'a Path> {
+    let is_root = |at: &&Path| std::fs::canonicalize(at).is_ok_and(|real| real == root);
+    dst.strip_prefix(dst.ancestors().find(is_root)?).ok()
 }
 
 // What the tree holds at an image path. Read inside the image: a link this pack staged (an
@@ -1373,13 +1465,13 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
-        let deprecated = smoke_verdict(
+        let warnings = smoke_verdict(
             &outcome,
             platform.as_deref(),
             &s.will_not_start,
             opts.runtime,
         )?;
-        for line in deprecated {
+        for line in warnings {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
@@ -1389,11 +1481,12 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with deprecation lines for standard error: an exit code 125 from a container
-// that the engine does not say has started, or a gap the pack already warned of
-// (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346 F27). Both passed before
-// 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image, so
-// failing either in a minor would break a pack that works.
+// pass may come with warnings for standard error. One is for an exit code 1 that nerdctl gave no
+// clear answer about. The others are deprecations: an exit code 125 from a container that the
+// engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
+// the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
+// --add-binary file the program never runs leaves a working image, so failing either in a minor
+// would break a pack that works.
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,
@@ -1417,12 +1510,26 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    let mut deprecated = Vec::new();
+    if outcome.never_started() {
+        bail!(
+            "smoke-run failed: {} did not start the container. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        );
+    }
+    let mut warnings = Vec::new();
     if outcome.runtime_failed() {
-        deprecated.push(format!(
+        warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
              will fail the pack. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    } else if outcome.engine_says_started == Some(smoke::Started::Unclear) {
+        warnings.push(format!(
+            "{} does not say whether the smoke-run's container started, so the program may not \
+             have run. Its messages:{}",
             runtime.binary(),
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
@@ -1432,13 +1539,13 @@ fn smoke_verdict(
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
-        deprecated.push(format!(
+        warnings.push(format!(
             "--smoke passing a pack that warned that a file will not start is deprecated, and \
              3.0 will fail the pack. The program started, but this will not: {}",
             will_not_start.join("; ")
         ));
     }
-    Ok(deprecated)
+    Ok(warnings)
 }
 
 /// Pack `binary` into a daemonless OCI-archive tarball at `out`. No Docker daemon is
@@ -1845,7 +1952,7 @@ mod tests {
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
         // TASK-415: a 125 from a container that started is the program's own.
         let mut own = ran(Some(125), "app: failed");
-        own.engine_says_started = Some(true);
+        own.engine_says_started = Some(smoke::Started::Yes);
         assert_eq!(verdict(own, &[]), Ok(Vec::new()));
         // The engine did not start the container: a pass, with a deprecation line that quotes
         // its messages.
@@ -1854,10 +1961,28 @@ mod tests {
         assert!(lines[0].contains("exited 125"), "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("Error response from daemon"), "{lines:?}");
+        // TASK-746: nerdctl exits 1 for its own failure. A clear answer fails, an unclear one warns.
+        let mut never = ran(Some(1), "no users found");
+        never.engine_says_started = Some(smoke::Started::Never);
+        let err = verdict(never.clone(), &[]).unwrap_err();
+        assert!(err.contains("did not start the container"), "{err}");
+        assert!(err.contains("no users found"), "{err}");
+        never.engine_says_started = Some(smoke::Started::Unclear);
+        let lines = verdict(never.clone(), &[]).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("may not have run"), "{lines:?}");
+        assert!(lines[0].contains("no users found"), "{lines:?}");
+        // A 125 keeps its deprecation, whatever the answer.
+        (never.code, never.engine_says_started) = (Some(125), Some(smoke::Started::Never));
+        let lines = verdict(never, &[]).unwrap();
+        assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         // ld.so refused a version the staged libc lacks, with exit 1.
         let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
         let err = verdict(ran(Some(1), line), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
+        // TASK-757: a version needed only weakly, which ld.so names and does without.
+        let weak = line.replace("version", "weak version");
+        assert_eq!(verdict(ran(Some(0), &weak), &[]), Ok(Vec::new()));
         // The pack already warned of a version gap in an object the program did not load: a
         // pass, with a deprecation line.
         let gap = "/opt/tool needs GLIBC_2.38 from libc.so.6, ... so it will not start".to_string();
@@ -3011,6 +3136,7 @@ mod tests {
             add_binaries: vec![AddFile {
                 src: base.join("tool"),
                 dst: "/usr/local/bin/tool".into(),
+                bare: false,
             }],
             ..opts
         };
@@ -3126,6 +3252,7 @@ mod tests {
             add_binaries: vec![AddFile {
                 src: lib.clone(),
                 dst: "/opt/libadded.so".into(),
+                bare: false,
             }],
             ..PackOptions::default()
         };
