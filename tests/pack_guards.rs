@@ -1,6 +1,6 @@
 //! Security checks of `pack`, run through the command. The unit tests in `src/` call most of these
-//! checks directly. These show that the command reaches each check on every route (TASK-442).
-//! Every program and library is an ELF built here, and every host tool is a fake, so no test
+//! checks directly. These show that the command reaches the checks of TASK-442 on their routes.
+//! Every program and library is an ELF built here, and every packaging tool is a fake, so no test
 //! needs Docker, a compiler, or a package manager.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
@@ -219,7 +219,8 @@ esac"#
 }
 
 // TASK-379: `--tmp` sets mode 1777 on a directory only. A program at `/tmp` in the root, or a
-// link there that `--symlinks preserve` keeps, is refused and keeps its mode.
+// link there that `--symlinks preserve` keeps, is refused and keeps its mode. The link leads to a
+// program: no way was found to stage a link to a directory there, which `O_NOFOLLOW` would refuse.
 #[test]
 fn tmp_refuses_a_program_or_a_link_staged_at_tmp() {
     let elf = plain(machines().0);
@@ -323,7 +324,9 @@ fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
     }
 }
 
-// TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped.
+// TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped. For
+// the host's own architecture (TASK-361), only the unit test
+// `stager::tests::a_failed_soname_link_escapes_its_path` has the same check.
 #[test]
 fn a_soname_link_that_cannot_be_made_is_escaped_in_the_error() {
     let tmp = tempfile::tempdir().unwrap();
@@ -474,7 +477,7 @@ fn a_link_out_of_the_root_brings_no_hint_note_or_warning() {
 }
 
 // TASK-357, 358: a link in the root's package database that this host's tool would follow to a
-// host file. The tool is never asked, for either manager and with the lookup asked for or by
+// host file. The tool never reads the database, for either manager and with the lookup asked for or by
 // default.
 #[test]
 fn a_package_database_link_out_of_the_root_is_refused_before_the_tool_reads_it() {
