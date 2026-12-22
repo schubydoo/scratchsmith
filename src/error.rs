@@ -29,7 +29,7 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
-/// The failure of a tool that rewrites the staged files (strip, upx or ldconfig). Such a tool gives
+/// The failure of a tool that writes in the staged tree (strip, upx or ldconfig). Such a tool gives
 /// the reason only in words, so `--no-build` asks the kernel if room was short, and can then run the
 /// pack again. So never mark the refusal of a gate, which must get no second run.
 #[derive(Debug)]

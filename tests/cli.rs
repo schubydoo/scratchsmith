@@ -4557,7 +4557,7 @@ case "$*" in */small/*) echo "no luck" >&2; exit 1;; esac
             "syft",
             &*syft,
             "--sbom --sbom-file sbom.json",
-            "(too little room for the tools that read it)",
+            "(too little room for the tools that work there)",
         ),
     ] {
         let fake = [(tool, body)];
@@ -4598,11 +4598,61 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     let (code, said, _) = packed("one", &tight, &[], one).unwrap();
     assert_eq!(code, Some(0), "{said}");
     assert!(
-        said.contains("(no room for the copy in small/out)"),
+        said.contains("cannot copy the rootfs into small/out"),
         "{said}"
     );
-    let (code, said, _) = packed("two", "64m", &[], one).unwrap();
-    assert_eq!((code, &*said), (Some(0), ""));
+
+    // Each hint names enough room.
+    let twice = ("room for twice the rootfs", 2 * tree);
+    let five = (
+        "room for five times the rootfs and 16 MiB",
+        5 * tree + (16 << 20),
+    );
+    let half = tree / 2;
+    let other = "out --packages none";
+    let sbom = "--packages none --sbom --sbom-file sbom.json";
+    let syft = [("syft", FAKE_SYFT)];
+    for (name, size, flags, (hint, room), followed) in [
+        ("full", half, other, twice, other),
+        (
+            "strip",
+            tree,
+            "out --packages none --strip",
+            twice,
+            "out --packages none --strip",
+        ),
+        ("copy", tree, one, twice, one),
+        ("copy-other", tree, one, twice, other),
+        (
+            "tools",
+            4 * tree,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("out {sbom}"),
+        ),
+        (
+            "full-tools",
+            half,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("out {sbom}"),
+        ),
+        (
+            "copy-tools",
+            half,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("small/out {sbom}"),
+        ),
+    ] {
+        let size = (size + (256 << 10)).to_string();
+        let (code, said, _) = packed(&format!("{name}-warned"), &size, &syft, flags).unwrap();
+        assert_eq!(code, Some(0), "{name}: {said}");
+        assert!(said.contains(hint), "{name}: {said}");
+        let room = room.to_string();
+        let (code, said, _) = packed(&format!("{name}-followed"), &room, &syft, followed).unwrap();
+        assert_eq!((code, &*said), (Some(0), ""), "{name}");
+    }
 }
 
 // The report counts a stage that was given up, and the copy into the output directory.

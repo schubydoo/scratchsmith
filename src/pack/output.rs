@@ -68,8 +68,7 @@ impl<'a> Output<'a> {
     /// same file system and that has room for one tree.
     pub(super) fn room_for_copy(&self, rootfs: &Path) -> Result<()> {
         if lacks_room(&self.dir, tree_size(rootfs)) {
-            let shown = printable(self.path);
-            bail!(NoRoom(format!("no room for the copy in {shown}")));
+            bail!(NoRoom::Copy);
         }
         Ok(())
     }
@@ -116,10 +115,13 @@ impl<'a> Output<'a> {
     }
 
     /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
-    pub(super) fn in_place_warning(&self, why: &anyhow::Error) -> String {
+    /// `tools` says whether it asks for `room_for_tools`. A user who follows the hint gets no
+    /// warning in the next run.
+    pub(super) fn in_place_warning(&self, why: &anyhow::Error, tools: bool) -> String {
         let temp = printable(&std::env::temp_dir());
+        let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
-        let why = if is_tool_failure(why) {
+        let reason = if is_tool_failure(why) {
             "a tool failed and the directory has little room left".into()
         } else {
             io.map_or_else(
@@ -127,11 +129,26 @@ impl<'a> Output<'a> {
                 |e: &std::io::Error| e.kind().to_string(),
             )
         };
-        let shown = printable(self.path);
-        let warning = format!(
-            "cannot stage the rootfs in a private directory in {temp} ({why}), so the pack stages \
-             it in {shown} itself. Set TMPDIR to a writable directory with room for the rootfs"
-        );
+        // The second tree is the copy on the same file system, or what strip or upx writes.
+        let need = if tools {
+            "five times the rootfs and 16 MiB"
+        } else {
+            "twice the rootfs"
+        };
+        let warning = if let Some(NoRoom::Copy) = why.downcast_ref() {
+            format!(
+                "cannot copy the rootfs into {shown} beside the private directory in {temp} \
+                 ({reason}), so the pack stages it in {shown} itself. Free room in {shown}, or, if \
+                 both are on one file system, set TMPDIR to a writable directory on another one \
+                 with room for {need}"
+            )
+        } else {
+            format!(
+                "cannot stage the rootfs in a private directory in {temp} ({reason}), so the pack \
+                 stages it in {shown} itself. Set TMPDIR to a writable directory with room for \
+                 {need}"
+            )
+        };
         if !self.is_shared() {
             return warning;
         }
@@ -320,11 +337,17 @@ impl std::fmt::Display for SbomFile {
 
 /// Why the pack leaves the private directory, although no write failed there.
 #[derive(Debug)]
-struct NoRoom(String);
+enum NoRoom {
+    Copy,
+    Tools,
+}
 
 impl std::fmt::Display for NoRoom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(match self {
+            Self::Copy => "no room for the copy",
+            Self::Tools => "too little room for the tools that work there",
+        })
     }
 }
 
@@ -355,13 +378,14 @@ fn is_tool_failure(err: &anyhow::Error) -> bool {
 
 /// Fail when little room is left beside the private tree at `rootfs` for the tools that work in
 /// `$TMPDIR`: rpmdb, syft and grype. syft and grype unpack archives there, and one that does not
-/// fit is left out with no message, so a scan gate could pass what it never saw.
+/// fit is left out with no message, so a scan gate could pass what it never saw. The factor is a
+/// reserve and no guarantee: an archive that needs more is still left out (TASK-781).
 pub(super) fn room_for_tools(rootfs: &Path) -> Result<()> {
     // syft holds an archive inside another one three times. An rpm database can be larger than a
     // small tree.
     let need = tree_size(rootfs).saturating_mul(4).saturating_add(16 << 20);
     if lacks_room(&File::open(rootfs)?, need) {
-        bail!(NoRoom("too little room for the tools that read it".into()));
+        bail!(NoRoom::Tools);
     }
     Ok(())
 }
@@ -373,7 +397,8 @@ fn tree_size(tree: &Path) -> u64 {
     files.map(|len| len.max(1).next_multiple_of(4096)).sum()
 }
 
-// Whether the file system of `dir` has less room than `need`. `false` when it does not say.
+// Whether the file system of `dir` has less room than `need`. One that gives no size and takes no
+// reservation counts as having room, so there nothing protects the tools of `room_for_tools`.
 fn lacks_room(dir: impl std::os::fd::AsFd, need: u64) -> bool {
     const TMPFS: rustix::fs::FsWord = 0x0102_1994;
     // One without a limit has 0 blocks.

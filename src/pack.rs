@@ -1330,7 +1330,9 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     let mut common = match staged {
         Ok(common) => common?,
         Err(why) => {
-            crate::stderr::line(format_args!("warning: {}", output.in_place_warning(&why)));
+            let tools = opts.sbom.is_some() || opts.scan.is_some() || opts.packages.image;
+            let warning = output.in_place_warning(&why, tools);
+            crate::stderr::line(format_args!("warning: {warning}"));
             let lost = millis(started);
             let mut common = stage_rootfs(binary, None, out_dir, opts)?;
             common.clock.timings.stage_ms += lost;
@@ -3349,15 +3351,20 @@ mod tests {
         fn is_open(path: &Path) -> bool {
             let fds = std::fs::read_dir("/proc/self/fd").unwrap();
             fds.flatten()
-                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.ends_with(path)))
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+        }
+        // The descriptors are those of every test thread, so the hook needs this test's own path.
+        thread_local! {
+            static TOOL: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
+        TOOL.with(|tool| *tool.borrow_mut() = base.join("tool"));
         AFTER_COPY.with(|hook| {
             hook.set(Some(|dest| {
                 assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
-                assert!(!is_open(Path::new("tool")), "still open");
+                assert!(!TOOL.with(|tool| is_open(&tool.borrow())), "still open");
                 std::fs::write(dest.join("checked"), "").unwrap();
             }));
         });
