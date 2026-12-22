@@ -87,11 +87,12 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   msrv:
-    # Prove the crate still builds on its declared MSRV, not just on the release toolchain.
+    # Prove the crate still builds on its declared MSRV, not just on the release toolchain, and
+    # that the tests of src/display.rs pass there.
     name: build (MSRV 1.96)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~30s; 10-minute floor
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,6 +111,12 @@ jobs:
           rustflags: ""
           build-warnings: warn
       - run: cargo build --all-features
+      # `str::escape_debug` keeps a combining mark raw here and escapes it on the release toolchain,
+      # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696). cargo
+      # test passes when no test matches, so grep asks for at least one that passed.
+      - shell: bash # with pipefail
+        run: |
+          cargo test --lib display::tests | tee /dev/stderr | grep '^test result: ok\. [1-9]'
 
   test:
     # Linux-only: scratchsmith packs Linux ELF binaries and its integration tests
@@ -615,13 +622,13 @@ jobs:
     # The fuzz harness (fuzz/) is a workspace member outside default-members, so lint/msrv/test
     # above never compile it — a refactor of a fuzzed entry point (parse_elf_info, hardening_from_bytes,
     # resolve_with) can break a target and otherwise only surface in a NON-required
-    # ClusterFuzzLite run. `cargo check` type-checks the harness so that drift fails a required
-    # check. The release toolchain is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags),
-    # not to check.
+    # ClusterFuzzLite run. `cargo clippy` type-checks the harness as `cargo check` does, so that
+    # drift fails a required check, and holds it to the lints of fuzz/Cargo.toml. The release
+    # toolchain is enough: cargo-fuzz needs nightly to BUILD (sanitizer flags), not to check.
     name: fuzz harness check
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~35s; 10-minute floor
+    timeout-minutes: 10 # the 10-minute floor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -629,16 +636,17 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
+          components: clippy
           rustflags: ""
-      # -D warnings fails the harness on any rustc warning: catches warning-only drift
-      # (unused import, a newly-#[deprecated] call) that a bare `check` exits 0 on. Deps are
+      # -D warnings fails the harness on any rustc or clippy warning: catches warning-only drift
+      # (unused import, a newly-#[deprecated] call) that a bare `clippy` exits 0 on. Deps are
       # --cap-lints'd by cargo, so only scratchsmith + the harness are held to it.
       # CFLAGS mirrors the optimization level the ClusterFuzzLite image forces on C deps: a
       # build script that only works at the default flags (aws-lc-sys's jitterentropy, broken
       # by a cc bump) otherwise fails first in the NON-required fuzzing run.
       # --locked: fuzz/ shares the root Cargo.lock, so a dependency the harness alone needs must
       # be in that lock already (TASK-591).
-      - run: cargo check --locked --manifest-path fuzz/Cargo.toml
+      - run: cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
         env:
           RUSTFLAGS: "-D warnings"
           CFLAGS: "-O1"
@@ -665,6 +673,8 @@ jobs:
     # short, choice or subcommand, a changed default, a newly required flag, a new conflict, or
     # a flag that is no longer global. It cannot see clap `requires` rules or a default set in
     # code. cli_surface.rs misses those too, so review them by hand.
+    # scripts/check_action_contract.py does the same for the inputs and outputs of action.yml,
+    # with tests/action.released.yml as the baseline (TASK-651).
     name: usage diff (CLI contract)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -704,10 +714,11 @@ jobs:
       # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md), or
       # as a usage version bump (CONTRIBUTING.md). A change on any PR but the release PR gets a
       # warning, not a failure, so that review sees it. On the release PR the two specs must be
-      # equal: a release-pinned PR is not refreshed by later merges, so a CLI change merged after
-      # it would leave the next baseline stale. This relies on the main ruleset's strict
-      # required-status-checks policy: the release PR must be up to date with main before it
-      # merges, so this check runs again after each later merge.
+      # equal, and so must the inputs and outputs of the two action files: a release-pinned PR is
+      # not refreshed by later merges, so a contract change merged after it would leave the next
+      # baseline stale. This relies on the main ruleset's strict required-status-checks policy:
+      # the release PR must be up to date with main before it merges, so this check runs again
+      # after each later merge.
       - name: Check the baseline
         if: github.event_name == 'pull_request'
         env:
@@ -718,16 +729,24 @@ jobs:
           set -euo pipefail
           released=tests/scratchsmith.released.usage.kdl
           current=tests/scratchsmith.usage.kdl
+          released_action=tests/action.released.yml
           if [ "$HEAD_REF" = release ] && [ "$HEAD_REPO" = "$REPO" ]; then
-            if ! cmp -s "$released" "$current"; then
-              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
+            # Both print what is wrong. Exit 1 is a difference, and 2 a file that cannot be read.
+            usage=0
+            action=0
+            cmp "$released" "$current" || usage=$?
+            python3 scripts/check_action_contract.py --release || action=$?
+            if [ "$usage" -eq 1 ] || [ "$action" -eq 1 ]; then
+              echo "::error::On the release PR, $released must equal $current, and $released_action must have the inputs and outputs of action.yml. A contract change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
+            fi
+            if [ "$usage" -ne 0 ] || [ "$action" -ne 0 ]; then
               exit 1
             fi
-            echo "release PR: the released spec equals the current spec"
+            echo "release PR: the baselines equal the current contract"
             exit 0
           fi
-          if ! git diff --quiet HEAD^1 HEAD -- "$released"; then
-            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines it. See COMPATIBILITY.md and CONTRIBUTING.md."
+          if ! git diff --quiet HEAD^1 HEAD -- "$released" "$released_action"; then
+            echo "::warning::This PR changes $released or $released_action, a baseline of the contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines one. See COMPATIBILITY.md and CONTRIBUTING.md."
           fi
       - name: Diff the CLI spec against the last release
         run: |
@@ -738,6 +757,15 @@ jobs:
             echo "::error::This PR breaks the CLI contract of the last release (the list above). Restore the old surface, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md: keep the old surface working and warn on stderr until the next major."
           elif [ "$rc" -ne 0 ]; then
             echo "::error::usage diff failed with exit $rc on tests/scratchsmith.released.usage.kdl or tests/scratchsmith.usage.kdl. A spec that does not parse is not a contract change. Regenerate tests/scratchsmith.usage.kdl with BLESS=1 cargo test --test usage_spec, and restore tests/scratchsmith.released.usage.kdl from main."
+          fi
+          exit "$rc"
+      - name: Compare the action's inputs and outputs with the last release
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 scripts/check_action_contract.py || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::This PR breaks the contract of the GitHub Action (the list above). Restore the old input or output, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md."
           fi
           exit "$rc"
 

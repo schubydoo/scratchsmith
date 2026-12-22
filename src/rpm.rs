@@ -831,6 +831,20 @@ pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
     Ok(names)
 }
 
+/// Every row that rpm prints for `--packages`, in order: the name, epoch, version, release and
+/// arch, then the source package name. A text-level entry point for fuzzing: it runs the row
+/// parser that `owners` reads `rpm -q` and `rpm -qf` with, on any text.
+#[must_use]
+pub fn row_fields(text: &str) -> Vec<[String; 6]> {
+    text.lines()
+        .filter_map(parse_row)
+        .map(|(n, source)| {
+            let epoch = n.epoch.to_string();
+            [n.name, epoch, n.version, n.release, n.arch, source]
+        })
+        .collect()
+}
+
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
     let raw = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_be_bytes(raw.try_into().ok()?))
@@ -1267,6 +1281,12 @@ mod tests {
         assert_eq!(source, "glibc");
         assert_eq!(parse_row("file /x is not owned by any package"), None);
         assert_eq!(parse_row("a\tnot-a-number\tb\tc\td\te"), None);
+        // The fuzz target's entry point gives the same rows, and skips the message line.
+        let text = "no row\nglibc\t0\t2.43\t9.fc44\tx86_64\tglibc-2.43-9.fc44.src.rpm\n";
+        assert_eq!(
+            row_fields(text),
+            [["glibc", "0", "2.43", "9.fc44", "x86_64", "glibc"]]
+        );
     }
 
     #[test]

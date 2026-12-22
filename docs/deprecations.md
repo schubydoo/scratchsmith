@@ -45,7 +45,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
-| [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file | 2.6.0 (glibc), 2.7.0 (libstdc++) | Fails the pack | Pack on a host whose glibc or libstdc++ has the version that the warning names, or leave out the object that needs it |
+| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
@@ -126,14 +126,19 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 <details markdown="1" id="smoke-version-gap">
 <summary markdown="block">
 
-### A `--smoke` run after a library version warning: the pack only warns
+### A `--smoke` run after a warning that a file will not start: the pack only warns
 
 </summary>
 
-A pack whose binary or a library it loads lacks a library version
+`pack` warns that a file will not start when the image lacks one of these:
+
+- a glibc or libstdc++ version that the file needs
+- the file that the loader opens for a library needed as `$ORIGIN/<name>`
+
+If that file is the binary, or a library it loads, the pack
 [already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
-refuses to start it. An `--add-binary` file, or a library that only such a
-file loads, is one the program may never run, so a version gap there warns until 3.0.
+refuses to start it. The program may never load or run an `--add-binary` file, an `--include`
+library, or a library that only one of those loads, so the smoke run only warns until 3.0.
 
 </details>
 
@@ -712,13 +717,13 @@ the filter changes, and the pack fails with exit `1`. No working image depends o
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.
 
-Before such an archive, the filter writes out the text that came before it, unless the stream goes
-to `/dev/null`. A process that scratchsmith started can still hold the stream open. The filter can
-then get text from that process, or get no text and write none for 5 seconds. Then the pack warns
-and writes the archive. If that process writes to the stream while the archive goes out, the pack
-fails with exit `1`. Otherwise it exits `0`. In every earlier release, such text went into the
-middle of the archive, so that archive was always broken too. In GitHub Actions, the dependable
-choice is a file path for `--oci-archive`.
+Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
+before it, unless the stream goes to `/dev/null`. A process that scratchsmith started can still hold
+the stream open. The filter can then get text from that process, or get no text and write none for 5
+seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
+archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
+text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
+the dependable choice is a file path for `--oci-archive`.
 
 </details>
 
