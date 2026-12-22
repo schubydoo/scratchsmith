@@ -937,18 +937,26 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // Start the stand-in and wait until its tool and grandchild are ready. With `ignore_int` it
-    // starts with SIGINT ignored, as a shell's background job does.
-    fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = std::env::current_exe().unwrap();
+    // This test binary, started with SIGINT ignored, as a shell's background job is, or with its
+    // default action, whatever this run itself started with (TASK-676).
+    fn this_binary(ignore_int: bool) -> Command {
         let mut command = if ignore_int {
             let mut c = Command::new("sh");
-            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]).arg(exe);
+            c.args(["-c", r#"trap '' INT; exec "$0" "$@""#]);
             c
         } else {
-            Command::new(exe)
+            let mut c = Command::new("env");
+            c.arg("--default-signal=INT");
+            c
         };
+        command.arg(std::env::current_exe().unwrap());
+        command
+    }
+
+    // Start the stand-in and wait until its tool and grandchild are ready.
+    fn start(test: &str, env: &[(&str, &str)], ignore_int: bool) -> Reap {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = this_binary(ignore_int);
         command
             .args([test, "--exact"])
             .env(STAND_IN, dir.path())
@@ -1029,10 +1037,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn as_pid_1_a_sigterm_exits_143() {
-        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
-        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
+    fn an_interrupt_test_passes_in_a_run_that_ignores_sigint() {
+        // TASK-676. The stand-in inherited the ignored signal and ran on.
+        let out = this_binary(true)
+            .args([
+                "proc::tests::an_interrupt_stops_a_hook_and_what_it_started",
+                "--exact",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("test result: ok. 1 passed;"), "{out:?}");
+    }
 
+    #[test]
+    fn as_pid_1_a_sigterm_exits_143() {
         // Kills the stand-in, and with it every process of its namespace, and `unshare`.
         struct Reap(std::process::Child, Option<Pid>);
         impl Drop for Reap {
@@ -1045,6 +1064,8 @@ pub(crate) mod tests {
             }
         }
 
+        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
+        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
         let usable = Command::new("unshare")
             .args(["-Urpf", "--mount-proc", "true"])
             .stdout(Stdio::null())

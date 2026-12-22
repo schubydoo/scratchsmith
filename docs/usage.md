@@ -170,18 +170,14 @@ reader stops at the archive's end, so it reads the archive. With `>>`, the archi
 go after what the file held, and a file that held text is then not a tar. For a file that holds
 only the archive, for example to compare its checksum, name that file as the destination.
 
-Outside GitHub Actions, up to 2.6.4, scratchsmith opened such a path again at its start. So the
-report overwrote the first bytes of the archive, and `>>` emptied the file first.
-
 Also outside GitHub Actions, each round of `--watch` adds its archive and its report to the file, and
 a tar reader reads only the first archive. A standard output there that is open only for reading
 (`1< file`) cannot take the archive, so scratchsmith still opens that path again. The file then holds
 the archive, but the report is lost and the pack exits 1.
 
 Standard output or standard error can also be a socket, which no program can open by its path. An
-archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. Up to 2.6.4, outside
-GitHub Actions, such a pack failed. If the socket is non-blocking and its reader is slow, the pack
-still fails, with exit 1.
+archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. If the socket is
+non-blocking and its reader is slow, the pack fails, with exit 1.
 
 </details>
 
@@ -195,9 +191,15 @@ still fails, with exit 1.
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
 through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
-`/dev/stderr` and `/dev/fd/1`. Another path to the real stream, such as `/dev/fd/3` after `3>&1`, is
-written as it is, as in 2.6.4. So with `--oci-archive /dev/fd/3 > image.tar 3>&1` in GitHub Actions,
-the report still overwrites the first bytes of the archive.
+`/dev/stderr` and `/dev/fd/1`.
+
+Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there
+skips the check and the wait below. When the stream goes to a file, the archive replaces what the
+file held, with `>>` too, and later text on that stream comes after the archive. So with
+`--oci-archive /dev/fd/3 > image.tar 3>&1`, the file holds the archive and then the text report.
+When the stream goes anywhere but to a file or `/dev/null`, such a path is deprecated (see
+[Deprecations](deprecations.md#oci-archive-other-path)), and the pack prints a warning on standard
+error after the archive.
 
 When the step sends standard output or standard error to a file, as with `> image.tar`, or to
 `/dev/null`, it gets the exact archive. When the stream goes anywhere else, such as a pipe,
@@ -388,10 +390,15 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 ### Add CA certificates or the time zone
 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`, and `--tz` reads the
-host's `/etc/localtime`. If that file is not on the host, the pack fails with exit `1`. With
-`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`,
-as [Add a host file](#add-a-host-file) shows.
+it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
+there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
+`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at
+`/etc/ssl/certs/ca-certificates.crt`. A program that looks only at a RHEL path, such as Rocky's
+`curl`, needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+
+`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
+pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
+host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
 
 ### Add a writable /tmp
 
@@ -772,10 +779,10 @@ Each entry names one package and the files in the image that it owns:
   It also covers the files from `--tz`, `--init`, `--add-file` and `--add-binary`.
 - If `--symlinks` staged an `--add-file` entry as a link, that entry is not in the list. A link
   carries none of the package's content.
-- The `--ca-certs` bundle is a special case. The host generates that file, so no package owns
-  its path. Scratchsmith names the `ca-certificates` package for it, because the bundle is
-  built from that package. This one entry is a convention and not a lookup. With `--sysroot`,
-  only a bundle read from the root gets this entry.
+- The `--ca-certs` bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the `ca-certificates` package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With `--sysroot`, only a bundle read from the root gets this entry.
 - A locale from `--locale` is not in the list.
 - A file that no package owns, such as a binary that you built, is not in the list.
 - On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
@@ -850,9 +857,10 @@ The records depend on the package manager of the build host, or of the root with
 - Only when `rpmdb` prints no header, prints rpm 4.11's line
   `rpmdb: --exportdb: unknown option` and exits with code 1, the default `sbom` turns off
   quietly. If the records fail for any other reason, the default `sbom` turns off with a
-  warning that names the cause. Such reasons include the stop after 5 seconds, an output still
-  held after the kill, a failed `rpmdb`, or a header list that scratchsmith cannot parse. The SBOM
-  then has no package records, and the scan does not see the packages. The pack does not fail.
+  warning that names the cause. On an rpm host, such reasons include the stop after 5 seconds, an
+  output still held after the kill, a failed `rpmdb`, or a header list that scratchsmith cannot
+  parse. On a dpkg host, a failed `dpkg-query -s` is such a reason. The SBOM then has no package records, and the scan does not see the packages. The
+  pack does not fail.
 - Some packs write no records: `--packages report`, or the default without `--sbom` or `--scan`.
   Then scratchsmith asks dpkg or rpm only which package owns each file, and reads no package
   records. So a record that the database cannot give does not empty the list of the report.
@@ -1949,16 +1957,18 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   `packages` key names `report`, because the text report leaves `report` out unless you name
   it. The file is removed when the `post-pack` hooks finish, so copy it to keep it. If
   scratchsmith is killed while a `post-pack` hook runs, the file stays behind.
-- **Output.** A hook reads no input. Its output goes to standard error, so standard output
-  stays the report, and `--format json` stays one JSON value. Scratchsmith prints each
-  command on standard error before it runs. In GitHub Actions, a workflow command in hook
-  output does nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)).
-  Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
-  prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
-  the whole output of a hook before it goes on, however slow the reader is. A process that the hook
-  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook, or by
-  up to 10 if it writes in that time. If it writes later, it can delay the pack once more, at the end
-  or before an archive on the same stream. To avoid this, send that process's output to a file.
+- **Output.** A hook reads no input. Its output goes to standard error, so standard output stays
+  the report, and `--format json` stays one JSON value. Scratchsmith prints each command on
+  standard error before it runs. In GitHub Actions, a workflow command in hook output does
+  nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)). Pass a secret to
+  a hook in an environment variable, not in its command, since scratchsmith prints the command
+  before the hook can mask anything. In GitHub Actions, scratchsmith writes out its own earlier
+  lines on standard error before it starts a hook, and `timeout-secs` does not count that wait.
+  It also writes out the whole output of a hook before it goes on, however slow the reader is. A
+  process that the hook leaves running can keep that output open. It then delays the pack by 5
+  seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
+  delay the pack once more, at the end or before an archive on the same stream. To avoid this,
+  send that process's output to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or

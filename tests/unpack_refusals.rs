@@ -1,0 +1,410 @@
+//! Hostile archives through the `unpack` command. The unit tests in `src/unpack/` call most checks
+//! directly. These show that the command reaches each check on every route: an archive file and a
+//! piped one, an OCI layout and a `docker save` archive, an uncompressed and a gzip layer
+//! (TASK-442).
+
+// Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
+// display escaping.
+#![allow(clippy::disallowed_methods)]
+
+use serde_json::{json, Value};
+use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use tar::EntryType::{Regular, Symlink};
+
+mod common;
+use common::sha256_hex;
+
+const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+// A tar entry: its name, its kind, and its content or link target.
+type Entry = (Vec<u8>, tar::EntryType, Vec<u8>);
+
+fn entry(name: impl AsRef<[u8]>, kind: tar::EntryType, data: impl AsRef<[u8]>) -> Entry {
+    (name.as_ref().to_vec(), kind, data.as_ref().to_vec())
+}
+
+fn file(name: impl AsRef<[u8]>, data: impl AsRef<[u8]>) -> Entry {
+    entry(name, Regular, data)
+}
+
+// The names go into the headers as bytes, because `tar::Builder` refuses or changes some of them.
+fn tar_of(entries: &[Entry]) -> Vec<u8> {
+    let mut ar = tar::Builder::new(Vec::new());
+    for (name, kind, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(*kind);
+        header.set_mode(0o755);
+        let old = header.as_old_mut();
+        old.name[..name.len()].copy_from_slice(name);
+        let mut body = data.as_slice();
+        if kind.is_symlink() {
+            old.linkname[..data.len()].copy_from_slice(data);
+            body = &[];
+        }
+        header.set_size(body.len() as u64);
+        header.set_cksum();
+        ar.append(&header, body).unwrap();
+    }
+    ar.into_inner().unwrap()
+}
+
+fn gzip_of(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+fn digest_of(blob: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(blob))
+}
+
+fn blob_path(blob: &[u8]) -> String {
+    format!("blobs/sha256/{}", sha256_hex(blob))
+}
+
+// One image: its manifest, its config, and its layers as stored.
+struct Image {
+    manifest: Vec<u8>,
+    config: Vec<u8>,
+    layers: Vec<Vec<u8>>,
+}
+
+impl Image {
+    fn new(config: &Value, media: &str, layers: Vec<Vec<u8>>) -> Self {
+        let config = serde_json::to_vec(config).unwrap();
+        let descriptors: Vec<_> = layers
+            .iter()
+            .map(|layer| json!({ "mediaType": media, "digest": digest_of(layer) }))
+            .collect();
+        let manifest = json!({
+            "config": { "digest": digest_of(&config) },
+            "layers": descriptors,
+        });
+        Image {
+            manifest: serde_json::to_vec(&manifest).unwrap(),
+            config,
+            layers,
+        }
+    }
+
+    // An amd64 image of one layer, which holds the file `who`.
+    fn amd64(who: &str) -> Self {
+        Image::new(&amd64(), TAR, vec![tar_of(&[file("who", who)])])
+    }
+
+    // The same image with one more key at the top of its manifest.
+    fn manifest_key(mut self, key: &str) -> Self {
+        let mut manifest: Value = serde_json::from_slice(&self.manifest).unwrap();
+        manifest[key] = json!([]);
+        self.manifest = serde_json::to_vec(&manifest).unwrap();
+        self
+    }
+
+    // The image as a `docker save` manifest.json lists it.
+    fn docker_item(&self) -> Value {
+        let layers: Vec<_> = self.layers.iter().map(|layer| blob_path(layer)).collect();
+        json!({ "Config": blob_path(&self.config), "Layers": layers })
+    }
+}
+
+fn amd64() -> Value {
+    json!({ "os": "linux", "architecture": "amd64" })
+}
+
+fn index_of(images: &[&Image]) -> Value {
+    let manifests: Vec<_> = images
+        .iter()
+        .map(|image| json!({ "digest": digest_of(&image.manifest) }))
+        .collect();
+    json!({ "manifests": manifests })
+}
+
+// The entries of an archive: `index`, the blobs of `images`, and with `docker` the manifest.json
+// that makes it a `docker save` archive.
+fn layout(index: &Value, docker: Option<&Value>, images: &[&Image]) -> Vec<Entry> {
+    let mut entries = vec![file("index.json", index.to_string())];
+    entries.extend(docker.map(|d| file("manifest.json", d.to_string())));
+    for image in images {
+        for blob in [&image.manifest, &image.config]
+            .into_iter()
+            .chain(&image.layers)
+        {
+            entries.push(file(blob_path(blob), blob));
+        }
+    }
+    entries
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    File,
+    Pipe,
+}
+use Source::{File, Pipe};
+
+fn unpack(archive: &[Entry], source: Source, dest: &Path, args: &[&str]) -> Output {
+    let archive = tar_of(archive);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    cmd.arg("unpack").args(args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    match source {
+        File => {
+            let path = dest.with_extension("tar");
+            std::fs::write(&path, archive).unwrap();
+            cmd.arg(&path).arg(dest).output().unwrap()
+        }
+        Pipe => {
+            cmd.arg("/dev/stdin").arg(dest).stdin(Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            // A refusal can come before the end of the archive, and closes the pipe.
+            let _ = child.stdin.take().unwrap().write_all(&archive);
+            child.wait_with_output().unwrap()
+        }
+    }
+}
+
+// `unpack` exits 1 with every one of `want` in its error.
+#[track_caller]
+fn assert_refused(out: &Output, want: &[&str], case: &str) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{case}: {stderr}");
+    for want in want {
+        assert!(stderr.contains(want), "{case}: no {want:?} in {stderr}");
+    }
+}
+
+// Each route on which `unpack` applies a layer, with the archive that holds `layers` there.
+fn layer_routes(layers: &[Vec<u8>]) -> Vec<(String, Source, Vec<Entry>)> {
+    let mut routes = Vec::new();
+    for source in [File, Pipe] {
+        for media in [TAR, GZIP] {
+            let stored = layers.iter().map(|layer| match media {
+                GZIP => gzip_of(layer),
+                _ => layer.clone(),
+            });
+            let image = Image::new(&amd64(), media, stored.collect());
+            let index = index_of(&[&image]);
+            let docker = json!([image.docker_item()]);
+            for (form, docker) in [("OCI", None), ("docker save", Some(&docker))] {
+                let archive = layout(&index, docker, &[&image]);
+                routes.push((format!("{form}, {source:?}, {media}"), source, archive));
+            }
+        }
+    }
+    routes
+}
+
+// TASK-321, 330, 347, 315: a layer whose whiteouts or entries a runtime places another way.
+#[test]
+fn a_layer_that_runtimes_place_another_way_is_refused_on_every_route() {
+    let lower = tar_of(&[
+        file("keep", "keep"),
+        file("d/x", "x"),
+        file("run/old.pid", "0"),
+        entry("var/run", Symlink, "/run"),
+    ]);
+    for (upper, want) in [
+        (
+            vec![file(".wh..wh..opq", "")],
+            "opaque whiteout at the image root",
+        ),
+        (
+            vec![file("d/.wh.x", ""), file("d/x", "y")],
+            "a layer that both deletes",
+        ),
+        (
+            vec![entry("a", Symlink, "run"), file("a/.wh.old.pid", "")],
+            "which the same layer adds as a file or symlink",
+        ),
+        (
+            vec![file("var/run/.wh.old.pid", "")],
+            "refusing whiteout \"var/run/.wh.old.pid\": it lies beneath \"var/run\", a symlink",
+        ),
+        (
+            vec![file("var/run/app.pid", "1")],
+            "refusing entry \"var/run/app.pid\": it lies beneath \"var/run\", a symlink",
+        ),
+    ] {
+        for (route, source, archive) in layer_routes(&[lower.clone(), tar_of(&upper)]) {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("out");
+            let case = format!("{want} ({route})");
+            assert_refused(&unpack(&archive, source, &dest, &[]), &[want], &case);
+            // The refused layer changed nothing.
+            for (path, content) in [("keep", "keep"), ("d/x", "x"), ("run/old.pid", "0")] {
+                let kept = std::fs::read_to_string(dest.join(path));
+                assert_eq!(kept.ok().as_deref(), Some(content), "{case}: {path}");
+            }
+            assert!(!dest.join("run/app.pid").exists(), "{case}");
+        }
+    }
+}
+
+// TASK-311, 343: a whiteout whose name is not UTF-8 deletes its file and is not extracted.
+#[test]
+fn a_whiteout_that_is_not_utf8_deletes_its_file_on_every_route() {
+    let lower = tar_of(&[file("keep", ""), file(b"f\xff", "")]);
+    let upper = tar_of(&[file(b".wh.f\xff", "")]);
+    for (route, source, archive) in layer_routes(&[lower, upper]) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out");
+        let out = unpack(&archive, source, &dest, &[]);
+        assert!(out.status.success(), "{route}: {out:?}");
+        let names: Vec<_> = std::fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [OsStr::from_bytes(b"keep")], "{route}");
+    }
+}
+
+// TASK-344: a name that an image tool reads as another entry than `unpack` does.
+#[test]
+fn an_archive_name_that_image_tools_read_another_way_is_refused_from_a_file_and_a_pipe() {
+    let image = Image::amd64("shown");
+    let docker = json!([image.docker_item()]);
+    let archive = layout(&index_of(&[&image]), Some(&docker), &[&image]);
+    let blob = format!("blobs/sha256/{}", "a".repeat(64));
+    for (extra, want) in [
+        (file("x/../index.json", "{}"), "a second index.json"),
+        (file("/manifest.json", "[]"), "a second manifest.json"),
+        (file("../x", ""), "climbs above the archive's root"),
+        (
+            entry(&blob, Symlink, "/etc/passwd"),
+            "image tools read that name as a file",
+        ),
+        (
+            entry("blobs/sha256", Symlink, "/etc"),
+            "image tools read that name as a directory",
+        ),
+    ] {
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut archive = archive.clone();
+            archive.push(extra.clone());
+            let out = unpack(&archive, source, &tmp.path().join("out"), &[]);
+            assert_refused(&out, &[want], &format!("{want} ({source:?})"));
+        }
+    }
+}
+
+// TASK-325: a key that Go's encoding/json reads another way, in each JSON document that `unpack`
+// reads. `src/unpack/json/tests.rs` has the manifest of an archive file read without
+// `--platform`.
+#[test]
+fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
+    let good = Image::amd64("good");
+    let bad_manifest = Image::amd64("bad").manifest_key("Layers");
+    let mut config = amd64();
+    config["OS"] = json!("linux");
+    let bad_config = Image::new(&config, TAR, good.layers.clone());
+    let mut bad_index = index_of(&[&good]);
+    bad_index["Manifests"] = json!([]);
+    let mut bad_item = good.docker_item();
+    bad_item["layers"] = json!([]);
+    let saved = |image: &Image| Some(json!([image.docker_item()]));
+    let platform: &[&str] = &["--platform", "linux/amd64"];
+    let both: &[Source] = &[File, Pipe];
+
+    let layers = "`layers`";
+    for (document, index, docker, images, args, sources, want) in [
+        (
+            "index.json",
+            bad_index,
+            None,
+            vec![&good],
+            &[][..],
+            both,
+            ["parsing index.json", "`manifests`"],
+        ),
+        (
+            "the first manifest",
+            index_of(&[&bad_manifest]),
+            None,
+            vec![&bad_manifest],
+            &[],
+            &[Pipe],
+            ["parsing image manifest", layers],
+        ),
+        (
+            "the manifest for --platform",
+            index_of(&[&bad_manifest]),
+            None,
+            vec![&bad_manifest],
+            platform,
+            both,
+            ["parsing image manifest", layers],
+        ),
+        (
+            "the config that --platform reads",
+            index_of(&[&bad_config]),
+            None,
+            vec![&bad_config],
+            platform,
+            both,
+            ["parsing image config", "`os`"],
+        ),
+        (
+            "manifest.json",
+            index_of(&[&good]),
+            Some(json!([bad_item])),
+            vec![&good],
+            &[],
+            both,
+            ["parsing manifest.json", "`Layers`"],
+        ),
+        (
+            "the config that manifest.json is compared by",
+            index_of(&[&bad_config]),
+            saved(&bad_config),
+            vec![&bad_config],
+            &[],
+            both,
+            ["parsing image config", "`os`"],
+        ),
+        (
+            "the manifest of an image not applied",
+            index_of(&[&good, &bad_manifest]),
+            saved(&good),
+            vec![&good, &bad_manifest],
+            &[],
+            both,
+            ["parsing image manifest", layers],
+        ),
+    ] {
+        let archive = layout(&index, docker.as_ref(), &images);
+        for source in sources {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = unpack(&archive, *source, &tmp.path().join("out"), args);
+            assert_refused(&out, &want, &format!("{document} ({source:?})"));
+        }
+    }
+}
+
+// TASK-326 and 316 from a pipe. `src/unpack/tests.rs` and `src/unpack/images/tests.rs` have the
+// same refusals from an archive file.
+#[test]
+fn a_piped_archive_that_image_tools_read_as_another_image_is_refused() {
+    let shown = Image::amd64("shown");
+    let hidden = Image::amd64("hidden");
+    // tar reads an entry whose name starts with the bzip2 magic, and a runtime decompresses.
+    let bzip2 = Image::new(&amd64(), TAR, vec![tar_of(&[file("BZh", "")])]);
+    let zstd = Image::new(&amd64(), GZIP, vec![vec![0x28, 0xb5, 0x2f, 0xfd, 0]]);
+    for (indexed, loaded, want) in [
+        (&bzip2, None, "its bytes start as bzip2 data"),
+        (&zstd, None, "its bytes start as zstd data"),
+        (&shown, Some(&hidden), "lists an image (config sha256:"),
+    ] {
+        let docker = loaded.map(|image| json!([image.docker_item()]));
+        let images: Vec<_> = [indexed].into_iter().chain(loaded).collect();
+        let archive = layout(&index_of(&[indexed]), docker.as_ref(), &images);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = unpack(&archive, Pipe, &tmp.path().join("out"), &[]);
+        assert_refused(&out, &[want], want);
+    }
+}

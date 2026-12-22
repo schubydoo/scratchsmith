@@ -981,7 +981,7 @@ fn owned_files(
     bundled
 }
 
-// The CA bundle is generated on the host by `update-ca-certificates`, so no package owns
+// On a Debian host, `update-ca-certificates` generates the CA bundle, so no package owns
 // its path. It is built from the `ca-certificates` package, and that is the name a
 // reader of the SBOM needs, so it is credited by convention and the docs say so.
 // Under --sysroot the convention holds only for a bundle read from the root: the host's

@@ -432,6 +432,15 @@ fn the_no_match_error_shows_how_docker_reads_the_flag() {
         err.starts_with("the archive holds no image for linux/arm/v7. It holds"),
         "{err}"
     );
+    // Nor does one without a variant: arm64's default, v8, decides nothing.
+    let p: Platform = "linux/arm64".parse().unwrap();
+    let err = run_for(&archive, &tmp.path().join("z"), Some(&p))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "the archive holds no image for linux/arm64. It holds \"linux/arm/v6\""
+    );
 }
 
 // TASK-557: a variant or an OS that Docker reads another way shows its reading too.
