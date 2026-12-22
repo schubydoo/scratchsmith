@@ -26,6 +26,8 @@ pub(super) struct SetId {
     // `None` where `go_owner` cannot tell.
     pub(super) uid: Option<u32>,
     pub(super) gid: Option<u32>,
+    // The path is a symlink, which has no mode of its own, so the bits have no effect.
+    pub(super) symlink: bool,
 }
 
 impl SetId {
@@ -36,7 +38,13 @@ impl SetId {
             return Ok(None);
         }
         let (uid, gid) = go_owner(e)?;
-        Ok(Some(Self { mode, uid, gid }))
+        let symlink = e.header().entry_type().is_symlink();
+        Ok(Some(Self {
+            mode,
+            uid,
+            gid,
+            symlink,
+        }))
     }
 }
 
@@ -450,6 +458,9 @@ fn link_mode<R: Read>(
     let stat = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
         .with_context(|| format!("stat {}", shown(image.display(), SHOWN_MAX)))?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+        if let Some(setid) = applied.setid.get_mut(image) {
+            setid.symlink = true;
+        }
         return Ok(());
     }
     let stored = e.header().mode().map_err(escape_tar_err)?;

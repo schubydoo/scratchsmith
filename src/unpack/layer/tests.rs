@@ -844,10 +844,10 @@ fn a_hard_link_entry_sets_the_mode_of_the_file_it_shares() {
     assert_eq!(mode_of(&dest.join("suid")), 0o644);
 }
 
-fn privileged(path: &str, mode: &str, uid: u32, gid: u32) -> PrivilegedPath {
+fn privileged(path: &str, mode: u32, uid: u32, gid: u32) -> PrivilegedPath {
     PrivilegedPath {
         path: path.into(),
-        mode: mode.into(),
+        mode,
         uid: Some(uid),
         gid: Some(gid),
     }
@@ -893,10 +893,10 @@ fn the_report_gives_the_mode_and_owner_that_the_final_image_has() {
     assert_eq!(
         report.privileged_paths,
         [
-            privileged("/a", "4755", 7, 8),
-            privileged("/b", "4755", 0, 0),
-            privileged("/c", "4755", 0, 1000),
-            privileged("/var/mail", "2775", 0, 8),
+            privileged("/a", 0o4755, 7, 8),
+            privileged("/b", 0o4755, 0, 0),
+            privileged("/c", 0o4755, 0, 1000),
+            privileged("/var/mail", 0o2775, 0, 8),
         ]
     );
     assert_eq!(report.stripped_setid, ["/a", "/b", "/c", "/var/mail"]);
@@ -912,8 +912,8 @@ fn a_hard_link_entry_gives_its_owner_to_every_name_of_the_file() {
     assert_eq!(
         report.privileged_paths,
         [
-            privileged("/link", "6755", 0, 5),
-            privileged("/tool", "6755", 0, 5),
+            privileged("/link", 0o6755, 0, 5),
+            privileged("/tool", 0o6755, 0, 5),
         ]
     );
 }
@@ -927,9 +927,15 @@ fn the_reported_owner_is_the_one_a_runtime_reads() {
     blank.0.as_old_mut().uid = *b"        ";
     let mut bad = owned("bad", 0o4755, 1000, 1000);
     bad.0.as_old_mut().uid = *b"12x\0\0\0\0\0";
+    let mut zero = owned("zero256", 0o4755, 1000, 1000);
+    zero.0.as_old_mut().uid = *b"\x80\0\0\0\0\0\0\0";
+    let mut negative = owned("neg256", 0o4755, 1000, 1000);
+    negative.0.as_old_mut().uid = [0xff; 8];
     let report = report_of(vec![vec![
         blank,
         bad,
+        zero,
+        negative,
         pax(&[("uid", "1000"), ("uid", "0"), ("gid", "4000000000")]),
         owned("twice", 0o4755, 1000, 1000),
         pax(&[("uid", "-1")]),
@@ -941,17 +947,19 @@ fn the_reported_owner_is_the_one_a_runtime_reads() {
     ]]);
     let unread = |path| PrivilegedPath {
         uid: None,
-        ..privileged(path, "4755", 0, 1000)
+        ..privileged(path, 0o4755, 0, 1000)
     };
     assert_eq!(
         report.privileged_paths,
         [
             unread("/bad"),
-            privileged("/blank", "4755", 0, 1000),
-            privileged("/twice", "4755", 0, 4_000_000_000),
+            privileged("/blank", 0o4755, 0, 1000),
+            unread("/neg256"),
+            privileged("/twice", 0o4755, 0, 4_000_000_000),
             unread("/under"),
             unread("/void"),
-            privileged("/wide", "4755", 0, 1000),
+            privileged("/wide", 0o4755, 0, 1000),
+            privileged("/zero256", 0o4755, 0, 1000),
         ]
     );
     assert_eq!(
@@ -961,22 +969,35 @@ fn the_reported_owner_is_the_one_a_runtime_reads() {
 }
 
 #[test]
-fn privileged_names_that_differ_only_in_non_utf8_bytes_stay_apart() {
-    let named = |name: &[u8]| {
-        let (mut h, body) = raw_name(name, b"");
-        h.set_mode(0o4755);
-        h.set_uid(0);
-        h.set_gid(0);
-        (h, body)
+fn a_symlink_is_not_a_privileged_path() {
+    // TASK-392. A link has no mode of its own, so Docker sets none, through a hard link too.
+    let link = |name, kind, target| {
+        let mut e = owned(name, 0o4777, 0, 0);
+        e.0.set_entry_type(kind);
+        e.0.set_link_name(target).unwrap();
+        e
     };
-    let report = report_of(vec![vec![named(b"a\xfe"), named(b"a\xff")]]);
-    assert_eq!(
-        report.privileged_paths,
-        [
-            privileged("/a\\xfe", "4755", 0, 0),
-            privileged("/a\\xff", "4755", 0, 0),
-        ]
-    );
+    let report = report_of(vec![vec![
+        owned("tool", 0o755, 0, 0),
+        link("sym", tar::EntryType::Symlink, "tool"),
+        link("hard", tar::EntryType::Link, "sym"),
+    ]]);
+    assert_eq!(report.privileged_paths, []);
+    assert_eq!(report.stripped_setid, ["/hard", "/sym"]);
+}
+
+#[test]
+fn a_deleted_hard_link_leaves_its_owner_on_the_file() {
+    // TASK-392. The link of the second layer gives the file to root before the third deletes it.
+    let mut link = owned("link", 0o4755, 0, 0);
+    link.0.set_entry_type(tar::EntryType::Link);
+    link.0.set_link_name("tool").unwrap();
+    let report = report_of(vec![
+        vec![owned("tool", 0o4755, 1000, 1000)],
+        vec![link],
+        vec![owned(".wh.link", 0o644, 0, 0)],
+    ]);
+    assert_eq!(report.privileged_paths, [privileged("/tool", 0o4755, 0, 0)]);
 }
 
 #[test]

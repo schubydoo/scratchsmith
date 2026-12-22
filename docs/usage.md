@@ -1563,10 +1563,12 @@ that:
 ```sh
 scratchsmith unpack --format json old.tar old > old.json
 scratchsmith unpack --format json new.tar new > new.json
-diff <(jq -ac '.privileged_paths[]' old.json) <(jq -ac '.privileged_paths[]' new.json)
+diff <(jq -nac 'input.privileged_paths[]' old.json || echo 'no list in old.json') \
+  <(jq -nac 'input.privileged_paths[]' new.json || echo 'no list in new.json')
 ```
 
-`diff` exits `1` when a line differs. Here `ping` became setuid, `wall` went from setgid to setuid,
+The system's `diff` exits `1` when a line differs, and also when a report is empty or has no such
+list, as one from before 2.7. Here `ping` became setuid, `wall` went from setgid to setuid,
 and `tool` was setuid already but now belongs to root:
 
 ```text
@@ -1619,7 +1621,7 @@ file keeps the mode of its source. The image layer rewrites them, to `0755` for 
 umasks, or with a binary at `0775` on one and `0755` on the other, differ in mode although their
 images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
 Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
-those trees, which carry the layer's modes.
+those trees, which carry the layer's modes without the setuid and setgid bits.
 
 </details>
 
@@ -1703,9 +1705,9 @@ the error also names how Docker reads each one, such as `"linux/arm/v7", "linux/
 
 `unpack` clears the setuid and setgid bits on every file and directory it writes. An untrusted
 image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
-warning line on standard error for each path in the final image that had one of those bits, with
-the mode and the owner that the image gives it. The `stripped_setid` and `privileged_paths` fields
-of `--format json` list the same paths. A hard link entry sets the mode and owner of the file it
+warning line on standard error for each file or directory in the final image that had one of those
+bits, with the mode and the owner that the image gives it. The `privileged_paths` field of
+`--format json` lists the same ones. A hard link entry sets the mode and owner of the file it
 shares with its target, as Docker does. So a setuid link to a plain file is listed under both
 names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
@@ -1815,7 +1817,8 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 `rm -rf`.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
-`scratchsmith diff old new`. To pack against the root of a distro image, see
+`scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
+bits and owners. To pack against the root of a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
 
 <details markdown="1">
@@ -1833,8 +1836,8 @@ Combine `unpack` with `diff` to compare two images: unpack both, then run
 | `dir` | Where it was extracted |
 | `layers` | How many layers were applied |
 | `files` | How many files and symlinks were written |
-| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared |
-| `privileged_paths` | The same files and directories, each with its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root |
+| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
+| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 
 </details>
 

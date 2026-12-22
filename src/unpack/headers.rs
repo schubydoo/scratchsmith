@@ -1,5 +1,5 @@
 //! Refuse a tar entry whose header a Go-based container runtime reads another way than the tar
-//! crate does.
+//! crate does, and read an entry's owner as that runtime does.
 
 use super::limits::{escape_tar_err, shown, SHOWN_MAX};
 use anyhow::{bail, Context, Result};
@@ -152,9 +152,10 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
 }
 
 // The owner (uid, gid) that Docker gives the entry's file. A PAX record wins over the header field,
-// the last one if it is repeated, where tar takes the first. `None` where this cannot tell: Go
-// fails, the ID is -1, or the last record is empty, so that Go keeps the header's value, which tar
-// may have overwritten.
+// the last one if it is repeated, where tar takes the first. `None` where this cannot tell: the
+// value does not parse, the ID is -1, or the last record is empty, so that Go keeps the header's
+// value, which tar may have overwritten. For the same reason, a header field that Go refuses goes
+// unseen beside a PAX record that parses.
 pub(super) fn go_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<(Option<u32>, Option<u32>)> {
     let old = e.header().as_old();
     let (mut uid, mut gid) = (go_numeric(&old.uid), go_numeric(&old.gid));

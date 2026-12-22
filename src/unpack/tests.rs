@@ -4,6 +4,7 @@ use crate::unpack::fixtures::{
     one_layer_archive, raw_name, rewrite_in_place, tar_entries, tar_of, tar_raw, EVIL, GZIP_LAYER,
     TAR,
 };
+use std::path::PathBuf;
 
 // TASK-571: a gzip or uncompressed layer rewritten between the passes is refused before
 // anything of it is applied.

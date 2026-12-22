@@ -1663,7 +1663,7 @@ fn the_documented_comparison_shows_each_setuid_change() {
         return skip_required("no jq");
     }
     let docs = include_str!("../docs/usage.md");
-    let (before, after) = docs.split_once("'.privileged_paths[]' old.json").unwrap();
+    let (before, after) = docs.split_once("privileged_paths[]' old.json").unwrap();
     let start = before.rfind("```sh\n").unwrap() + "```sh\n".len();
     let len = docs[start..].find("```").unwrap();
     let recipe = &docs[start..start + len];
@@ -1709,6 +1709,25 @@ fn the_documented_comparison_shows_each_setuid_change() {
         ),
         "{stderr}"
     );
+    // No list to compare is a failure, not a match with another empty side: a report of 2.6.5,
+    // or a failed unpack's.
+    let compare = &recipe[recipe.find("diff <(").unwrap()..];
+    let empty = "{\"privileged_paths\":[]}";
+    let old_format = "{\"stripped_setid\":[]}";
+    for (old, new, code) in [
+        (empty, empty, 0),
+        (old_format, old_format, 1),
+        (old_format, empty, 1),
+        (empty, old_format, 1),
+        ("", "", 1),
+        ("", empty, 1),
+        (empty, "", 1),
+    ] {
+        std::fs::write(tmp.path().join("old.json"), old).unwrap();
+        std::fs::write(tmp.path().join("new.json"), new).unwrap();
+        let got = shell(compare).status.code();
+        assert_eq!(got, Some(code), "{old:?} {new:?}");
+    }
     // The trees alone do not show it.
     let trees = shell("scratchsmith diff --exit-code old new");
     assert_eq!(trees.status.code(), Some(0));
