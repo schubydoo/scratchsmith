@@ -1,7 +1,9 @@
-# Weekly run of the distro-image recipe in docs/usage.md ("A root from a distro image"):
-# tests/pack.rs a_root_from_a_distro_image_packs_its_own_program copies debian:bookworm-slim
-# with skopeo, unpacks it and packs its own `id` against that root. The test is #[ignore]d in
-# ci.yml because it needs the network and skopeo, so this is the only place it runs.
+# Weekly run of the distro-image recipes in docs/usage.md ("A root from a distro image"): the
+# a_root_from_a_distro_image* tests in tests/pack.rs. Each copies debian:bookworm-slim with
+# skopeo and unpacks it. One packs the image's own `id` against that root, one packs an outside
+# arm64 program against the arm64 image, and one picks the arm64 image out of an archive of
+# every architecture. They are #[ignore]d in ci.yml because they need the network and skopeo,
+# so this is the only place they run.
 # NOT a required check.
 name: Distro image recipe
 
@@ -30,11 +32,17 @@ jobs:
         with:
           toolchain: 1.100.1
           rustflags: ""
-      # The test skips without skopeo, so a failed install must fail here instead.
-      - name: Install skopeo
+      # The tests fail under CI without these (skip_required), so no quiet skip can pass.
+      - name: Install skopeo and the arm64 cross toolchain
         run: |
           sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends skopeo
+          sudo apt-get install -y --no-install-recommends skopeo \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           skopeo --version
-      - name: Run the recipe test
-        run: cargo test --test pack -- --ignored --exact a_root_from_a_distro_image_packs_its_own_program
+      # The count catches a renamed test, which the filter would drop with no error.
+      - name: Run the recipe tests
+        run: |
+          set -euo pipefail
+          cargo test --test pack -- --ignored a_root_from_a_distro_image | tee "$RUNNER_TEMP/recipe.log"
+          grep -q '^test result: ok\. 3 passed' "$RUNNER_TEMP/recipe.log" \
+            || { echo "::error::not exactly 3 recipe tests ran; if you added or renamed one, change this count"; exit 1; }
