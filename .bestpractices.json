@@ -135,7 +135,7 @@
   "dynamic_analysis_status": "Met",
   "dynamic_analysis_justification": "Continuous fuzzing runs via ClusterFuzzLite: cargo-fuzz targets for the parsers of untrusted input (ELF files, image archives, registry responses, and the output of package managers and Go), listed in fuzz/README.md, run on pull requests (code-change mode) and on a batch schedule every other day.",
   "dynamic_analysis_unsafe_status": "Met",
-  "dynamic_analysis_unsafe_justification": "The fuzz targets build with AddressSanitizer, and the code is memory-safe Rust with no `unsafe` anywhere in its source, so memory-safety defect classes are guarded both at compile time and during fuzzing.",
+  "dynamic_analysis_unsafe_justification": "The fuzz targets build with AddressSanitizer, and the program is memory-safe Rust, apart from a few `unsafe` blocks for process and signal calls in `src/proc.rs`. So memory-safety defect classes are guarded both at compile time and during fuzzing.",
   "dynamic_analysis_enable_assertions_status": "Met",
   "dynamic_analysis_enable_assertions_justification": "Fuzz builds enable debug assertions (`cargo fuzz build --debug-assertions` in .clusterfuzzlite/build.sh), so assertion failures surface during fuzzing rather than in production.",
   "dynamic_analysis_fixed_status": "Met",
