@@ -985,12 +985,47 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
+    // A program that needs the prefix for its `$ORIGIN` (see `origin_fits`) is at its right place.
+    let files = opts.add_files.iter().map(|add| (add, "--add-file"));
+    let binaries = opts.add_binaries.iter().zip(added);
+    let binaries = binaries.filter(|(_, read)| resolver::origin_leads(&read.object.info));
+    let binaries = binaries.map(|(add, _)| (add, "--add-binary"));
+    for (add, flag) in files.chain(binaries) {
+        // `--symlinks skip-unsafe` can leave a source out.
+        if staged_meta(dest, &add.dst).is_some() {
+            if let Some(line) = sysroot_prefix_deprecation(root, add, flag) {
+                crate::stderr::line(format_args!("warning: {line}"));
+            }
+        }
+    }
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     Ok((extras, warnings))
+}
+
+// The deprecation line for a source under the `--sysroot` root that lands in the image at its host
+// path, prefix included (TASK-690, decision-141). It judges the place, not the absent DST: a DST
+// that repeats SRC is as wrong. On standard error like every deprecation.
+fn sysroot_prefix_deprecation(root: &Path, add: &AddFile, flag: &str) -> Option<String> {
+    if add.dst != add.src {
+        return None;
+    }
+    // Not a plain prefix test: a host link can spell the root another way.
+    let src = resolver::under_root(root, &add.src)?;
+    let place = Path::new("/").join(src.strip_prefix(root).ok()?);
+    if place == add.dst {
+        return None;
+    }
+    let place = display::printable(&place);
+    Some(format!(
+        "{flag} {} lands in the image at its full host path, --sysroot prefix included. This \
+         default for a SRC with no DST is deprecated, and 3.0 will put the file at {place}. Set \
+         DST to {place} now",
+        display::printable(&add.src)
+    ))
 }
 
 // What the tree holds at an image path. Read inside the image: a link this pack staged (an

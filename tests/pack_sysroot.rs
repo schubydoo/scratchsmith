@@ -799,6 +799,98 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     }
 }
 
+// TASK-690 (decision-141): the notice that 3.0 drops the root's prefix goes to standard error, once
+// for each source that keeps the prefix in the image. The file still lands there and the report
+// stays the same.
+#[test]
+fn a_sysroot_source_that_keeps_the_prefix_is_announced_on_stderr() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let opt = root.join("opt");
+    std::fs::create_dir_all(&opt).unwrap();
+    std::fs::write(opt.join("conf"), "x").unwrap();
+    std::fs::copy(bin, opt.join("tool")).unwrap();
+    std::os::unix::fs::symlink("nowhere", opt.join("gone")).unwrap();
+    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+    std::fs::write(base.join("outside"), "x").unwrap();
+    // It needs the prefix for its `$ORIGIN`, so the image place would refuse the pack.
+    let mid_lib = root.join(format!("x{}/lib/f.so", opt.display()));
+    let mid_path = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib";
+    link_with(&opt.join("mid"), &mid_lib, "f.so", mid_path);
+
+    let [conf, tool, mid, gone] = ["conf", "tool", "mid", "gone"].map(|n| opt.join(n));
+    let [conf, tool, mid, gone] = [&conf, &tool, &mid, &gone].map(|p| p.display().to_string());
+    let alias = base.join("alias/opt/conf").display().to_string();
+    let outside = base.join("outside").display().to_string();
+    let config = base.join("scratchsmith.toml");
+    let root = root.display().to_string();
+    let pack = |sysroot: &str, entries: &str, args: &[&str]| {
+        std::fs::write(&config, entries).unwrap();
+        let out_dir = base.join("out");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json", "--no-build", "--output"])
+            .arg(&out_dir)
+            .args(["--sysroot", sysroot, "--config"])
+            .arg(&config)
+            .args(args)
+            .arg(bin)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!report["warnings"].to_string().contains("3.0"), "{report}");
+        let lines = stderr.lines().filter(|l| l.contains("3.0"));
+        lines.map(str::to_string).collect::<Vec<_>>()
+    };
+    let notice = |flag: &str, src: &str, place: &str| {
+        format!(
+            "warning: {flag} {src} lands in the image at its full host path, --sysroot prefix \
+             included. This default for a SRC with no DST is deprecated, and 3.0 will put the \
+             file at {place}. Set DST to {place} now"
+        )
+    };
+    let staged = |at: &str| base.join("out").join(at.trim_start_matches('/')).exists();
+    let conf_told = notice("--add-file", &conf, "/opt/conf");
+    let tool_told = notice("--add-binary", &tool, "/opt/tool");
+
+    let told = pack(&root, "", &["--add-file", &conf, "--add-binary", &tool]);
+    assert_eq!(told, [conf_told.clone(), tool_told.clone()]);
+    assert!(staged(&conf) && staged(&tool));
+    let keys = format!("add-file = [\"{conf}\"]\nadd-binary = [\"{tool}\"]\n");
+    assert_eq!(pack(&root, &keys, &[]), [conf_told.clone(), tool_told]);
+    // A DST that repeats SRC is as wrong, and a host link can spell the root another way.
+    let repeated = format!("{conf}:{conf}");
+    assert_eq!(pack(&root, "", &["--add-file", &repeated]), [conf_told]);
+    let told = pack(&root, "", &["--add-file", &alias]);
+    assert_eq!(told, [notice("--add-file", &alias, "/opt/conf")]);
+    assert!(staged(&alias));
+
+    // The DST that the notice names and another one, a source outside the root, no sysroot, a
+    // program at its right place, and a source that is not in the image.
+    let conf_dst = format!("{conf}:/opt/conf");
+    let tool_dst = format!("{tool}:/usr/local/bin/tool");
+    let quiet: [(&str, &[&str]); 5] = [
+        (&root, &["--add-file", &conf_dst, "--add-binary", &tool_dst]),
+        (&root, &["--add-file", &outside]),
+        ("/", &["--add-file", &conf, "--add-binary", &tool]),
+        (&root, &["--add-binary", &mid]),
+        (&root, &["--symlinks", "skip-unsafe", "--add-file", &gone]),
+    ];
+    for (sysroot, args) in quiet {
+        assert_eq!(pack(sysroot, "", args), [""; 0], "{args:?}");
+    }
+}
+
 // TASK-614. The same as many_added_binaries_pack_under_a_low_open_file_limit in tests/pack.rs, for
 // the pack that holds the most other files.
 #[test]

@@ -500,8 +500,8 @@ host, and the loader reads it from the program's directory in the image. So the 
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
 to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
+without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
 `/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
@@ -1225,8 +1225,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 - **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
   `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
-  An `--add-file` or `--add-binary` path is different. It keeps its full host path, so name its
-  place in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
+  An `--add-file` or `--add-binary` path is different. With no `DST`, it keeps its full host path
+  until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place in the
+  image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
   [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
   the rule for each kind of path.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
@@ -1275,8 +1276,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   `DIR`.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. An added file or program
-  keeps its full host path, so name its place in the image:
-  `--add-file DIR/etc/app.conf:/etc/app.conf`. A link at such a path under `DIR` is followed
+  with no `DST` keeps its full host path until 3.0. A link at such a path under `DIR` is followed
   as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and `..` stops
   there, so no host file ships. If `DIR` does not have the target of such a link, `pack` or
   `graph` fails with exit `1`.

@@ -48,6 +48,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
+| [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
 
@@ -193,6 +194,21 @@ After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the 
 runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
 the pack writes the archive as before, and then prints the warning on standard error. After `3>&2`,
 that is the same stream, so it holds the archive and then the warning.
+
+</details>
+
+<details markdown="1" id="sysroot-source-no-dst">
+<summary markdown="block">
+
+### A source under `--sysroot` with no `DST`: the image gets a path of the build host
+
+</summary>
+
+Until 3.0, the file lands at `/srv/root/etc/app.conf`, where no program looks for it. If you name
+that path as the `DST`, `pack` warns too, but 3.0 keeps the file there.
+
+A program [whose `$ORIGIN` works only there](usage.md#add-a-program-with-its-libraries) gets no
+warning. Name that path as its `DST` before 3.0.
 
 </details>
 
