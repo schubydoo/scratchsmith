@@ -11,20 +11,27 @@
    lookups, and for a dynamic glibc program the loader cache.
 4. [**Assemble**](#assemble): make an image, non-root by default, with one reproducible layer.
 
-The image then goes [where you choose](usage.md#choose-where-the-image-goes). With
-[`--no-build`](usage.md#stage-a-rootfs-directory-and-build-no-image), the pack ends after Stage, and
-there is no image.
+The image then goes [where you choose](usage.md#choose-where-the-image-goes).
+
+With `--no-build`, the pack ends after Stage, and there is no image. The pack stages in a private
+folder. It copies the tree to the output directory before the SBOM and the scan, which read the
+private tree. Usage says
+[when it stages in the output directory itself](usage.md#stage-a-rootfs-directory-and-build-no-image).
 
 Optional work runs at two points:
 
 - At the end of Stage, in this order:
-  [`--deny` and `--require`](usage.md#gate-on-libraries),
-  [`--strip`](usage.md#check-the-image-sbom-scan-smoke-run-and-gates) and
-  [`--upx`](usage.md#compress-with-upx), extra files, the
-  [SBOM](usage.md#check-the-image-sbom-scan-smoke-run-and-gates) and the
-  [scan gate](usage.md#scan-for-vulnerabilities). The extra files come from flags such as
-  [`--ca-certs`, `--tz`](usage.md#add-ca-certificates-or-the-time-zone),
-  [`--init`](usage.md#add-an-init) and [`--add-file`](usage.md#add-a-host-file).
+    1. The [library gates](usage.md#gate-on-libraries), `--deny` and `--require`.
+    2. [`--strip`](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), then
+       [`--upx`](usage.md#compress-with-upx).
+    3. Extra files, from flags such as
+       [`--ca-certs`, `--tz`](usage.md#add-ca-certificates-or-the-time-zone),
+       [`--init`](usage.md#add-an-init), [`--add-file`](usage.md#add-a-host-file) and
+       [`--locale`](usage.md#stage-a-locale).
+    4. The [package lookup](usage.md#name-the-packages-behind-the-bundled-files), `--packages`.
+    5. The [size gate](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), `--max-size`.
+    6. The [SBOM](usage.md#check-the-image-sbom-scan-smoke-run-and-gates), then the
+       [scan](usage.md#scan-for-vulnerabilities) and its gate.
 - After the delivery: [`--smoke`](usage.md#smoke-run-the-image) for an engine, or
   [`--sign`](usage.md#sign-the-pushed-image) for a push.
 
@@ -58,8 +65,8 @@ RPATH and RUNPATH are lists of directories stored in the ELF that tell the loade
   symlink, as `ld.so` does, and stages from its real file.
 - **Another architecture.** Like `ld.so`, the search skips a file of another ELF class or machine
   than the binary, such as a 32-bit copy in `lib` ahead of the 64-bit one in `lib64`. When every copy
-  is of another arch, or the needed name is a path, that file still stages. `pack` then warns that the
-  image cannot load it.
+  is of another arch, or the needed name is a path, that file still stages. `pack` and `graph` then
+  warn that the loader will not load it.
 - **A sysroot.** Usage says
   [how paths under the root are read](usage.md#how-scratchsmith-reads-paths-under-the-root).
 
@@ -171,7 +178,8 @@ only. With no such `libc.so.6`, the old value is the only one.
 ### Stage
 
 - **The loader** (the interpreter) is copied to the path that the ELF names. Another path to it
-  becomes a relative symlink to that copy.
+  becomes a relative symlink to that copy. A
+  [relative loader path](deprecations.md#relative-loader-path) is deprecated, with a warning.
 - **The libraries** keep their paths, less a `--sysroot` prefix, and their versioned-soname symlinks
   are recreated.
 - **NSS** (name service switch) modules are the plugins that glibc loads at run time to look up
@@ -199,7 +207,9 @@ only. With no such `libc.so.6`, the old value is the only one.
 `pack` reads the binary once, and an added file once for each `--add-binary` that names it. The
 resolver reads each library, each `--include`d file and the loader. Each of these files stays open
 from its first read, and the stager copies that open file. So a file swapped in at the path
-afterwards does not ship.
+afterwards does not ship. A `--no-build` pack that
+[starts again in the output directory](usage.md#stage-a-rootfs-directory-and-build-no-image) reads
+them all again.
 
 - **A write in place** still reaches the open file. So the copy must have as many bytes as the first
   read, and the file must keep the same modification time, or the pack fails. That check misses three
