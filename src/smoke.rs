@@ -90,7 +90,8 @@ impl SmokeOutcome {
 // `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
 // only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
 // The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
-// So the strong form wins, wherever it stands.
+// So the strong form wins, wherever it stands in the kept end of the output. Only a crafted ELF
+// with over 64 KiB of weak names after a strong one gets the strong form cut off.
 fn version_refused(stderr: &str) -> bool {
     stderr.contains("not found (required by")
         && (stderr.contains(": version `") || !stderr.contains(": weak version `"))

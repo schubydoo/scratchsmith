@@ -242,7 +242,7 @@ fn ca_certs_packs_with_an_added_file_or_link_above_a_bundle_link() {
     assert_eq!(std::fs::read(out.join("etc/pki")).unwrap(), b"mine");
     assert_eq!(warnings.len(), 3, "{warnings:?}");
 
-    // The link that Rocky has. The bundle's link lands beside the bundle, not in /etc/pki.
+    // Rocky's link, the other way round. The bundle's link lands beside the bundle, not in /etc/pki.
     let (out, warnings) = stage(&link, "/etc/pki/tls/certs", "link");
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(

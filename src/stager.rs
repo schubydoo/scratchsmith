@@ -158,7 +158,7 @@ pub fn stage_ca_bundle_links(dest: &Path) -> Result<Vec<String>> {
             }
         };
         // A staged directory link can lead two of the paths to one place.
-        if at == bundle || made.contains(&at) {
+        if made.contains(&at) {
             continue;
         }
         if is_staged(dest, &at) {
