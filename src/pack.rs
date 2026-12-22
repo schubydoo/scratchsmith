@@ -9,7 +9,7 @@ mod tag;
 mod target;
 
 use self::add_binary::add_binary_libs;
-use self::glibc::glibc_version_warnings;
+use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
 use self::tag::image_tag;
@@ -478,7 +478,7 @@ fn version_gaps(
         .zip(std::iter::once(start).chain(added))
         .map(|(name, read)| (name, &read.object.versions))
         .collect();
-    glibc_version_warnings(&objects, resolution)
+    symbol_version_warnings(&objects, resolution)
 }
 
 // TASK-401 (F301, decision-084): UPX hides a Go program's module list from syft and grype, so

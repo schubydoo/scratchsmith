@@ -39,17 +39,19 @@ left, `<name>` is `image`.
 
 The image gets the build host's glibc (or, for a musl binary, its musl). A binary can be built
 against a newer glibc than the host's. It packs, but then fails to start with an error like
-``version `GLIBC_2.38' not found``. A C++ binary can need a newer libstdc++ in the same way.
-For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions that the binary,
-each `--add-binary` file and each library need. The last two are the versions of libstdc++. When the
-staged library does not define a version that an object needs, `pack` adds a warning. There is one
-warning for each object and each of the three kinds, and it names the highest missing version:
+``version `GLIBC_2.38' not found``. A binary can need a newer libstdc++ or libgcc_s in the
+same way. For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_`, `CXXABI_` and `GCC_` versions
+that the binary, each `--add-binary` file and each library need. `GLIBCXX_` and `CXXABI_` are the
+versions of libstdc++, and `GCC_` those of libgcc_s. When the staged library does not define a
+version that an object needs, `pack` adds a warning. There is one warning for each object and each
+of the four kinds, and it names the highest missing version:
 
 - The text report prints it on standard output as `warning: …`.
 - `--format json` lists it in `warnings`.
 - The pack still succeeds, unless `--smoke` finds that the loader refuses the binary.
 
-Pack on a host whose glibc and libstdc++ are as new as the ones the binary was built against.
+Pack on a host whose glibc, libstdc++ and libgcc_s are as new as the ones the binary was built
+against.
 
 By default, `pack` loads the image into Docker. To deliver the image to another place, see
 [Choose where the image goes](#choose-where-the-image-goes). If the pack or the container fails,
@@ -2194,8 +2196,8 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 ## Troubleshooting
 
 **The container fails with ``version `GLIBC_2.38' not found`` or
-``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer glibc or libstdc++
-than the one in the image. The pack report warned about it and named the version. Pack on a host
+``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer library than
+the one in the image. The pack report warned about it and named the version. Pack on a host
 whose library is as new as the one the binary was built against, or against a root that has such a
 library, with [`--sysroot`](#pack-against-a-sysroot). See [Quick start](#quick-start).
 
