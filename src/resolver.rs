@@ -1113,15 +1113,18 @@ impl Resolution {
     }
 
     /// Print the deprecation of a relative `PT_INTERP` that names a file (decision-132), and of each
-    /// of `build_includes`.
+    /// of `build_includes` that names a file.
     pub fn print_deprecations(&self) {
         let found = |name: &str| {
             let mut includes = self.edges.iter().filter(|e| !e.declared && e.to.is_some());
             includes.any(|e| e.soname == name)
         };
         for (name, at) in self.build_includes.iter().filter(|(name, _)| found(name)) {
-            // An absolute path outside the root is read under the root, so it names another file.
-            let fix = if at.starts_with(self.root()) {
+            // An absolute path is read under the root, where it can name another file or none.
+            let root = self.root();
+            let absolute = include_in_root(root, &at.to_string_lossy());
+            let read = canonical_in(root, &reroot(root, Path::new(&absolute)));
+            let fix = if read == canonical_in(root, at) {
                 "Write that absolute path instead"
             } else {
                 "Copy the file into the --sysroot root and write its absolute path instead"
@@ -2287,9 +2290,10 @@ impl Includes {
             let relative = !is_bare(name) && Path::new(name).is_relative();
             if let Some(start) = placed.filter(|_| relative) {
                 let program = start.built_at.as_ref().unwrap_or(&start.path);
-                let at = below(program, name, root);
-                // The program itself ships in any case.
-                if at == *program {
+                let at = from_program(program, name);
+                // The program itself ships in any case. Its place in the image can hold no file.
+                let real = canonical_in(root, &at).filter(|_| exists_in(root, &at));
+                if real.as_ref() == Some(program) || (start.built_at.is_none() && at == *program) {
                     continue;
                 }
                 // An `$ORIGIN/` name says where it starts, and 2.6.5 did not read it.
@@ -2304,26 +2308,26 @@ impl Includes {
     }
 }
 
-// The path that the relative `name` gives from the directory of `program`, a real path. Each `..` at
-// its start goes up from there, so the image gets no directory of the build, whose name is random.
-// The rest stays as it is written, because the image gets a library at the path that names it.
-fn below(program: &Path, name: &str, root: &Path) -> PathBuf {
+// The path that the relative `name` gives from the directory of `program`, which `pack go` built at
+// `$TMPDIR/<random>/bin`. The first two `..` leave those two directories, so `../../lib`
+// gives the image no random name. The rest stays as it is written: the image gets a library at the
+// path that names it, and whether a path is under the root is a question of how it is spelled.
+fn from_program(program: &Path, name: &str) -> PathBuf {
     let mut dir = program.to_path_buf();
     dir.pop();
-    let mut rest = Path::new(name);
-    loop {
-        if let Ok(after) = rest.strip_prefix("..") {
-            // As a chroot of the root does it.
-            if dir != root {
+    let (mut rest, mut ups) = (name, 0);
+    while let Some((first, after)) = rest.split_once('/') {
+        match first {
+            "" | "." => {}
+            ".." if ups < 2 => {
                 dir.pop();
+                ups += 1;
             }
-            rest = after;
-        } else if let Ok(after) = rest.strip_prefix(".") {
-            rest = after;
-        } else {
-            return dir.join(rest);
+            _ => break,
         }
+        rest = after;
     }
+    dir.join(rest)
 }
 
 // The path of `name` in `build_includes`. `None` for a `declared` name: a library that an ELF names

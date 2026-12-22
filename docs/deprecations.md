@@ -239,8 +239,8 @@ from starting.
 `--include` reads a relative path from the directory of the binary. `pack go` builds the program in
 a new directory under `$TMPDIR`, or `/tmp`, so `../../lib/libplugin.so` is `/tmp/lib/libplugin.so` by
 default. Every local user can put a file there. 2.x still reads the path only there, with or without
-`--cgo`, and warns when it names a file. 3.0 reads it from `/usr/local/bin`, the program's directory
-in the image, as `pack github` does.
+`--cgo`, and warns when it names a file. A path that names the program itself does nothing. 3.0
+reads the path from `/usr/local/bin`, the program's directory in the image, as `pack github` does.
 
 An absolute path has the same meaning in 2.x and 3.0. With `--sysroot`, it is read under the root,
 so first copy the file into the root.

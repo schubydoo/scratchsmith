@@ -1001,6 +1001,14 @@ fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
     let (_, said) = pack("sysroot", &[&relative[..], &["--sysroot", &root]].concat());
     let copy = "Copy the file into the --sysroot root and write its absolute path instead";
     assert!(said.contains(&warning(copy)), "{said}");
+    // The absolute path of a file in the root names that file.
+    std::fs::copy(at("temp/lib/libfoo.so.1"), at("root/libin.so")).unwrap();
+    let into = ["--include", "../../../root/libin.so", "--sysroot", &root];
+    let (_, said) = pack("into-the-root", &into);
+    let written = at("temp/../root/libin.so");
+    assert!(said.contains(&format!("as {written}. This")), "{said}");
+    assert!(said.contains("Write that absolute path instead"), "{said}");
+    pack("written", &["--include", &written, "--sysroot", &root]);
     let _ = Command::new("go")
         .args(["clean", "-modcache"])
         .env("GOMODCACHE", &modcache)

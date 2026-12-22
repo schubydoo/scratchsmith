@@ -3406,18 +3406,14 @@ mod tests {
         relative_includes_of_a_go_program("musl-gcc", true);
     }
 
-    // A program and libraries in `base`, as `pack go` leaves them. Returns the roots to pack against.
-    fn plant_libraries_to_include(compiler: &str, musl: bool, base: &Path) -> Vec<Root> {
-        for dir in [
-            "scratchsmith-x",
-            "lib",
-            "link",
-            "root/usr/local/bin",
-            "root/usr/local/lib",
-        ] {
-            std::fs::create_dir_all(base.join(dir)).unwrap();
+    // A program at its place in a `$TMPDIR` of `temp`, as `pack go` builds it, with libraries that
+    // someone put beside its directory. Returns the roots to pack against.
+    fn plant_libraries_to_include(compiler: &str, musl: bool, temp: &Path) -> Vec<Root> {
+        let root = temp.with_file_name("root");
+        for dir in ["scratchsmith-x/bin", "lib", "link"] {
+            std::fs::create_dir_all(temp.join(dir)).unwrap();
         }
-        let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+        let at = |name: &str| temp.join(name).to_str().unwrap().to_owned();
         let cc = |code: &str, args: &[&str], out: &str| {
             std::fs::write(at("m.c"), code).unwrap();
             let mut cc = std::process::Command::new(compiler);
@@ -3428,7 +3424,7 @@ mod tests {
         let shared = ["-shared", "-fPIC"];
         cc("int foo(void) { return 0; }", &shared, "lib/libfoo.so");
         cc("int bar(void) { return 0; }", &shared, "lib/libbar.so");
-        std::os::unix::fs::symlink("lib", base.join("liblink")).unwrap();
+        std::os::unix::fs::symlink("lib", temp.join("liblink")).unwrap();
         // A DT_NEEDED without the directory.
         let bar = ["-L", &at("lib"), "-Wl,--no-as-needed", "-lbar"];
         let needs_bar = [&shared[..], &bar].concat();
@@ -3437,22 +3433,26 @@ mod tests {
         cc("int own;", &own, "lib/libown.so");
         // A library that the program includes inherits its RPATH.
         let main = "int main(void) { return 0; }";
-        let rpath = "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib";
-        cc(main, &[rpath], "scratchsmith-x/tool");
-        let soname = [&shared[..], &["-Wl,-soname,../lib/libfoo.so"]].concat();
+        let rpath = "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../../lib";
+        cc(main, &[rpath], "scratchsmith-x/bin/tool");
+        let soname = [&shared[..], &["-Wl,-soname,../../lib/libfoo.so"]].concat();
         cc("int foo(void) { return 0; }", &soname, "link/libfoo.so");
         let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
-        cc(main, &needs_foo, "scratchsmith-x/needs");
+        cc(main, &needs_foo, "scratchsmith-x/bin/needs");
 
         let mut sysroots = vec![Root::default()];
         // --sysroot refuses a musl program.
         if !musl {
-            mirror_libraries(&base.join("scratchsmith-x/tool"), &base.join("root"));
-            // The file of the build's directory wins over this one.
-            let other = "int foo(void) { return 1; } int other;";
-            cc(other, &shared, "root/usr/local/lib/libfoo.so");
-            cc(other, &shared, "root/usr/local/lib/libthere.so");
-            sysroots.push(Root::new(base.join("root")));
+            mirror_libraries(&temp.join("scratchsmith-x/bin/tool"), &root);
+            for dir in ["usr/local/bin", "usr/lib"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            // At the place in the image that `../../lib` leads to.
+            let there = "../root/usr/lib/libthere.so";
+            cc("int foo(void) { return 1; }", &shared, there);
+            let host = root.join("usr/lib/libhost.so");
+            std::os::unix::fs::symlink(temp.join("lib/libfoo.so"), host).unwrap();
+            sysroots.push(Root::new(root));
         }
         sysroots
     }
@@ -3462,9 +3462,10 @@ mod tests {
             .arg("--version")
             .output();
         required!(version.ok(), "no cc or no musl-gcc");
-        let tmp = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(tmp.path()).unwrap();
-        let sysroots = plant_libraries_to_include(compiler, musl, &base);
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let temp = base.join("temp");
+        let sysroots = plant_libraries_to_include(compiler, musl, &temp);
         for (n, sysroot) in sysroots.into_iter().enumerate() {
             let packed = |program: &str, include: &str, source| {
                 let opts = PackOptions {
@@ -3473,7 +3474,7 @@ mod tests {
                     source,
                     ..PackOptions::default()
                 };
-                let program = base.join("scratchsmith-x").join(program);
+                let program = temp.join("scratchsmith-x/bin").join(program);
                 let out = tempfile::tempdir_in(&base).unwrap();
                 let result = pack(&program, &opts, Sink::Rootfs(out.path().into()));
                 let staged = crate::walk(out.path()).into_iter().flatten();
@@ -3490,22 +3491,22 @@ mod tests {
                 result.map(|_| staged).map_err(|e| format!("{e:#}"))
             };
             let go = || Some(fetched_by(Ecosystem::Go));
-            let lib = |name: &str| base.join("lib").join(name);
+            let lib = |name: &str| temp.join("lib").join(name);
             assert_eq!(
-                packed("tool", "../lib/libfoo.so", go()),
+                packed("tool", "../../lib/libfoo.so", go()),
                 Ok(vec![lib("libfoo.so")]),
                 "{n}"
             );
             // The program can open the library by the path that names it, directory link included.
-            let linked = base.join("liblink/libfoo.so");
+            let linked = temp.join("liblink/libfoo.so");
             assert_eq!(
-                packed("tool", "../liblink/libfoo.so", go()),
+                packed("tool", "../../liblink/libfoo.so", go()),
                 Ok(vec![lib("libfoo.so"), linked]),
                 "{n}"
             );
             // Its own search path is that of the same file by its absolute path.
             assert_eq!(
-                packed("tool", "../lib/libown.so", go()),
+                packed("tool", "../../lib/libown.so", go()),
                 Ok(vec![lib("libbar.so"), lib("libown.so")]),
                 "{n}"
             );
@@ -3514,8 +3515,13 @@ mod tests {
                 let source = Some(fetched_by(ecosystem));
                 assert_eq!(packed("tool", "./tool", source), Ok(vec![]), "{n}");
             }
-            // One path has one meaning: no file there is no file, also when the image's place has one.
-            let err = packed("tool", "../lib/libthere.so", go()).unwrap_err();
+            let again = packed("tool", "../bin/../bin/tool", go());
+            assert_eq!(again, Ok(vec![]), "{n}");
+            // One path has one meaning. No file there is no file, also when the image's place has
+            // one, as the host has `/usr/bin/env`.
+            let err = packed("tool", "../../bin/env", go()).unwrap_err();
+            assert!(err.contains("unresolved dependencies"), "{n}: {err}");
+            let err = packed("tool", "../../lib/libthere.so", go()).unwrap_err();
             let read = format!("(read as \"{}\")", lib("libthere.so").display());
             assert!(err.contains(&read), "{n}: {err}");
             let opts = PackOptions {
@@ -3523,26 +3529,32 @@ mod tests {
                 source: go(),
                 ..PackOptions::default()
             };
-            let program = base.join("scratchsmith-x/tool");
+            let program = temp.join("scratchsmith-x/bin/tool");
             let (start, _) = read_binary(&program, &program, &opts).unwrap();
-            let there = ["../lib/libthere.so".to_owned()];
+            let there = ["../../lib/libthere.so".to_owned()];
             let walked = resolver::resolve_start(&start, &opts.sysroot(), &there).unwrap();
             let hint = walked.hints.join(" ");
             assert!(hint.contains("Write an absolute path"), "{n}: {hint}");
             assert_eq!(hint.contains("in the --sysroot root"), n == 1, "{hint}");
             if n == 1 {
                 let github = Some(fetched_by(Ecosystem::Github));
-                packed("tool", "../lib/libthere.so", github).unwrap();
+                packed("tool", "../../lib/libthere.so", github).unwrap();
+                // From outside the root the path is a host path, also when it leads into the root.
+                let inside = |name: &str| base.join("root/usr/lib").join(name);
+                assert_eq!(
+                    packed("tool", "../../../root/usr/lib/libthere.so", go()),
+                    Ok(vec![inside("libthere.so")])
+                );
+                assert_eq!(
+                    packed("tool", "../../../root/usr/lib/libhost.so", go()),
+                    Ok(vec![inside("libhost.so"), lib("libfoo.so")])
+                );
             }
             for (program, include, missing) in [
-                ("tool", "../lib/libinherits.so", "libbar.so"),
-                ("needs", "../lib/libfoo.so", "../lib/libfoo.so"),
+                ("tool", "../../lib/libinherits.so", "libbar.so"),
+                ("needs", "../../lib/libfoo.so", "../../lib/libfoo.so"),
             ] {
                 packed(program, include, None).expect("the plant does not work");
-                // The root has a file at the place of the second in the image.
-                if n == 1 && program == "needs" {
-                    continue;
-                }
                 let err = packed(program, include, go()).expect_err(include);
                 assert!(err.contains("unresolved dependencies"), "{n}: {err}");
                 assert!(err.contains(missing), "{n}: {err}");
