@@ -3,17 +3,19 @@
 
 They are part of the v1.0 contract (COMPATIBILITY.md). ``tests/action.released.yml`` is the
 ``action.yml`` of the last release, and knope's prepare-release refreshes it. A removed or renamed
-input or output, a changed default, and a newly required input are breaks. An added output or
-optional input is not, and neither is a changed description. The check cannot see what an input
-accepts or what an output holds.
+input or output, a changed ``default:``, and a newly required input are breaks. An added output or
+optional input is not, and neither is a changed description. The check cannot see a default that
+the action's script sets, which values an input accepts, or what an input means or an output holds.
 
 With ``--release``, for the release PR, any difference in the contract fails, an added input too:
 the baseline must be this tree's.
 
 Stdlib only, so it reads YAML line by line. It knows only the block style that ``action.yml``
-uses, and any other line in ``inputs:`` or ``outputs:`` is an error, never skipped.
+uses, and any other line in ``inputs:`` or ``outputs:`` is an error, never skipped. That includes a
+comment after a name, a ``required:`` value or a ``default:`` value.
 
-Exit codes: ``0`` no break; ``1`` a break, and each one is printed; ``2`` a file that it cannot read.
+Exit codes: ``0`` no break; ``1`` a break, and each one is printed; ``2`` a file that it cannot
+read.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ def value_of(key: str, raw: str) -> str:
 def contract(text: str) -> dict[str, dict[str, dict[str, str]]]:
     """Return ``{section: {name: {property: value}}}`` for the inputs and the outputs."""
     found: dict[str, dict[str, dict[str, str]]] = {}
+    seen: set[str] = set()
     section = name = ""
     block = None  # The indent of the open `>-` text, 0 before its first line.
     for number, line in enumerate(text.split("\n"), 1):
@@ -73,9 +76,12 @@ def contract(text: str) -> dict[str, dict[str, dict[str, str]]]:
                 if not top:
                     raise Unreadable("not a plain top-level key")
                 section, name = top[1], ""
+                if section in seen:
+                    raise Unreadable(f"`{section}:` stands twice")
+                seen.add(section)
                 if section in PROPERTIES:
-                    if top[2] or section in found:
-                        raise Unreadable(f"`{section}:` must stand once, alone on its line")
+                    if top[2]:
+                        raise Unreadable(f"`{section}:` must stand alone on its line")
                     found[section] = {}
                 elif top[2]:
                     value_of(section, top[2])
@@ -100,6 +106,9 @@ def contract(text: str) -> dict[str, dict[str, dict[str, str]]]:
     for section in PROPERTIES:
         if not found.get(section):
             raise Unreadable(f"no `{section}:` entries")
+    for name, props in found["outputs"].items():
+        if "value" not in props:
+            raise Unreadable(f"the output `{name}` has no `value:`")
     return found
 
 
@@ -121,7 +130,8 @@ def breaks(old: dict, new: dict) -> list[str]:
         if required and not was_required:
             out.append(f"inputs: `{name}` is newly required")
         if name in old["inputs"] and default != was_default:
-            out.append(f"inputs: the default of `{name}` changed from {was_default!r} to {default!r}")
+            change = f"from {was_default!r} to {default!r}"
+            out.append(f"inputs: the default of `{name}` changed {change}")
     return out
 
 
