@@ -170,18 +170,14 @@ reader stops at the archive's end, so it reads the archive. With `>>`, the archi
 go after what the file held, and a file that held text is then not a tar. For a file that holds
 only the archive, for example to compare its checksum, name that file as the destination.
 
-Outside GitHub Actions, up to 2.6.4, scratchsmith opened such a path again at its start. So the
-report overwrote the first bytes of the archive, and `>>` emptied the file first.
-
 Also outside GitHub Actions, each round of `--watch` adds its archive and its report to the file, and
 a tar reader reads only the first archive. A standard output there that is open only for reading
 (`1< file`) cannot take the archive, so scratchsmith still opens that path again. The file then holds
 the archive, but the report is lost and the pack exits 1.
 
 Standard output or standard error can also be a socket, which no program can open by its path. An
-archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. Up to 2.6.4, outside
-GitHub Actions, such a pack failed. If the socket is non-blocking and its reader is slow, the pack
-still fails, with exit 1.
+archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. If the socket is
+non-blocking and its reader is slow, the pack fails, with exit 1.
 
 </details>
 
@@ -198,11 +194,12 @@ through that filter, because a change breaks the archive. Such paths are `/dev/s
 `/dev/stderr` and `/dev/fd/1`.
 
 Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there
-skips the check and the wait below. When the stream is not a file or `/dev/null`, this is deprecated
-(see [Deprecations](deprecations.md#oci-archive-other-path)), and the pack prints a warning on
-standard error after the archive. When standard output goes to a file, as with
-`--oci-archive /dev/fd/3 > image.tar 3>&1`, the archive goes out as at `/dev/stdout`. Up to 2.6.5,
-the report overwrote its first bytes. With `>>`, such a path still empties the file first.
+skips the check and the wait below. When the stream goes to a file, the archive replaces what the
+file held, with `>>` too, and later text on that stream comes after the archive. So with
+`--oci-archive /dev/fd/3 > image.tar 3>&1`, the file holds the archive and then the text report.
+When the stream goes anywhere but to a file or `/dev/null`, such a path is deprecated (see
+[Deprecations](deprecations.md#oci-archive-other-path)), and the pack prints a warning on standard
+error after the archive.
 
 When the step sends standard output or standard error to a file, as with `> image.tar`, or to
 `/dev/null`, it gets the exact archive. When the stream goes anywhere else, such as a pipe,
@@ -1961,10 +1958,12 @@ trust. In CI, do not pass it a file from a pull request you have not read.
   output does nothing, except a line that starts with `::add-mask::` (see [In CI](#in-ci)).
   Pass a secret to a hook in an environment variable, not in its command, since scratchsmith
   prints the command before the hook can mask anything. In GitHub Actions, scratchsmith writes out
-  the whole output of a hook before it goes on, however slow the reader is. A process that the hook
-  leaves running can keep that output open. It then delays the pack by 5 seconds after the hook, or by
-  up to 10 if it writes in that time. If it writes later, it can delay the pack once more, at the end
-  or before an archive on the same stream. To avoid this, send that process's output to a file.
+  its own earlier lines before it starts a hook, and `timeout-secs` does not count that wait. It
+  also writes out the whole output of a hook before it goes on, however slow the reader is. A
+  process that the hook leaves running can keep that output open. It then delays the pack by 5
+  seconds after the hook, or by up to 10 if it writes in that time. If it writes later, it can
+  delay the pack once more, at the end or before an archive on the same stream. To avoid this,
+  send that process's output to a file.
 - **Time.** Each command may run for `timeout-secs` seconds, 600 by default. A command past
   its limit is killed with every process it started. A hook runs in a process group of its
   own, so a terminal's Ctrl-C does not reach it directly. On Ctrl-C, SIGTERM, SIGHUP or

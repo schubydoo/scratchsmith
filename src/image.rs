@@ -89,13 +89,10 @@ pub fn load_into_engine(
 // holds a warning before the archive, which the truncation drops. With `> f 2>&1`, `/dev/stderr`
 // is standard output's file too, so a warning stays before the archive.
 // And only when the stream is open for writing: a copy of `1< file` cannot take the archive.
-// In GitHub Actions, standard output is the output filter's pipe, so the file is the real one
-// behind it (TASK-662).
 fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::FileType;
     use std::os::fd::AsFd;
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    let real_stdout = crate::actions::stdout_file();
     let streams = [
         (
             stdout.as_fd(),
@@ -103,10 +100,7 @@ fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
         ),
         (stderr.as_fd(), &[FileType::Socket]),
     ];
-    let behind_the_filter = real_stdout
-        .iter()
-        .map(|fd| (fd.as_fd(), &[FileType::RegularFile][..]));
-    for (fd, kinds) in streams.into_iter().chain(behind_the_filter) {
+    for (fd, kinds) in streams {
         if let (Ok(target), Ok(s)) = (rustix::fs::stat(out), rustix::fs::fstat(fd)) {
             if kinds.contains(&FileType::from_raw_mode(s.st_mode))
                 && (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino)

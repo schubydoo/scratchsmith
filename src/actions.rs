@@ -22,10 +22,10 @@
 //! a regular file or the null device, and to any other stream only while it holds no command
 //! (TASK-654).
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Streaming rewrite of workflow commands. Bytes go in through [`Neutraliser::feed`] in chunks
@@ -273,13 +273,14 @@ impl Pump {
     }
 
     // The pipe is empty, and the pump wrote out what it read, but for a line that has no end yet.
-    // The look at the pipe comes first: the pump is busy from before the read that empties it.
+    // The look at the pipe comes first: the pump is busy from before the read that empties it. A
+    // failed look counts as empty, so the start of a hook never hangs on it.
     fn caught_up(&self) -> bool {
-        rustix::io::ioctl_fionread(&self.pipe).is_ok_and(|n| n == 0)
+        !rustix::io::ioctl_fionread(&self.pipe).is_ok_and(|n| n > 0)
             && !self.progress.busy.load(Ordering::SeqCst)
     }
 
-    // Wait until the pump wrote out all that is in its pipe now, for as long as a slow reader takes.
+    // Wait until the pump wrote out all that is in its pipe now, however long a slow reader takes.
     // It needs no end of the pipe, so a silent process that holds it costs no wait. One that keeps
     // writing can keep the pipe full, so text past what was there also ends the wait.
     fn catch_up(&self) {
@@ -303,8 +304,8 @@ struct Progress {
     // Counts its reads that got text, and their bytes.
     reads: AtomicU64,
     bytes: AtomicU64,
-    // Set from before each read that gets text until that text is written to the real stream,
-    // where a slow reader can hold it.
+    // Set from before each read until its text is written to the real stream, where a slow reader
+    // can hold it. The read at the pipe's end sets it too, and it then stays set.
     busy: AtomicBool,
     // Counts its writes to the real stream, bumped under `WRITE` before each one.
     writes: AtomicU64,
@@ -670,6 +671,8 @@ enum Raw {
     Exact(Exact),
     // Another path to a real stream that a runner may read: no check until v3.0 (TASK-662).
     Unchecked(Exact),
+    // Another path to the regular file of a real stream (TASK-662).
+    Apart(Exact, Behind),
     Checked(Checked<std::fs::File>),
 }
 
@@ -722,6 +725,27 @@ impl<W: Write> Write for Exact<W> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
+    }
+}
+
+// The real streams that go to the file which gets the bytes. The bytes have an offset of their own
+// and start the file, so text at a stream's offset would overwrite them. Holds [`WRITE`] from
+// before the first byte, so a filter's text waits until the streams are past the last one.
+struct Behind {
+    streams: Vec<OwnedFd>,
+    _all: MutexGuard<'static, Vec<Written>>,
+}
+
+impl Behind {
+    // An offset past `end` stays, as going back could overwrite text.
+    fn move_to(&self, end: u64) -> std::io::Result<()> {
+        use rustix::fs::{seek, tell, SeekFrom};
+        for stream in &self.streams {
+            if tell(stream)? < end {
+                seek(stream, SeekFrom::Start(end))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -791,9 +815,10 @@ impl Late {
 /// A real stream that is a regular file or the null device gets the bytes as they are. Any other
 /// stream, such as the runner's log, gets them through [`Checked`] (decision-126). A filter that
 /// does not drain gets a warning, and the write fails only if it writes to the stream while the
-/// bytes go out. A file from [`stdout_file`] gets the same wait, as its offset is the stream's. Any
-/// other file is written as it is, another path to the real stream included, for which
-/// [`RawOutput::unchecked`] tells (TASK-662).
+/// bytes go out. Any other file is written as it is, with no wait. That includes another path to
+/// the real stream (TASK-662). When that stream is a regular file, [`RawOutput::finish`] moves its
+/// offset past the bytes, so the text after them does not overwrite them. When a runner may read
+/// it, [`RawOutput::unchecked`] tells.
 ///
 /// # Errors
 ///
@@ -803,19 +828,7 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     raw_output_within(file, DRAIN_WAIT)
 }
 
-/// The real standard output while scratchsmith's output is routed, when it is a regular file that
-/// `>` opened. The path to such a file opens it again, at an offset of its own, and the report that
-/// follows then overwrites the bytes. A file opened for append (`>>`) has no such problem, so it is
-/// left out: opened again, it is truncated and holds the bytes and then the report, as in 2.6.x.
-pub(crate) fn stdout_file() -> Option<OwnedFd> {
-    let streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
-    let real = &streams[0].as_ref()?.original;
-    plain_file(real.as_fd())
-        .then(|| real.try_clone().ok())
-        .flatten()
-}
-
-// A regular file, open for writing and not for append.
+// A regular file, open for writing and not for append, which writes at the file's end anyway.
 fn plain_file(fd: std::os::fd::BorrowedFd) -> bool {
     use rustix::fs::{fcntl_getfl, fstat, FileType, OFlags};
     fstat(fd).is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
@@ -829,21 +842,32 @@ fn raw_output_within(file: std::fs::File, wait: Duration) -> std::io::Result<Raw
     let fds = [stdout.as_fd(), stderr.as_fd()];
     let mut found = None;
     let mut unchecked = false;
+    let mut apart = Vec::new();
     for (i, (slot, fd)) in streams.iter().zip(fds).enumerate() {
         let Some(route) = slot else { continue };
-        let real = std::fs::File::from(route.original.try_clone()?);
-        let on_real = same_file(file.as_fd(), real.as_fd())?;
-        if same_file(file.as_fd(), fd)? || (i == 0 && on_real && plain_file(real.as_fd())) {
+        let real = route.original.as_fd();
+        if same_file(file.as_fd(), fd)? {
             found = Some(i);
         }
-        unchecked |= on_real && !exact_stream(&real)?;
+        if same_file(file.as_fd(), real)? {
+            unchecked |= !exact_stream(&real)?;
+            if plain_file(real) {
+                apart.push(route.original.try_clone()?);
+            }
+        }
     }
     let Some((i, route)) = found.and_then(|i| Some((i, streams.get(i)?.as_ref()?))) else {
         let exact = Exact::new(file, Late::default());
         return Ok(RawOutput(if unchecked {
             Raw::Unchecked(exact)
-        } else {
+        } else if apart.is_empty() {
             Raw::Exact(exact)
+        } else {
+            let behind = Behind {
+                streams: apart,
+                _all: WRITE.lock().unwrap_or_else(PoisonError::into_inner),
+            };
+            Raw::Apart(exact, behind)
         }));
     };
     let to = std::fs::File::from(route.original.try_clone()?);
@@ -945,7 +969,7 @@ fn undrained(waiting: Vec<Pump>, wait: Duration) -> Vec<Pump> {
 }
 
 // A regular file or the null device, which no runner reads as a log.
-fn exact_stream(file: &std::fs::File) -> std::io::Result<bool> {
+fn exact_stream(file: &impl AsFd) -> std::io::Result<bool> {
     use rustix::fs::FileType;
     let stat = rustix::fs::fstat(file)?;
     Ok(match FileType::from_raw_mode(stat.st_mode) {
@@ -968,14 +992,14 @@ fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io:
 impl Write for RawOutput {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut self.0 {
-            Raw::Exact(exact) | Raw::Unchecked(exact) => exact.write(buf),
+            Raw::Exact(exact) | Raw::Unchecked(exact) | Raw::Apart(exact, _) => exact.write(buf),
             Raw::Checked(checked) => checked.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match &mut self.0 {
-            Raw::Exact(exact) | Raw::Unchecked(exact) => exact.flush(),
+            Raw::Exact(exact) | Raw::Unchecked(exact) | Raw::Apart(exact, _) => exact.flush(),
             Raw::Checked(checked) => checked.flush(),
         }
     }
@@ -989,7 +1013,8 @@ impl RawOutput {
         matches!(self.0, Raw::Unchecked(_))
     }
 
-    /// Write the bytes still held for the check.
+    /// Write the bytes still held for the check, and move a stream whose file they went to past
+    /// them.
     ///
     /// # Errors
     ///
@@ -998,6 +1023,10 @@ impl RawOutput {
     pub fn finish(mut self) -> std::io::Result<()> {
         match &mut self.0 {
             Raw::Exact(exact) | Raw::Unchecked(exact) => exact.finish(),
+            Raw::Apart(exact, behind) => {
+                exact.finish()?;
+                behind.move_to(exact.file.stream_position()?)
+            }
             Raw::Checked(checked) => checked.finish(),
         }
     }
@@ -1354,7 +1383,7 @@ mod tests {
     use crate::stdout::failed_code;
     use crate::test_support::one_page_pipe;
     use std::io::{Read, Seek, Write};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::sync::atomic::Ordering;
     use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
@@ -2046,11 +2075,7 @@ mod tests {
             "shared" | "apart" => "/dev/stdout",
             _ => "/dev/stderr",
         };
-        let file = if case == "other" {
-            super::stdout_file().unwrap().into()
-        } else {
-            std::fs::File::options().write(true).open(path).unwrap()
-        };
+        let file = std::fs::File::options().write(true).open(path).unwrap();
         let mut out = super::raw_output_within(file, wait).unwrap();
         out.write_all(b"ab").unwrap();
         holder.write_all(b"late\n").unwrap();
@@ -2073,10 +2098,10 @@ mod tests {
     #[test]
     fn text_of_a_process_left_on_the_archives_stream_fails_it() {
         // TASK-663, TASK-666: `raw_output` watches each filter that writes to the archive's own
-        // stream and did not drain: that stream's, a hook's, and with `2>&1` the other one's. That
-        // holds for another path to standard output's file too (TASK-662). Text on another stream, or in the null device, breaks no archive.
+        // stream and did not drain: that stream's, a hook's, and with `2>&1` the other one's. Text
+        // on another stream, or in the null device, breaks no archive.
         let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
-        for case in ["stderr", "pipe", "hook", "shared", "other", "apart", "null"] {
+        for case in ["stderr", "pipe", "hook", "shared", "apart", "null"] {
             let null = || {
                 let null = std::fs::File::options().write(true).open("/dev/null");
                 null.unwrap()
@@ -2090,7 +2115,7 @@ mod tests {
                 (file.try_clone().unwrap(), file)
             };
             let (stdout, stderr) = match case {
-                "shared" | "other" => (to.try_clone().unwrap(), to),
+                "shared" => (to.try_clone().unwrap(), to),
                 "apart" => (tempfile::tempfile().unwrap(), to),
                 "null" => (null(), null()),
                 _ => (null(), to),
@@ -2114,6 +2139,59 @@ mod tests {
             assert!(status.success(), "{case}: {text}");
             assert!(ended.exists(), "{case}: the child ran no test: {text}");
         }
+    }
+
+    #[test]
+    fn a_pipe_that_cannot_be_looked_at_counts_as_empty() {
+        // A hook's start waits until the filter has caught up, so a failed look must not hold it.
+        let _serial = serial();
+        let sink = OwnedFd::from(tempfile::tempfile().unwrap());
+        let (_writer, mut pump) = start_pump(&sink, None).unwrap();
+        pump.pipe = OwnedFd::from(std::fs::File::open("/dev/null").unwrap()).into();
+        assert!(rustix::io::ioctl_fionread(&pump.pipe).is_err());
+        assert!(pump.caught_up());
+    }
+
+    #[test]
+    fn text_in_a_filter_waits_behind_bytes_at_another_path_to_its_file() {
+        // TASK-662: standard error's text would go to its old offset, inside the bytes.
+        const FILE: &str = "SCRATCHSMITH_APART_FILE";
+        let Some(path) = std::env::var_os(FILE) else {
+            let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
+            let path = dir.path().join("f");
+            let test =
+                "actions::tests::text_in_a_filter_waits_behind_bytes_at_another_path_to_its_file";
+            crate::test_support::rerun(test, [(FILE, &path)]).unwrap();
+            let got = std::fs::read(&path).unwrap();
+            let want = [&[b'a'; 512][..], &[b'b'; 512], b"late\n"].concat();
+            assert!(got == want, "{}", String::from_utf8_lossy(&got));
+            return;
+        };
+        let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+        let saved = [
+            stdout.as_fd().try_clone_to_owned().unwrap(),
+            stderr.as_fd().try_clone_to_owned().unwrap(),
+        ];
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(b"text").unwrap();
+        rustix::stdio::dup2_stdout(&file).unwrap();
+        rustix::stdio::dup2_stderr(&file).unwrap();
+        let routed = super::route().unwrap();
+        let mut out = super::raw_output(std::fs::File::create(&path).unwrap()).unwrap();
+        out.write_all(&[b'a'; 512]).unwrap();
+        crate::stderr::line(format_args!("late"));
+        wait_until("the filter reads", || {
+            let streams = super::STREAMS.lock().unwrap();
+            let progress = &streams[1].as_ref().unwrap().pump.progress;
+            progress.reads.load(Ordering::SeqCst) == 1
+        });
+        // Time for a write that does not wait.
+        std::thread::sleep(Duration::from_millis(50));
+        out.write_all(&[b'b'; 512]).unwrap();
+        out.finish().unwrap();
+        drop(routed);
+        rustix::stdio::dup2_stdout(&saved[0]).unwrap();
+        rustix::stdio::dup2_stderr(&saved[1]).unwrap();
     }
 
     #[test]

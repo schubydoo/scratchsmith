@@ -3715,7 +3715,7 @@ fn watch_in_actions_writes_each_exact_archive_then_its_report_to_redirected_stdo
 // opened for append (`>>`) lost what it held. Now the archive goes through standard output
 // itself: what was there stays, then the archive, then the report.
 #[test]
-fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole() {
+fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole_outside_actions() {
     let Some(fixture) = common::small_fixture() else {
         return common::skip_required("no /usr/bin/id to pack");
     };
@@ -3758,42 +3758,24 @@ fn an_oci_archive_on_stdout_redirected_to_a_file_is_whole() {
     // Other paths to standard output's file: a second descriptor for it, and a symbolic link.
     let alias = tmp.path().join("alias");
     std::os::unix::fs::symlink("/dev/stdout", &alias).unwrap();
-    // TASK-662: in GitHub Actions too, where a link to the file is one more such path. There `>>`
-    // still empties the file first, as in 2.6.x, so the archive starts it. With `>`, text that an
-    // earlier command of the step wrote stays before the archive.
-    let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(&redirected, &link).unwrap();
-    let fd = std::path::Path::new("/dev/fd/3");
-    for (out, to, before, actions) in [
-        (fd, ">", "", ""),
-        (&alias, ">", "", ""),
-        (fd, ">", "", "true"),
-        (&link, ">", "", "true"),
-        (fd, ">", "text", "true"),
-        (fd, ">>", "", "true"),
-    ] {
-        std::fs::write(&redirected, b"kept\n").unwrap();
+    for out in [std::path::Path::new("/dev/fd/3"), &alias] {
         let run = Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "exec {to} \"$3\" 3>&1; printf '{before}'; exec \"$0\" pack --oci-archive \"$1\" \"$2\""
-            ))
+            .args([
+                "-c",
+                "exec \"$0\" pack --oci-archive \"$1\" \"$2\" > \"$3\" 3>&1",
+            ])
             .arg(env!("CARGO_BIN_EXE_scratchsmith"))
             .args([out, fixture, &redirected])
-            .env("GITHUB_ACTIONS", actions)
+            .env_remove("GITHUB_ACTIONS")
             .output()
             .unwrap();
         assert!(run.status.success(), "{run:?}");
         let got = std::fs::read(&redirected).unwrap();
-        let case = format!("{} {to} {before:?}, Actions: {actions:?}", out.display());
         let report = got
-            .strip_prefix(before.as_bytes())
-            .and_then(|got| got.strip_prefix(archive.as_slice()))
-            .unwrap_or_else(|| panic!("the archive is not whole: {case}"));
+            .strip_prefix(archive.as_slice())
+            .unwrap_or_else(|| panic!("the archive at {} is not whole", out.display()));
         let report = std::str::from_utf8(report).unwrap();
-        assert!(report.contains("wrote OCI archive"), "{case}: {report}");
-        // A file is no runner's log, so its archive needs no check.
-        assert_eq!(String::from_utf8_lossy(&run.stderr), "", "{case}");
+        assert!(report.contains("wrote OCI archive"), "{report}");
     }
 
     // Standard error usually carries text before the archive, here the `--verbose` lines. A path
