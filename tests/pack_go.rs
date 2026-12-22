@@ -1310,6 +1310,12 @@ fn the_confinement_needs_cgo_from_either_place() {
             2,
             "pack go <package>@<version> --cgo --cgo-confine",
         ),
+        (
+            "",
+            &["./app", "--cgo", "--cgo-confine"],
+            2,
+            "Drop --cgo --cgo-confine, or build from the module",
+        ),
     ] {
         let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
         std::fs::write(&config, format!("{fetch}\n{key} = true\n")).unwrap();
