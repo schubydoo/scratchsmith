@@ -60,10 +60,10 @@ Report security-relevant behavior such as the following:
   `::add-mask::`.
 - A file name, tool output or registry answer forges a line of scratchsmith's own output, or
   reaches the terminal as a control sequence.
-- Another local user can read the staged files of a pack, except in the finished `--output` rootfs,
-  whose modes follow your umask.
-- Another local user who can write to the `--output` directory changes the rootfs before the pack
-  moves it there, or makes the pack write outside that directory.
+- Another local user can read the staged files of a pack, except once they are in the `--output`
+  directory.
+- Another local user who can write to the `--output` directory makes the pack write outside it, or
+  changes what the SBOM and the scan read.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. It does not sandbox that build. Report any of these for

@@ -1,7 +1,7 @@
 ---
-default: patch
+default: security
 ---
 
 #### `pack --output` stages in a private folder
 
-Up to 2.6.5, `pack --no-build --output DIR` wrote each file straight into `DIR`. Another user who could write to `DIR` could swap an entry while the pack ran, and so change the rootfs or make the pack write outside `DIR`. Now the pack stages in a private folder inside `DIR`, moves the finished rootfs out of it at the end, and fails if an entry of the same name appeared in `DIR` in the meantime. In a CycloneDX SBOM of the rootfs, the `bom-ref` of the root component now differs on each run.
+Up to 2.6.5, another user who could write to the `--output` directory could make `pack --no-build` write outside it, or hide files from `--scan-fail-on`. Now the pack stages under `$TMPDIR`, which needs room for the whole rootfs, and then copies the result. As a security exception, a pack exits 1, not 0, when something else makes or replaces an entry that it needs in that directory. See [Deprecations](https://schubydoo.github.io/scratchsmith/latest/deprecations/#output-directory-that-changes-while-pack-runs).

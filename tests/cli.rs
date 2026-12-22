@@ -1324,7 +1324,7 @@ fn scan_fail_on_refuses_a_finding_at_or_above_the_threshold() {
         &[
             (
                 "grype",
-                r#"echo "$1" >> "$ASKED"
+                r#"echo "$1 $(ls "${1#dir:}/etc/passwd")" >> "$ASKED"
 echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
             ),
             ("syft", FAKE_SYFT),
@@ -1376,7 +1376,17 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     let asked = std::fs::read_to_string(&log).unwrap();
     let asked: Vec<&str> = asked.lines().collect();
     assert_eq!(asked.len(), 2, "{asked:?}");
-    assert!(asked.iter().all(|a| a.starts_with("dir:")), "{asked:?}");
+    // It read the staged tree in the private folder, which nobody who can write to the output
+    // directory can change (TASK-396).
+    for asked in asked {
+        let (tree, passwd) = asked.split_once(' ').unwrap();
+        let tree = tree.strip_prefix("dir:").unwrap();
+        assert_eq!(passwd, format!("{tree}/etc/passwd"));
+        assert!(
+            !std::path::Path::new(tree).starts_with(tmp.path()),
+            "{asked}"
+        );
+    }
     assert!(sbom.exists(), "--sbom still writes the SBOM");
 }
 
@@ -4136,31 +4146,61 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     assert!(asked.ends_with(&named), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
     assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+
+    // A pipe gets the same names.
+    let pipe = tmp.path().join("piped.sbom.json");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
+    pack_with_fakes(tmp.path(), &tools, "piped", &extra);
+    let out = std::fs::canonicalize(tmp.path().join("piped")).unwrap();
+    assert_eq!(
+        reader.join().unwrap(),
+        format!("{}/usr/bin/id\n", out.display())
+    );
 }
 
-// TASK-396: an SBOM that the user puts in the rootfs lands beside the staged files.
+// TASK-396: an SBOM that the user puts in the rootfs, by any spelling, lands beside the staged files.
 #[test]
 fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
-    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .current_dir(tmp.path())
-        .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
-        .args(["--sbom", "--sbom-file", "out/etc/sbom.json"])
-        .arg(bin)
-        .env("PATH", &tools)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{said}");
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("sbom: out/etc/sbom.json"), "{said}");
-    for file in ["passwd", "sbom.json"] {
-        assert!(tmp.path().join("out/etc").join(file).is_file(), "{file}");
+    for spelling in [
+        "out/etc",
+        "dir/etc",
+        "home/out/etc",
+        "$PWD/out/etc",
+        "real/../out/usr/../etc",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+        std::fs::create_dir(tmp.path().join("out")).unwrap();
+        std::fs::create_dir(tmp.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("out", tmp.path().join("dir")).unwrap();
+        std::os::unix::fs::symlink(".", tmp.path().join("home")).unwrap();
+        let home = tmp.path().join("home").display().to_string();
+        let sbom = format!("{}/sbom.json", spelling.replace("$PWD", &home));
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(tmp.path())
+            .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
+            .args(["--sbom", "--sbom-file", &sbom])
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{spelling}: {said}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&format!("sbom: {sbom}")), "{said}");
+        for file in ["passwd", "sbom.json"] {
+            let file = tmp.path().join("out/etc").join(file);
+            assert!(file.is_file(), "{spelling}: {}", file.display());
+        }
     }
 }
 
@@ -5021,7 +5061,7 @@ fn an_added_file_on_a_record_path_wins_over_the_default_records() {
 
 #[test]
 fn a_write_error_while_staging_the_default_records_fails_the_pack() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5036,14 +5076,14 @@ fn a_write_error_while_staging_the_default_records_fails_the_pack() {
         return;
     }
     // The record directory that takes no new file is made mid-pack, in the private folder that
-    // the pack stages in: a dpkg-query wrapper creates it read-only during the owner lookup,
-    // after the tree is staged and before the records are.
+    // the pack stages in, under $TMPDIR: a dpkg-query wrapper creates it read-only during the
+    // owner lookup, after the tree is staged and before the records are.
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|d| d.join("dpkg-query"))
         .find(|p| p.is_file())
         .unwrap();
     let wrapper = format!(
-        r#"for a; do [ "$a" = -S ] && d=$(echo "$OUT"/.scratchsmith-*/rootfs)/var/lib/dpkg/status.d && mkdir -p "$d" && chmod 555 "$d"; done
+        r#"for a; do [ "$a" = -S ] && d=$(echo "$TMPDIR"/.tmp*/rootfs)/var/lib/dpkg/status.d && mkdir -p "$d" && chmod 555 "$d" && stat -c %a "$d" > "$TMPDIR/mode"; done
 exec '{}' "$@""#,
         real.display()
     );
@@ -5053,6 +5093,8 @@ exec '{}' "$@""#,
         &[("syft", FAKE_RECORD_READER), ("dpkg-query", &wrapper)],
     );
     let status_d = tmp.path().join("out/var/lib/dpkg/status.d");
+    let private = tmp.path().join("temp");
+    std::fs::create_dir(&private).unwrap();
 
     // A broken output tree is not a record the default can skip: the pack fails.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -5063,7 +5105,7 @@ exec '{}' "$@""#,
         .arg(bin)
         .env("PATH", &tools)
         .env("ASKED", tmp.path().join("out.asked"))
-        .env("OUT", tmp.path().join("out"))
+        .env("TMPDIR", &private)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -5073,9 +5115,13 @@ exec '{}' "$@""#,
         "{stderr}"
     );
     assert_eq!(
-        std::fs::metadata(&status_d).unwrap().permissions().mode() & 0o777,
-        0o555,
+        std::fs::read_to_string(private.join("mode")).unwrap(),
+        "555\n",
         "the wrapper must have made the record directory read-only"
+    );
+    assert!(
+        status_d.is_dir(),
+        "the partial tree is in the output directory"
     );
 }
 

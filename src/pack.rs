@@ -12,6 +12,7 @@ mod target;
 use self::add_binary::add_binary_libs;
 use self::glibc::glibc_version_warnings;
 use self::locales::locale_env_warning;
+use self::output::Output;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
@@ -30,30 +31,21 @@ use std::time::Instant;
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path.
+// Generate the SBOM of the staged rootfs if requested, returning its path. A rootfs that goes to
+// `output` has an SBOM that names that directory, not the private folder.
 fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
-    output: Option<&Path>,
+    output: Option<&Output>,
 ) -> Result<Option<PathBuf>> {
-    match sbom {
-        Some(req) => {
-            // A rootfs has the name that syft gives its directory, not the private folder's.
-            let out_dir = output.map(Path::to_string_lossy);
-            let named = source
-                .map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())))
-                .or(out_dir.as_deref().map(|dir| (dir, None)));
-            let inside = output.and_then(|dir| output::staged_at(&req.path, dir, rootfs));
-            let file = inside.as_ref().unwrap_or(&req.path);
-            supplychain::generate_sbom(rootfs, req.format, file, named)?;
-            if output.is_some() {
-                output::name_in_sbom(file, rootfs)?;
-            }
-            Ok(Some(req.path.clone()))
-        }
-        None => Ok(None),
+    let Some(req) = sbom else { return Ok(None) };
+    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    match output {
+        Some(output) => output.sbom(rootfs, req, named)?,
+        None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
     }
+    Ok(Some(req.path.clone()))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
@@ -903,7 +895,7 @@ struct Finished {
 // `output` is the `--no-build` directory that the tree goes to.
 fn finish_staging(
     tree: &StagedTree,
-    output: Option<&Path>,
+    output: Option<&Output>,
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
@@ -1122,51 +1114,6 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
     anyhow::anyhow!("{err:#}. Remove {asked} from --packages to pack without the records")
 }
 
-/// Refuse a `--no-build` output directory that is not new or empty, before anything is staged.
-/// Staging merges into what is there, so a file from an earlier pack would stay in the tree.
-/// A symlink is followed, as 1.x did, so a link to an empty directory packs. A path that
-/// exists but is not a directory is refused too. An absent directory is created here, so
-/// the pack owns it before any file is staged. Returns the directory that it found empty, open,
-/// so a path swapped later leads nowhere else.
-fn check_output_dir(out_dir: &Path) -> Result<std::fs::File> {
-    let shown = display::printable(out_dir);
-    match std::fs::metadata(out_dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            bail!("the output path {shown} exists and is not a directory. Choose another path")
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => claim_output_dir(out_dir)?,
-        Err(e) => bail!("cannot inspect the output directory {shown}: {e}"),
-    }
-    let unread = |e| anyhow::anyhow!("cannot read the output directory {shown}: {e}");
-    let dir = std::fs::File::open(out_dir).map_err(unread)?;
-    let entries = rustix::fs::Dir::read_from(&dir).map_err(|e| unread(e.into()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| unread(e.into()))?;
-        if ![&b"."[..], b".."].contains(&entry.file_name().to_bytes()) {
-            bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
-        }
-    }
-    Ok(dir)
-}
-
-/// Create the absent output directory. `create_dir` on the last name fails when something
-/// made it after the check, or when it is a dangling link, so neither slips a used tree in.
-fn claim_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = display::printable(out_dir);
-    if let Some(parent) = out_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| anyhow::anyhow!("cannot create the parent of {shown}: {e}"))?;
-    }
-    match std::fs::create_dir(out_dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            bail!("the output path {shown} already exists. Choose another directory")
-        }
-        Err(e) => bail!("cannot create the output directory {shown}: {e}"),
-    }
-}
-
 /// Stage `binary`'s rootfs into `out_dir` and stop — no image is built (`-n -o`).
 ///
 /// # Errors
@@ -1177,17 +1124,24 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 }
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
-    let stage = output::PrivateStage::new(out_dir, check_output_dir(out_dir)?)?;
-    let common = stage_rootfs(binary, out_dir, &stage.dest, opts).map_err(|e| stage.named(e));
+    let output = Output::open(out_dir)?;
+    let work = crate::tempdir::private_tempdir(".tmp")
+        .context("creating a directory to stage the rootfs in")?;
+    let dest = work.path().join("rootfs");
+    let common = stage_rootfs(binary, &output, &dest, opts);
     // A failed pack leaves what it staged, so the user can look at it.
-    let delivered = stage.deliver();
-    let common = common?;
-    delivered?;
+    let filled = if dest.exists() {
+        output.fill(&dest)
+    } else {
+        Ok(())
+    };
+    let common = common.map_err(|e| output.named(e, &dest))?;
+    filled?;
     let staged_dir = out_dir.display().to_string();
     Ok((Delivered::Rootfs { staged_dir }, common))
 }
 
-fn stage_rootfs(binary: &Path, out_dir: &Path, dest: &Path, opts: &PackOptions) -> Result<Common> {
+fn stage_rootfs(binary: &Path, output: &Output, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
@@ -1205,7 +1159,7 @@ fn stage_rootfs(binary: &Path, out_dir: &Path, dest: &Path, opts: &PackOptions) 
         owners, sbom, scan, ..
     } = finish_staging(
         &tree,
-        Some(out_dir),
+        Some(output),
         opts,
         &mut warnings,
         &mut clock.timings,
@@ -2230,11 +2184,11 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let with_slash = PathBuf::from(format!("{}/", link.display()));
         for out in [&link, &with_slash] {
-            check_output_dir(out).unwrap();
+            Output::open(out).unwrap();
         }
         std::fs::write(real.join("old"), b"x").unwrap();
         for out in [&link, &with_slash] {
-            let err = check_output_dir(out).unwrap_err().to_string();
+            let err = Output::open(out).err().unwrap().to_string();
             assert!(err.contains("is not empty"), "{}: {err}", out.display());
         }
     }
@@ -2243,10 +2197,10 @@ mod tests {
     fn an_absent_output_dir_is_created_and_one_that_appears_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("a/b/rootfs");
-        check_output_dir(&out).unwrap();
+        Output::open(&out).unwrap();
         assert!(out.is_dir(), "the check claims an absent directory");
         // What a racing writer leaves between the lookup and the claim.
-        let err = claim_output_dir(&out).unwrap_err().to_string();
+        let err = output::claim(&out).unwrap_err().to_string();
         assert!(err.contains("Choose another directory"), "{err}");
     }
 
@@ -2257,7 +2211,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("John's\nout");
         std::fs::write(&out, b"x").unwrap();
-        let err = check_output_dir(&out).unwrap_err().to_string();
+        let err = Output::open(&out).err().unwrap().to_string();
         assert!(err.contains("John\\'s\\nout"), "{err}");
         assert!(!err.contains('\n'), "{err}");
     }
@@ -3106,7 +3060,7 @@ mod tests {
         fn is_open(path: &Path) -> bool {
             let fds = std::fs::read_dir("/proc/self/fd").unwrap();
             fds.flatten()
-                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.ends_with(path)))
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
@@ -3114,10 +3068,7 @@ mod tests {
         AFTER_COPY.with(|hook| {
             hook.set(Some(|dest| {
                 assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
-                // `dest` is in the private folder in `out`, beside `tool`.
-                let real = std::fs::canonicalize(dest).unwrap();
-                let tool = real.ancestors().nth(3).unwrap().join("tool");
-                assert!(tool.is_file() && !is_open(&tool), "still open");
+                assert!(!is_open(Path::new("tool")), "still open");
                 std::fs::write(dest.join("checked"), "").unwrap();
             }));
         });

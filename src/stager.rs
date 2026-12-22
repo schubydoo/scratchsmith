@@ -2327,7 +2327,7 @@ pub(crate) fn opens_file(dest: &Path, image: &Path) -> bool {
 
 // Write a generated file at an image path, replacing whatever is there by a rename, as
 // `copy_into` does, so a link at that name is swapped out rather than written through.
-fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
+pub(crate) fn write_into(dest: &Path, image: &Path, body: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let target = staged_path(dest, image, true)?;

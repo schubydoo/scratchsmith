@@ -220,7 +220,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -325,6 +325,7 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
+    - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
 
 </details>
 
@@ -643,8 +644,8 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, and about `--oci-archive` to a
-stream.
+These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, about `--oci-archive` to a
+stream, and about the `--output` directory of `--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -724,6 +725,23 @@ seconds. Then the pack warns and writes the archive. If that process writes to t
 archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
 text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
 the dependable choice is a file path for `--oci-archive`.
+
+</details>
+
+<details markdown="1" id="output-directory-that-changes-while-pack-runs">
+<summary markdown="block">
+
+#### An `--output` directory that something else changes while `pack` runs
+
+</summary>
+
+Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. It used an entry that something
+else put there during the pack, and could exit `0`. So another user who could write to `DIR` could
+lead a write out of it, or swap the tree that `--scan-fail-on` reads.
+
+Now the pack copies the finished tree into `DIR`. When something else made or replaced an entry that
+the copy needs, the pack names it and exits `1`. `DIR` must be empty at the start, so no working pack
+depends on such an entry.
 
 </details>
 
