@@ -140,9 +140,9 @@ pub fn smoke_run(
     let container = Container::new(runtime);
     // Not `--rm`: `started` needs the container.
     let mut cmd = container.engine(&["run", "--name", &container.name]);
-    if runtime == Runtime::Podman {
+    if runtime != Runtime::Nerdctl {
         // `podman rm -f` sends SIGTERM and waits 10 s before SIGKILL, where docker and nerdctl
-        // send SIGKILL at once.
+        // send SIGKILL at once. `docker` can be podman too, by the podman-docker package.
         cmd.args(["--stop-timeout", "0"]);
     }
     if let Some(platform) = platform {
@@ -233,11 +233,17 @@ impl Drop for Container {
             return;
         }
         let why = match self.remove() {
-            Ok(got) if got.code == Some(0) => return,
+            // nerdctl's `rm -f` exits 0 also when it fails. It prints the name of what it removed.
+            Ok(got)
+                if got.code == Some(0)
+                    && (self.runtime != Runtime::Nerdctl || !got.stdout.trim().is_empty()) =>
+            {
+                return
+            }
             Ok(got) => got.stderr,
             Err(e) => format!("{e:#}"),
         };
-        // An older docker fails here when the run made no container.
+        // nerdctl and an older docker say this when the run made no container.
         if why.to_ascii_lowercase().contains("no such container") {
             return;
         }

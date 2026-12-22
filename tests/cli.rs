@@ -4231,14 +4231,15 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
 
 // A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
 // `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
-// `none`. With `$FAKE_RM`, its
-// `rm` fails with that text.
+// `none`. Its `rm`
+// prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then too.
 const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
 case "$1" in
 run) echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
 inspect) if [ "$FAKE_STARTED" = none ]; then echo "no such object" >&2; exit 1; fi
     echo "$FAKE_STARTED" ;;
-rm) if [ -n "$FAKE_RM" ]; then echo "$FAKE_RM" >&2; exit 1; fi ;;
+rm) if [ -z "$FAKE_RM" ]; then echo "$3"; exit; fi
+    echo "$FAKE_RM" >&2; case "$0" in */nerdctl) ;; *) exit 1 ;; esac ;;
 esac"#;
 
 // Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
@@ -4308,6 +4309,9 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             );
             let run = calls.iter().find(|c| c.starts_with("run ")).unwrap();
             assert!(!run.contains("--rm"), "{case}: {run}");
+            // TASK-751: `docker` can be podman, whose `rm -f` else waits 10 s.
+            let no_wait = run.contains("--stop-timeout 0");
+            assert_eq!(no_wait, engine != "nerdctl", "{case}: {run}");
             let name = run
                 .split(' ')
                 .find(|a| a.starts_with("scratchsmith-smoke-"))
@@ -4373,15 +4377,16 @@ fn a_smoke_container_that_is_not_removed_is_named() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    let (stderr, _) = smoke_with_fake("docker", "0", "", "the daemon is busy");
-    assert!(
-        stderr.contains("Remove it with `docker rm -f scratchsmith-smoke-"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("the daemon is busy"), "{stderr}");
-    let gone = "Error: No such container: scratchsmith-smoke-1-2";
-    let (stderr, _) = smoke_with_fake("docker", "0", "", gone);
-    assert!(!stderr.contains("did not remove"), "{stderr}");
+    for engine in ["docker", "nerdctl"] {
+        let (stderr, _) = smoke_with_fake(engine, "0", "", "the daemon is busy");
+        let fix = format!("Remove it with `{engine} rm -f scratchsmith-smoke-");
+        assert!(stderr.contains(&fix), "{stderr}");
+        assert!(stderr.contains("the daemon is busy"), "{stderr}");
+        for gone in ["Error: No such container: scratchsmith-smoke-1-2", ""] {
+            let (stderr, _) = smoke_with_fake(engine, "0", "", gone);
+            assert_eq!(stderr, "", "{engine} {gone:?}");
+        }
+    }
 }
 
 // TASK-415: the engine owns the container, so a signal that ends the pack must also remove it.
