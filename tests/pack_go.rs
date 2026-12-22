@@ -835,6 +835,84 @@ fn pack_cgo_with(
     (out, out_dir.join("usr/local/bin").join(name))
 }
 
+// A module sets the search path of its cgo program, and `$ORIGIN/../../lib` is `$TMPDIR/lib` from
+// the directory of the build, where every local user can write.
+#[test]
+fn a_cgo_program_takes_no_library_from_the_temporary_directory() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go or no C compiler for a cgo build");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name);
+    let proxy = at("proxy");
+    let main = format!(
+        "package main\n\n// #cgo LDFLAGS: -L{} -lfoo -Wl,-rpath,$ORIGIN -Wl,-rpath,$ORIGIN/../../lib\n\
+         // int foo(void);\nimport \"C\"\n\nfunc main() {{ println(C.foo()) }}\n",
+        at("link").display()
+    );
+    let module = "example.com/planted";
+    publish(&proxy, module, "v1.0.0", "1.21", &[("main.go", &main)]);
+    std::fs::write(proxy.join(module).join("@v/list"), "v1.0.0\n").unwrap();
+    let goenv = format!("GOPROXY=file://{}\n", proxy.display());
+    std::fs::write(at("goenv"), goenv).unwrap();
+    std::fs::write(at("foo.c"), "int foo(void) { return 1; }\n").unwrap();
+    // `go version -m` runs between the build and the pack. There the fake looks for the planted
+    // library as the loader does, and plants another beside the program.
+    let found = Command::new("sh").args(["-c", "command -v go"]).output();
+    let real_go = String::from_utf8(found.unwrap().stdout).unwrap();
+    let go = format!(
+        "if [ \"$1\" = version ]; then\n  for program; do :; done\n  \
+         dir=$(dirname \"$program\")\n  \
+         [ -z \"$PLANT\" ] || cp \"$PLANT\" \"$dir\"\n  \
+         ls \"$dir/libfoo.so\" \"$dir/../../lib/libfoo.so\" 2>/dev/null >\"$SEEN\"\nfi\n\
+         exec {} \"$@\"",
+        real_go.trim()
+    );
+    let path = fake_tools(tmp.path(), &[("go", &go)]);
+
+    let mut compilers = vec!["cc"];
+    if common::tool_available("musl-gcc") {
+        compilers.push("musl-gcc");
+    } else {
+        skip_required("no musl-gcc");
+    }
+    for compiler in compilers {
+        for dir in ["link", "temp/lib", "empty"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        let built = Command::new(compiler)
+            .args(["-shared", "-fPIC", "-Wl,-soname,libfoo.so", "-o"])
+            .args([at("link/libfoo.so"), at("foo.c")])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        std::fs::copy(at("link/libfoo.so"), at("temp/lib/libfoo.so")).unwrap();
+        for (temp, plant) in [("temp", None), ("empty", Some(at("link/libfoo.so")))] {
+            let set = |pack: &mut Command| {
+                pack.env("CC", compiler)
+                    .env("TMPDIR", at(temp))
+                    .env("PATH", &path)
+                    .env("SEEN", at("seen"))
+                    .env("PLANT", plant.unwrap_or_default());
+            };
+            let (out, _) = pack_cgo_with(set, tmp.path(), module, &[], "out");
+            let said = stderr(&out);
+            let seen = std::fs::read_to_string(at("seen")).unwrap();
+            assert_eq!(seen.lines().count(), 1, "{compiler} {temp}: {seen}");
+            assert_eq!(out.status.code(), Some(1), "{compiler} {temp}: {said}");
+            assert!(
+                said.contains("unresolved dependencies: \"libfoo.so\""),
+                "{compiler} {temp}: {said}"
+            );
+            assert!(
+                said.contains("only the program comes from the Go build"),
+                "{said}"
+            );
+        }
+    }
+}
+
 // TASK-391. The assembler's `.incbin` copies any file that the build can read into the program.
 #[test]
 fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {

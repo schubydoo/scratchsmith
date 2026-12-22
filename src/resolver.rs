@@ -748,7 +748,7 @@ pub struct ObjectRead {
 /// swapped in at the path after that read changes none of them.
 #[derive(Debug, Clone)]
 pub(crate) struct StartFile {
-    /// Its real path.
+    /// Its real path, or its place in the image under the root ([`StartFile::place_at`]).
     pub(crate) path: PathBuf,
     /// Its dynamic-linking facts and symbol versions.
     pub(crate) object: Object,
@@ -759,6 +759,15 @@ pub(crate) struct StartFile {
     pub(crate) keeps_host_dir: bool,
     /// Whether the `$ORIGIN` check of `--add-binary` takes it only in that directory.
     pub(crate) needs_host_dir: bool,
+}
+
+impl StartFile {
+    /// Walk the libraries of a program in a temporary directory from `at`, its place in the image.
+    /// `$ORIGIN` and a relative path then never lead to a file beside that directory, where every
+    /// local user can write.
+    pub(crate) fn place_at(&mut self, root: &Path, at: &Path) {
+        self.path = root.join(at.strip_prefix("/").unwrap_or(at));
+    }
 }
 
 /// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with

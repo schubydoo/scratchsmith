@@ -228,7 +228,9 @@ secret as a library to copy into the image. A minor/patch can refuse that input 
 deprecation cycle. The changelog lists each one under **Security**, and
 [Deprecations](docs/deprecations.md) names what changed. We use this only for input that no
 working image depends on. An example is an ELF with more than 65536 `DT_SONAME` entries to
-check. Such a file is refused, so the soname check keeps a fixed amount of memory. The same
+check. Such a file is refused, so the soname check keeps a fixed amount of memory. Another is a
+library that `pack go --cgo` finds through the temporary directory of its build, such as in
+`/tmp/lib`: every local user can put one there, and the build never does. The same
 holds for a flag combination whose gate passes what it never checked, such as `--upx` with
 `--scan-fail-on` on a Go program: no working gate depends on it.
 

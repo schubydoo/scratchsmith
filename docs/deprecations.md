@@ -275,7 +275,7 @@ seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, a library beside the temporary directory of a Go build, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
@@ -381,6 +381,7 @@ release is under each of them, with the part that changed.
 - Through 2.6.5:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
+    - [A library found through the temporary directory of a Go build](#library-through-the-directory-of-a-go-build)
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
@@ -592,6 +593,30 @@ A refused copy: a swap needs write access to the directory while `pack` runs, an
 place needs write access to the file. That can be someone else, or a build that is still writing
 the file. No working pack depends on either. After a build that was still writing, pack again
 once the write is done. The refused copy is removed, so an `--output` tree keeps no part of it.
+
+</details>
+
+<details markdown="1" id="library-through-the-directory-of-a-go-build">
+<summary markdown="block">
+
+#### A library found through the temporary directory of a Go build
+
+</summary>
+
+`pack go` builds the program in a new directory under `$TMPDIR`, or `/tmp`. With `--cgo`, a module
+can set the program's library search path. Through 2.6.5, `pack` read `$ORIGIN` in that path, and a
+relative path, from the directory of the build. So `$ORIGIN/../../lib` was `/tmp/lib`, where every
+local user can put a library. `pack` staged that library with no warning and exited `0`, and on
+glibc the image loaded it.
+
+Now `pack` reads both from `/usr/local/bin`, the program's directory in the image, which is also what
+the image's loader takes for `$ORIGIN`. So `$ORIGIN/../lib` is `/usr/local/lib`. A library that is
+only in the old place is an unresolved dependency, and the pack exits `1`. A relative `--include`
+path is read the same way.
+
+Go puts nothing but the program in that directory, so a library beside it is never part of the
+build. If you put a library in `$TMPDIR/lib` yourself, install it in a directory that the search path
+names from `/usr/local/bin`, or in a default library directory such as `/usr/lib`.
 
 </details>
 

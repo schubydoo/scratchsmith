@@ -16,7 +16,8 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
 1. **Resolve**: emulate the `ld.so` search order from the ELF itself. RPATH and RUNPATH are lists
    of directories stored in the ELF that tell the loader where to look. `$ORIGIN` in them stands
    for the directory of the object that names it. RPATH is transitive, RUNPATH is not, and
-   `$ORIGIN` is per-object.
+   `$ORIGIN` is per-object. For a program that `pack go` or `pack github` put in a temporary
+   directory, it is `/usr/local/bin`, the program's directory in the image.
     - An object that has RUNPATH searches no RPATH, neither its own nor one it inherits. An object
       loaded earlier can already carry a name, as the name it was needed by or as its
       `DT_SONAME`. That name then resolves to that object with no search, as `ld.so` does. A library found

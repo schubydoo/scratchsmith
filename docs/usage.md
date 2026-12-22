@@ -156,6 +156,9 @@ one of these does not fit:
 This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
 directory.
 
+The program of `pack go` or `pack github` has no such fallback. Without a writable `$TMPDIR` that
+[has room for it](#temporary-directories), the pack exits `1`.
+
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
 loader can miss a library found through `$ORIGIN`.
 
@@ -597,9 +600,10 @@ scratchsmith pack --include libplugin.so.1 ./app
   binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
-  directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs `--workdir` set to that directory. For a glibc program, a path can also start
-  with `$ORIGIN/`, which here always names that directory. Put it in single quotes in a shell.
+  directory. For `pack go` and `pack github`, it is read from `/usr/local/bin`. The image has the
+  library at the same path. So a program that opens it by a relative path also needs `--workdir` set
+  to that directory. For a glibc program, a path can also start with `$ORIGIN/`, which here always
+  names that directory. Put it in single quotes in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
@@ -1284,6 +1288,9 @@ through Go's own resolver.
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
+- **`$ORIGIN` is `/usr/local/bin`.** A search path that the module sets is read from the program's
+  place in the image, not from the temporary directory of the build. So `$ORIGIN/../lib` is
+  `/usr/local/lib` on this host.
 - **musl hosts.** On x86_64 Alpine, a program that uses cgo comes out as a dynamic musl
   program, which packs by musl's rules. On a host of another architecture whose C compiler
   targets musl, such as arm64 Alpine, the program would be one that scratchsmith cannot pack,
@@ -1304,7 +1311,9 @@ scratchsmith pack github cli/cli@v2.80.0 \
 
 - `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
 - `--asset-member` is the program's path in the archive, needed when there is more than one file.
-  Only the program is taken from the archive. Its libraries come from this host, as for any binary.
+  Only the program is taken from the archive. Its libraries come from this host or the `--sysroot`
+  root. Its `$ORIGIN` is `/usr/local/bin` there, so a library that the archive has in `../lib` must be
+  in `/usr/local/lib`. If it is not, unpack the archive yourself and pack the program by its path.
 - `--sha256` is required, with or without `sha256:` in front. GitHub shows the hash beside each file
   on the release page. For an older file with no hash, download it, check it, and run `sha256sum`.
   A wrong hash exits `1` before scratchsmith opens the file. The hash proves that you got that
@@ -1401,7 +1410,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
     `dpkg-query` and `rpm` open their database files under `DIR` by name, as before.
 
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
-  a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
+  a binary outside `DIR` finds its own libraries beside it, but a program from a source is read
+  as a file in `DIR/usr/local/bin`. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
   `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
   `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
@@ -1410,7 +1420,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
   prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside
-  `DIR`.
+  `DIR`, or from `DIR/usr/local/bin` for a program from a source.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
   paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
@@ -2754,10 +2764,13 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
 rootfs, the archive it hands the engine, the rpm database for `--packages`, and the program of
 `pack go` or `pack github`. Only your user can open them (mode 0700, and 0600 for the archive),
-whatever your umask. If there is no room, a `--no-build` pack
-[stages in the output directory](#stage-a-rootfs-directory-and-build-no-image).
+whatever your umask. If there is no room for the rootfs, a `--no-build` pack
+[stages it in the output directory](#stage-a-rootfs-directory-and-build-no-image). The program of
+`pack go` or `pack github` must fit under `$TMPDIR`, beside what the build or the download needs
+there, or the pack exits `1`.
 
-`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out.
+`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out,
+so both must fit at once.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
 If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory

@@ -1254,7 +1254,7 @@ pub struct Placement<'a> {
     /// How links among the resolved files are kept (`--symlinks`).
     pub symlinks: SymlinkMode,
     /// Places the binary at this image path instead of its own, for a program in a
-    /// temporary directory (`pack go`, `pack github`). Its libraries are found as before.
+    /// temporary directory (`pack go`, `pack github`). Its libraries are already resolved from there.
     pub at: Option<&'a Path>,
     /// The path the user named, as `pack` gives `binary` by its real path, found in the root under
     /// `--sysroot` (TASK-339). The link back to the binary goes here; with `None`, at `binary`.

@@ -115,9 +115,15 @@ impl<'a> Output<'a> {
     }
 
     /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
-    /// `tools` says whether it asks for `room_for_tools`. The room in the hint is enough for each check
-    /// of the next run.
-    pub(super) fn in_place_warning(&self, why: &anyhow::Error, tools: bool) -> String {
+    /// `tools` says whether it asks for `room_for_tools`. `program` is the size of a program from a
+    /// source, which the next run puts in the temporary directory again. The room in the hint is
+    /// enough for each check of that run.
+    pub(super) fn in_place_warning(
+        &self,
+        why: &anyhow::Error,
+        tools: bool,
+        program: Option<u64>,
+    ) -> String {
         let temp = printable(&std::env::temp_dir());
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
@@ -135,6 +141,11 @@ impl<'a> Output<'a> {
         } else {
             "twice the rootfs, with the rootfs at its size before --strip or --upx"
         };
+        let program = program.map(|size| {
+            let size = crate::report::human_size(size);
+            format!(", and {size} more for the program")
+        });
+        let need = format!("{need}{}", program.unwrap_or_default());
         let warning = if let Some(NoRoom::Copy) = why.downcast_ref() {
             format!(
                 "cannot copy the rootfs into {shown} beside the private directory in {temp} \
@@ -630,7 +641,7 @@ fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
 // display escaping, and the lib build without cfg(test) still checks production code.
 #[allow(clippy::disallowed_methods)]
 mod tests {
-    use super::super::tests::{glibc_id, AFTER_COPY, AFTER_READ, NO_GLIBC_ID};
+    use super::super::tests::{fetched_by, glibc_id, AFTER_COPY, AFTER_READ, NO_GLIBC_ID};
     use super::super::{pack, PackOptions, Sink};
     use super::*;
     use crate::test_support::required;
@@ -651,6 +662,42 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    // The child packs with a `TMPDIR` that does not exist. A program from a source goes there too in
+    // the next run.
+    #[test]
+    fn the_in_place_warning_counts_the_program_of_a_source() {
+        const CHILD: &str = "SCRATCHSMITH_TEST_IN_PLACE_PROGRAM";
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        if let Some(base) = std::env::var_os(CHILD) {
+            for source in [None, Some(fetched_by(crate::fetch::Ecosystem::Github))] {
+                let out = Path::new(&base).join(if source.is_some() { "source" } else { "path" });
+                let opts = PackOptions {
+                    source,
+                    ..PackOptions::default()
+                };
+                pack(id, &opts, Sink::Rootfs(out)).unwrap();
+            }
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let child = crate::test_support::rerun(
+            "pack::output::tests::the_in_place_warning_counts_the_program_of_a_source",
+            [
+                (CHILD, tmp.path().to_path_buf()),
+                ("TMPDIR", tmp.path().join("missing")),
+            ],
+        );
+        let said = String::from_utf8(child.unwrap().stderr).unwrap();
+        let ends: Vec<_> = said
+            .lines()
+            .filter_map(|line| line.split_once("before --strip or --upx"))
+            .map(|(_, end)| end.split(". Another user").next().unwrap())
+            .collect();
+        let size = crate::report::human_size(std::fs::metadata(id).unwrap().len());
+        let program = format!(", and {size} more for the program");
+        assert_eq!(ends, ["", &program], "{said}");
     }
 
     // An SBOM path in the output directory by each spelling that the system reads as such.
