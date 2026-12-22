@@ -798,15 +798,16 @@ fn a_libc_or_loader_swapped_after_the_resolution_is_not_read_again() {
     );
 }
 
-// TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
-// inside a root. With none, the error names each path.
+// TASK-594, TASK-734. The Debian path wins, then the RHEL family's two in order, then
+// openSUSE's, on the host and inside a root. With none, the error names each path.
 #[test]
-fn the_ca_bundle_is_found_at_the_debian_path_then_the_rhel_ones() {
+fn the_ca_bundle_is_found_at_the_debian_path_then_the_others_in_order() {
     // Spelled out, so a change of the order in `CA_BUNDLE_SOURCES` fails here.
     let images = [
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/ssl/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
     ];
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
@@ -963,34 +964,117 @@ fn stage_runtime_extras_without_init_has_no_warnings() {
     assert!(result.warnings.is_empty() && result.tini_image_path.is_none());
 }
 
-#[test]
-fn ca_bundle_link_points_at_the_staged_bundle_by_a_relative_value() {
+// A staged tree that holds only the bundle.
+fn tree_with_ca_bundle() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    make_file(
-        &tmp.path().join("etc/ssl/certs/ca-certificates.crt"),
-        b"bundle",
-    );
-    stage_ca_bundle_link(tmp.path()).unwrap();
-    let link = tmp.path().join("etc/ssl/cert.pem");
-    // Relative, as on Alpine, so it resolves wherever the tree is mounted.
-    assert_eq!(
-        fs::read_link(&link).unwrap(),
-        Path::new("certs/ca-certificates.crt")
-    );
-    assert_eq!(fs::read(&link).unwrap(), b"bundle");
+    make_file(&under(tmp.path(), Path::new(CA_BUNDLE)), b"bundle");
+    tmp
 }
 
 #[test]
-fn ca_bundle_link_keeps_a_file_already_at_cert_pem() {
+fn each_ca_bundle_link_leads_to_the_staged_bundle_by_a_relative_value() {
+    let tmp = tree_with_ca_bundle();
+    assert_eq!(stage_ca_bundle_links(tmp.path()).unwrap(), [""; 0]);
+    // Spelled out, so a changed path fails here. Relative, so each resolves wherever the tree
+    // is mounted.
+    for (link, value) in [
+        ("etc/ssl/cert.pem", "certs/ca-certificates.crt"),
+        ("etc/ssl/ca-bundle.pem", "certs/ca-certificates.crt"),
+        (
+            "etc/pki/tls/certs/ca-bundle.crt",
+            "../../../ssl/certs/ca-certificates.crt",
+        ),
+        (
+            "etc/pki/tls/cert.pem",
+            "../../ssl/certs/ca-certificates.crt",
+        ),
+        (
+            "etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "../../../../ssl/certs/ca-certificates.crt",
+        ),
+        (
+            "var/lib/ca-certificates/ca-bundle.pem",
+            "../../../etc/ssl/certs/ca-certificates.crt",
+        ),
+    ] {
+        let link = tmp.path().join(link);
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new(value), "{link:?}");
+        assert_eq!(fs::read(&link).unwrap(), b"bundle", "{link:?}");
+    }
+}
+
+#[test]
+fn a_file_at_a_ca_bundle_link_or_above_it_is_kept_with_a_warning() {
+    let tmp = tree_with_ca_bundle();
+    let own = ["etc/ssl/cert.pem", "etc/pki", "var/lib/ca-certificates"]
+        .map(|at| make_file(&tmp.path().join(at), b"mine"));
+    let warnings = stage_ca_bundle_links(tmp.path()).unwrap();
+    for own in own {
+        assert!(fs::symlink_metadata(&own).unwrap().is_file(), "{own:?}");
+        assert_eq!(fs::read(&own).unwrap(), b"mine");
+    }
+    assert_eq!(
+        fs::read(tmp.path().join("etc/ssl/ca-bundle.pem")).unwrap(),
+        b"bundle"
+    );
+    let not_linked =
+        |link: &str, why: &str| format!("--ca-certs: {link} is not linked to the CA bundle: {why}");
+    let pki = "/etc/pki is not a directory in the image";
+    assert_eq!(
+        warnings,
+        [
+            not_linked("/etc/ssl/cert.pem", "the image already has that path"),
+            not_linked("/etc/pki/tls/certs/ca-bundle.crt", pki),
+            not_linked("/etc/pki/tls/cert.pem", pki),
+            not_linked("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", pki),
+            not_linked(
+                "/var/lib/ca-certificates/ca-bundle.pem",
+                "/var/lib/ca-certificates is not a directory in the image"
+            ),
+        ]
+    );
+}
+
+// Else a staged directory link could make a link's place the bundle itself.
+#[test]
+fn no_ca_bundle_link_has_the_file_name_of_the_bundle() {
+    let name = Path::new(CA_BUNDLE).file_name();
+    assert!(CA_BUNDLE_LINKS
+        .iter()
+        .all(|link| Path::new(link).file_name() != name));
+}
+
+// The value of a link counts from the directory that a staged link leads to, not from the path.
+#[test]
+fn a_ca_bundle_link_under_a_staged_directory_link_still_leads_to_the_bundle() {
+    use std::os::unix::fs::symlink;
+    let read = |tree: &Path, link: &str| {
+        let host = staged_path(tree, Path::new(link), false).unwrap();
+        fs::read(host).unwrap()
+    };
+    let tmp = tree_with_ca_bundle();
+    fs::create_dir_all(tmp.path().join("etc/pki/tls")).unwrap();
+    symlink("/etc/ssl/certs", tmp.path().join("etc/pki/tls/certs")).unwrap();
+    symlink("/data", tmp.path().join("var")).unwrap();
+    assert_eq!(stage_ca_bundle_links(tmp.path()).unwrap(), [""; 0]);
+    for link in CA_BUNDLE_LINKS {
+        assert_eq!(read(tmp.path(), link), b"bundle", "{link}");
+    }
+
+    // Two of the paths lead to one place here, and the second is no clash. `/etc/ssl` is a link
+    // of its own, so `/etc/ssl/cert.pem` goes through one too.
     let tmp = tempfile::tempdir().unwrap();
     make_file(
-        &tmp.path().join("etc/ssl/certs/ca-certificates.crt"),
+        &tmp.path().join("opt/deep/ssl/certs/ca-certificates.crt"),
         b"bundle",
     );
-    let own = make_file(&tmp.path().join("etc/ssl/cert.pem"), b"mine");
-    stage_ca_bundle_link(tmp.path()).unwrap();
-    assert!(!fs::symlink_metadata(&own).unwrap().is_symlink());
-    assert_eq!(fs::read(&own).unwrap(), b"mine");
+    fs::create_dir_all(tmp.path().join("etc/pki")).unwrap();
+    symlink("/opt/deep/ssl", tmp.path().join("etc/ssl")).unwrap();
+    symlink("../ssl", tmp.path().join("etc/pki/tls")).unwrap();
+    assert_eq!(stage_ca_bundle_links(tmp.path()).unwrap(), [""; 0]);
+    for link in CA_BUNDLE_LINKS {
+        assert_eq!(read(tmp.path(), link), b"bundle", "{link}");
+    }
 }
 
 #[test]

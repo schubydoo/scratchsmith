@@ -82,9 +82,7 @@ impl SmokeOutcome {
             // musl's loader: a missing library, and a symbol no loaded library defines.
             || self.stderr.contains("Error loading shared library")
             || self.stderr.contains("Error relocating")
-            // glibc's ld.so refusing a binary that needs a newer library version, such as
-            // "version `GLIBC_2.38' not found (required by /app)", which exits 1.
-            || self.stderr.contains("not found (required by")
+            || version_refused(&self.stderr)
             || self.stderr.contains("version lookup error")
             || self.stderr.lines().any(exec_not_found)
     }
@@ -103,6 +101,19 @@ impl SmokeOutcome {
     pub fn never_started(&self) -> bool {
         self.code != Some(125) && self.engine_says_started == Some(Started::Never)
     }
+}
+
+// glibc's ld.so refusing a binary that needs a newer library version, such as "version
+// `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
+// only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
+// The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
+// So in the kept output the strong form wins. Only the last 64 KiB are kept, and one long name can push
+// the strong form out, so in a full buffer the weak form proves nothing. A refusal with over 64 KiB
+// of other loader lines after it still passes (TASK-776).
+fn version_refused(stderr: &str) -> bool {
+    let cut = stderr.len() >= crate::proc::STDERR_KEPT;
+    stderr.contains("not found (required by")
+        && (cut || stderr.contains(": version `") || !stderr.contains(": weak version `"))
 }
 
 // The runtime's own line for an entrypoint it could not exec, such as runc's
@@ -427,6 +438,38 @@ mod tests {
         assert!(!failed.runtime_failed());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
+    }
+
+    #[test]
+    fn a_missing_weak_version_is_not_a_loader_failure() {
+        // TASK-757. What glibc 2.41 prints: it starts the program in the first case only.
+        let weak = "/app: /lib/libfoo.so.1: weak version `FOO_2' not found (required by /app)";
+        let strong = "/app: /lib/libfoo.so.1: version `FOO_3' not found (required by /app)";
+        for code in [0, 1] {
+            assert!(!outcome(Some(code), weak).loader_failed(), "{code}");
+        }
+        assert!(outcome(Some(1), strong).loader_failed());
+        for mixed in [format!("{weak}\n{strong}\n"), format!("{strong}\n{weak}\n")] {
+            assert!(outcome(Some(1), &mixed).loader_failed(), "{mixed}");
+        }
+        // A strong need whose version name holds the weak form, on one line and after a break.
+        for name in ["A: weak version `B", "A\nB: weak version `C"] {
+            let crafted = strong.replace("FOO_3", name);
+            assert!(outcome(Some(1), &crafted).loader_failed(), "{crafted}");
+        }
+        // A name so long that the kept end of the output starts behind the strong form.
+        let long = strong.replace("FOO_3", &format!("{}: weak version `B", "A".repeat(70_000)));
+        let kept = &long[long.len() - crate::proc::STDERR_KEPT..];
+        assert!(!kept.contains(": version `"));
+        assert!(outcome(Some(1), kept).loader_failed());
+        // One byte less is no full buffer, and a full one with no such message proves nothing.
+        let room = crate::proc::STDERR_KEPT - weak.len();
+        for (fill, failed) in [(room - 1, false), (room, true)] {
+            let stderr = format!("{weak}{}", "x".repeat(fill));
+            assert_eq!(outcome(Some(0), &stderr).loader_failed(), failed, "{fill}");
+        }
+        let chatty = "x".repeat(crate::proc::STDERR_KEPT);
+        assert!(!outcome(Some(0), &chatty).loader_failed());
     }
 
     #[test]
