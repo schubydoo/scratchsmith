@@ -1,7 +1,7 @@
 name: Docs
 
-# Build the MkDocs (Material) site and publish it to GitHub Pages via `mike`,
-# which keeps a version selector on the gh-pages branch:
+# Build the MkDocs (Material) site and push it to the gh-pages branch with `mike`,
+# which keeps a version selector there:
 #   - every push to main updates the rolling `dev` snapshot (unreleased docs)
 #   - every release tag (vX.Y.Z) publishes an immutable `X.Y` snapshot AND
 #     moves the `latest` alias (the site default) to it, so visitors land on
@@ -22,9 +22,12 @@ name: Docs
 # Pinned-Dependencies). Bump via docs/requirements.in + recompile (Renovate).
 #
 # The `pages` job deploys the gh-pages tree to GitHub Pages. MANUAL ONE-TIME STEPS:
+#   - Settings → Environments → github-pages: allow the branch `main` and the tags `v*`. Do this
+#     first: without the tag rule, GitHub refuses the `pages` job of a release.
 #   - Settings → Pages → Source: "GitHub Actions". While it is "Deploy from a branch"
 #     (gh-pages, /), GitHub publishes each push to gh-pages itself and `pages` is skipped.
-#   - Settings → Environments → github-pages: allow the branch `main` and the tags `v*`.
+#   - The scratchsmith-ci App: the repository permission Pages, read and write. Without it, both
+#     attempts use GITHUB_TOKEN.
 
 on:
   push:
@@ -237,6 +240,7 @@ jobs:
         with:
           name: ${{ steps.pages.outputs.artifact }}
           path: ${{ runner.temp }}/gh-pages
+          retention-days: 7 # the default of 1 day is short for a re-run of `pages` alone
 
   # Its own job, because deploy-pages often misses an artifact that the same job has just
   # uploaded (actions/deploy-pages issue 451).
