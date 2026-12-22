@@ -386,7 +386,7 @@ jobs:
           cp "$RELEASE/${url##*/}" "$out" 2>/dev/null || exit 22
           EOF
           # Accepts only a bundle that reads `good`, with GitHub's issuer and an identity pattern
-          # that matches the release workflow on main, but no other workflow or repository.
+          # that matches the release workflow on main and none of the other identities below.
           cat > "$work/tools/cosign" <<'EOF'
           #!/bin/sh
           [ "$1 $2" = "verify-blob checksums.txt" ] || exit 1
@@ -399,12 +399,17 @@ jobs:
             esac
             shift 2
           done
-          trusts() { echo "https://github.com/$1@refs/heads/main" | grep -qE -- "$identity"; }
+          trusts() { echo "$1" | grep -qE -- "$identity"; }
+          repo=https://github.com/schubydoo/scratchsmith/.github/workflows
           [ "$(cat "$bundle")" = good ] || exit 1
           [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
-          trusts schubydoo/scratchsmith/.github/workflows/knope-release.yml || exit 1
-          ! trusts schubydoo/scratchsmith/.github/workflows/ci.yml || exit 1
-          ! trusts someone/scratchsmith/.github/workflows/knope-release.yml || exit 1
+          trusts "$repo/knope-release.yml@refs/heads/main" || exit 1
+          for other in "$repo/ci.yml@refs/heads/main" "$repo/knope-prepare.yml@refs/heads/main" \
+            "$repo/knope-release.yml@refs/heads/main-2" \
+            "https://evil.example/?$repo/knope-release.yml@refs/heads/main" \
+            https://github.com/someone/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main; do
+            ! trusts "$other" || exit 1
+          done
           EOF
           chmod +x "$work/tools/curl" "$work/tools/cosign"
           # check <case> <installs|stops> <text the output must hold> [VAR=value]
