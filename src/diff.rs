@@ -224,6 +224,14 @@ fn report_path(path: &OsStr) -> String {
     out
 }
 
+// Sparse files can claim more than `u64::MAX` bytes between them, so the sum stops there: a
+// wrapped total would show a huge tree as a small one.
+fn total_size(files: &BTreeMap<OsString, Entry>) -> u64 {
+    files
+        .values()
+        .fold(0, |total, e| total.saturating_add(e.size))
+}
+
 /// Compare two staged rootfs directories, reporting the files added in `b`, removed from
 /// `a`, and changed between them, the files and directories whose mode changed, the empty
 /// directories in only one tree, plus each side's total file size.
@@ -301,8 +309,8 @@ pub fn build(a: &Path, b: &Path) -> Result<DiffReport> {
         mode_changed,
         dirs_added: lone_empty_dirs(&new_tree, &old_tree),
         dirs_removed: lone_empty_dirs(&old_tree, &new_tree),
-        size_before: old.values().map(|e| e.size).sum(),
-        size_after: new.values().map(|e| e.size).sum(),
+        size_before: total_size(old),
+        size_after: total_size(new),
     })
 }
 
@@ -546,6 +554,20 @@ mod tests {
         assert_ne!(shown(b"x\xfe"), shown(b"x\xff"));
         // Once a name is escaped, its own backslash and controls are escaped with it.
         assert_eq!(shown(b"a\\\n\xc3"), r"a\\\n\xc3");
+    }
+
+    #[test]
+    fn a_size_total_past_u64_max_stops_there() {
+        // Built by hand: ext4 holds no file of 8 EiB, even a sparse one.
+        let tree = |sizes: &[u64]| -> BTreeMap<OsString, Entry> {
+            let entry = |(i, &size): (usize, &u64)| {
+                let (kind, mode) = (Kind::File, Some(0o644));
+                (i.to_string().into(), Entry { size, kind, mode })
+            };
+            sizes.iter().enumerate().map(entry).collect()
+        };
+        assert_eq!(total_size(&tree(&[1 << 63, 1 << 63, 5])), u64::MAX);
+        assert_eq!(total_size(&tree(&[1 << 63, 5])), (1 << 63) + 5);
     }
 
     #[test]
