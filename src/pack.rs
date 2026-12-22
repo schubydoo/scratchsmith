@@ -1046,7 +1046,13 @@ fn sysroot_prefix_warning(
     } else {
         display::printable(&add.dst)
     };
-    let lands = format!("{flag} {shown} lands in the image at {at}, --sysroot prefix included.");
+    // A bare SRC can lead into the root through a host link, and then its path has no prefix.
+    let prefix = if under_prefix(root, &add.dst).is_some() {
+        ", --sysroot prefix included"
+    } else {
+        ""
+    };
+    let lands = format!("{flag} {shown} lands in the image at {at}{prefix}.");
     let default = "This default for a SRC with no DST is deprecated";
     // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
     let use_another = format!(

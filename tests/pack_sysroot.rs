@@ -864,7 +864,7 @@ fn prefix_lines(
     assert!(out.status.success(), "{args:?}: {stderr}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let reported = report["warnings"].as_array().unwrap().iter();
-    let ours = |line: &&str| line.contains(KEEPS);
+    let ours = |line: &&str| line.contains(" lands in the image at ");
     (
         stderr.lines().filter(ours).map(str::to_string).collect(),
         reported
@@ -960,6 +960,43 @@ fn a_sysroot_source_with_no_dst_is_announced_on_stderr() {
     // The DST that the last notice names.
     let got = pack(&root, "", &["--add-binary", &format!("{mid}:{mid}")]);
     assert_eq!(got, (none(), none()));
+}
+
+// TASK-690: 3.0 moves a source that a host link leads into the root too, but its path today does
+// not hold the root's prefix. And a DST at the CA link's place works, because the link yields.
+#[test]
+fn a_sysroot_source_through_a_host_link_is_announced_with_no_prefix() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    std::os::unix::fs::symlink(format!("{root}/opt"), base.join("app")).unwrap();
+    std::os::unix::fs::symlink(format!("{root}/opt/conf"), base.join("link.conf")).unwrap();
+    for src in ["app/conf", "link.conf"] {
+        let src = base.join(src).display().to_string();
+        let (told, reported) = prefix_lines((bin, &base), &root, "", &["--add-file", &src]);
+        let lands = format!("warning: --add-file {src} lands in the image at its full host path.");
+        let rest = moves_to("/opt/conf");
+        let default = "This default for a SRC with no DST is deprecated";
+        assert_eq!(told, [format!("{lands} {default}{rest}")]);
+        assert!(reported.is_empty(), "{reported:?}");
+        assert!(in_tree(&base, &src), "{src}");
+    }
+
+    let place = "/etc/ssl/cert.pem";
+    let pem = format!("{root}{place}");
+    std::fs::create_dir_all(format!("{root}/etc/ssl/certs")).unwrap();
+    std::fs::write(&pem, "x").unwrap();
+    std::fs::write(format!("{root}/etc/ssl/certs/ca-certificates.crt"), "x").unwrap();
+    let pack = |src: &str| {
+        let args = ["--ca-certs", "--add-file", src];
+        prefix_lines((bin, &base), &root, "", &args)
+    };
+    let told = prefix_notice("--add-file", &pem, &moves_to(place));
+    assert_eq!(pack(&pem), (vec![told], Vec::new()));
+    assert_eq!(pack(&format!("{pem}:{place}")), (Vec::new(), Vec::new()));
 }
 
 // TASK-690: a DST with the root's prefix gets a plain warning in the report and no 3.0 notice,
