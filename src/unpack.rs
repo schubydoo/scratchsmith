@@ -29,10 +29,10 @@ use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::platform::Platform;
-use crate::report::UnpackReport;
+use crate::report::{PrivilegedPath, UnpackReport};
 use anyhow::{bail, Context, Result};
 use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Extract the OCI archive at `archive` into `dest`, applying every layer in order.
 ///
@@ -118,16 +118,26 @@ fn run_within(
     settle_links(&dest_canon, &mut applied)?;
     restore_dir_modes(&dest_canon, &applied.dir_modes)?;
 
+    let mut stripped_setid = Vec::with_capacity(applied.setid.len());
+    let mut privileged_paths = Vec::new();
+    for (path, setid) in applied.setid {
+        stripped_setid.push(path.display().to_string());
+        if !setid.symlink {
+            privileged_paths.push(PrivilegedPath {
+                path,
+                mode: setid.mode,
+                uid: setid.uid,
+                gid: setid.gid,
+            });
+        }
+    }
     Ok(UnpackReport {
         source: archive.display().to_string(),
         dir: dest.display().to_string(),
         layers: layers.len(),
         files,
-        stripped_setid: applied
-            .setid
-            .iter()
-            .map(|p: &PathBuf| p.display().to_string())
-            .collect(),
+        stripped_setid,
+        privileged_paths,
         warnings,
     })
 }

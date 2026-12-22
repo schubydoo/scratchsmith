@@ -374,6 +374,7 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
                 add_binaries: vec![scratchsmith::stager::AddFile {
                     src: root.join(link),
                     dst: "/usr/local/bin/extra".into(),
+                    bare: false,
                 }],
                 ..sysroot()
             },
@@ -388,6 +389,7 @@ fn a_sysroot_link_to_a_host_file_refuses_the_pack() {
             add_files: vec![scratchsmith::stager::AddFile {
                 src: root.join("opt/secret"),
                 dst: "/etc/secret".into(),
+                bare: false,
             }],
             symlinks: scratchsmith::stager::SymlinkMode::CopyAll,
             ..sysroot()
@@ -668,6 +670,7 @@ fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
             add_binaries: vec![AddFile {
                 src: link,
                 dst: "/usr/local/bin/tool".into(),
+                bare: false,
             }],
             ..Default::default()
         };
@@ -770,6 +773,7 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
                 add_binaries: vec![AddFile {
                     src: src.to_path_buf(),
                     dst: dst.to_path_buf(),
+                    bare: false,
                 }],
                 ..Default::default()
             };
@@ -796,6 +800,251 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
         }
         // The place with the prefix stays accepted, also where the program does not start.
         pack(&prog, &prog).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+    }
+}
+
+const KEEPS: &str = "--sysroot prefix included.";
+
+fn prefix_notice(flag: &str, src: &str, rest: &str) -> String {
+    format!(
+        "warning: {flag} {src} lands in the image at its full host path, {KEEPS} This default for \
+         a SRC with no DST is deprecated{rest}"
+    )
+}
+
+fn moves_to(place: &str) -> String {
+    format!(", and 3.0 will put the file at {place}. Set DST to {place} now")
+}
+
+fn taken(place: &str) -> String {
+    format!(
+        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
+         or leave the entry out"
+    )
+}
+
+// A root at `base/root` with the libraries of `bin` and the files that the prefix tests add, and
+// a host link to it at `base/alias`. Returns the root.
+fn prefix_root(bin: &str, base: &Path) -> String {
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    for dir in ["opt", "etc"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("opt/conf"), "x").unwrap();
+    std::fs::write(root.join("etc/passwd"), "x").unwrap();
+    std::fs::copy(bin, root.join("opt/tool")).unwrap();
+    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+    root.display().to_string()
+}
+
+// Pack `bin` into `base/out` with the config `entries`, and return the lines about the prefix on
+// standard error and in the report. An empty `sysroot` passes no `--sysroot`.
+fn prefix_lines(
+    (bin, base): (&str, &Path),
+    sysroot: &str,
+    entries: &str,
+    args: &[&str],
+) -> (Vec<String>, Vec<String>) {
+    let config = base.join("scratchsmith.toml");
+    std::fs::write(&config, entries).unwrap();
+    let out_dir = base.join("out");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "--format", "json", "--no-build", "--output"])
+        .arg(&out_dir)
+        .arg("--config")
+        .arg(&config)
+        .args(args);
+    if !sysroot.is_empty() {
+        pack.args(["--sysroot", sysroot]);
+    }
+    let out = pack.arg(bin).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let reported = report["warnings"].as_array().unwrap().iter();
+    let ours = |line: &&str| line.contains(" lands in the image at ");
+    (
+        stderr.lines().filter(ours).map(str::to_string).collect(),
+        reported
+            .map(|w| w.as_str().unwrap())
+            .filter(ours)
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+// Whether the image path `at` is in the tree of the last `prefix_lines` pack.
+fn in_tree(base: &Path, at: &str) -> bool {
+    base.join("out").join(at.trim_start_matches('/')).exists()
+}
+
+// TASK-690 (decision-141): a source under the root with no DST keeps the root's prefix in the
+// image, and the notice of the 3.0 default goes to standard error. The file still lands there.
+#[test]
+fn a_sysroot_source_with_no_dst_is_announced_on_stderr() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let pack = |sysroot: &str, entries: &str, args: &[&str]| {
+        prefix_lines((bin, &base), sysroot, entries, args)
+    };
+    let none = Vec::<String>::new;
+    let [conf, tool, mid, gone] =
+        ["conf", "tool", "mid", "gone"].map(|name| format!("{root}/opt/{name}"));
+    let conf_told = prefix_notice("--add-file", &conf, &moves_to("/opt/conf"));
+    let tool_told = prefix_notice("--add-binary", &tool, &moves_to("/opt/tool"));
+
+    let got = pack(&root, "", &["--add-file", &conf, "--add-binary", &tool]);
+    assert_eq!(got, (vec![conf_told.clone(), tool_told.clone()], none()));
+    assert!(in_tree(&base, &conf) && in_tree(&base, &tool));
+    let keys = format!("add-file = [\"{conf}\"]\nadd-binary = [\"{tool}\"]\n");
+    let got = pack(&root, &keys, &[]);
+    assert_eq!(got, (vec![conf_told, tool_told], none()));
+    // A host link can spell the root another way.
+    let alias = base.join("alias/opt/conf").display().to_string();
+    let got = pack(&root, "", &["--add-file", &alias]);
+    let told = prefix_notice("--add-file", &alias, &moves_to("/opt/conf"));
+    assert_eq!(got, (vec![told], none()));
+    assert!(in_tree(&base, &alias));
+    // The pack fills these places itself, so each as a DST would fail.
+    let locale = "/usr/lib/locale/en_US.UTF-8/LC_CTYPE";
+    std::fs::create_dir_all(Path::new(&format!("{root}{locale}")).parent().unwrap()).unwrap();
+    std::fs::write(format!("{root}{locale}"), "x").unwrap();
+    for place in ["/etc/passwd", locale] {
+        let src = format!("{root}{place}");
+        let got = pack(&root, "", &["--locale", "en_US.UTF-8", "--add-file", &src]);
+        let told = prefix_notice("--add-file", &src, &format!(". {}", taken(place)));
+        assert_eq!(got, (vec![told], none()));
+    }
+    // It needs the prefix for its `$ORIGIN`, so the image place would refuse the pack.
+    let mid_lib = Path::new(&root).join(format!("x{root}/opt/lib/f.so"));
+    let mid_path = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib";
+    link_with(Path::new(&mid), &mid_lib, "f.so", mid_path);
+    let got = pack(&root, "", &["--add-binary", &mid]);
+    let rest = format!(
+        ", and 3.0 will drop the prefix. pack accepts its `$ORIGIN` only at the path with the \
+         prefix, so set DST to {mid} now"
+    );
+    let told = prefix_notice("--add-binary", &mid, &rest);
+    assert_eq!(got, (vec![told], none()));
+
+    // A source outside the root, a host link into the root whose path without the prefix is the
+    // path of the link itself, the host as the root, no `--sysroot`, and a source that is not in
+    // the image.
+    let outside = base.join("outside").display().to_string();
+    std::fs::write(&outside, "x").unwrap();
+    let into = base.join("into").display().to_string();
+    let target = format!("{root}{into}");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(format!("{target}/conf"), "x").unwrap();
+    std::os::unix::fs::symlink(&target, &into).unwrap();
+    std::os::unix::fs::symlink("nowhere", &gone).unwrap();
+    let quiet: [(&str, &[&str]); 5] = [
+        (&root, &["--add-file", &outside]),
+        (&root, &["--add-file", &format!("{into}/conf")]),
+        ("/", &["--add-file", &conf, "--add-binary", &tool]),
+        ("", &["--add-file", &conf, "--add-binary", &tool]),
+        (&root, &["--symlinks", "skip-unsafe", "--add-file", &gone]),
+    ];
+    for (sysroot, args) in quiet {
+        assert_eq!(pack(sysroot, "", args), (none(), none()), "{args:?}");
+    }
+    // The DST that the last notice names.
+    let got = pack(&root, "", &["--add-binary", &format!("{mid}:{mid}")]);
+    assert_eq!(got, (none(), none()));
+}
+
+// TASK-690: a source that a host link leads into the root gets the notice too, but its path does
+// not hold the root's prefix. And a DST at the CA link's place works, because the link yields.
+#[test]
+fn a_sysroot_source_through_a_host_link_is_announced_with_no_prefix() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    std::os::unix::fs::symlink(format!("{root}/opt"), base.join("app")).unwrap();
+    std::os::unix::fs::symlink(format!("{root}/opt/conf"), base.join("link.conf")).unwrap();
+    std::os::unix::fs::symlink(format!("{root}/etc"), base.join("etc2")).unwrap();
+    let set = |place: &str| format!("Set DST to {place} now");
+    for (src, advice) in [
+        ("app/conf", set("/opt/conf")),
+        ("link.conf", set("/opt/conf")),
+        ("etc2/passwd", taken("/etc/passwd")),
+    ] {
+        let src = base.join(src).display().to_string();
+        let (told, reported) = prefix_lines((bin, &base), &root, "", &["--add-file", &src]);
+        let lands = format!("warning: --add-file {src} lands in the image at its full host path.");
+        let default = "This default for a SRC with no DST is deprecated";
+        assert_eq!(told, [format!("{lands} {default}. {advice}")]);
+        assert!(reported.is_empty(), "{reported:?}");
+        assert!(in_tree(&base, &src), "{src}");
+    }
+
+    let place = "/etc/ssl/cert.pem";
+    let pem = format!("{root}{place}");
+    std::fs::create_dir_all(format!("{root}/etc/ssl/certs")).unwrap();
+    std::fs::write(&pem, "x").unwrap();
+    std::fs::write(format!("{root}/etc/ssl/certs/ca-certificates.crt"), "x").unwrap();
+    let pack = |src: &str| {
+        let args = ["--ca-certs", "--add-file", src];
+        prefix_lines((bin, &base), &root, "", &args)
+    };
+    let told = prefix_notice("--add-file", &pem, &moves_to(place));
+    assert_eq!(pack(&pem), (vec![told], Vec::new()));
+    assert_eq!(pack(&format!("{pem}:{place}")), (Vec::new(), Vec::new()));
+}
+
+// TASK-690: a DST with the root's prefix gets a plain warning in the report and no 3.0 notice,
+// because 3.0 does not move it.
+#[test]
+fn a_dst_with_the_sysroot_prefix_warns_in_the_report() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let pack = |src: &str, dst: &str| {
+        let entry = format!("{src}:{dst}");
+        let (told, reported) = prefix_lines((bin, &base), &root, "", &["--add-file", &entry]);
+        assert!(told.is_empty(), "{told:?}");
+        assert!(in_tree(&base, dst), "{dst}");
+        reported
+    };
+    let conf = format!("{root}/opt/conf");
+    let passwd = format!("{root}/etc/passwd");
+    // As SRC spells it, with SRC in another spelling, with another name, through a host link to
+    // the root, and at a place whose path without the prefix the pack fills itself.
+    let set = |place: &str| format!("Set DST to {place}");
+    for (src, dst, advice) in [
+        (&conf, &conf, set("/opt/conf")),
+        (&format!("{root}/etc/../opt/conf"), &conf, set("/opt/conf")),
+        (&conf, &format!("{conf}2"), set("/opt/conf2")),
+        (
+            &conf,
+            &base.join("alias/opt/conf").display().to_string(),
+            set("/opt/conf"),
+        ),
+        (&passwd, &passwd, taken("/etc/passwd")),
+    ] {
+        let lands = format!("--add-file {src} lands in the image at {dst}, {KEEPS}");
+        assert_eq!(pack(src, dst), [format!("{lands} {advice}")]);
+    }
+    // A host link to a directory in the root is no spelling of the root.
+    let app = base.join("app");
+    std::os::unix::fs::symlink(format!("{root}/opt"), &app).unwrap();
+    for dst in ["/opt/conf", "/srv/conf", &format!("{}/conf", app.display())] {
+        assert_eq!(pack(&conf, dst), [""; 0], "{dst}");
     }
 }
 
@@ -885,6 +1134,7 @@ fn a_library_added_to_a_glibc_program_resolves_by_glibc_rules() {
         add_binaries: vec![AddFile {
             src: lib.clone(),
             dst: "/usr/lib/extra/libextra.so".into(),
+            bare: false,
         }],
         ..Default::default()
     };

@@ -307,8 +307,8 @@ pub struct PackArgs {
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
     /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
-    /// host (or the other way round). A file under it sits in the image without the prefix.
-    /// Not with --cgo.
+    /// host (or the other way round). A file under it sits in the image without the prefix,
+    /// but until 3.0 an --add-file or --add-binary SRC with no DST keeps it. Not with --cgo.
     #[arg(long = "sysroot", value_name = "DIR")]
     pub sysroot: Option<PathBuf>,
     /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
@@ -654,11 +654,8 @@ fn run_command(command: Command) -> Result<()> {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
             // stderr, so the JSON on stdout stays parseable. The path is archive text.
-            for path in &report.stripped_setid {
-                crate::stderr::line(format_args!(
-                    "warning: cleared the setuid/setgid bit on {}",
-                    crate::unpack::shown_archive_text(path)
-                ));
+            for path in &report.privileged_paths {
+                crate::stderr::line(format_args!("warning: {}", path.warning()));
             }
             emit(&report, format)?;
             Ok(())

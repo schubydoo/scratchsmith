@@ -70,6 +70,14 @@ jobs:
         run: python3 scripts/check_rust_toolchains.py
       - name: Every source file has a Codecov component
         run: python3 scripts/check_codecov_components.py
+      # They run here and not in docs.yml, whose path filter misses a code change that makes a list
+      # false, and whose strict build passes a link to a missing anchor.
+      - name: Changesets
+        run: python3 scripts/check_changesets.py
+      - name: Links in the Markdown files
+        run: python3 scripts/check_markdown_links.py
+      - name: Lists in the docs agree with the code
+        run: python3 scripts/check_doc_lists.py
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: 1.100.1
@@ -230,7 +238,7 @@ jobs:
       # Enforce the line floor (baseline ~94.5%) and emit lcov. cargo-llvm-cov
       # writes lcov.info before the threshold check, so the upload still runs on a
       # floor failure.
-      # upx isn't preinstalled; without it the --upx pack tests skip and their lines look uncovered.
+      # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
       # tini is here only, so the --init path is covered and the test job still runs the
       # tini-absent refusal.
       # No setup-qemu step here, so the arm64 --smoke test takes its missing-emulator path.

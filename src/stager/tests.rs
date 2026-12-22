@@ -58,6 +58,7 @@ fn an_add_file_dir_swapped_for_a_host_link_places_no_host_link() {
         let files = [AddFile {
             src: root.join("etc/app.conf"),
             dst: PathBuf::from("/etc/app.conf"),
+            bare: false,
         }];
         crate::resolver::FORCE_WALK.with(|force| force.set(walk));
         let mut hooks = AddFileHooks {
@@ -95,6 +96,7 @@ fn an_add_file_source_that_is_the_root_is_refused_as_a_directory() {
             let files = [AddFile {
                 src: src.clone(),
                 dst: PathBuf::from("/x"),
+                bare: false,
             }];
             let result = stage_added_files_in(dest.path(), &files, mode, "--add-file", &root);
             // Preserve keeps the link in the root as a link, with its own value.
@@ -129,6 +131,7 @@ fn an_add_file_through_a_host_alias_of_the_root_reads_the_root() {
     let files = [AddFile {
         src: base.join("alias/a/l"),
         dst: PathBuf::from("/x"),
+        bare: false,
     }];
     let result = stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root);
     let placed = fs::read_link(dest.join("x")).ok();
@@ -145,6 +148,7 @@ fn an_add_file_through_a_host_alias_of_the_root_reads_the_root() {
         let files = [AddFile {
             src,
             dst: PathBuf::from("/y"),
+            bare: false,
         }];
         let err = stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root)
             .unwrap_err();
@@ -174,6 +178,7 @@ fn an_add_file_dir_swapped_after_locate_is_not_judged_by_the_host() {
         let files = [AddFile {
             src: root.join("etc/app.conf"),
             dst: PathBuf::from("/etc/app.conf"),
+            bare: false,
         }];
         crate::resolver::FORCE_WALK.with(|force| force.set(walk));
         let mut hooks = AddFileHooks {
@@ -347,6 +352,7 @@ fn an_add_file_dir_swapped_before_the_copy_copies_no_host_byte() {
         let files = [AddFile {
             src: root.join("etc/app.conf"),
             dst: PathBuf::from("/etc/app.conf"),
+            bare: false,
         }];
         crate::resolver::FORCE_WALK.with(|force| force.set(walk));
         let mut hooks = AddFileHooks {
@@ -445,6 +451,7 @@ fn an_add_file_link_in_a_sysroot_keeps_its_value() {
         [("etc/app.conf", "/etc/app.conf"), ("top.conf", "/top.conf")].map(|(src, dst)| AddFile {
             src: root.join(src),
             dst: PathBuf::from(dst),
+            bare: false,
         });
     stage_added_files_in(&dest, &files, SymlinkMode::Preserve, "--add-file", &root).unwrap();
     assert_eq!(
@@ -3690,11 +3697,14 @@ fn add_file_spec_parses_both_forms() {
     let relocated = AddFile::parse("./app.conf:/etc/app.conf").unwrap();
     assert_eq!(relocated.src, PathBuf::from("./app.conf"));
     assert_eq!(relocated.dst, PathBuf::from("/etc/app.conf"));
+    assert!(!relocated.bare);
 
     // Bare SRC mirrors the host path, so /etc/motd lands at /etc/motd.
     let mirrored = AddFile::parse("/etc/motd").unwrap();
     assert_eq!(mirrored.src, PathBuf::from("/etc/motd"));
     assert_eq!(mirrored.dst, PathBuf::from("/etc/motd"));
+    assert!(mirrored.bare);
+    assert!(!AddFile::parse("/etc/motd:/etc/motd").unwrap().bare);
 
     // The split is on the LAST colon, so a colon in the source survives.
     let odd = AddFile::parse("./od:d.conf:/etc/app.conf").unwrap();
@@ -3738,6 +3748,7 @@ fn add_file_copies_sources_and_creates_parents() {
     let files = vec![AddFile {
         src: src.clone(),
         dst: PathBuf::from("/etc/app/deep/app.conf"),
+        bare: false,
     }];
     stage_added_files(&dest, &files, SymlinkMode::CopyAll).unwrap();
 
@@ -3763,6 +3774,7 @@ fn add_link(dest: &Path, src: PathBuf, at: &str, mode: SymlinkMode) -> Result<Ve
         &[AddFile {
             src,
             dst: PathBuf::from(at),
+            bare: false,
         }],
         mode,
     )
@@ -4206,10 +4218,12 @@ fn add_file_refuses_to_replace_something_already_staged() {
             AddFile {
                 src: a,
                 dst: PathBuf::from("/etc/app.conf"),
+                bare: false,
             },
             AddFile {
                 src: b.clone(),
                 dst: PathBuf::from("/etc/app.conf"),
+                bare: false,
             },
         ],
         SymlinkMode::CopyAll,
@@ -4231,6 +4245,7 @@ fn add_file_refuses_to_replace_something_already_staged() {
         &[AddFile {
             src: b,
             dst: PathBuf::from("/lib/libc.so.6"),
+            bare: false,
         }],
         SymlinkMode::CopyAll,
     )
@@ -4252,6 +4267,7 @@ fn add_file_fails_loud_on_a_directory_or_a_missing_source() {
         &[AddFile {
             src: dir,
             dst: PathBuf::from("/etc"),
+            bare: false,
         }],
         SymlinkMode::CopyAll,
     )
@@ -4264,6 +4280,7 @@ fn add_file_fails_loud_on_a_directory_or_a_missing_source() {
         &[AddFile {
             src: PathBuf::from("/dev/null"),
             dst: PathBuf::from("/etc/null"),
+            bare: false,
         }],
         SymlinkMode::CopyAll,
     )
@@ -4278,6 +4295,7 @@ fn add_file_fails_loud_on_a_directory_or_a_missing_source() {
         &[AddFile {
             src: tmp.path().join("nope.conf"),
             dst: PathBuf::from("/etc/nope.conf"),
+            bare: false,
         }],
         SymlinkMode::CopyAll,
     )
