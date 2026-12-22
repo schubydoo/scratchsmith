@@ -4,9 +4,9 @@ name: Knope Release
 # knope-prepare.yml from the `release` branch) merges, this workflow calls the
 # reusable release-binaries.yml, which BUILDS the static-musl release binaries (amd64 +
 # arm64), generates a CycloneDX SBOM of the crate's own dependency graph (syft over
-# Cargo.lock), and attests SLSA Build L3 provenance over checksums.txt. This file then
-# keyless-signs the checksums with cosign and stages the whole signed set into
-# dist/release-assets/. Only THEN does `knope release` run: with
+# Cargo.lock), and attests SLSA Build L3 provenance over checksums.txt. The `sign` job then
+# keyless-signs the checksums with cosign, and the `release` job stages the whole signed set
+# into dist/release-assets/ and checks it. Only THEN does `knope release` run: with
 # `assets` configured in knope.toml it creates the GitHub Release as a DRAFT,
 # uploads every asset, and un-drafts (publishes) — the git tag is created at
 # publish, so the release locks IMMUTABLE with its assets already attached (this is
@@ -20,7 +20,8 @@ name: Knope Release
 # release PR (head branch `release`), tagging the squash commit that landed on main.
 #
 # FAIL CLOSED: the staging gate aborts BEFORE `knope release` if any tarball,
-# signature, or the provenance bundle is missing — no tag, no image, nothing
+# signature, or the provenance bundle is missing, or if a tarball, the SBOM or
+# checksums.txt is not the one that was signed — no tag, no image, nothing
 # published. A half-built release never reaches the publish step.
 #
 # Verifying a published release asset:
@@ -75,16 +76,61 @@ jobs:
       # here, never the tag).
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
-  # Sign the checksums, stage every asset fail-closed, then publish via knope.
-  release:
-    name: Sign + publish
+  # Sign checksums.txt. This job can sign as the release, so it runs only cosign and the steps
+  # that move its files: no checkout, no App token, no knope (TASK-729). Keep it a plain job of
+  # this file. In a reusable workflow the certificate would name that file, and install.sh,
+  # action.yml and the docs would refuse it.
+  sign:
+    name: Sign the checksums
     needs: binaries
     if: ${{ needs.binaries.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write # cosign keyless (Fulcio OIDC); artifacts of this run need no permission
+    steps:
+      - name: Fetch the attested set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.binaries.outputs.artifact }}
+          path: release
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the checksums
+        run: |
+          set -euo pipefail
+          cd release
+          # The tarballs and SBOM must be the ones checksums.txt lists (and the provenance
+          # attests), or the signature would vouch for different bytes.
+          sha256sum -c --strict checksums.txt
+          # Keyless-sign the checksums (GitHub OIDC → Fulcio). One signature over
+          # checksums.txt transitively covers every tarball through its hash.
+          cosign sign-blob --bundle checksums.txt.sigstore.json checksums.txt --yes
+          # Verify what we just signed: a bundle cosign cannot read would otherwise
+          # ship green and only surface as a user bug report. The identity is this
+          # workflow on main: the merged release PR and the manual run both have that ref.
+          cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      # Only the signature. The release job takes the signed files from the attested set itself.
+      - name: Upload the signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signature
+          path: release/checksums.txt.sigstore.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Stage every asset fail-closed, check the signature, then publish via knope. No OIDC token.
+  release:
+    name: Publish
+    needs: [binaries, sign]
+    if: ${{ needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read # the App token (below) carries contents:write for the publish
-      id-token: write # cosign keyless (Fulcio OIDC)
     steps:
       # Short-lived scratchsmith-ci App token: its identity is what lets `knope
       # release`'s tag push trigger release.yml (a GITHUB_TOKEN-pushed tag would not,
@@ -114,25 +160,13 @@ jobs:
         with:
           name: ${{ needs.binaries.outputs.artifact }}
           path: release
+      - name: Fetch the signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signature
+          path: release
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign the checksums
-        run: |
-          set -euo pipefail
-          cd release
-          # The tarballs and SBOM must be the ones checksums.txt lists (and the provenance
-          # attests), or the signature would vouch for different bytes.
-          sha256sum -c --strict checksums.txt
-          # Keyless-sign the checksums (GitHub OIDC → Fulcio). One signature over
-          # checksums.txt transitively covers every tarball through its hash.
-          cosign sign-blob --bundle checksums.txt.sigstore.json checksums.txt --yes
-          # Verify what we just signed: a bundle cosign cannot read would otherwise
-          # ship green and only surface as a user bug report. The identity is this
-          # workflow on main: the merged release PR and the manual run both have that ref.
-          cosign verify-blob checksums.txt \
-            --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - name: Stage signed assets + fail-closed gate
         run: |
           set -euo pipefail
@@ -154,7 +188,19 @@ jobs:
           for f in checksums.txt checksums.txt.sigstore.json scratchsmith.intoto.jsonl; do
             [ -s "dist/release-assets/${f}" ] || { echo "::error::missing staged asset ${f}"; exit 1; }
           done
-          echo "staged $(find dist/release-assets -type f | wc -l) assets"
+          # knope uploads every file in the folder, so nothing else may be there.
+          total=$(find dist/release-assets -type f | wc -l)
+          [ "$total" -eq 6 ] || { echo "::error::expected 6 assets staged, found ${total}"; exit 1; }
+          # The staged files must be the ones that the sign job signed for: checksums.txt lists
+          # exactly these tarballs and this SBOM, and the signature is over this checksums.txt.
+          cd dist/release-assets
+          sha256sum scratchsmith-*.tar.gz scratchsmith-*.cdx.json | diff - checksums.txt \
+            || { echo "::error::the staged files are not the ones checksums.txt lists"; exit 1; }
+          cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          echo "staged and checked ${total} assets"
       - name: Install knope
         uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
         with:
