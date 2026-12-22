@@ -936,7 +936,8 @@ impl Resolution {
     ///
     /// A name with a slash that some object needs is followed by each path it was read as,
     /// unless it is an absolute path on the host.
-    pub(crate) fn missing_for_display(&self) -> String {
+    #[must_use]
+    pub fn missing_for_display(&self) -> String {
         // musl takes a name equal to its PT_INTERP as the loader and reads no file for it. The
         // walk lists a missing loader first.
         let no_loader = self.musl.is_some() && self.interpreter.is_none();

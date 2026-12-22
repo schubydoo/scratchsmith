@@ -1,5 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::ldcache::{TooManySonames, NAME_KEPT_MAX};
 
 // Fuzz the untrusted-ELF parsing path: arbitrary bytes -> dynamic-linking facts. Scratchsmith
 // is a "point it at any binary" tool, so a malformed ELF must return an error, never panic.
@@ -22,11 +23,11 @@ fuzz_target!(|data: &[u8]| {
     // finds, at any block size. TASK-605: it keeps the name's first NAME_KEPT_MAX bytes and its
     // length. It alone refuses a file with more than 65536 DT_SONAME entries to check, and the
     // read here never fails, so that is its only error.
-    use scratchsmith::ldcache::{TooManySonames, NAME_KEPT_MAX};
     for block in [3, 64, 4096] {
         let blocks =
             scratchsmith::ldcache::climbing_soname_read(data.len() as u64, block, |buf, at| {
-                buf.copy_from_slice(&data[at as usize..][..buf.len()]);
+                let at = usize::try_from(at).expect("an offset inside the input");
+                buf.copy_from_slice(&data[at..][..buf.len()]);
                 Ok(())
             });
         match blocks {
@@ -39,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
             }
             Err(err) => {
                 assert!(
-                    err.get_ref().is_some_and(|e| e.is::<TooManySonames>()),
+                    matches!(err.get_ref(), Some(e) if e.is::<TooManySonames>()),
                     "{err}"
                 );
                 // The file is read four ways at most (two widths, two byte orders), which find

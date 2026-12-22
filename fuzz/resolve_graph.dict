@@ -27,6 +27,11 @@
 "$ORIGIN:"
 "$ORIGIN/libs"
 "/opt/none:"
+# `$ORIGIN` at the start of a DT_NEEDED or --include name.
+"$ORIGIN/"
+"$ORIGIN/x.so"
+"${ORIGIN}/../x.so"
+"$ORIGIN/$LIB/x.so"
 # Entries ld.so does not search but the resolver does, which earn a note: a name glued to a
 # token, and a relative entry. A wholly empty string is the `Empty` entry above.
 "$ORIGINX"

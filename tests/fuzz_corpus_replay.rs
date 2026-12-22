@@ -9,9 +9,9 @@
 //!   `cd fuzz && cargo +nightly fuzz run parse_elf_info -- -max_total_time=60`
 //!   `cd .. && cargo llvm-cov --test fuzz_corpus_replay -- --ignored`
 //!
-//! Only the byte-in targets are replayable here; `resolve_graph` and `unpack_structured`
-//! take `Arbitrary`-structured input, so measure those with `cargo +nightly fuzz coverage`
-//! (also from `fuzz/`).
+//! Only the byte-in targets are replayable here; `resolve_graph`, `unpack_structured`,
+//! `ld_cache` and `walk_in_root` take `Arbitrary`-structured input, so measure those with
+//! `cargo +nightly fuzz coverage` (also from `fuzz/`).
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
@@ -78,6 +78,14 @@ fn replay_rpm_headers() {
 
 #[test]
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_rpm_rows() {
+    for b in corpus("rpm_rows") {
+        let _ = scratchsmith::rpm::row_fields(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_dpkg_output() {
     for b in corpus("dpkg_output") {
         let _ = scratchsmith::packages::parse_dpkg_output(&String::from_utf8_lossy(&b));
@@ -104,5 +112,13 @@ fn replay_glibc_versions() {
 fn replay_source_spec() {
     for b in corpus("source_spec") {
         let _ = scratchsmith::fetch::parse_source_spec(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_go_build_info() {
+    for b in corpus("go_build_info") {
+        let _ = scratchsmith::fetch::parse_build_info(&String::from_utf8_lossy(&b));
     }
 }
