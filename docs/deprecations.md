@@ -204,10 +204,10 @@ that is the same stream, so it holds the archive and then the warning.
 
 </summary>
 
-`pack --no-build` stages in a private folder in `$TMPDIR` (or `/tmp`). When it cannot make that folder,
-or a copy into it runs out of room, it stages in the output directory, as through 2.6.5. Then another
-user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
-directory belongs to them, its mode or default ACL lets them write there, or they can move it away.
+When `pack --no-build` has no [private folder with room](usage.md#stage-a-rootfs-directory-and-build-no-image),
+it stages in the output directory. Then another user can
+[change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the directory
+belongs to them, its mode or default ACL lets them write there, or they can move it away.
 
 </details>
 
