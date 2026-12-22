@@ -1402,6 +1402,32 @@ fn oci_archive_sink_writes_daemonless() {
     );
 }
 
+// TASK-711: skopeo unpacks the archive as the user that runs it.
+#[test]
+fn skopeo_reads_an_oci_archive_as_a_normal_user() {
+    if Command::new("skopeo").arg("--version").output().is_err() {
+        return skip_optional("no skopeo");
+    }
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("app.tar");
+    let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--oci-archive"])
+        .args([archive.as_path(), Path::new(fixture)])
+        .output()
+        .unwrap();
+    assert!(pack.status.success(), "{pack:?}");
+    let copy = Command::new("skopeo")
+        .arg("copy")
+        .arg(format!("oci-archive:{}", archive.display()))
+        .arg(format!("dir:{}", tmp.path().join("copy").display()))
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{copy:?}");
+}
+
 #[test]
 fn smoke_with_oci_archive_is_rejected() {
     let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
