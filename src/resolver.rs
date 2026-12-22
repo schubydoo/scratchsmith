@@ -624,7 +624,6 @@ pub struct ResolvedInterp {
 /// `--deny`/`--require` check, and by the error for unresolved names
 /// (`Resolution::missing_for_display`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[allow(clippy::struct_excessive_bools)] // each is its own fact about the edge
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
@@ -648,9 +647,8 @@ pub struct DepEdge {
     /// Whether `to` is a file found at the name as written, which glibc's loader does not open,
     /// because `opened` or `expanded` is another one.
     pub as_written: bool,
-    /// Whether `from` is an `--add-binary` file that keeps the directory of its host path in the
-    /// image, a `--sysroot` prefix included. The loader then expands `$ORIGIN` to that path.
-    pub keeps_host_dir: bool,
+    /// The `DST` of `from`, when that is an `--add-binary` file and this edge is `as_written`.
+    pub placed: Option<PathBuf>,
 }
 
 impl DepEdge {
@@ -758,6 +756,11 @@ pub(crate) struct StartFile {
     /// Whether it keeps the directory of its host path in the image, a `--sysroot` prefix
     /// included, as an `--add-binary` file with no `DST` does.
     pub(crate) keeps_host_dir: bool,
+    /// Whether the `$ORIGIN` check of `--add-binary` takes it only in that directory.
+    pub(crate) needs_host_dir: bool,
+    /// For an `--add-binary` file, the image paths that the loader opens for its needed names found
+    /// as written ([`Resolution::opened_elsewhere`]).
+    pub(crate) opens: Vec<PathBuf>,
 }
 
 /// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with
@@ -773,6 +776,8 @@ pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(Star
         object: Object { info, versions },
         pin: keep(held, &bytes, pin_cap()),
         keeps_host_dir: false,
+        needs_host_dir: false,
+        opens: Vec::new(),
     };
     Ok((start, bytes))
 }
@@ -994,8 +999,11 @@ impl Resolution {
                 return (e, paths, e.expanded.len());
             }
             let paths = e.origin_paths().into_iter().flatten();
+            // At its host path, a `--sysroot` prefix included, the loader expands `$ORIGIN` to that.
+            let placed = e.placed.as_deref();
+            let keeps_host_dir = placed.is_some_and(|dst| dst.parent() == e.from.parent());
             let in_image = |at: PathBuf| {
-                if e.keeps_host_dir {
+                if keeps_host_dir {
                     at
                 } else {
                     self.image_path(&at)
@@ -2818,9 +2826,8 @@ impl<'a> GlibcWalk<'a> {
         // Record the edge before the visited check, so a diamond or a repeat keeps its
         // edge even though the target is staged only once.
         let opened = at_origin(soname, &object.origin_dir);
-        let keeps_host_dir = self.keeps_host_dir && object.obj_path == self.root_path;
         let expanded = if opened.is_none() && names_token(soname) {
-            let origin_dir = if keeps_host_dir {
+            let origin_dir = if self.keeps_host_dir && object.obj_path == self.root_path {
                 object.origin_dir.clone()
             } else {
                 self.resolution.image_path(&object.origin_dir)
@@ -2840,7 +2847,7 @@ impl<'a> GlibcWalk<'a> {
                 .map_or(!expanded.is_empty(), |at| at != found),
             opened,
             expanded,
-            keeps_host_dir,
+            placed: None,
         });
         if !self.visited.insert(real.clone()) {
             return false;
@@ -3126,7 +3133,7 @@ impl Gap {
             if let Some(miss) = miss {
                 let _ = write!(
                     note,
-                    ". The image's ld.so cannot find `{}` either, because ldconfig does not \
+                    ". The image's ld.so cannot find `{}` through its cache either, because ldconfig does not \
                      cache it under that name: {miss}",
                     escape_for_display(soname)
                 );

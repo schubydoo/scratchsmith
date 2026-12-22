@@ -774,8 +774,11 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
             let refused = [Some(elsewhere), (!at_image).then_some(&*image)];
             for dst in refused.into_iter().flatten() {
                 let err = format!("{:#}", pack(src, dst).expect_err(name));
-                let hint = format!("`--add-binary {}:{}`", src.display(), place.display());
-                assert!(err.contains(&hint), "{name}: {err}");
+                let mut hint = format!("`--add-binary {}:{}`", src.display(), place.display());
+                if !at_image {
+                    hint += ", but the program can still fail to start there";
+                }
+                assert!(err.ends_with(&hint), "{name}: {err}");
             }
         }
         // The place with the prefix stays accepted, also where the program does not start. The
@@ -791,7 +794,7 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
 
 // TASK-737. A program that keeps the root's prefix in its place gets a warning that names the path the
 // loader opens from there, prefix included. The program starts with that file, and not with one at
-// the path without the prefix. A library of the program is the other way round (`y-f.so`), because
+// the path without the prefix. The warning names the program by its DST. A library of the program is the other way round (`y-f.so`), because
 // it is staged without the prefix.
 #[test]
 fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works() {
@@ -810,6 +813,7 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
     mirror_libraries(Path::new(bin), &root);
     let dir = root.join("opt/p");
     let library = |file: &str| dir.join(file).display().to_string();
+    let placed = dir.join("placed");
     for (prog, name, opened) in [
         ("p-f.so", "$ORIGIN/f.so", "p/f.so"),
         ("p-x-f.so", "$ORIGIN-x/f.so", "p-x/f.so"),
@@ -838,7 +842,7 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
             cc(&["-o", prog.to_str().unwrap(), &main, &y, link[0], link[1]]);
         }
         // The warnings of a pack, and the exit code of the program in the image.
-        let pack = |added: Option<&Path>| {
+        let pack = |flag: &str, added: Option<&Path>| {
             let out = base.join("out");
             let _ = std::fs::remove_dir_all(&out);
             let file = added.map(|at| format!("{}:{}", lib.display(), at.display()));
@@ -850,8 +854,9 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
                     &root,
                     Path::new("--add-binary"),
                 ])
-                .args([Path::new(&prog), Path::new(bin)])
-                .args(file.iter().flat_map(|file| ["--add-file", file]))
+                .arg(format!("{}:{}", prog.display(), placed.display()))
+                .arg(bin)
+                .args(file.iter().flat_map(|file| [flag, file]))
                 .output()
                 .unwrap();
             assert_eq!(packed.status.code(), Some(0), "{name}: {}", text(&packed));
@@ -859,7 +864,7 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
             let warnings = report["warnings"].as_array().unwrap().iter();
             let warnings: Vec<_> = warnings.filter(|w| w.to_string().contains(name)).collect();
             std::fs::create_dir_all(out.join("proc")).unwrap();
-            let ran = in_rootfs(&out, &prog).output().expect("run unshare");
+            let ran = in_rootfs(&out, &placed).output().expect("run unshare");
             let warnings: Vec<_> = warnings
                 .iter()
                 .map(|w| w.as_str().unwrap().into())
@@ -871,7 +876,7 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
         let (from, works, fails) = if of_library {
             (Path::new("/opt/p/liby.so"), plain, prefixed)
         } else {
-            (prog.as_path(), prefixed, plain)
+            (placed.as_path(), prefixed, plain)
         };
         let want = format!(
             "{} needs `{name}`, which the loader opens as \"{}\", and the image has no such file, \
@@ -879,10 +884,13 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
             from.display(),
             works.display()
         );
-        let warned: (Vec<String>, _) = (vec![want], Some(127));
-        assert_eq!(pack(None), warned);
-        assert_eq!(pack(Some(&fails)), warned);
-        assert_eq!(pack(Some(&works)), (vec![], Some(7)));
+        let (warnings, ran): (Vec<String>, _) = pack("--add-file", Some(&fails));
+        assert!(warnings.contains(&want), "{warnings:?}");
+        assert_eq!(ran, Some(127));
+        assert_eq!(pack("", None), (vec![want], Some(127)));
+        for flag in ["--add-file", "--add-binary"] {
+            assert_eq!(pack(flag, Some(&works)), (vec![], Some(7)));
+        }
     }
 }
 
@@ -1070,6 +1078,13 @@ fn a_sysroot_source_with_no_dst_is_announced_on_stderr() {
          prefix, so set DST to {mid} now"
     );
     let told = prefix_notice("--add-binary", &mid, &rest);
+    assert_eq!(got, (vec![told], none()));
+    // The image can also load this library through its ld.so.cache, so it does not need the prefix.
+    let both = format!("{root}/opt/both");
+    let both_lib = mid_lib.with_file_name("libf.so");
+    link_with(Path::new(&both), &both_lib, "libf.so", mid_path);
+    let got = pack(&root, "", &["--add-binary", &both]);
+    let told = prefix_notice("--add-binary", &both, &moves_to("/opt/both"));
     assert_eq!(got, (vec![told], none()));
 
     // A source outside the root, a host link into the root whose path without the prefix is the

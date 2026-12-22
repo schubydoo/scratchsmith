@@ -355,11 +355,7 @@ fn token_needs(resolution: &resolver::Resolution) -> Vec<TokenNeed> {
     let needs = resolution.opened_elsewhere();
     needs
         .map(|(e, paths, shown)| TokenNeed {
-            from: if e.keeps_host_dir {
-                e.from.clone()
-            } else {
-                resolution.image_path(&e.from)
-            },
+            from: (e.placed.clone()).unwrap_or_else(|| resolution.image_path(&e.from)),
             name: e.soname.clone(),
             paths,
             shown,
@@ -1062,14 +1058,23 @@ fn stage_requested_files(
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
+    // A program at the path with the prefix can open a library there, and the warning of
+    // `token_warnings` then names that DST.
+    let is_opened = |add: &AddFile| {
+        let at = |path: &Path| stager::staged_path(dest, path, false).ok();
+        let mut opens = added.iter().flat_map(|read| &read.opens);
+        !add.bare && opens.any(|path| at(path).is_some_and(|path| at(&add.dst) == Some(path)))
+    };
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
-    let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
+    let files = opts.add_files.iter();
+    let files = files.map(|add| (add, "--add-file", is_opened(add)));
     debug_assert_eq!(opts.add_binaries.len(), added.len());
-    let binaries = opts.add_binaries.iter().zip(added).map(|(add, read)| {
-        let needs_prefix = !resolver::origin_leads(&read.object.info);
-        (add, "--add-binary", needs_prefix)
-    });
+    let binaries = opts
+        .add_binaries
+        .iter()
+        .zip(added)
+        .map(|(add, read)| (add, "--add-binary", read.needs_host_dir || is_opened(add)));
     for (add, flag, needs_prefix) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
         if staged_meta(dest, &add.dst).is_none() {
@@ -1088,9 +1093,10 @@ fn stage_requested_files(
 }
 
 // The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
-// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
-// a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path with the prefix
-// (see `origin_fits`): there a DST with the prefix is right.
+// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so
+// only that one is a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path
+// with the prefix (see `origin_fits`), or a library that a program opens there: a DST with the
+// prefix is right.
 fn sysroot_prefix_warning(
     dest: &Path,
     root: &Path,

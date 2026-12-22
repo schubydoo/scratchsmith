@@ -4253,10 +4253,10 @@ fn a_noted_library_ldconfig_does_not_cache_is_named_as_unloadable() {
         vec![format!(
             "RUNPATH entry `lib` of {}: ld.so does not search this entry, because it reads a \
              relative entry against the working directory, not the object's directory. The \
-             image's ld.so cannot find `foo.so` either, because ldconfig does not cache it \
-             under that name: it caches only names that start with `lib` or `ld-` and hold \
+             image's ld.so cannot find `foo.so` through its cache either, because ldconfig does not cache \
+             it under that name: it caches only names that start with `lib` or `ld-` and hold \
              `.so`, or start with `ld.so.` or `ld64.so.`. The image's ld.so cannot find \
-             `libbar.so.1` either, because ldconfig does not cache it under that name: it \
+             `libbar.so.1` through its cache either, because ldconfig does not cache it under that name: it \
              lists the file by its SONAME `libbar.so.2`",
             printable(&exe)
         )]
