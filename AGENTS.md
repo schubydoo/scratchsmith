@@ -13,7 +13,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - **Workflow lint** (after a change to a workflow or a composite action, including the root `action.yml`): `uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck`. CI runs it in `security.yml` and adds `--online=strict`.
 - **Coverage**: `cargo llvm-cov --fail-under-lines 90`. Patch target 80%. Run **`/patch-coverage`** before every PR push. NOTE: `cargo llvm-cov --lib` understates `pack.rs`, because it skips the integration tests. Trust the codecov patch number.
 - **musl-static build**: `cargo zigbuild --target x86_64-unknown-linux-musl` checks the link (what CI's `build (static musl)` job runs; needs `cargo-zigbuild` and zig). The byte-reproducible shipped artifact comes from `scripts/build-release-binary.sh x86_64-unknown-linux-musl` (see `REPRODUCE.md`).
-- **MSRV**: 1.96. The `msrv` CI job builds with `toolchain: 1.96.0`. Release binaries use the toolchain pinned in `.github/actions/release-build/action.yml`, and every other `toolchain:` in CI pins the same value. Only the weekly `rust-stable-canary.yml` runs on `stable`. `scripts/check_rust_toolchains.py` (in the `lint` job) fails on any other value.
+- **MSRV**: 1.96. The `msrv` CI job builds with `toolchain: 1.96.0`. Release binaries use the toolchain pinned in `.github/actions/release-build/action.yml`, and every other `toolchain:` in CI pins the same value. Only the weekly `rust-stable-canary.yml` sets up `stable`. `scripts/check_rust_toolchains.py` (in the `lint` job) fails on any other value. It cannot see a job with no setup step (`audit · deny`, `rustsec-autofix.yml`), which runs cargo on the runner's own Rust.
 
 ## Architecture map
 

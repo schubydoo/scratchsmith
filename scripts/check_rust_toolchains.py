@@ -13,7 +13,7 @@ It reads every workflow and composite action, so a new file needs no entry here.
 a job that runs cargo with no setup step and so gets the runner's own Rust (``audit · deny`` in
 ci.yml, for example), a script that a step calls, or the fuzzing image (.clusterfuzzlite), which
 uses nightly on purpose. Stdlib only, so it reads YAML line by line, in the block style that
-these files use.
+these files use. A setup step in another style fails, because it cannot read the step's pin.
 
 Exit codes: ``0`` every toolchain is right; ``1`` one is not, and each is printed.
 """
@@ -45,7 +45,7 @@ KEY = re.compile(r"^(\s*)(- )?([\w-]+):(?:\s+(.*))?$")
 def check(name: str, text: str, want) -> tuple[list[str], int]:
     """Return the errors of one file and the number of its setup steps."""
     errors: list[str] = []
-    setups = 0
+    setups = mentions = 0
     job = section = key = ""
     key_indent = 0
     step: dict | None = None
@@ -70,6 +70,7 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
         line = re.sub(r"(^|\s)#.*$", "", raw)
         if not line.strip():
             continue
+        mentions += f"{SETUP}@" in line
         indent = len(line) - len(line.lstrip())
         match = KEY.match(line)
         # A deeper line belongs to the text of a `run:` or a `description:`, not to a new key.
@@ -91,11 +92,17 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
                         errors.append(f"{name}:{number}: use {SETUP}, not {value}")
             elif step and section == "with" and key in ("toolchain", "rust-toolchain"):
                 step[key] = value
-            if key in ("container", "image", "uses") and RUST_IMAGE.search(value):
+            image = key in ("container", "image") or (key == "uses" and value.startswith("docker://"))
+            if image and RUST_IMAGE.search(value):
                 errors.append(f"{name}:{number}: a rust image brings its own compiler: {value}")
         if (key == "run" or "RUSTUP_TOOLCHAIN" in key) and COMMAND.search(line):
             errors.append(f"{name}:{number}: only a setup step may pick a toolchain: {line.strip()}")
     end_step()
+    if mentions != setups:
+        errors.append(
+            f"{name}: {SETUP} is on {mentions} line(s), but the check could read {setups} setup "
+            "step(s): write each one as a block-style step with a plain `uses:` line"
+        )
     return errors, setups
 
 
