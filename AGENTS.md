@@ -24,7 +24,7 @@ CLI. See `README.md` for the product story and `CONTRIBUTING.md` for the flow.
 - `src/smoke.rs`: the `--smoke` run of the packed image and the checks on its outcome, plus the clap value parsers for `--label` and `--env`.
 - `src/registry.rs`: daemonless `--push`, the `index` subcommand (multi-arch image index) and `verify`'s digest lookup via `oci-client`. Docker-config auth includes the identity-token OAuth2 exchange.
 - `src/pack.rs`: orchestration. Delivery goes through a `Sink` enum (`Rootfs`/`EngineLoad`/`OciArchive`/`Push`). Most of its policy groups are private submodules in `src/pack/`: `add_binary` (what `--add-binary` may add), `target` (`--sysroot` and musl refusals, the strip choice), `glibc` (version gaps), `package_lookup` (`--packages` owners), `output` (the copy into `--output`), `locales` and `tag`.
-- `src/supplychain.rs`: SBOM (syft), scan (grype) + image signing/attestation and `verify`'s checks (cosign), shelled out. `run_traced` finds an archive that had no room in `$TMPDIR` in the trace log of syft and grype (TASK-781).
+- `src/supplychain.rs`: SBOM (syft), scan (grype) + image signing/attestation and `verify`'s checks (cosign), shelled out. `run_traced` reads the trace log of syft and grype for an archive that they could not unpack in `$TMPDIR` (TASK-781).
 - `src/packages.rs` + `src/rpm.rs`: `--packages`, which package owns each bundled file (dpkg, rpm), and the records for the SBOM and the image.
 - `src/watch.rs`: `pack --watch`.
 - `src/hooks.rs`: `[hooks]`, the user's commands before and after `pack`, run through `proc::run_streaming`.

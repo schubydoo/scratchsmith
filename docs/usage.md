@@ -744,11 +744,14 @@ mostly in code the program never links, and grype warns that it may report false
 
 syft and grype unpack archives, such as a jar, in `$TMPDIR`. They leave out one that does not fit, and
 still exit 0. So `pack` warns before they run if there is less room than four more copies of the tree
-and 16 MiB. It also looks in their log for an archive that had no room. That fails a pack with
-`--scan-fail-on` (exit code 1), and is a warning in the report without it.
+and 16 MiB.
 
-An archive that they cannot unpack for another reason, such as a missing `$TMPDIR`, does not fail the
-pack. The log shows no loss if your syft or grype is a script that changes `TMPDIR`.
+It also looks in their log for an archive that they could not unpack there, because of the room or
+for another reason, such as a missing or read-only `$TMPDIR`. If grype left out an archive, a pack
+with `--scan-fail-on` fails with exit code 1. In any other case, the report has a warning. For syft
+it is always a warning, because only grype decides the gate.
+
+The pack cannot see this if your syft or grype is a script that changes `TMPDIR`.
 
 ### Compress with UPX
 
@@ -2565,9 +2568,10 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`. scratchsmith
-[reads that log](#archives-that-need-room-in-tmpdir) and prints none of it, but a log file that you set
-in their configuration gets it too. If the tool fails, scratchsmith runs it once more without both, to
-quote its messages. Each run has the full time limit.
+[reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches its time limit, the
+error quotes only warnings and errors from it. A log file that you set in the configuration of syft
+or grype gets the whole log. It holds file names and that configuration, which can include a secret,
+such as a database URL with a password.
 
 <details markdown="1">
 <summary markdown="block">
@@ -2639,9 +2643,9 @@ These tools quote their messages in the error when they fail:
 A failed `--smoke` run quotes the container's messages the same way. The quote follows these
 rules:
 
-- It holds the last 20 lines of the messages.
+- It holds the last 20 lines of the messages. For syft and grype, these are only warnings and errors.
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
-  time limit, it holds the last 10 lines. For syft and grype, these are only warnings and errors.
+  time limit, it holds the last 10 lines.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -2714,8 +2718,9 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
-for `--packages`, a `pack go` build and what syft and grype unpack in directories under `$TMPDIR` (or `/tmp`) that only your user
-can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
-`--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
-pack that is killed can leave its directory behind, and an `--output` directory that is empty,
-partly filled, or complete but not yet scanned. Remove the output directory before you pack again.
+for `--packages`, a `pack go` build and what syft and grype unpack in directories under `$TMPDIR` (or
+`/tmp`) that only your user can open (mode 0700, and 0600 for the archive), whatever your umask. If
+there is no room, a `--no-build` pack
+[stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A pack that is killed
+can leave its directory behind, and an `--output` directory that is empty, partly filled, or complete
+but not yet scanned. Remove the output directory before you pack again.

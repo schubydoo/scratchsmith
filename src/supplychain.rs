@@ -52,8 +52,8 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`; without it syft names the staging directory. Returns whether syft left out an
-/// archive because `$TMPDIR` had no room to unpack it.
+/// version)`; without it syft names the staging directory. Returns why syft left out an archive, if
+/// it could not unpack one in `$TMPDIR`.
 ///
 /// # Errors
 ///
@@ -63,9 +63,9 @@ pub fn generate_sbom(
     format: SbomFormat,
     out: &Path,
     source: Option<(&str, Option<&str>)>,
-) -> Result<bool> {
+) -> Result<Option<Loss>> {
     let args = syft_args(rootfs, format, out, source);
-    run_cataloger(Tool::Syft, &args).map(|(_, lost)| lost)
+    run_cataloger(Tool::Syft, &args).map(|(_, loss)| loss)
 }
 
 fn syft_args(
@@ -315,8 +315,9 @@ impl ScanSummary {
     }
 }
 
-/// Scan the staged `rootfs` with grype and return the severity breakdown, and whether grype left
-/// out an archive because `$TMPDIR` had no room to unpack it. A missing grype is a clear error, never a silent skip. Gating is the caller's job (see `at_or_above`);
+/// Scan the staged `rootfs` with grype and return the severity breakdown, and why grype left out an
+/// archive, if it could not unpack one in `$TMPDIR`. A missing grype is a clear error, never a
+/// silent skip. Gating is the caller's job (see `at_or_above`);
 /// grype is run without `--fail-on`, so a non-zero exit is a real tool failure.
 ///
 /// Always the files, never an SBOM, even when `--sbom` wrote one (TASK-301). grype's own scan
@@ -327,9 +328,9 @@ impl ScanSummary {
 /// # Errors
 ///
 /// Fails when grype is missing, fails, runs past its time limit, or prints JSON of another shape.
-pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, bool)> {
-    let (out, lost) = run_cataloger(Tool::Grype, &grype_args(rootfs))?;
-    Ok((parse_grype(&out)?, lost))
+pub fn run_grype(rootfs: &Path) -> Result<(ScanSummary, Option<Loss>)> {
+    let (out, loss) = run_cataloger(Tool::Grype, &grype_args(rootfs))?;
+    Ok((parse_grype(&out)?, loss))
 }
 
 fn grype_args(rootfs: &Path) -> Vec<OsString> {
@@ -427,114 +428,212 @@ fn limit_for(tool: Tool) -> Duration {
     Duration::from_secs(minutes * 60)
 }
 
-// Run syft or grype. Returns its stdout, and whether it left out an archive for lack of room.
-fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, bool)> {
+/// Why syft or grype left out an archive: the error of the system in `$TMPDIR`, and what helps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    pub reason: &'static str,
+    /// The rest of a sentence, or empty.
+    pub hint: &'static str,
+}
+
+const MORE_ROOM: &str = ". Set TMPDIR to a writable directory with more room";
+const WRITABLE: &str = ". Set TMPDIR to a writable directory";
+// The errors of a write, wherever it is below `$TMPDIR`.
+const UNWRITTEN: [(&str, &str); 6] = [
+    ("no space left on device", MORE_ROOM),
+    ("disk quota exceeded", MORE_ROOM),
+    ("read-only file system", WRITABLE),
+    ("file too large", ""),
+    ("too many open files", ""),
+    ("input/output error", ""),
+];
+// The errors that count only for `$TMPDIR` itself and the tool's folder in it. Deeper, a damaged
+// archive can cause them too.
+const UNUSABLE: [(&str, &str); 3] = [
+    ("no such file or directory", WRITABLE),
+    ("permission denied", WRITABLE),
+    ("not a directory", WRITABLE),
+];
+
+// Run syft or grype. Returns its stdout, and why it left out an archive.
+fn run_cataloger(tool: Tool, args: &[OsString]) -> Result<(Vec<u8>, Option<Loss>)> {
     run_traced(tool.name(), args, &tool.install_hint(), limit_for(tool))
 }
 
-// syft and grype exit 0 when `$TMPDIR` has no room to unpack an archive, and only their trace log
-// (`-vvv`) tells it (TASK-781). That log also shows their configuration, so none of it is printed.
+// syft and grype exit 0 when they cannot unpack an archive in `$TMPDIR`, and only their trace log
+// (`-vvv`) tells it (TASK-781). That log also shows their configuration, so an error quotes only
+// its warnings and errors.
 fn run_traced(
     tool: &str,
     args: &[OsString],
     hint: &str,
     limit: Duration,
-) -> Result<(Vec<u8>, bool)> {
-    // With a directory of its own, whose name no file in the image can hold, the log has a path
-    // that only an error of the system names. Without one, `$TMPDIR` itself is that path.
+) -> Result<(Vec<u8>, Option<Loss>)> {
+    // A directory of its own has a name that no file in the image can hold. Without one, a file
+    // name can at most fail a gate: it cannot hide a loss.
     let own = crate::tempdir::private_tempdir(".tmp").ok();
     // The `.` keeps an empty `$TMPDIR`, which is the current directory, a path.
     let temp = own.as_ref().map_or_else(
         || std::env::temp_dir().join("."),
         |dir| dir.path().to_path_buf(),
     );
-    // As the tool writes it: Go drops a doubled `/`.
+    // The log can leave out a `.` or a doubled `/` of `TMPDIR`, so the tool gets the path without
+    // them. A path that does not resolve stands in the log as it is.
     let temp = std::fs::canonicalize(&temp).unwrap_or(temp);
     let mut command = Command::new(tool);
-    command.args(args).arg("-vvv");
+    command.args(args).arg("-vvv").env("TMPDIR", &temp);
     // `log.quiet` in the user's configuration would win over the flag.
     command.envs(["SYFT_LOG_QUIET", "GRYPE_LOG_QUIET"].map(|name| (name, "false")));
-    if own.is_some() {
-        command.env("TMPDIR", &temp);
-    }
-    let ran = run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp))?;
-    if ran.status.success() {
-        return Ok((ran.stdout, ran.lost));
-    }
-    // Once more as the user would run it, for an error without the trace. It also serves a version
-    // that does not take the flag.
-    let stdout = run_tool_within(tool, args, hint, Io::Captured, limit)?;
-    Ok((stdout, ran.lost))
+    run_to_end(command, tool, hint, Io::Captured, limit, Some(&temp))
 }
 
-// A log on its way through, and whether it tells of a write below `temp` that had no room.
-struct LossWatch<R> {
+// The trace log of syft or grype on its way through. It finds a loss in `temp`, and lets only the
+// warnings and errors pass, which is what the tool prints without `-vvv`.
+struct TraceLog<R> {
     log: R,
-    /// ` DIR/`, as in `write DIR/x: no space left on device`.
+    /// ` DIR`, as in `write DIR/x: no space left on device`.
     temp: Vec<u8>,
     recent: Vec<u8>,
-    lost: bool,
+    loss: Option<Loss>,
+    /// The start of a line, until it tells if the line passes.
+    head: Vec<u8>,
+    in_line: bool,
+    /// Whether the entry that the text belongs to is a warning or an error. `None` before the first
+    /// entry: a wrapper, or a tool that cannot start, prints plain text there.
+    quoted: Option<bool>,
+    out: Vec<u8>,
 }
 
-impl<R> LossWatch<R> {
+impl<R> TraceLog<R> {
     // The longest rest of an error after `temp`: a path, and the reason.
     const REST: usize = 8192;
+    // More than `[0012] DEBUG`, also behind the time that a wrapper can put before it.
+    const HEAD: usize = 64;
 
     fn new(log: R, temp: &Path) -> Self {
-        let temp = [b" ", temp.as_os_str().as_bytes(), b"/"].concat();
+        let temp = temp.as_os_str().as_bytes();
+        let temp = temp.strip_suffix(b"/").unwrap_or(temp);
         Self {
             log,
-            temp,
+            temp: [b" ", temp].concat(),
             recent: Vec::new(),
-            lost: false,
+            loss: None,
+            head: Vec::new(),
+            in_line: false,
+            quoted: None,
+            out: Vec::new(),
         }
     }
 
     // Not by line: the path ends in a name from the image, which can hold a line break.
     fn look(&mut self, new: &[u8]) {
-        const NO_ROOM: [&[u8]; 2] = [b": no space left on device", b": disk quota exceeded"];
         self.recent.extend_from_slice(new);
-        let holds = |text: &[u8], part: &[u8]| text.windows(part.len()).any(|w| w == part);
         let mut paths = self.recent.windows(self.temp.len()).enumerate();
-        self.lost = paths.any(|(at, w)| {
-            let rest = &self.recent[at..];
-            let rest = &rest[..rest.len().min(self.temp.len() + Self::REST)];
-            w == self.temp && NO_ROOM.iter().any(|reason| holds(rest, reason))
+        self.loss = paths.find_map(|(at, w)| {
+            let (before, rest) = self.recent.split_at(at);
+            let rest = rest.strip_prefix(w).filter(|_| w == self.temp)?;
+            loss_at(before, &rest[..rest.len().min(Self::REST)])
         });
-        let keep = self.temp.len() + Self::REST;
+        // With the ` mkdir` before the path.
+        let keep = self.temp.len() + Self::REST + 8;
         self.recent.drain(..self.recent.len().saturating_sub(keep));
+    }
+
+    fn pass(&mut self, new: &[u8]) {
+        for part in new.split_inclusive(|b| *b == b'\n') {
+            let ends = part.ends_with(b"\n");
+            if self.in_line {
+                self.emit(part);
+            } else {
+                self.head.extend_from_slice(part);
+                if ends || self.head.len() >= Self::HEAD {
+                    self.settle();
+                }
+            }
+            self.in_line = self.head.is_empty() && !ends;
+        }
+    }
+
+    fn settle(&mut self) {
+        let head = std::mem::take(&mut self.head);
+        self.quoted = quoted(&String::from_utf8_lossy(&head), self.quoted);
+        self.emit(&head);
+    }
+
+    fn emit(&mut self, text: &[u8]) {
+        if self.quoted != Some(false) {
+            self.out.extend_from_slice(text);
+        }
     }
 }
 
-impl<R: Read> Read for LossWatch<R> {
+// The loss that the log tells of, with ` DIR` between `before` and `rest`.
+fn loss_at(before: &[u8], rest: &[u8]) -> Option<Loss> {
+    let text = String::from_utf8_lossy(rest);
+    let loss = |(reason, hint): &(&'static str, &'static str)| Loss { reason, hint };
+    let told = |(reason, _): &&(&str, &str)| text.contains(&format!(": {reason}"));
+    // `stat DIR: no such file or directory`, `mkdir DIR/syft-cataloger-1: permission denied`
+    let folder = text
+        .strip_prefix("/syft-")
+        .filter(|_| before.ends_with(b"mkdir"));
+    let folder = folder.and_then(|rest| rest.split_once(':'));
+    let folder = folder.filter(|(name, _)| !name.contains('/'));
+    let own = text.strip_prefix(':').or(folder.map(|(_, why)| why));
+    let own = own.and_then(|why| {
+        let mut all = UNWRITTEN.iter().chain(&UNUSABLE);
+        all.find(|(reason, _)| why.trim_start().starts_with(reason))
+    });
+    let below = || text.starts_with('/').then(|| UNWRITTEN.iter().find(told))?;
+    own.or_else(below).map(loss)
+}
+
+// `TraceLog::quoted` for the line that starts with `head`, after `before`.
+fn quoted(head: &str, before: Option<bool>) -> Option<bool> {
+    // Old versions color the log always.
+    let mut parts = head.split("\x1b[");
+    let first = parts.next().unwrap_or_default().to_string();
+    let plain = parts.fold(first, |plain, part| {
+        plain + part.split_once('m').map_or("", |(_, text)| text)
+    });
+    // `[0012]  WARN text`. A line without that belongs to the entry before.
+    let entry = plain.strip_prefix('[').and_then(|l| l.split_once(']'));
+    if let Some((_, said)) = entry.filter(|(secs, _)| secs.parse::<u32>().is_ok()) {
+        let said = said.trim_start();
+        return Some(["WARN", "ERROR"].iter().any(|l| said.starts_with(l)));
+    }
+    // A log in a form that is not known here passes nothing, as it can hold a secret.
+    let is_log = plain.starts_with('{')
+        || ["TRACE", "DEBUG", "INFO", "level"]
+            .iter()
+            .any(|part| plain.contains(part));
+    before.or(is_log.then_some(false))
+}
+
+impl<R: Read> Read for TraceLog<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.log.read(buf)?;
-        if !self.lost {
-            self.look(&buf[..n]);
+        while self.out.is_empty() {
+            let n = self.log.read(buf)?;
+            if n == 0 && self.head.is_empty() {
+                return Ok(0);
+            }
+            if n == 0 {
+                self.settle();
+                continue;
+            }
+            if self.loss.is_none() {
+                self.look(&buf[..n]);
+            }
+            self.pass(&buf[..n]);
         }
+        let n = self.out.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.out[..n]);
+        self.out.drain(..n);
         Ok(n)
     }
 }
 
-// The warnings and errors in a trace log, which is what syft and grype print without `-vvv`.
-fn without_trace(log: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(log);
-    let mut keep = false;
-    let kept = text.split_inclusive('\n').filter(|line| {
-        // `[0012]  WARN text`. A line without that belongs to the one before.
-        let entry = line.strip_prefix('[').and_then(|l| l.split_once(']'));
-        if let Some((_, said)) = entry.filter(|(secs, _)| secs.parse::<u32>().is_ok()) {
-            keep = ["WARN ", "ERROR "]
-                .iter()
-                .any(|l| said.trim_start().starts_with(l));
-        }
-        keep
-    });
-    kept.collect::<String>().into_bytes()
-}
-
-// As `run_tool`, but returns captured stdout. A run past `limit` is killed and reported, naming the tool and
-// the limit. A stalled tool otherwise blocks the pack with no output at all.
+// As `run_tool`, but returns captured stdout. A run past `limit` is killed and reported, naming the
+// tool and the limit. A stalled tool otherwise blocks the pack with no output at all.
 fn run_tool_within(
     tool: &str,
     args: &[OsString],
@@ -565,34 +664,10 @@ fn run_command_within(
     io: Io,
     limit: Duration,
 ) -> Result<Vec<u8>> {
-    let ran = run_to_end(command, tool, hint, io, limit, None)?;
-    if !ran.status.success() {
-        match io {
-            Io::Captured => {
-                let said = crate::proc::quote_output(&ran.stderr, crate::proc::QUOTED_LINES);
-                // With `fail-on-severity` in its own config, grype prints its report and exits 2.
-                // That is a gate, on a tree that it could read.
-                let reported = ran.stdout.trim_ascii_start().starts_with(b"{");
-                let retry = (!reported).then_some(tool);
-                return Err(tool_failed(retry, anyhow!("{tool} failed:{said}")));
-            }
-            Io::Terminal => bail!("{tool} failed ({}); its messages are above", ran.status),
-        }
-    }
-    Ok(ran.stdout)
+    run_to_end(command, tool, hint, io, limit, None).map(|(stdout, _)| stdout)
 }
 
-// A tool that ended by itself.
-struct Ran {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    /// Whether its log told of a loss below `temp`.
-    lost: bool,
-}
-
-// `temp` marks a run whose stderr is a trace log: look there for a loss in that directory, and
-// quote only its warnings and errors.
+// Returns stdout. `temp` marks a run whose stderr is a trace log: see `TraceLog`.
 fn run_to_end(
     mut command: Command,
     tool: &str,
@@ -600,7 +675,7 @@ fn run_to_end(
     io: Io,
     limit: Duration,
     temp: Option<&Path>,
-) -> Result<Ran> {
+) -> Result<(Vec<u8>, Option<Loss>)> {
     command.stdout(Stdio::piped());
     match io {
         Io::Captured => command.stdin(Stdio::null()).stderr(Stdio::piped()),
@@ -640,10 +715,10 @@ fn run_to_end(
         std::thread::spawn(move || {
             let kept = crate::proc::STDERR_KEPT;
             let Some(temp) = traced else {
-                return (crate::proc::read_tail(pipe, kept), false);
+                return (crate::proc::read_tail(pipe, kept), None);
             };
-            let mut log = LossWatch::new(pipe, &temp);
-            (crate::proc::read_tail(&mut log, kept), log.lost)
+            let mut log = TraceLog::new(pipe, &temp);
+            (crate::proc::read_tail(&mut log, kept), log.loss)
         })
     });
     let stderr = stderr.unwrap_or_else(|| std::thread::spawn(Default::default));
@@ -660,10 +735,7 @@ fn run_to_end(
             std::thread::sleep(Duration::from_millis(10));
         }
         if stderr.is_finished() {
-            let (mut said, _) = stderr.join().unwrap_or_default();
-            if temp.is_some() {
-                said = without_trace(&said);
-            }
+            let (said, _) = stderr.join().unwrap_or_default();
             if !said.trim_ascii().is_empty() {
                 msg = format!(
                     "{msg}; its last messages:{}",
@@ -674,13 +746,21 @@ fn run_to_end(
         return Err(tool_failed(None, anyhow!(msg)));
     };
     let stdout = stdout.join().unwrap_or_default();
-    let (stderr, lost) = stderr.join().unwrap_or_default();
-    Ok(Ran {
-        status,
-        stdout,
-        stderr,
-        lost,
-    })
+    let (stderr, loss) = stderr.join().unwrap_or_default();
+    if !status.success() {
+        match io {
+            Io::Captured => {
+                let said = crate::proc::quote_output(&stderr, crate::proc::QUOTED_LINES);
+                // With `fail-on-severity` in its own config, grype prints its report and exits 2.
+                // That is a gate, on a tree that it could read.
+                let reported = stdout.trim_ascii_start().starts_with(b"{");
+                let retry = (!reported).then_some(tool);
+                return Err(tool_failed(retry, anyhow!("{tool} failed:{said}")));
+            }
+            Io::Terminal => bail!("{tool} failed ({status}); its messages are above"),
+        }
+    }
+    Ok((stdout, loss))
 }
 
 // How much of a stopped tool's stderr goes into the error.
@@ -916,31 +996,80 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out).trim(), "scratchsmith");
     }
 
-    // What a `LossWatch` for `/t/.tmpAb` says of `log`, read in steps of `step` bytes.
-    fn tells_loss(log: &[u8], step: usize) -> bool {
-        let mut watch = LossWatch::new(log, Path::new("/t/.tmpAb"));
-        let mut chunk = vec![0; step];
-        while watch.read(&mut chunk).unwrap() > 0 {
-            assert!(watch.recent.len() <= watch.temp.len() + LossWatch::<&[u8]>::REST);
+    // The reason of the loss that a `TraceLog` for `/t/.tmpAb` finds in `log`, and what it lets
+    // pass, read in steps of `step` bytes.
+    fn read_log(log: &[u8], step: usize) -> (Option<&'static str>, String) {
+        let mut trace = TraceLog::new(log, Path::new("/t/.tmpAb"));
+        let (mut chunk, mut passed) = (vec![0; step], Vec::new());
+        loop {
+            let n = trace.read(&mut chunk).unwrap();
+            assert!(trace.recent.len() < trace.temp.len() + TraceLog::<&[u8]>::REST + 9);
+            if n == 0 {
+                break;
+            }
+            passed.extend_from_slice(&chunk[..n]);
         }
-        watch.lost
+        let passed = String::from_utf8(passed).unwrap();
+        (trace.loss.map(|loss| loss.reason), passed)
     }
 
     #[test]
     fn a_loss_is_found_in_the_log_wherever_it_is_cut() {
         let quota = format!("mkdir /t/.tmpAb/{}: disk quota exceeded", "x".repeat(4096));
-        for error in [
+        for (error, reason) in [
             // syft 1.51, with a line break in the name of the archive.
-            "error=unable to copy archive: write /t/.tmpAb/syft-1/archive-a\n[0000] TRACE b.jar: \
-             no space left on device location=/app/a\n[0000] TRACE b.jar",
-            "error=failed to read archive entry: write /t/.tmpAb/c/x.jar-31: no space left on device",
-            &quota,
+            (
+                "error=unable to copy archive: write /t/.tmpAb/syft-1/archive-a\n[0000] TRACE \
+                 b.jar: no space left on device location=/app/a\n[0000] TRACE b.jar",
+                "no space left on device",
+            ),
+            (
+                "error=failed to read archive entry: write /t/.tmpAb/c/x.jar-31: no space left on \
+                 device",
+                "no space left on device",
+            ),
+            (&*quota, "disk quota exceeded"),
+            (
+                "error=write /t/.tmpAb/syft-1/x: file too large",
+                "file too large",
+            ),
+            (
+                "error=open /t/.tmpAb/syft-1/x: too many open files",
+                "too many open files",
+            ),
+            (
+                "error=write /t/.tmpAb/c/x.jar: input/output error",
+                "input/output error",
+            ),
+            (
+                "error=mkdir /t/.tmpAb/syft-1: permission denied x",
+                "permission denied",
+            ),
+            (
+                "error=mkdir /t/.tmpAb/syft-1: not a directory x",
+                "not a directory",
+            ),
+            (
+                "error=mkdir /t/.tmpAb/syft-1: read-only file system",
+                "read-only file system",
+            ),
+            (
+                "dir: stat /t/.tmpAb: no such file or directory location=/app/a",
+                "no such file or directory",
+            ),
         ] {
             let log = format!("{}\n{error}\n{}", "a".repeat(9000), "b".repeat(20_000));
-            for step in [1, 7, 8192, 100_000] {
-                assert!(tells_loss(log.as_bytes(), step), "{step}: {error}");
+            for step in [61, 8192, 100_000] {
+                let found = read_log(log.as_bytes(), step).0;
+                assert_eq!(found, Some(reason), "{step}: {error}");
             }
         }
+        let mut root = TraceLog::new(
+            &b"write /syft-1/x: no space left on device"[..],
+            "/".as_ref(),
+        );
+        root.read_to_end(&mut Vec::new()).unwrap();
+        assert!(root.loss.is_some());
     }
 
     #[test]
@@ -949,40 +1078,79 @@ mod tests {
             "path=/app/x: no space left on device.jar",
             "path=/app/write /t/.tmpXy/x: no space left on device",
             "error=open /cache/x: no space left on device",
+            "error=stat /t/.tmpAbc: no such file or directory",
             // A broken archive with such a name.
             "for zip=\"/t/.tmpAb/c/archive-x\": zip: checksum error location=/x: no space left on device",
-            "error=write /t/.tmpAb/c/x.jar: input/output error",
+            // What is in the archive.
+            "error=open /t/.tmpAb/syft-1/c/x: permission denied",
+            "error=mkdir /t/.tmpAb/syft-1/c/x: permission denied",
+            "error=open /t/.tmpAb/syft-1/c/x: no such file or directory",
+            // The download of the database.
+            "error=mkdir /t/.tmpAb/grype-scratch1: permission denied",
         ] {
-            assert!(!tells_loss(line.as_bytes(), 8192), "{line}");
+            assert_eq!(read_log(line.as_bytes(), 8192).0, None, "{line}");
         }
     }
 
-    fn traced(script: &str, limit: u64) -> Result<(Vec<u8>, bool)> {
+    #[test]
+    fn only_warnings_and_errors_pass_the_trace() {
+        let filler = "x".repeat(200);
+        let config = "[0000] DEBUG config:\n\x1b[35m  key: hunter2\n";
+        let kept = [
+            &format!("plain {filler}\nno luck\n"),
+            &format!("[0000]  WARN {filler}\n"),
+            "[0001] ERROR \x1b[31mno answer\nfrom \x1b[0mit\n",
+            // syft 0.84 always colors it.
+            "\x1b[0;90m[0002]\x1b[0m \x1b[0;33m WARN\x1b[0m slow\n",
+            "[0002] ERROR end",
+        ];
+        let color = "\x1b[0;90m[0000]\x1b[0m \x1b[0;34mDEBUG\x1b[0m config:\n  key: hunter2\n";
+        let log = kept.join(&format!("{config}{color}[0001] TRACE hunter2 {filler}\n"));
+        for step in [1, 7, 63, 64, 8192] {
+            assert_eq!(read_log(log.as_bytes(), step).1, kept.concat(), "{step}");
+        }
+        // Forms that syft and grype do not use here.
+        for first in [
+            "2026-12-22T14:08:06.123456789Z [0000] DEBUG config:",
+            r#"{"msg":"config:"}"#,
+            "time=1 level=debug msg=config:",
+        ] {
+            let log = format!("no luck\n{first}\n  key: hunter2\n");
+            assert_eq!(read_log(log.as_bytes(), 8192).1, "no luck\n", "{first}");
+        }
+    }
+
+    fn traced(script: &str, limit: u64) -> Result<(Vec<u8>, Option<Loss>)> {
         let args = ["-c", script, "sh"].map(OsString::from);
         run_traced("sh", &args, "hint", Duration::from_secs(limit))
     }
 
-    // TASK-781: the error of a failed tool is the one that it prints without the trace.
+    // TASK-781: an early message counts too, although the trace after it is longer than what
+    // `read_tail` holds.
     #[test]
-    fn a_failed_tool_is_quoted_without_its_trace() {
-        let fails = r#"[ "$1" = -vvv ] && echo "[0000] DEBUG token: hunter2" >&2
-echo "[0000] ERROR no such thing" >&2; exit 1"#;
-        let err = traced(fails, 60).unwrap_err().to_string();
-        assert_eq!(err, "sh failed: [0000] ERROR no such thing");
-        // A version without the flag, and one that found no room with it.
-        let old = r#"[ "$1" = -vvv ] || { echo out; exit 0; }"#;
-        assert_eq!(
-            traced(&format!("{old}; exit 1"), 60).unwrap(),
-            (b"out\n".into(), false)
+    fn a_failed_tool_runs_once_and_is_quoted_without_its_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = tmp.path().join("calls");
+        let fails = format!(
+            r#"echo "$1" >> '{}'
+echo "[0000]  WARN early
+[0000] DEBUG token: hunter2" >&2
+yes "[0000] TRACE hunter2" | head -n 20000 >&2
+echo "[0001] ERROR no such thing" >&2; exit 1"#,
+            calls.display()
         );
-        let lost = format!("{old}\necho \"write $TMPDIR/x: no space left on device\" >&2; exit 1");
-        assert!(traced(&lost, 60).unwrap().1);
+        let err = traced(&fails, 60).unwrap_err();
+        assert!(has_retry(&err));
+        assert_eq!(
+            err.to_string(),
+            "sh failed:\n  | [0000]  WARN early\n  | [0001] ERROR no such thing"
+        );
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "-vvv\n");
     }
 
     #[test]
     fn a_stalled_tool_is_quoted_without_its_trace() {
         let stalls = r"cat >&2 <<'E'
-a line of a cut entry
 [0000]  WARN slow mirror
 [0000] DEBUG config:
   token: hunter2

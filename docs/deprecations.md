@@ -277,7 +277,7 @@ seven groups, by what the case is about:
 |---|---|---|
 | [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
 | [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
-| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with an archive that had no room, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
+| [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, `--scan-fail-on` with an archive that grype could not unpack, `--oci-archive` to a stream in GitHub Actions, and an `--output` directory that changes while `pack` runs |
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, tar headers, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
@@ -382,7 +382,7 @@ release is under each of them, with the part that changed.
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
     - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
-    - [`--scan-fail-on` with an archive that had no room](#scan-fail-on-archive-without-room)
+    - [`--scan-fail-on` with an archive that grype could not unpack](#scan-fail-on-archive-not-unpacked)
     - [An `--output` directory that something else changes while `pack` runs](#output-directory-that-changes-while-pack-runs)
     - [An OCI archive with a PAX global header after an extension header](#an-oci-archive-with-a-pax-global-header-after-an-extension-header)
     - [A PAX global header between an extension header and its entry](#a-pax-global-header-between-an-extension-header-and-its-entry)
@@ -704,8 +704,9 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with an archive that had no
-room, about `--oci-archive` to a stream, and about the `--output` directory of `--no-build`.
+These cases are about `--smoke`, about `--scan-fail-on` with `--upx` or with an archive that
+grype could not unpack, about `--oci-archive` to a stream, and about the `--output` directory of
+`--no-build`.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -754,17 +755,18 @@ from syft, so until 3.0 its gate may also miss crates. Drop `--upx` for such a p
 
 </details>
 
-<details markdown="1" id="scan-fail-on-archive-without-room">
+<details markdown="1" id="scan-fail-on-archive-not-unpacked">
 <summary markdown="block">
 
-#### `--scan-fail-on` with an archive that had no room
+#### `--scan-fail-on` with an archive that grype could not unpack
 
 </summary>
 
-syft and grype leave out an archive that they [have no room to unpack](usage.md#archives-that-need-room-in-tmpdir),
-and exit 0. Through 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now
-the pack exits `1`. Set `TMPDIR` to a directory with more room. The gate never saw that library, so no
-working gate depends on that pass.
+grype leaves out an archive that it [cannot unpack in `$TMPDIR`](usage.md#archives-that-need-room-in-tmpdir),
+and exits 0. Through 2.6.5, `--scan-fail-on` then passed an image with a vulnerable library in it. Now
+the pack exits `1`. This applies when `$TMPDIR` has too little room, and when it is missing or
+read-only with `--no-build`. Set `TMPDIR` to a writable directory with more room. The gate never saw
+that library, so no working gate depends on that pass.
 
 </details>
 

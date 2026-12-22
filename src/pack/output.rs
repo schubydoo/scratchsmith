@@ -468,7 +468,7 @@ impl<'a> Output<'a> {
         rootfs: &Path,
         req: &SbomRequest,
         source: Option<(&str, Option<&str>)>,
-    ) -> Result<bool> {
+    ) -> Result<Option<supplychain::Loss>> {
         let name = self.path.to_string_lossy();
         let source = source.or(Some((&name, None)));
         let image_path = self.image_path(&req.path);
@@ -484,17 +484,17 @@ impl<'a> Output<'a> {
         } else {
             req.path.clone()
         };
-        let lost = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
+        let loss = supplychain::generate_sbom(rootfs, req.format, &file, source)?;
         let writing = || SbomFile(printable(&req.path));
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
         let sbom = self.named_in_sbom(sbom, rootfs)?;
         let Some(image) = image_path else {
             if private {
                 self.pending.replace(Some((req.path.clone(), sbom)));
-                return Ok(lost);
+                return Ok(loss);
             }
             std::fs::write(&req.path, sbom).with_context(writing)?;
-            return Ok(lost);
+            return Ok(loss);
         };
         stager::write_into(rootfs, &image, sbom.as_bytes())?;
         // syft made its file with the umask.
@@ -502,7 +502,7 @@ impl<'a> Output<'a> {
         let staged = stager::staged_path(rootfs, &image, false)?;
         std::fs::set_permissions(&staged, mode)
             .with_context(|| format!("writing {}", printable(&staged)))?;
-        Ok(lost)
+        Ok(loss)
     }
 
     // `sbom` with the file paths in the output directory. The id of its subject, which syft makes
@@ -619,10 +619,11 @@ pub(super) fn shown_temp_dir() -> String {
     printable(&temp)
 }
 
-/// Whether `why`, from a stage that was given up, says that `$TMPDIR` is unusable or too small.
+/// Whether `why`, from a stage that was given up, says that `$TMPDIR` is unusable or too small. The
+/// failure of a tool does not.
 pub(super) fn is_about_temp_dir(why: &anyhow::Error) -> bool {
     use StageInPlace::{Copy, Same, Taken};
-    !matches!(why.downcast_ref(), Some(Same | Taken | Copy))
+    tool_failure(why).is_none() && !matches!(why.downcast_ref(), Some(Same | Taken | Copy))
 }
 
 /// The warning when `$TMPDIR` has too little room for syft and grype, which read `rootfs`.

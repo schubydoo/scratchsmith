@@ -23,7 +23,7 @@ use crate::report::{PackReport, Timings};
 use crate::resolver::{self, Libc, Root, StartFile, Sysroot};
 use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
-use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
+use crate::supplychain::{self, Loss, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -32,35 +32,39 @@ use std::time::Instant;
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path and whether syft left out
-// an archive. A rootfs that goes to `output` has an SBOM that names that directory, not the private
+// Generate the SBOM of the staged rootfs if requested, returning its path and why syft left out an
+// archive. A rootfs that goes to `output` has an SBOM that names that directory, not the private
 // folder.
 fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     output: Option<&Output>,
-) -> Result<(Option<PathBuf>, bool)> {
+) -> Result<(Option<PathBuf>, Option<Loss>)> {
     let Some(req) = sbom else {
-        return Ok((None, false));
+        return Ok((None, None));
     };
     let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
-    let lost = match output {
+    let loss = match output {
         Some(output) => output.sbom(rootfs, req, named)?,
         None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
     };
-    Ok((Some(req.path.clone()), lost))
+    Ok((Some(req.path.clone()), loss))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
 // `--sbom` wrote an SBOM, so the Go findings count only code the program links (see
 // `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
-// before anything is delivered. Also returns whether grype left out an archive.
-fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<(Option<ScanSummary>, bool)> {
+// before anything is delivered. A gate must not pass what grype did not see, so an
+// archive that it left out is an error too, and else a warning (TASK-781, decision-155).
+fn maybe_scan(
+    rootfs: &Path,
+    scan: Option<&ScanRequest>,
+) -> Result<(Option<ScanSummary>, Option<String>)> {
     let Some(req) = scan else {
-        return Ok((None, false));
+        return Ok((None, None));
     };
-    let (summary, lost) = supplychain::run_grype(rootfs)?;
+    let (summary, loss) = supplychain::run_grype(rootfs)?;
     if let Some(threshold) = req.fail_on {
         let n = summary.at_or_above(threshold);
         if n > 0 {
@@ -75,28 +79,20 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<(Option<ScanS
             );
         }
     }
-    Ok((Some(summary), lost))
+    let left_out = loss.map(|loss| lost_archive("grype", "scan", loss));
+    if let (Some(why), Some(_)) = (&left_out, req.fail_on) {
+        bail!("--scan-fail-on cannot pass this pack: {why}");
+    }
+    Ok((Some(summary), left_out))
 }
 
-// What to say when syft (`sbom`) or grype (`scan`) had no room to unpack an archive, which neither
-// takes for a failure. A gate must not pass what it did not see, so with `gated` it is an error
-// (TASK-781, decision-155).
-fn lost_archive(sbom: bool, scan: bool, gated: bool) -> Result<Option<String>> {
-    let (tools, does) = match (sbom, scan) {
-        (false, false) => return Ok(None),
-        (true, false) => ("syft", "the SBOM does"),
-        (false, true) => ("grype", "the scan does"),
-        (true, true) => ("syft and grype", "the SBOM and the scan do"),
-    };
-    let lost = format!(
-        "{tools} had no room in {} to unpack an archive, so {does} not cover all files. Set \
-         TMPDIR to a writable directory with more room",
-        output::shown_temp_dir()
-    );
-    if gated {
-        bail!("--scan-fail-on cannot pass this pack: {lost}");
-    }
-    Ok(Some(lost))
+fn lost_archive(tool: &str, what: &str, loss: Loss) -> String {
+    format!(
+        "{tool} could not unpack an archive in {} ({}), so the {what} does not cover all files{}",
+        output::shown_temp_dir(),
+        loss.reason,
+        loss.hint
+    )
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -1116,13 +1112,13 @@ fn finish_staging(
         }
         _ => None,
     };
-    let ((sbom, sbom_lost), ms) =
+    let ((sbom, loss), ms) =
         timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
-    let ((scan, scan_lost), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    warnings.extend(loss.map(|loss| lost_archive("syft", "SBOM", loss)));
+    let ((scan, left_out), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
-    let gated = opts.scan.is_some_and(|req| req.fail_on.is_some());
-    warnings.extend(lost_archive(sbom_lost, scan_lost, gated)?);
+    warnings.extend(left_out);
     Ok(Finished {
         extras,
         owners: found,

@@ -4764,22 +4764,23 @@ case "$*" in */small/*) cat /dev/zero > "$TMPDIR/../full" 2> /dev/null || :;; es
     }
 }
 
-// syft and grype in one: writes the output that `-o` asks for, and with `-vvv` a trace log. The jar
-// `$LOST` had no room.
+// syft and grype in one: writes the output that `-o` asks for, and with `-vvv` a trace log. The tool
+// `$LOST` left out a jar, with `$WHY` in its log. Go tidies the path there, as `realpath -ms` does.
 const FAKE_TRACER: &str = r#"case "$*" in *-vvv) ;; *) exit 9;; esac
 echo '[0000] DEBUG config:
   token: hunter2' >&2
 echo "[0000] TRACE parsing file contents path=/app/x: no space left on device.jar" >&2
 case "$LOST" in *"${0##*/}"*)
-  echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write $TMPDIR/s-1/a
-b.jar: no space left on device location=/app/a" >&2;; esac
+  echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write $(realpath -ms "$TMPDIR")/s-1/a
+b.jar: $WHY location=/app/a" >&2;; esac
 for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
 [ "${0##*/}" = grype ] && echo '{"matches":[]}'
 exit 0"#;
 
-// TASK-781, decision-155: syft and grype exit 0 after they left out an archive for lack of room.
+// TASK-781, decision-155: syft and grype exit 0 after they left out an archive that they could not
+// unpack. Only grype decides the gate.
 #[test]
-fn an_archive_that_had_no_room_fails_the_scan_gate_and_warns_without_one() {
+fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -4793,15 +4794,24 @@ fn an_archive_that_had_no_room_fails_the_scan_gate_and_warns_without_one() {
     let gate = &["--scan-fail-on", "high"][..];
     let both = &["--sbom", "--scan-fail-on", "high"][..];
     let mut run = 0;
-    for deliver in ["--output", "--oci-archive"] {
-        for (flags, lost, code, tool) in [
-            (sbom, "", 0, ""),
-            (gate, "", 0, ""),
-            (sbom, "syft", 0, "syft had"),
-            (scan, "grype", 0, "grype had"),
-            (gate, "grype", 1, "grype had"),
-            (both, "syft", 1, "syft had"),
-            (both, "syft grype", 1, "syft and grype had"),
+    let full = "no space left on device";
+    let more = ". Set TMPDIR to a writable directory with more room";
+    let tidy = base.join("t");
+    let untidy = base.join("./t//.");
+    for (deliver, github, tmpdir) in [
+        ("--output", "false", &tidy),
+        ("--oci-archive", "true", &untidy),
+    ] {
+        for (flags, lost, why, code, hint) in [
+            (sbom, "", full, 0, ""),
+            (gate, "", full, 0, ""),
+            (sbom, "syft", full, 0, more),
+            (scan, "grype", full, 0, more),
+            (scan, "grype", "file too large", 0, ""),
+            (gate, "grype", full, 1, more),
+            (gate, "grype", "too many open files", 1, ""),
+            (both, "syft", full, 0, more),
+            (both, "syft grype", full, 1, more),
         ] {
             run += 1;
             let out = base.join(format!("out-{run}"));
@@ -4817,36 +4827,136 @@ fn an_archive_that_had_no_room_fails_the_scan_gate_and_warns_without_one() {
                 .arg(bin)
                 .env("PATH", &tools)
                 .env("LOST", lost)
-                .env("TMPDIR", base.join("t"))
+                .env("WHY", why)
+                .env("GITHUB_ACTIONS", github)
+                .env("TMPDIR", tmpdir)
                 .output()
                 .unwrap();
-            let case = format!("{deliver} {flags:?}, lost by {lost:?}");
+            let case = format!("{deliver} {flags:?}, lost by {lost:?}: {why}");
             let stderr = String::from_utf8_lossy(&ran.stderr);
+            let stdout = String::from_utf8_lossy(&ran.stdout);
             assert_eq!(ran.status.code(), Some(code), "{case}: {stderr}");
-            let said = format!(
-                "{tool} no room in {} to unpack an archive",
-                base.join("t").display()
-            );
+            assert!(!format!("{stderr}{stdout}").contains("hunter2"), "{case}");
+            let said = |tool: &str| {
+                let what = if tool == "syft" { "SBOM" } else { "scan" };
+                format!(
+                    "{tool} could not unpack an archive in {} ({why}), so the {what} does not \
+                     cover all files{hint}",
+                    tmpdir.display()
+                )
+            };
             if code == 1 {
-                assert!(
-                    stderr.contains("--scan-fail-on cannot pass this pack: "),
-                    "{stderr}"
-                );
-                assert!(stderr.contains(&said), "{case}: {stderr}");
-                assert!(!stderr.contains("hunter2"), "{case}: {stderr}");
+                let error = format!("--scan-fail-on cannot pass this pack: {}", said("grype"));
+                assert!(stderr.contains(&error), "{case}: {stderr}");
                 assert!(deliver == "--output" || !out.exists(), "{case}");
                 continue;
             }
             assert_eq!(stderr, "", "{case}");
-            let report: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+            let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
             let warnings = report["warnings"].as_array().unwrap();
             let about = warnings.iter().filter_map(|w| w.as_str());
-            let about: Vec<_> = about.filter(|w| w.contains("no room")).collect();
-            assert_eq!(about.len(), usize::from(!lost.is_empty()), "{warnings:?}");
-            assert!(about.iter().all(|w| w.starts_with(&said)), "{about:?}");
+            let about: Vec<_> = about.filter(|w| w.contains("could not unpack")).collect();
+            let want: Vec<_> = lost.split_whitespace().map(said).collect();
+            assert_eq!(about, want, "{case}");
         }
     }
     assert_eq!(std::fs::read_dir(base.join("t")).unwrap().count(), 0);
+}
+
+// Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does.
+const FAILS_ONCE: &str = r#"[ -e failed ] || { : > failed; echo "no luck" >&2; exit 1; }"#;
+
+// TASK-781: the second run of a tool, in the output directory, is watched too.
+#[test]
+fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = format!("{FAILS_ONCE}\n{FAKE_TRACER}");
+    for (lost, code) in [("grype", 1), ("", 0)] {
+        let dir = tmp.path().join(format!("lost-by-{lost}"));
+        std::fs::create_dir(&dir).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o", "out", "--packages", "none"])
+            .args(["--scan-fail-on", "high", bin])
+            .current_dir(&dir)
+            .env("PATH", fake_tools(&dir, &[("grype", &grype)]))
+            .env("LOST", lost)
+            .env("WHY", "no space left on device")
+            .env("TMPDIR", &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{said}");
+        assert!(said.contains("(grype failed there)"), "{said}");
+        // The failure says nothing of the archives.
+        assert!(!said.contains("unpack archives in TMPDIR too"), "{said}");
+        let lost = said.contains("grype could not unpack an archive");
+        assert_eq!(lost, code == 1, "{said}");
+    }
+}
+
+// decision-155: no folder for the tools in `$TMPDIR` fails the gate too, but only when grype had an
+// archive to unpack. However `$TMPDIR` spells the path, the log of the tool is understood.
+#[test]
+fn an_unusable_tmpdir_fails_the_scan_gate_only_with_an_archive() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if rustix::process::geteuid().is_root() {
+        skip_required("root can write in a read-only directory");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    // As syft 1.51 does it: a folder of its own in `$TMPDIR`, only for an archive.
+    let grype = r#"[ "$ARCHIVE" ] && echo "[0000] TRACE error=failed to create root temp dir: $(
+if [ -e "$TMPDIR" ]; then
+  mkdir "$TMPDIR/syft-cataloger-1" 2> /dev/null || echo "mkdir $TMPDIR/syft-cataloger-1: $ARCHIVE"
+else echo "stat $TMPDIR: $ARCHIVE"; fi) location=/app/a" >&2
+echo '{"matches":[]}'"#;
+    let tools = fake_tools(&base, &[("grype", grype)]);
+    std::fs::create_dir(base.join("read-only")).unwrap();
+    std::fs::write(base.join("file"), "").unwrap();
+    std::os::unix::fs::symlink("read-only", base.join("link")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o555);
+    std::fs::set_permissions(base.join("read-only"), mode).unwrap();
+    let absolute = base.join("missing");
+    let mut run = 0;
+    for (tmpdir, why) in [
+        (absolute.to_str().unwrap(), "no such file or directory"),
+        ("missing", "no such file or directory"),
+        ("read-only", "permission denied"),
+        ("./link/", "permission denied"),
+        ("link", "read-only file system"),
+        ("file", "not a directory"),
+    ] {
+        for (archive, flag, code) in [
+            (why, "--scan-fail-on=high", 1),
+            (why, "--scan", 0),
+            ("", "--scan-fail-on=high", 0),
+        ] {
+            run += 1;
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", &format!("out-{run}"), flag, bin])
+                .args(["--packages", "none"])
+                .current_dir(&base)
+                .env("PATH", &tools)
+                .env("ARCHIVE", archive)
+                .env("TMPDIR", tmpdir)
+                .output()
+                .unwrap();
+            let case = format!("{tmpdir} {flag} {archive:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(code), "{case}: {stderr}");
+            let said = format!("{stderr}{}", String::from_utf8_lossy(&out.stdout));
+            let lost = format!("({why}), so the scan does not cover all files. Set TMPDIR to a");
+            assert_eq!(said.contains(&lost), !archive.is_empty(), "{case}: {said}");
+        }
+    }
 }
 
 // decision-155: too little room warns once before syft or grype runs, and never fails the pack.
@@ -4954,7 +5064,7 @@ fn syft_tells_of_an_archive_that_had_no_room() {
         assert_eq!(said.contains("too little room"), lost, "{size}: {said}");
         let report = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
-            report.contains("syft had no room"),
+            report.contains("syft could not unpack an archive"),
             lost,
             "{size}: {report}"
         );
@@ -5392,21 +5502,10 @@ fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
     let ok = FAKE_RECORD_READER;
     for (name, syft, grype, asked) in [
         ("both", ok, ok, "syft records\ngrype records\n"),
-        // The second time in the output directory itself. A tool that fails also runs once more,
-        // without its trace log (TASK-781).
-        (
-            "no-sbom",
-            &failing,
-            ok,
-            "syft records\nsyft records\nsyft records\nsyft records\n",
-        ),
+        // The second time in the output directory itself.
+        ("no-sbom", &failing, ok, "syft records\nsyft records\n"),
         // This grype gives its report too, so its exit code is a gate.
-        (
-            "no-scan",
-            ok,
-            &failing,
-            "syft records\ngrype records\ngrype records\n",
-        ),
+        ("no-scan", ok, &failing, "syft records\ngrype records\n"),
     ] {
         let dir = tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();
