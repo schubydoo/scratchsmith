@@ -154,14 +154,15 @@ A change that breaks one of these is wrong, even with every test green:
    # when you change a workflow or a composite action (CI adds --online=strict):
    uvx --from arbitre==3.1.0 arbitre --strict-exit --shellcheck shellcheck
    ```
-   `Cargo.toml` turns on the `clippy::pedantic` lints for the main crate, so clippy fails on a new
-   hit. Fix the hit if you can. If the code is better as it is, put
-   `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment beside or above it.
+   `Cargo.toml` turns on the `clippy::pedantic` lints for the main crate, and `fuzz/Cargo.toml`
+   for the fuzz targets, so clippy fails on a new hit. Fix the hit if you can. If the code is
+   better as it is, put `#[allow(clippy::<lint>)]` on that one item, with the reason in a comment
+   beside or above it.
    CI runs all of these plus an MSRV build, coverage (**≥ 90%** lines), and `cargo audit`. It
    also builds the static musl binary, runs ShellCheck on `install.sh` and installs the latest
-   release with it through curl and through wget, checks that the fuzz
-   targets compile, tests the shell completions, and packs and runs three real third-party tools
-   (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
+   release with it through curl and through wget, runs clippy on the fuzz
+   targets (see `fuzz/README.md`), tests the shell completions, and packs and runs three real
+   third-party tools (`pack real tools`). `pack on Alpine (musl)` runs the static binary in Alpine, checks its
    graphs against musl's loader, and packs and runs curl with `--ca-certs`. It rejects a
    hand-rolled test skip: use `skip_required` or `skip_optional` from `src/test_support.rs` (or the
    `required!`/`optional!` macros in unit tests). The secret scan, workflow lint (arbitre) and

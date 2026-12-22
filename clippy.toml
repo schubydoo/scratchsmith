@@ -1,5 +1,5 @@
-# Lints that guard a single audited helper. CI runs clippy with -D warnings on the main crate, so a
-# hit there fails. The fuzz harness job runs only cargo check, so the ban is not enforced in fuzz/.
+# Lints that guard a single audited helper. CI runs clippy with -D warnings on the main crate and on
+# fuzz/, so a hit in either fails.
 disallowed-methods = [
     { path = "tempfile::tempdir", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377. A test module, integration test crate or fuzz target may add a commented #[allow(clippy::disallowed_methods)] instead (private_tempdir is pub(crate), so integration tests cannot call it)" },
     { path = "tempfile::tempdir_in", reason = "a bare tempdir takes the umask (0755 under 022): use crate::tempdir::private_tempdir (src/tempdir.rs), the owner-only fix for TASK-327, 359 and 377. A test module, integration test crate or fuzz target may add a commented #[allow(clippy::disallowed_methods)] instead (private_tempdir is pub(crate), so integration tests cannot call it)" },

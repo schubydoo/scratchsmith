@@ -131,9 +131,10 @@ yet. The weekly report covers all six, because it replays every target's stored 
 
 ## Checking it compiles
 
-The required `fuzz harness check` CI job type-checks this crate, so an API change that breaks
-a target fails a required check. Run the same command locally:
+The required `fuzz harness check` CI job runs clippy on this crate, with the pedantic lints. So an
+API change that breaks a target, or a new clippy hit, fails a required check. Run the same command
+locally:
 
 ```sh
-RUSTFLAGS="-D warnings" cargo check --locked --manifest-path fuzz/Cargo.toml
+cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
 ```

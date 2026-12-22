@@ -22,12 +22,16 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::display::breaks_a_line;
 use scratchsmith::platform::Platform;
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
+// Each bool is one byte of the input, so an enum in its place would change what the stored corpus
+// decodes to.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Arbitrary, Debug)]
 struct Spec {
     layers: Vec<LayerSpec>,
@@ -340,7 +344,7 @@ fn layer_tar(spec: &LayerSpec) -> Built {
                 let mut h = header(0, tar::EntryType::Symlink);
                 let r = h.set_link_name(if t.is_empty() { "/tmp" } else { &t });
                 h.set_cksum();
-                r.and_then(|_| ar.append_data(&mut h, &base, &b""[..]))
+                r.and_then(|()| ar.append_data(&mut h, &base, &b""[..]))
             }
             Kind::Whiteout => {
                 let (dir, b) = dir_and_base(&base);
@@ -535,10 +539,35 @@ fn expected_pick(spec: &Spec, wanted: &Platform) -> Pick {
 // Whether `read_archive` and the manifest.json check have nothing to refuse, so that the pick
 // alone decides the outcome.
 fn sound_layout(spec: &Spec) -> bool {
-    spec.tamper % 32 != 0
+    !spec.tamper.is_multiple_of(32)
         && spec.sparse_index % 32 != 5
         && !matches!(spec.second_index % 32, 9 | 10)
         && !matches!(spec.docker_manifest % 32, 11 | 12)
+}
+
+// A `docker save` manifest.json that lists the first image, or `another` one: the same with the
+// config as one more layer.
+fn put_docker_manifest(
+    ar: &mut tar::Builder<Vec<u8>>,
+    layer_descs: &[serde_json::Value],
+    config_digest: &str,
+    another: bool,
+) {
+    let path = |digest: &str| format!("blobs/sha256/{digest}");
+    let mut layers: Vec<String> = layer_descs
+        .iter()
+        .filter_map(|d| d["digest"].as_str())
+        .map(|d| path(d.trim_start_matches("sha256:")))
+        .collect();
+    if another {
+        layers.push(path(config_digest));
+    }
+    let items = serde_json::json!([{ "Config": path(config_digest), "Layers": layers }]);
+    put_file(
+        ar,
+        "manifest.json",
+        &serde_json::to_vec(&items).unwrap_or_default(),
+    );
 }
 
 // Assemble the OCI-layout tarball (oci-layout + index.json + blobs) into `out`.
@@ -614,7 +643,7 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
 
     // Optionally corrupt one blob's stored name so its content no longer matches — this must
     // trip the digest-verification failure, not a panic.
-    if spec.tamper % 32 == 0 {
+    if spec.tamper.is_multiple_of(32) {
         if let Some(first) = blobs.first_mut() {
             first.0 = "deadbeef".into();
         }
@@ -637,22 +666,9 @@ fn build_archive(spec: &Spec) -> (Vec<u8>, Expect) {
     }
     expect.layout_refused |= matches!(spec.second_index % 32, 9 | 10);
     if matches!(spec.docker_manifest % 32, 11 | 12) {
-        let path = |digest: &str| format!("blobs/sha256/{digest}");
-        let mut layers: Vec<String> = layer_descs
-            .iter()
-            .filter_map(|d| d["digest"].as_str())
-            .map(|d| path(d.trim_start_matches("sha256:")))
-            .collect();
-        if spec.docker_manifest % 32 == 12 {
-            layers.push(path(&config_digest));
-            expect.layout_refused = true;
-        }
-        let items = serde_json::json!([{ "Config": path(&config_digest), "Layers": layers }]);
-        put_file(
-            &mut ar,
-            "manifest.json",
-            &serde_json::to_vec(&items).unwrap_or_default(),
-        );
+        let another = spec.docker_manifest % 32 == 12;
+        put_docker_manifest(&mut ar, &layer_descs, &config_digest, another);
+        expect.layout_refused |= another;
     }
     if spec.include_dir_entry {
         let mut h = header(0, tar::EntryType::Directory);
@@ -716,7 +732,6 @@ fuzz_target!(|spec: Spec| {
     // `breaks_a_line` is the set the escape uses: Cc, the separators, and the bidi controls.
     // Entry paths here pass `rel`, so what this mainly reaches is a symlink target that
     // tar quotes in its own errors.
-    use scratchsmith::display::breaks_a_line;
     let Ok(result) = unpack(&archive, &bytes, spec.piped, &tmp.path().join("out"), None) else {
         return;
     };

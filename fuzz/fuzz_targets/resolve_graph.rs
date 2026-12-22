@@ -17,6 +17,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
+use scratchsmith::display::breaks_a_line;
 use scratchsmith::resolver::{
     canonical_in, parse_musl_path_file, resolve_musl_library_with, resolve_with, ElfInfo, Libc,
     LinkInfoSource, Sysroot, UnparsableElf,
@@ -76,7 +77,7 @@ impl Entry {
 }
 
 // Join each list with ':', after the plain strings.
-fn with_lists(mut plain: Vec<String>, lists: Vec<Vec<Entry>>) -> Vec<String> {
+fn with_lists(mut plain: Vec<String>, lists: &[Vec<Entry>]) -> Vec<String> {
     plain.extend(lists.iter().take(8).map(|list| {
         let entries: Vec<&str> = list.iter().take(16).map(Entry::text).collect();
         entries.join(":")
@@ -91,8 +92,8 @@ impl Facts {
         ElfInfo {
             interpreter: self.interpreter,
             needed: cap(self.needed),
-            rpaths: cap(with_lists(self.rpaths, self.rpath_lists)),
-            runpaths: cap(with_lists(self.runpaths, self.runpath_lists)),
+            rpaths: cap(with_lists(self.rpaths, &self.rpath_lists)),
+            runpaths: cap(with_lists(self.runpaths, &self.runpath_lists)),
             soname: self.soname,
             is_64: self.is_64,
             machine: self.machine,
@@ -309,7 +310,8 @@ fuzz_target!(|scn: Scenario| {
             let raw = entry.as_os_str().as_encoded_bytes();
             assert!(
                 !raw.is_empty() && !raw.iter().any(|b| matches!(b, b':' | b'\n' | 0)),
-                "path file entry {entry:?}"
+                "path file entry {}",
+                entry.display()
             );
         }
         let _ = write(&root.join("etc/ld-musl-x86_64.path"), bytes);
@@ -415,7 +417,7 @@ fuzz_target!(|scn: Scenario| {
         if let Ok(added) = resolve_musl_library_with(library, &exe, &sysroot, &source) {
             for line in added.hints.iter().chain(&added.notes) {
                 assert!(
-                    !line.chars().any(scratchsmith::display::breaks_a_line),
+                    !line.chars().any(breaks_a_line),
                     "an added library's hint or note breaks a line: {line:?}"
                 );
             }
@@ -434,7 +436,6 @@ fuzz_target!(|scn: Scenario| {
     //
     // `is_control` is the Cc category only. The line and paragraph separators and the
     // bidirectional overrides are not in it, and each one also breaks or reverses a line.
-    use scratchsmith::display::breaks_a_line;
     let resolution = match resolved {
         Ok(resolution) => resolution,
         Err(e) => {

@@ -26,6 +26,10 @@ http-auth = { version = "0.1", default-features = false }
 [dependencies.scratchsmith]
 path = ".."
 
+# The lint level of the main crate, whose table does not reach this one.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
 [[bin]]
 name = "parse_elf_info"
 path = "fuzz_targets/parse_elf_info.rs"

@@ -14,7 +14,8 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(
                 path.parent(),
                 Some(std::path::Path::new(scratchsmith::fetch::IMAGE_BIN_DIR)),
-                "image path {path:?}"
+                "image path {}",
+                path.display()
             );
             assert!(
                 !spec.name.is_empty()
