@@ -40,14 +40,14 @@ left, `<name>` is `image`.
 The image gets the build host's glibc (or, for a musl binary, its musl). A binary can be built
 against a newer glibc than the host's. It packs, but then fails to start with an error like
 ``version `GLIBC_2.38' not found``. A C++ binary can need a newer libstdc++ in the same way.
-`pack` reads the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions that the binary and each library
-need. The last two are the versions of libstdc++. For each object that needs a version the staged
-library does not define, `pack` adds a warning. It names the object, the library and the highest
-missing version of each of the three kinds:
+For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions that the binary,
+each `--add-binary` file and each library need. The last two are the versions of libstdc++. When the
+staged library does not define a version that an object needs, `pack` adds a warning. There is one
+warning for each object and each of the three kinds, and it names the highest missing version:
 
 - The text report prints it on standard output as `warning: …`.
 - `--format json` lists it in `warnings`.
-- The pack still succeeds, with the same exit code.
+- The pack still succeeds, unless `--smoke` finds that the loader refuses the binary.
 
 Pack on a host whose glibc and libstdc++ are as new as the ones the binary was built against.
 

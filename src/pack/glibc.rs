@@ -3,7 +3,7 @@
 
 use super::object_of;
 use crate::display;
-use crate::resolver;
+use crate::resolver::{self, release_after};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -44,13 +44,6 @@ const GLIBC: &str = "GLIBC_";
 // glibc's own versions, and the two sets of libstdc++. Each set has an order of its own.
 const FAMILIES: [&str; 3] = [GLIBC, "GLIBCXX_", "CXXABI_"];
 
-// `glibc_release` for a version of any family. A name with no number, such as
-// `CXXABI_FLOAT128`, is `None`.
-fn release(family: &str, version: &str) -> Option<Vec<u32>> {
-    let number = version.strip_prefix(family)?;
-    resolver::glibc_release(&format!("{GLIBC}{number}"))
-}
-
 // One warning for each object and family where the object needs a version its named object does
 // not define, naming the highest such version. An object it names that is not staged is skipped:
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
@@ -62,7 +55,10 @@ fn glibc_gaps(
 ) -> Vec<String> {
     let newest = |file: &str, family: &str| {
         let defined = provided.get(file)?;
-        defined.iter().filter_map(|v| release(family, v)).max()
+        defined
+            .iter()
+            .filter_map(|v| release_after(family, v))
+            .max()
     };
     let dotted = |release: &[u32]| {
         release
@@ -84,11 +80,12 @@ fn glibc_gaps(
         });
         // The highest numbered version names the library to pack with. A name with no number
         // (`GLIBC_ABI_DT_RELR`) is reported only when it is the only one missing.
-        let Some((file, version)) = missing.max_by_key(|(_, version)| release(family, version))
+        let Some((file, version)) =
+            missing.max_by_key(|(_, version)| release_after(family, version))
         else {
             continue;
         };
-        let number = release(family, version);
+        let number = release_after(family, version);
         // libc.so.6 names glibc's release, whichever of its files lacks the version.
         let holder = if family == GLIBC { "libc.so.6" } else { file };
         let newest = newest(holder, family);
