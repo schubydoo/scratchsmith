@@ -2894,16 +2894,17 @@ becomes one <code>-</code>, and a separator at the start or the end is dropped. 
 left, <code>&lt;name&gt;</code> is <code>image</code>.</p>
 <p>The image gets the build host's glibc (or, for a musl binary, its musl). A binary can be built
 against a newer glibc than the host's. It packs, but then fails to start with an error like
-<code>version `GLIBC_2.38' not found</code>.
-<code>pack</code> reads the <code>GLIBC_</code> versions that the binary and each library need. For each object that
-needs a version the staged glibc does not define, <code>pack</code> adds a warning that names the highest
-missing version:</p>
+<code>version `GLIBC_2.38' not found</code>. A C++ binary can need a newer libstdc++ in the same way.
+For a glibc binary, <code>pack</code> reads the <code>GLIBC_</code>, <code>GLIBCXX_</code> and <code>CXXABI_</code> versions that the binary,
+each <code>--add-binary</code> file and each library need. The last two are the versions of libstdc++. When the
+staged library does not define a version that an object needs, <code>pack</code> adds a warning. There is one
+warning for each object and each of the three kinds, and it names the highest missing version:</p>
 <ul>
 <li>The text report prints it on standard output as <code>warning: …</code>.</li>
 <li><code>--format json</code> lists it in <code>warnings</code>.</li>
-<li>The pack still succeeds, with the same exit code.</li>
+<li>The pack still succeeds, unless <code>--smoke</code> finds that the loader refuses the binary.</li>
 </ul>
-<p>Pack on a host whose glibc is as new as the one the binary was built against.</p>
+<p>Pack on a host whose glibc and libstdc++ are as new as the ones the binary was built against.</p>
 <p>By default, <code>pack</code> loads the image into Docker. To deliver the image to another place, see
 <a href="#choose-where-the-image-goes">Choose where the image goes</a>. If the pack or the container fails,
 see <a href="#troubleshooting">Troubleshooting</a>.</p>
@@ -3195,7 +3196,8 @@ To set an empty value, end the entry with <code>=</code>, as in <code>--label bu
 <p>Some programs act on the name they run as, such as busybox, toybox and a single-binary coreutils. On
 Alpine, <code>/usr/bin/id</code> is a link to <code>/bin/busybox</code>, so <code>pack /usr/bin/id</code> makes an image that runs
 <code>/bin/busybox</code> and prints its help. The path you name can be a link to a file of another name. Then,
-with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix.</p>
+with no <code>--entrypoint</code>, <code>pack</code> warns and names the fix. In 3.0, the default entrypoint for such a
+link becomes the path you name. See <a href="../deprecations/#linked-name-entrypoint">Deprecations</a>.</p>
 <p>These rules apply to the paths in the warning:</p>
 <ul>
 <li>A path with a space, a <code>+</code> or <code>...</code> gets single quotes in the fix.</li>
@@ -3219,10 +3221,14 @@ the first argument, so <code>--cmd id</code> runs them as <code>id</code>. GNU c
 </details>
 <h3 id="add-ca-certificates-or-the-time-zone">Add CA certificates or the time zone<a class="headerlink" href="#add-ca-certificates-or-the-time-zone" title="Permanent link">&para;</a></h3>
 <p><code>--ca-certs</code> and <code>--tz</code> each add a fixed file (<code>--ca-certs</code> also links <code>/etc/ssl/cert.pem</code> to
-it). <code>--ca-certs</code> reads the host's <code>/etc/ssl/certs/ca-certificates.crt</code>, and <code>--tz</code> reads the
-host's <code>/etc/localtime</code>. If that file is not on the host, the pack fails with exit <code>1</code>. With
-<code>--sysroot</code>, each reads the file of the root first. To add any other host file, use <code>--add-file</code>,
-as <a href="#add-a-host-file">Add a host file</a> shows.</p>
+it). <code>--ca-certs</code> reads the host's <code>/etc/ssl/certs/ca-certificates.crt</code>. If the host has no file
+there, it reads the paths of the RHEL family: <code>/etc/pki/tls/certs/ca-bundle.crt</code>, then
+<code>/etc/ssl/certs/ca-bundle.crt</code>. In the image, the bundle is always at
+<code>/etc/ssl/certs/ca-certificates.crt</code>. A program that looks only at a RHEL path, such as Rocky's
+<code>curl</code>, needs <code>--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt</code>.</p>
+<p><code>--tz</code> reads the host's <code>/etc/localtime</code>. If the host has no CA bundle or no time zone file, the
+pack fails with exit <code>1</code>. With <code>--sysroot</code>, each flag looks in the root first. To add any other
+host file, use <code>--add-file</code>, as <a href="#add-a-host-file">Add a host file</a> shows.</p>
 <h3 id="add-a-writable-tmp">Add a writable /tmp<a class="headerlink" href="#add-a-writable-tmp" title="Permanent link">&para;</a></h3>
 <p>A scratch image has no <code>/tmp</code>, and many programs exit at startup without one. <code>--tmp</code> adds an
 empty <code>/tmp</code>, mode <code>1777</code> and owned by uid 0, the same as on a Linux host. If a library staged
@@ -3560,10 +3566,10 @@ before. The scan did not see them.</p>
   It also covers the files from <code>--tz</code>, <code>--init</code>, <code>--add-file</code> and <code>--add-binary</code>.</li>
 <li>If <code>--symlinks</code> staged an <code>--add-file</code> entry as a link, that entry is not in the list. A link
   carries none of the package's content.</li>
-<li>The <code>--ca-certs</code> bundle is a special case. The host generates that file, so no package owns
-  its path. Scratchsmith names the <code>ca-certificates</code> package for it, because the bundle is
-  built from that package. This one entry is a convention and not a lookup. With <code>--sysroot</code>,
-  only a bundle read from the root gets this entry.</li>
+<li>The <code>--ca-certs</code> bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the <code>ca-certificates</code> package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With <code>--sysroot</code>, only a bundle read from the root gets this entry.</li>
 <li>A locale from <code>--locale</code> is not in the list.</li>
 <li>A file that no package owns, such as a binary that you built, is not in the list.</li>
 <li>On a dpkg host, a file whose host path contains <code>*</code>, <code>?</code>, <code>[</code> or <code>\</code> is not in the list.
@@ -4362,7 +4368,7 @@ escaped too.</p>
 </tr>
 <tr>
 <td><code>size_before</code>, <code>size_after</code></td>
-<td>The total file bytes of each tree</td>
+<td>The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number</td>
 </tr>
 </tbody>
 </table>
@@ -4915,10 +4921,11 @@ host</strong>, so use it only where you trust the workflow:</p>
 <p>Tags: <code>:toolbox</code> (the latest <code>vX.Y.Z</code> release), <code>:X.Y.Z-toolbox</code>, <code>:X.Y-toolbox</code>. Verify its
 signature as the <a href="../verifying/#the-toolbox-image">verifying docs</a> show for the toolbox tags.</p>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
-<p><strong>The container fails with <code>version `GLIBC_2.38' not found</code>.</strong> The binary was built against a
-newer glibc than the one in the image. The pack report warned about it and named the version. Pack
-on a host whose glibc is as new as the one the binary was built against, or against a root that has
-such a glibc, with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>. See <a href="#quick-start">Quick start</a>.</p>
+<p><strong>The container fails with <code>version `GLIBC_2.38' not found</code> or
+<code>version `GLIBCXX_3.4.32' not found</code>.</strong> The binary was built against a newer glibc or libstdc++
+than the one in the image. The pack report warned about it and named the version. Pack on a host
+whose library is as new as the one the binary was built against, or against a root that has such a
+library, with <a href="#pack-against-a-sysroot"><code>--sysroot</code></a>. See <a href="#quick-start">Quick start</a>.</p>
 <p><strong>The pack fails with <code>error: cannot pack: unresolved dependencies:</code>.</strong> scratchsmith did not find a
 library that the binary needs. <code>graph</code> prints the whole tree and marks each such library
 <code>(missing)</code>. Give it the same <code>--include</code> and <code>--sysroot</code> as the pack. If the tree has no

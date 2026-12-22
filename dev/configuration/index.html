@@ -837,7 +837,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>entrypoint</code></td>
 <td><code>--entrypoint</code></td>
-<td>Image <code>ENTRYPOINT</code> (defaults to the packed binary's real path, after symlinks). The binary keeps its real host path in the image (a program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>), so an entrypoint that runs it must name that path.</td>
+<td>Image <code>ENTRYPOINT</code> (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that <code>pack</code> warns about becomes the path you name (see <a href="../deprecations/#linked-name-entrypoint">Deprecations</a>). The binary keeps its real host path in the image (a program that <code>pack go</code> built sits at <code>/usr/local/bin/&lt;name&gt;</code>), so an entrypoint that runs it must name that path.</td>
 </tr>
 <tr>
 <td><code>cmd</code></td>
@@ -912,7 +912,7 @@ have none), and <strong>a command-line value overrides the file</strong>.</p>
 <tr>
 <td><code>ca-certs</code></td>
 <td><code>--ca-certs</code></td>
-<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>, linked from <code>/etc/ssl/cert.pem</code>).</td>
+<td>Add the TLS CA bundle (<code>/etc/ssl/certs/ca-certificates.crt</code>, linked from <code>/etc/ssl/cert.pem</code>). <a href="../usage/#add-ca-certificates-or-the-time-zone">Usage</a> lists the paths it is read from.</td>
 </tr>
 <tr>
 <td><code>tz</code></td>

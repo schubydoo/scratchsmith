@@ -881,11 +881,12 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is a
   file that was not a regular file at its first read. It must still be the kind of ELF that was
   read first. Under <code>--sysroot</code>, each of the stager's opens of a file in the root stays inside
-  the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the glibc
-  version check also use what the resolver read of each library. The glibc version check uses
+  the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the library
+  version check also use what the resolver read of each library. The library version check uses
   its read of the loader too. That check and the libc check use the one read of the binary and
-  of each <code>--add-binary</code> file. So a file swapped in at one of these paths does not change what
-  they judge.</li>
+  of each <code>--add-binary</code> file. The NSS checks take libc's class and machine from the resolver's
+  read too, and the cache step takes the loader's machine from it. So a file swapped in at one
+  of these paths does not change what they judge.</li>
 <li>Soname check: the host's <code>ldconfig</code> writes the cache for a binary of the host's
   architecture. It names a link after each library's soname. So before it runs, Scratchsmith
   checks every ELF in the tree. It refuses one whose soname has a <code>..</code> part. It also refuses

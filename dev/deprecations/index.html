@@ -586,6 +586,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary path that is a link to another name: the program runs as the wrong name
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1441,6 +1452,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A binary path that is a link to another name: the program runs as the wrong name
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2043,7 +2065,7 @@ and what you write instead.</p>
 <p>This page has four lists, one for each kind of change:</p>
 <ul>
 <li><a href="#deprecated-input-shapes">Deprecated input shapes</a>: these warn now, and the next major version
-  refuses them. When a run prints a deprecation warning, look here.</li>
+  refuses them or changes their result. When a run prints a deprecation warning, look here.</li>
 <li><a href="#tolerances-ending-in-20">Tolerances</a>: these also change only in a major version. None is left
   now.</li>
 <li><a href="#refused-without-a-deprecation-cycle">Refused without a deprecation cycle</a>: a minor or patch
@@ -2061,7 +2083,8 @@ and what you write instead.</p>
 open.</p>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The next major version refuses it.</p>
+standard error, and exits with the same code as before. The next major version refuses it, or
+changes its result as the table says.</p>
 <p>Version 2.0.0 removed the 1.x deprecations, and the list <a href="#removed-in-200">Removed in 2.0.0</a>
 names each one. This table shows the input shapes that are deprecated now.</p>
 <table>
@@ -2106,15 +2129,21 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 </tr>
 <tr>
 <td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned of a library version the image lacks</a>, such as in an <code>--add-binary</code> file</td>
-<td>2.6.0</td>
+<td>2.6.0 (glibc), 2.7.0 (libstdc++)</td>
 <td>Fails the pack</td>
-<td>Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it</td>
+<td>Pack on a host whose glibc or libstdc++ has the version that the warning names, or leave out the object that needs it</td>
 </tr>
 <tr>
 <td><a href="#upx-with-sbom-or-scan"><code>--upx</code> (or <code>upx = true</code>) with <code>--sbom</code> or <code>--scan</code></a> (or the <code>sbom</code> and <code>scan</code> keys), and with <code>--scan-fail-on</code> (or <code>scan-fail-on</code>) for a program that is not Go</td>
 <td>2.6.0</td>
 <td>Refused</td>
 <td>Drop <code>--upx</code>, or write the SBOM and run the scan from a second pack without <code>--upx</code>. That SBOM lists the uncompressed program, and the image you ship has another digest</td>
+</tr>
+<tr>
+<td><a href="#linked-name-entrypoint">A binary path that is a link to a file of another name</a>, such as <code>/usr/bin/id</code> to <code>/bin/busybox</code>, with no <code>--entrypoint</code> (or <code>entrypoint</code> key). Not a versioned name, such as <code>python3</code> for <code>python3.13</code></td>
+<td>2.7.0</td>
+<td>The default entrypoint becomes the path you name, not the real path</td>
+<td><code>--entrypoint</code> with the real path, such as <code>--entrypoint /bin/busybox</code>, to keep the 2.x result</td>
 </tr>
 </tbody>
 </table>
@@ -2186,6 +2215,19 @@ refused (see
 <a href="#upx-with-scan-fail-on-on-a-go-program"><code>--upx</code> with <code>--scan-fail-on</code> on a Go program</a>). For a
 Rust program built with <code>cargo auditable</code>, the gate still runs until 3.0, and it may miss crates.
 Drop <code>--upx</code> for such a program now.</p>
+</details>
+<details id="linked-name-entrypoint">
+<summary>
+<h3 id="a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name">A binary path that is a link to another name: the program runs as the wrong name<a class="headerlink" href="#a-binary-path-that-is-a-link-to-another-name-the-program-runs-as-the-wrong-name" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In 3.0, the default entrypoint for such a link becomes the path you name, and the image keeps that
+path as a link to the binary. <a href="../usage/#image-metadata-and-entrypoint">Usage</a> explains the problem
+and has the rules of the warning.</p>
+<ul>
+<li>To keep the 2.x result in 3.0, set the real path: <code>--entrypoint /bin/busybox</code>.</li>
+<li>To get the 3.0 result now, set <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>.</li>
+</ul>
+<p>Either one stops the warning.</p>
 </details>
 <p><a id="tolerances-ending-in-20"></a></p>
 <h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>
@@ -2354,6 +2396,11 @@ release is under each of them, with the part that changed.</p>
   from 2.6.0 only</li>
 </ul>
 </li>
+<li>Through 2.6.5:<ul>
+<li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
+  the check of the NSS modules</li>
+</ul>
+</li>
 </ul>
 </details>
 <h3 id="the-binary-its-libraries-and-the-nss-modules">The binary, its libraries and the NSS modules<a class="headerlink" href="#the-binary-its-libraries-and-the-nss-modules" title="Permanent link">&para;</a></h3>
@@ -2436,7 +2483,7 @@ Through 2.5.0, it did so with no limit.</p>
 <p>A <code>DT_RPATH</code> or <code>DT_RUNPATH</code> value is a list of paths separated by <code>:</code>, so the 4096-byte limit
 applies to each path in it, not to the whole list. No loader opens a library name or a path over
 <code>PATH_MAX</code> (4096 bytes), and a real binary holds tens of names, so no working binary is refused.</p>
-<p>The glibc version warning reads the version names under the same limits, and skips a file past
+<p>The library version warning reads the version names under the same limits, and skips a file past
 them. <code>lint</code> does not fail on such a file. It cannot tell the libc, so it reports the hardening
 as for a glibc binary.</p>
 </details>
@@ -2498,10 +2545,12 @@ three writes: a rewrite to the same length within the granularity of the modific
 writer that sets the modification time back, and a write through a shared memory map whose time
 update has not landed yet.</p>
 <p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
-the glibc version check read each library again by its path. A swap after the walk made them
+the library version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
-glibc version check also its read of the loader. So a pack whose check passed on a swapped file
-now gets the result of the file that ships.</p>
+library version check also its read of the loader. So a pack whose check passed on a swapped file
+now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
+again too. With libc and the modules all swapped for files of another architecture, <code>pack</code> staged
+modules that the shipped libc cannot load, and exited <code>0</code>. Now it refuses them with exit <code>1</code>.</p>
 <p>A refused copy: a swap needs write access to the directory while <code>pack</code> runs, and a write in
 place needs write access to the file. That can be someone else, or a build that is still writing
 the file. No working pack depends on either. After a build that was still writing, pack again
@@ -2602,7 +2651,7 @@ missing library or loader as that, but not glibc's refusal of a library version,
 smoke run passed.</p>
 <p>Now that refusal fails the pack with exit <code>1</code>, and the error quotes the loader's messages. The
 loader refuses before the program runs, so no working image depends on the old reading. Pack on
-a host whose glibc is at least the version that the message names.</p>
+a host whose glibc or libstdc++ has the version that the message names.</p>
 </details>
 <details id="upx-with-scan-fail-on-on-a-go-program">
 <summary>
