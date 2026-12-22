@@ -5,7 +5,7 @@
 use crate::display::printable;
 use crate::error::tool_failed;
 use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -1607,11 +1607,12 @@ pub fn strip_and_measure_with(
         }
     }
     if let Some(program) = strip {
-        strip_all(program, &elves, crate::proc::exec_args_budget()).map_err(tool_failed)?;
+        strip_all(program, &elves, crate::proc::exec_args_budget())
+            .map_err(|e| tool_failed(Some(program), e))?;
     }
     // Strip first (a smaller input compresses better), then UPX the executable.
     if upx {
-        run_upx(&binary).map_err(tool_failed)?;
+        run_upx(&binary).map_err(|e| tool_failed(Some("upx"), e))?;
     }
     for ((path, label), before) in targets.into_iter().zip(sizes_before) {
         let after = std::fs::metadata(&path)?.len();
@@ -2304,7 +2305,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
     } else {
         refuse_climbing_sonames(dest)?;
-        run_ldconfig(dest).map_err(tool_failed)?;
+        run_ldconfig(dest)?;
     }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
@@ -2708,10 +2709,13 @@ fn run_ldconfig(root: &Path) -> Result<()> {
     for prog in ["ldconfig", "/usr/sbin/ldconfig", "/sbin/ldconfig"] {
         match Command::new(prog).arg("-r").arg(root).output() {
             Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => bail!(
-                "ldconfig failed:{}",
-                crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES)
-            ),
+            Ok(out) => {
+                let said = crate::proc::quote_output(&out.stderr, crate::proc::QUOTED_LINES);
+                return Err(tool_failed(
+                    Some("ldconfig"),
+                    anyhow!("ldconfig failed:{said}"),
+                ));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).context("running ldconfig"),
         }

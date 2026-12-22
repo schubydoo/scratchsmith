@@ -24,6 +24,9 @@ pub(super) struct Output<'a> {
     pub(super) path: &'a Path,
     dir: OwnedFd,
     copied: RefCell<Copied>,
+    /// The SBOM for a pipe, and its path. The scan can still send the pack to a stage in place,
+    /// which writes one more, and what a pipe got cannot be taken back.
+    pending: RefCell<Option<(PathBuf, String)>>,
 }
 
 /// What the pack made in the output directory so far.
@@ -70,13 +73,17 @@ impl<'a> Output<'a> {
         if !is_empty(&dir).map_err(unread)? {
             bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
         }
-        // The copy comes last, so an unwritable directory would fail the pack only after its work.
+        // The copy comes after the stage, so say now that it cannot work.
         let writable = Access::WRITE_OK | Access::EXEC_OK;
-        rustix::fs::accessat(&dir, c".", writable, AtFlags::EACCESS)
+        unwritable(rustix::fs::accessat(&dir, c".", writable, AtFlags::EACCESS))
             .map_err(std::io::Error::from)
             .with_context(|| format!("cannot write to the output directory {shown}"))?;
-        let copied = RefCell::default();
-        Ok(Self { path, dir, copied })
+        Ok(Self {
+            path,
+            dir,
+            copied: RefCell::default(),
+            pending: RefCell::default(),
+        })
     }
 
     /// The private directory for the stage. An error when it would be in the output directory, as
@@ -102,7 +109,15 @@ impl<'a> Output<'a> {
     ) -> Result<()> {
         // syft writes this file later. Its directories are there before a tool takes the name.
         let sbom = sbom.and_then(|req| self.image_path(&req.path));
-        let sbom = sbom.map(|image| stager::staged_path(rootfs, &image, true));
+        let mut narrow = Vec::new();
+        let sbom = sbom.map(|image| {
+            let missing = |dir: &&Path| dir.symlink_metadata().is_err();
+            if let Ok(file) = stager::staged_path(rootfs, &image, false) {
+                let dirs = file.ancestors().skip(1).take_while(missing);
+                narrow.extend(dirs.map(Path::to_path_buf));
+            }
+            stager::staged_path(rootfs, &image, true)
+        });
         let sbom = sbom.transpose()?;
         let tree = tree_size(rootfs);
         if lacks_room(&self.dir, tree) {
@@ -123,6 +138,10 @@ impl<'a> Output<'a> {
         copy.later = sbom
             .as_deref()
             .and_then(|file| file.strip_prefix(rootfs).ok());
+        let narrow = narrow
+            .iter()
+            .filter_map(|dir| dir.strip_prefix(rootfs).ok());
+        copy.narrow = narrow.collect();
         copy.tree(rootfs)?;
         match copy.taken.first() {
             None => Ok(()),
@@ -175,15 +194,19 @@ impl<'a> Output<'a> {
     /// Copy what is not yet there of the staged tree at `rootfs`, and look at the directory. An
     /// entry of another user is an error, and so is another entry at a name of the tree, if
     /// another user could have put it there. Any other entry stays, as through 2.6.5, and comes
-    /// back as a warning. `tools` says whether syft or grype ran.
-    pub(super) fn fill(&self, rootfs: &Path, tools: bool) -> Result<Option<String>> {
+    /// back in a warning. `tools` says whether syft or grype ran.
+    pub(super) fn fill(&self, rootfs: &Path, tools: bool) -> Result<Vec<String>> {
+        if let Some((path, sbom)) = self.pending.take() {
+            let writing = || SbomFile(printable(&path));
+            std::fs::write(&path, sbom).with_context(writing)?;
+        }
         let mut copied = self.copied.borrow_mut();
         let mut copy = TreeCopy::new(self, &mut copied);
         let dirs = copy.tree(rootfs)?;
-        let mut own = copy.taken;
-        let (more, mut clash) = self.unstaged(rootfs, &dirs, copied.owner)?;
-        if clash.is_none() && !own.is_empty() && self.is_shared() {
-            clash = own.first().cloned();
+        let mut taken = copy.taken;
+        let (mut own, mut clash) = self.unstaged(rootfs, &dirs, copied.owner)?;
+        if clash.is_none() && !taken.is_empty() && self.is_shared() {
+            clash = taken.first().cloned();
         }
         // `--tmp` sets the mode of /tmp itself, which lets each user write there, so it comes last.
         for (at, id, mode) in dirs {
@@ -197,25 +220,28 @@ impl<'a> Output<'a> {
         if let Some(clash) = clash {
             bail!(self.changed(&clash));
         }
-        own.extend(more);
-        own.sort();
-        let Some(first) = own.first() else {
-            return Ok(None);
+        let mut warnings = Vec::new();
+        let mut warn = |said: &str, paths: &mut Vec<PathBuf>, then: &str| {
+            paths.sort();
+            let more = match paths.len() {
+                0 => return,
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            let first = printable(&self.path.join(&paths[0]));
+            let then = if tools { then } else { "" };
+            warnings.push(format!("{said} {first}{more}{then}"));
         };
-        let first = printable(&self.path.join(first));
-        let more = match own.len() - 1 {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        let cause = format!(
+        let then = ", so the SBOM and the scan do not match the output directory";
+        warn("something removed or replaced", &mut taken, then);
+        let then = format!(
             ", so the SBOM and the scan do not cover it. The likely cause is a cache of syft or \
              grype, because HOME, XDG_CACHE_HOME or another cache setting points into {}. Set it \
              to another directory",
             printable(self.path)
         );
-        let cause = if tools { &*cause } else { "" };
-        let warning = format!("the pack did not stage {first}{more}{cause}");
-        Ok(Some(warning))
+        warn("the pack did not stage", &mut own, &then);
+        Ok(warnings)
     }
 
     fn changed(&self, clash: &Path) -> anyhow::Error {
@@ -283,7 +309,8 @@ impl<'a> Output<'a> {
 
     /// `err` with a file of `rootfs` named in the output directory, where the partial tree goes.
     pub(super) fn named(&self, err: anyhow::Error, rootfs: &Path) -> anyhow::Error {
-        if crate::error::is_usage(&err) {
+        // What a tool said stays as it is.
+        if crate::error::is_usage(&err) || tool_failure(&err).is_some() {
             return err;
         }
         let (staged, shown) = (rootfs.to_string_lossy(), printable(self.path));
@@ -307,13 +334,11 @@ impl<'a> Output<'a> {
         let temp = printable(&temp);
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
-        let reason = if is_tool_failure(why) {
-            "a tool failed and the directory has little room left".into()
-        } else {
-            io.map_or_else(
-                || why.to_string(),
-                |e: &std::io::Error| e.kind().to_string(),
-            )
+        let tool = tool_failure(why).and_then(|failed| failed.retry.as_deref());
+        let reason = match (tool, io) {
+            (Some(tool), _) => format!("{tool} failed there"),
+            (_, Some(e)) => std::io::Error::kind(e).to_string(),
+            _ => why.to_string(),
         };
         // The second tree is the copy on the same file system, or what strip or upx writes.
         let need = if tools {
@@ -339,10 +364,11 @@ impl<'a> Output<'a> {
                 Some(StageInPlace::Same) => "another",
                 _ => "a",
             };
+            let seen = tool.map_or_else(String::new, |tool| format!(" that {tool} can read,"));
             format!(
                 "cannot stage the rootfs in a private directory in {temp} ({reason}), so the pack \
-                 stages it in {shown} itself. Set TMPDIR to {other} writable directory with room \
-                 for {need}"
+                 stages it in {shown} itself. Set TMPDIR to {other} writable directory{seen} with \
+                 room for {need}"
             )
         };
         if !self.is_shared() {
@@ -467,6 +493,10 @@ impl<'a> Output<'a> {
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
         let sbom = self.named_in_sbom(sbom, rootfs)?;
         let Some(image) = image_path else {
+            if private {
+                self.pending.replace(Some((req.path.clone(), sbom)));
+                return Ok(());
+            }
             return std::fs::write(&req.path, sbom).with_context(writing);
         };
         stager::write_into(rootfs, &image, sbom.as_bytes())?;
@@ -555,27 +585,26 @@ impl std::fmt::Display for StageInPlace {
 
 impl std::error::Error for StageInPlace {}
 
-/// Whether `err`, from a stage in the private directory `work`, came because `work` is out of
-/// room. After the failure of a tool, the kernel answers that.
-pub(super) fn is_out_of_room(err: &anyhow::Error, work: &Path) -> bool {
+/// Whether a stage in the output directory itself can work after `err`, from one in the private
+/// directory: no room or no place there, or a tool that failed on the tree. Never after a gate.
+pub(super) fn helps_in_place(err: &anyhow::Error) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-    if err.is::<StageInPlace>() {
-        return true;
-    }
-    if is_tool_failure(err) {
-        // The most that strip or upx needs beside the files.
-        return open_dir(rustix::fs::CWD, work, OFlags::empty())
-            .is_ok_and(|dir| lacks_room(&dir, tree_size(work)));
-    }
-    err.downcast_ref::<SbomFile>().is_none()
-        && err
-            .chain()
-            .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
-            .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
+    err.is::<StageInPlace>()
+        || tool_failure(err).is_some_and(|failed| failed.retry.is_some())
+        || err.downcast_ref::<SbomFile>().is_none()
+            && err
+                .chain()
+                .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
+                .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
 }
 
-fn is_tool_failure(err: &anyhow::Error) -> bool {
-    err.chain().any(<dyn std::error::Error>::is::<ToolFailed>)
+/// Whether an entry with a name of the rootfs was there before the copy.
+pub(super) fn is_taken(err: &anyhow::Error) -> bool {
+    matches!(err.downcast_ref(), Some(StageInPlace::Taken))
+}
+
+fn tool_failure(err: &anyhow::Error) -> Option<&ToolFailed> {
+    err.chain().find_map(<dyn std::error::Error>::downcast_ref)
 }
 
 /// Fail when little room is left beside the private tree at `rootfs` for the tools that work in
@@ -646,6 +675,8 @@ struct TreeCopy<'a> {
     copied: &'a mut Copied,
     /// A file of the tree that a later copy brings.
     later: Option<&'a Path>,
+    /// The directories that only that file needs. They get mode 0755, as from syft through 2.6.5.
+    narrow: Vec<&'a Path>,
     /// The names of the tree at which something else is.
     taken: Vec<PathBuf>,
 }
@@ -656,6 +687,7 @@ impl<'a> TreeCopy<'a> {
             out,
             copied,
             later: None,
+            narrow: Vec::new(),
             taken: Vec::new(),
         }
     }
@@ -727,7 +759,9 @@ impl<'a> TreeCopy<'a> {
         }
         match kind {
             FileType::Directory => {
-                rustix::fs::mkdirat(to, name, Mode::RWXU | Mode::RWXG | Mode::RWXO)?;
+                let narrow = self.narrow.contains(&at);
+                let new = Mode::from_raw_mode(if narrow { 0o755 } else { 0o777 });
+                rustix::fs::mkdirat(to, name, new)?;
                 let new = open_dir(to, name, OFlags::NOFOLLOW)?;
                 let id = file_id(&rustix::fs::fstat(&new)?);
                 self.copied.made.insert(at.to_path_buf(), id);
@@ -749,8 +783,7 @@ impl<'a> TreeCopy<'a> {
                     self.copied.made.insert(at.to_path_buf(), id);
                     return Ok(None);
                 }
-                let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                let from = File::from(rustix::fs::openat(from, name, flags, Mode::empty())?);
+                let from = File::from(open_staged(from, name, mode)?);
                 // EXCL also refuses a link at the name.
                 let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
                 let new = rustix::fs::openat(to, name, flags, Mode::RUSR | Mode::WUSR)?;
@@ -817,6 +850,31 @@ fn open_dir(
 ) -> rustix::io::Result<OwnedFd> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | more;
     rustix::fs::openat(at, name, flags, Mode::empty())
+}
+
+// What `access` says of the directory. Any other error says nothing: a seccomp filter can refuse the
+// call itself, with EPERM.
+fn unwritable(access: rustix::io::Result<()>) -> rustix::io::Result<()> {
+    access.or_else(|e| match e {
+        Errno::ACCESS | Errno::ROFS => Err(e),
+        _ => Ok(()),
+    })
+}
+
+// Open the staged file `name` for the copy. A staged file keeps the mode of its source, and that can
+// give the owner no read, as in 0044. The tree is ours, so the file gets it for the open.
+fn open_staged(dir: &OwnedFd, name: &CStr, mode: Mode) -> rustix::io::Result<OwnedFd> {
+    let open = || {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        rustix::fs::openat(dir, name, flags, Mode::empty())
+    };
+    if mode.contains(Mode::RUSR) {
+        return open();
+    }
+    rustix::fs::chmodat(dir, name, mode | Mode::RUSR, AtFlags::empty())?;
+    let opened = open();
+    rustix::fs::chmodat(dir, name, mode, AtFlags::empty())?;
+    opened
 }
 
 fn is_empty(dir: &OwnedFd) -> rustix::io::Result<bool> {
@@ -970,28 +1028,52 @@ mod tests {
     }
 
     #[test]
-    fn only_a_full_private_directory_is_out_of_room() {
-        let tmp = tempfile::tempdir().unwrap();
-        let is_out_of_room = |err: &anyhow::Error| is_out_of_room(err, tmp.path());
+    fn a_stage_in_place_follows_a_lack_of_room_or_a_failed_tool() {
         let err = |kind| anyhow::Error::from(std::io::Error::from(kind));
         for full in [Errno::NOSPC, Errno::DQUOT] {
-            assert!(is_out_of_room(
+            assert!(helps_in_place(
                 &err(full).context("writing /tmp/.x/rootfs/etc")
             ));
             let sbom = err(full).context(SbomFile("/elsewhere/sbom.json".into()));
-            assert!(!is_out_of_room(&sbom.context("more")));
+            assert!(!helps_in_place(&sbom.context("more")));
         }
-        assert!(!is_out_of_room(&err(Errno::ACCESS)));
+        assert!(!helps_in_place(&err(Errno::ACCESS)));
         // Words alone do not say so.
         let said = || anyhow::anyhow!("No space left on device");
-        assert!(!is_out_of_room(&said()));
-        // Not even those of a tool, while a copy of the tree still fits.
-        std::fs::write(tmp.path().join("file"), "x").unwrap();
-        assert!(!is_out_of_room(&crate::error::tool_failed(said())));
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        assert!(!helps_in_place(&said()));
+        let tool = |retry| crate::error::tool_failed(retry, said()).context("more");
+        assert!(helps_in_place(&tool(Some("strip"))));
+        assert!(!helps_in_place(&tool(None)));
     }
 
-    // Over NFS or 9p, the files of root can show another owner.
+    #[test]
+    fn only_a_plain_refusal_says_that_a_directory_is_unwritable() {
+        for (errno, refused) in [
+            (Errno::ACCESS, true),
+            (Errno::ROFS, true),
+            (Errno::PERM, false),
+            (Errno::NOSYS, false),
+        ] {
+            assert_eq!(unwritable(Err(errno)).is_err(), refused, "{errno}");
+        }
+    }
+
+    // syft leaves such a file out, and 2.6.5 staged it.
+    #[test]
+    fn a_staged_file_that_its_owner_cannot_read_is_copied_with_its_mode() {
+        let (_tmp, out, work) = base();
+        let rootfs = work.join("rootfs");
+        std::fs::create_dir(&rootfs).unwrap();
+        let file = rootfs.join("k");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o044)).unwrap();
+        Output::open(&out).unwrap().fill(&rootfs, false).unwrap();
+        for file in [file, out.join("k")] {
+            let meta = std::fs::metadata(&file).unwrap();
+            assert_eq!((meta.len(), meta.mode() & 0o7777), (1, 0o044), "{file:?}");
+        }
+    }
+
     #[test]
     fn an_entry_is_judged_by_the_owner_of_the_copied_files() {
         let (_tmp, out, _) = base();
@@ -1045,6 +1127,11 @@ mod tests {
             causes,
             [format!("writing {out}/b"), format!("reading {out}/a")]
         );
+        // The text of a tool is its own.
+        let said = "grype failed: no such directory: /tmp/.x/rootfs";
+        let err = crate::error::tool_failed(None, anyhow::anyhow!(said));
+        let err = output.named(err, Path::new("/tmp/.x/rootfs"));
+        assert_eq!(err.to_string(), said);
     }
 
     // decision-150: who can change the output directory decides if staging in it is deprecated.

@@ -1351,7 +1351,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         let dest = work.path().join("rootfs");
         let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
             // The private directory goes away here.
-            Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
+            Err(e) if output::helps_in_place(&e) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
         };
         let copying = Instant::now();
@@ -1359,9 +1359,9 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         let filled = if dest.exists() {
             output.fill(&dest, reads_tree)
         } else {
-            Ok(None)
+            Ok(Vec::new())
         };
-        if let Ok(Some(warning)) = &filled {
+        for warning in filled.iter().flatten() {
             crate::stderr::line(format_args!("warning: {warning}"));
         }
         if let Ok(common) = &mut common {
@@ -1377,8 +1377,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             crate::stderr::line(format_args!("warning: {warning}"));
             let lost = millis(started);
             let mut opts = opts.clone();
-            // A tree that was copied passed the check, which would now count a cache of syft or grype.
-            if output.clear()? {
+            // The tree passed the check before a tool ran, and a cache of that tool is no part of it.
+            if output.clear()? && !output::is_taken(&why) {
                 opts.max_size = None;
             }
             let mut common = stage_rootfs(binary, None, out_dir, &opts)?;

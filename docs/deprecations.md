@@ -800,12 +800,13 @@ copies the finished tree into `DIR`. It exits `1` in these cases:
 
 - an entry of another user is in `DIR`, or in a directory that the pack filled there
 - another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
-  copies, or replaced an entry of the tree before the SBOM and the scan were done
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
 
 `DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
 working pack depends on that.
 
-Any other entry of your own user stays in `DIR`, with a warning. The usual cause is a cache that syft
+If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
+about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
 or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
 cache setting points into `DIR`. The SBOM and the scan do not cover such an entry. Another user who
 can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
@@ -816,7 +817,7 @@ several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p wi
 such a user gets the warning.
 
 The pack does not notice a change to the content of a file that it copied, or a change after it
-looked. The [fallback](#output-staged-in-place) still stages in `DIR`.
+looked. When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
 
 </details>
 

@@ -137,29 +137,32 @@ to stage, for example on `--deny`, leaves the partial tree in the directory, so 
 staged. Remove the directory before you run the pack again.
 
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
-syft and grype read it in the private folder. If yours can read only some folders, as in a
-container, set `TMPDIR` to one of them.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set `TMPDIR` to one of them.
 
-The pack fails if an entry of another user is in the output directory, or in a directory that the
-pack filled there. If another user can change the output directory, it also fails when something takes
-a name that the pack copies, or replaces an entry of the tree. It does not see a changed file, or a
-change after its last look, so use a directory that only you can write to. An entry of your
-own, such as a cache of syft with `HOME` set to the output directory, stays there with a warning. The
-SBOM and the scan do not cover it. In a chroot with no `/proc`, a file with two names is copied
-twice.
+If something else changes the output directory while the pack runs, the pack
+[can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
+only you can write to.
 
-The pack warns and stages in the output directory itself if that is `$TMPDIR`, if it cannot make the
-private folder, if an entry of your own takes a name of the tree before the pack copies it, or if one
-of these does not fit:
+The pack warns and stages in the output directory itself in these cases:
+
+- `$TMPDIR` is the output directory, or the pack cannot make the private folder.
+- strip, upx, ldconfig, syft or grype fails in the private folder. The pack then runs a second time,
+  and a tool that fails again fails the pack.
+- An entry of your own takes a name of the tree before the pack copies it, in a directory that only
+  you can change.
+
+It also does so if there is too little room for:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
-- with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
-  16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
-  that does not fit
+- four more copies of the tree and 16 MiB in the private folder, with `--sbom`, `--scan` or
+  `--packages image`. syft and grype unpack archives there, and give no message when they leave out
+  one that does not fit
 - the copy in the output directory
 
-This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
+There the pack does not look for changes by something else. So this is
+[deprecated](deprecations.md#output-staged-in-place) when another user can change the output
 directory.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
@@ -2700,5 +2703,5 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
 can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
 `--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
-pack that is killed can leave its directory behind, and an `--output` directory that is empty or
-partly filled.
+pack that is killed can leave its directory behind, and an `--output` directory that is empty,
+partly filled, or complete but not yet scanned. Remove the output directory before you pack again.
