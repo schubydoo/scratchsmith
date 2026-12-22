@@ -127,10 +127,12 @@ jobs:
             held="$(jq -r '.held | length' "$RUNNER_TEMP/rustsec/summary.json")"
             if [ "$held" != 0 ]; then
               # The open PR stays, but it must not merge by itself: main needs only the yank fix
-              # now, and that fix waits for a person.
-              echo "A yank fix is held for the minimum release age; an open PR stays open, with auto-merge off."
+              # now, and that fix waits for a person. On a branch that the bot owns, this also
+              # turns off auto-merge that a person turned on.
+              echo "A yank fix is held for the minimum release age; an open PR stays open."
               if [ -n "$existing" ] && [ "$owned" = true ]; then
                 disable_auto_merge
+                echo "Auto-merge is off on PR $existing."
               fi
               exit 0
             fi
