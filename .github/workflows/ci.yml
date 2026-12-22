@@ -124,9 +124,10 @@ jobs:
     name: test
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install,
-    # which .github/actions/apt-install limits to about 7 min.
-    timeout-minutes: 20
+    # The slowest of 142 green runs on 2026-12-21 and 22 took 11.4 min without its apt install.
+    # .github/actions/apt-install stops a slow download after about 7 min. The dpkg step after it has
+    # no limit of its own.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,7 +142,7 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest
-      # upx isn't preinstalled; the --upx pack tests skip without it.
+      # upx isn't preinstalled; without it, the --upx pack tests fail in CI.
       # The musl fixtures in tests/fixtures.rs build a dynamic musl program with musl-gcc, which
       # needs binutils for the assembler.
       # tests/cross_arch.rs builds an arm64 program and packs it from the cross root at

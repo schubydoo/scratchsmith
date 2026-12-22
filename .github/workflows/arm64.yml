@@ -1,4 +1,4 @@
-# Weekly native arm64 run on GitHub's ubuntu-24.04-arm runner: build the static arm64 binary with
+# Weekly native arm64 run on GitHub's arm64 Ubuntu runner: build the static arm64 binary with
 # the release recipe, pack a glibc program and a Go program with it, and run both images. On arm64
 # Alpine, `pack go --cgo` must be refused, since scratchsmith packs musl programs on x86_64 only.
 # Weekly, not on every PR: tests/cross_arch.rs already packs arm64 programs on each PR and runs

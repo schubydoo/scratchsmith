@@ -20,9 +20,9 @@ name: Knope Release
 # release PR (head branch `release`), tagging the squash commit that landed on main.
 #
 # FAIL CLOSED: the staging gate aborts BEFORE `knope release` if any tarball,
-# signature, or the provenance bundle is missing, or if a file is not the one that was
-# signed — no tag, no image, nothing published. A half-built release never reaches the
-# publish step.
+# signature, or the provenance bundle is missing, or if a tarball, the SBOM or
+# checksums.txt is not the one that was signed — no tag, no image, nothing
+# published. A half-built release never reaches the publish step.
 #
 # Verifying a published release asset:
 #   gh attestation verify <tarball> --repo schubydoo/scratchsmith \
@@ -76,9 +76,10 @@ jobs:
       # here, never the tag).
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
-  # Sign checksums.txt. This job can sign as the release, so it runs only cosign: no checkout,
-  # no App token, no knope (TASK-729). Keep it a plain job of this file. In a reusable workflow
-  # the certificate would name that file, and install.sh, action.yml and the docs would refuse it.
+  # Sign checksums.txt. This job can sign as the release, so it runs only cosign and the steps
+  # that move its files: no checkout, no App token, no knope (TASK-729). Keep it a plain job of
+  # this file. In a reusable workflow the certificate would name that file, and install.sh,
+  # action.yml and the docs would refuse it.
   sign:
     name: Sign the checksums
     needs: binaries

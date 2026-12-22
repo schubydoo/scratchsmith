@@ -10,7 +10,7 @@ description: >-
 
 inputs:
   packages:
-    description: The package names, separated by spaces.
+    description: The package names, separated by spaces or newlines.
     required: true
 
 runs:
@@ -21,7 +21,11 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: |
         set -euo pipefail
-        read -ra packages <<<"$PACKAGES"
+        read -ra packages <<<"${PACKAGES//$'\n'/ }"
+        if [ "${#packages[@]}" -eq 0 ]; then
+          echo "::error::apt-install got no package name"
+          exit 1
+        fi
         # A normal download takes about 10 s.
         fetch() {
           sudo timeout --kill-after=10 "$1" sh -c '
