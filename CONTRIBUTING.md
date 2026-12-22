@@ -105,6 +105,10 @@ The three `a_root_from_a_distro_image` tests in `tests/pack.rs` follow the distr
 are ignored in the PR suite and run weekly in `distro-image.yml`. Run them by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
+`arm64.yml` packs and runs images on a native arm64 runner each week. A PR tests
+arm64 only under qemu, in `tests/cross_arch.rs`. So if you change arm64 behavior, ask for a run
+of `arm64.yml` on your branch.
+
 ```sh
 git clone https://github.com/schubydoo/scratchsmith
 cd scratchsmith
