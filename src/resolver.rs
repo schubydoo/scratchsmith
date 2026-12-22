@@ -4411,7 +4411,7 @@ fn entry_dir(
 
 // `entry_dir`, with `platform` as the value of `$PLATFORM`.
 fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib: &str) -> PathBuf {
-    let from_origin = entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}");
+    let from_origin = leads_with_origin(entry);
     // For an object under the root, ld.so in a chroot of the root expands `$ORIGIN` to the
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
     // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
@@ -4466,6 +4466,29 @@ fn at_origin(name: &str, origin_dir: &Path) -> Option<PathBuf> {
         .strip_prefix("${ORIGIN}/")
         .or_else(|| name.strip_prefix("$ORIGIN/"))?;
     (!names_token(rest)).then(|| origin_dir.join(rest.trim_start_matches('/')))
+}
+
+/// Whether `text` holds `$ORIGIN` or `${ORIGIN}`, also with a name glued to it.
+pub(crate) fn names_origin(text: &str) -> bool {
+    text.contains("$ORIGIN") || text.contains("${ORIGIN}")
+}
+
+fn leads_with_origin(entry: &str) -> bool {
+    entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}")
+}
+
+/// Whether each RPATH or RUNPATH entry of `info` that holds `$ORIGIN` starts with it, and each
+/// needed name that holds it starts with `$ORIGIN/` and has no other token. Under a `--sysroot`
+/// root, the walk expands those as a chroot of the root does (`entry_dir_as`, `at_origin`). It
+/// expands any other entry to the host directory, and leaves any other name as written.
+pub(crate) fn origin_leads(info: &ElfInfo) -> bool {
+    search_entries(&info.rpaths)
+        .chain(search_entries(&info.runpaths))
+        .all(|entry| !names_origin(entry) || leads_with_origin(entry))
+        && info
+            .needed
+            .iter()
+            .all(|name| !names_origin(name) || at_origin(name, Path::new("/")).is_some())
 }
 
 // Whether glibc's loader finds a token to expand in `name`. As in glibc 2.28 and later, an
@@ -6172,6 +6195,31 @@ pub(crate) mod tests {
         let res = resolve(root, &[], &["$ORIGIN/libx.so"]);
         assert!(res.edges[0].as_written);
         assert!(res.opened_elsewhere().next().is_none());
+    }
+
+    // TASK-724. The walk expands only these as a chroot of the root does.
+    #[test]
+    fn an_origin_that_does_not_start_its_entry_or_name_is_told_apart() {
+        for (path, leads) in [
+            ("/lib", true),
+            ("$ORIGIN", true),
+            ("/a:${ORIGIN}/../lib:$ORIGIN/b", true),
+            ("/x/$ORIGIN/lib", false),
+            ("$ORIGIN/lib:/x/${ORIGIN}/lib", false),
+            ("$ORIGIN/x/$ORIGIN", true),
+        ] {
+            assert_eq!(origin_leads(&elf(&[], &[path], &[], None)), leads, "{path}");
+            assert_eq!(origin_leads(&elf(&[], &[], &[path], None)), leads, "{path}");
+        }
+        for (name, leads) in [
+            ("libx.so", true),
+            ("$ORIGIN/libx.so", true),
+            ("/x/$ORIGIN/libx.so", false),
+            ("$ORIGIN/$ORIGIN/libx.so", false),
+            ("$ORIGIN-x/libx.so", false),
+        ] {
+            assert_eq!(origin_leads(&elf(&[name], &[], &[], None)), leads, "{name}");
+        }
     }
 
     #[test]

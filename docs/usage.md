@@ -496,7 +496,11 @@ A static ELF, or a shared library, names no interpreter, so the interpreter chec
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the program's directory in the image. So the pack fails when a
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
-to use.
+to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
+`SRC` gives too. But there the program can fail to start, because its libraries are staged without
+the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
 <summary markdown="block">
