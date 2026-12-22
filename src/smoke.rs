@@ -40,6 +40,17 @@ fn named_pair(kind: &str, s: &str) -> Result<String, String> {
     }
 }
 
+/// What the engine says about the start of a smoke run's container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    Yes,
+    /// Only nerdctl is read this closely.
+    Never,
+    /// No clear answer. For docker and podman, also a container that never started: they are
+    /// asked only after a 125, which warns in both cases.
+    Unclear,
+}
+
 /// The result of running a packed image once.
 #[derive(Debug, Clone)]
 pub struct SmokeOutcome {
@@ -47,9 +58,8 @@ pub struct SmokeOutcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// Whether the engine says that the container started. `None`: not asked, because the exit
-    /// code was not 125. A program that exits with another code may well have started.
-    pub engine_says_started: Option<bool>,
+    /// `None`: not asked, because the engine does not use this exit code for a failure of its own.
+    pub engine_says_started: Option<Started>,
 }
 
 impl SmokeOutcome {
@@ -84,7 +94,14 @@ impl SmokeOutcome {
     /// so the code alone does not tell them apart.
     #[must_use]
     pub fn runtime_failed(&self) -> bool {
-        self.code == Some(125) && self.engine_says_started != Some(true)
+        self.code == Some(125) && self.engine_says_started != Some(Started::Yes)
+    }
+
+    /// The engine says that the container never started, after an exit code that reads as the
+    /// program's own. A 125 is not one: it has its own deprecation (`runtime_failed`).
+    #[must_use]
+    pub fn never_started(&self) -> bool {
+        self.code != Some(125) && self.engine_says_started == Some(Started::Never)
     }
 }
 
@@ -121,7 +138,7 @@ pub fn smoke_run(
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
     let container = Container::new(runtime);
-    // Not `--rm`: a 125 needs the container, to ask the engine whether it started.
+    // Not `--rm`: `started` needs the container.
     let mut cmd = container.engine(&["run", "--name", &container.name]);
     if runtime == Runtime::Podman {
         // `podman rm -f` sends SIGTERM and waits 10 s before SIGKILL, where docker and nerdctl
@@ -138,8 +155,9 @@ pub fn smoke_run(
     let stop = || container.stop();
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
-    if outcome.code == Some(125) {
-        outcome.engine_says_started = Some(container.started());
+    // nerdctl exits 1 for a failure of its own, where docker and podman exit 125 (TASK-746).
+    if outcome.code == Some(125) || (runtime == Runtime::Nerdctl && outcome.code == Some(1)) {
+        outcome.engine_says_started = Some(container.started(&outcome.stderr));
     }
     Ok(outcome)
 }
@@ -173,10 +191,14 @@ impl Container {
         cmd
     }
 
-    // Whether the engine says that the container started. No container, no answer and an answer
-    // of another shape all count as no.
-    fn started(&self) -> bool {
-        let format = "{{.State.StartedAt}}";
+    // Ask the engine whether the container started. `run_stderr` is what its `run` printed.
+    fn started(&self, run_stderr: &str) -> Started {
+        let nerdctl = self.runtime == Runtime::Nerdctl;
+        let format = if nerdctl {
+            "{{.State.Status}}|{{.State.Error}}"
+        } else {
+            "{{.State.StartedAt}}"
+        };
         let cmd = self.engine(&[
             "inspect",
             "--type",
@@ -185,8 +207,11 @@ impl Container {
             format,
             &self.name,
         ]);
-        run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {})
-            .is_ok_and(|got| got.code == Some(0) && is_start_time(&got.stdout))
+        match run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {}) {
+            Ok(got) if nerdctl => nerdctl_started(&got, run_stderr),
+            Ok(got) if got.code == Some(0) && is_start_time(&got.stdout) => Started::Yes,
+            _ => Started::Unclear,
+        }
     }
 
     // Remove it while its CLI still runs. An `rm -f` that prints no name found no container, and
@@ -235,12 +260,32 @@ fn container_name() -> String {
 }
 
 // Whether `State.StartedAt` is a real time. A container that never started has Go's zero time,
-// `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman, or an
-// empty line from nerdctl.
+// `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman.
 fn is_start_time(answer: &str) -> bool {
     answer.trim().split_once('-').is_some_and(|(year, _)| {
         year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && year != "0001"
     })
+}
+
+// Read nerdctl's answer, `State.Status` and `State.Error`. `Never` fails the pack, so it needs proof.
+fn nerdctl_started(got: &SmokeOutcome, run_stderr: &str) -> Started {
+    if got.code != Some(0) {
+        // `run` made no container. nerdctl logs its own failures as fatal. Without that line, the
+        // container may have run, and something else removed it since.
+        let never = got.stderr.contains("no such object") && run_stderr.contains("level=fatal");
+        return if never {
+            Started::Never
+        } else {
+            Started::Unclear
+        };
+    }
+    match got.stdout.trim().split_once('|') {
+        Some(("exited", _)) => Started::Yes,
+        // `run` records an error only when it fails before the program starts. An empty status
+        // alone is no proof: nerdctl also gives it when it fails to read the task.
+        Some(("", error)) if !error.is_empty() => Started::Never,
+        _ => Started::Unclear,
+    }
 }
 
 // How long the engine gets to answer about the container, or to remove it.
@@ -366,9 +411,9 @@ mod tests {
         // Exit code 125 is the runtime's own failure, unless the container started.
         let mut failed = outcome(Some(125), "docker: Error response from daemon");
         assert!(failed.runtime_failed());
-        failed.engine_says_started = Some(false);
+        failed.engine_says_started = Some(Started::Unclear);
         assert!(failed.runtime_failed());
-        failed.engine_says_started = Some(true);
+        failed.engine_says_started = Some(Started::Yes);
         assert!(!failed.runtime_failed());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
@@ -381,11 +426,10 @@ mod tests {
 
     #[test]
     fn only_a_real_start_time_says_that_the_container_started() {
-        // TASK-415. What docker 29.10, podman 5.4 and nerdctl 2.4 print for a program that ran.
+        // TASK-415. What docker 29.10 and podman 5.4 print for a program that ran.
         for ran in [
             "2026-12-22T09:13:10.379108087Z\n",
             "2026-12-22 01:13:17.789920954 -0800 PST\n",
-            "2026-12-22T09:13:36.631634126Z\n",
         ] {
             assert!(is_start_time(ran), "{ran:?}");
         }
@@ -400,6 +444,39 @@ mod tests {
             "2026\n",
         ] {
             assert!(!is_start_time(not), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_clear_answer_of_nerdctl_says_that_the_container_never_started() {
+        // TASK-746. What nerdctl 2.4.3 answers, then answers that prove nothing.
+        let fatal = "time=\"2026-12-22T09:50:55-08:00\" level=fatal msg=\"no users found\"";
+        let gone = "level=fatal msg=\"1 errors: [no such object scratchsmith-smoke-1-2]\"";
+        for (code, stdout, stderr, run_stderr, expected) in [
+            (0, "exited|\n", "", "", Started::Yes),
+            (
+                0,
+                "|failed to create shim task\n",
+                "",
+                fatal,
+                Started::Never,
+            ),
+            (1, "", gone, fatal, Started::Never),
+            (1, "", gone, "app: failed", Started::Unclear),
+            (
+                1,
+                "",
+                "cannot access containerd socket",
+                fatal,
+                Started::Unclear,
+            ),
+            (0, "|\n", "failed to inspect Task", fatal, Started::Unclear),
+            (0, "created|\n", "", fatal, Started::Unclear),
+            (0, "\n", "", fatal, Started::Unclear),
+        ] {
+            let mut got = outcome(Some(code), stderr);
+            got.stdout = stdout.into();
+            assert_eq!(nerdctl_started(&got, run_stderr), expected, "{got:?}");
         }
     }
 

@@ -1373,13 +1373,13 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
             )
         })?;
         s.clock.timings.smoke_ms = Some(ms);
-        let deprecated = smoke_verdict(
+        let warnings = smoke_verdict(
             &outcome,
             platform.as_deref(),
             &s.will_not_start,
             opts.runtime,
         )?;
-        for line in deprecated {
+        for line in warnings {
             crate::stderr::line(format_args!("warning: {line}"));
         }
         smoked = true;
@@ -1389,9 +1389,10 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with deprecation lines for standard error: an exit code 125 from a container
-// that the engine does not say has started, or a gap the pack already warned of
-// (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346 F27). Both passed before
+// pass may come with warnings for standard error. One is for an exit code 1 that nerdctl gave no
+// clear answer about. The others are deprecations: an exit code 125 from a container that the
+// engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
+// the pack only in 3.0 (decision with TASK-346 F27). Both passed before
 // 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image, so
 // failing either in a minor would break a pack that works.
 fn smoke_verdict(
@@ -1417,12 +1418,26 @@ fn smoke_verdict(
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         );
     }
-    let mut deprecated = Vec::new();
+    if outcome.never_started() {
+        bail!(
+            "smoke-run failed: {} did not start the container. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        );
+    }
+    let mut warnings = Vec::new();
     if outcome.runtime_failed() {
-        deprecated.push(format!(
+        warnings.push(format!(
             "the smoke-run exited 125, and {} does not say that the container started, so the \
              program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
              will fail the pack. Its messages:{}",
+            runtime.binary(),
+            crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    } else if outcome.engine_says_started == Some(smoke::Started::Unclear) {
+        warnings.push(format!(
+            "{} does not say whether the smoke-run's container started, so the program may not \
+             have run. Its messages:{}",
             runtime.binary(),
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
@@ -1432,13 +1447,13 @@ fn smoke_verdict(
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
-        deprecated.push(format!(
+        warnings.push(format!(
             "--smoke passing a pack that warned that a file will not start is deprecated, and \
              3.0 will fail the pack. The program started, but this will not: {}",
             will_not_start.join("; ")
         ));
     }
-    Ok(deprecated)
+    Ok(warnings)
 }
 
 /// Pack `binary` into a daemonless OCI-archive tarball at `out`. No Docker daemon is
@@ -1843,7 +1858,7 @@ mod tests {
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
         // TASK-415: a 125 from a container that started is the program's own.
         let mut own = ran(Some(125), "app: failed");
-        own.engine_says_started = Some(true);
+        own.engine_says_started = Some(smoke::Started::Yes);
         assert_eq!(verdict(own, &[]), Ok(Vec::new()));
         // The engine did not start the container: a pass, with a deprecation line that quotes
         // its messages.
@@ -1852,6 +1867,21 @@ mod tests {
         assert!(lines[0].contains("exited 125"), "{lines:?}");
         assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         assert!(lines[0].contains("Error response from daemon"), "{lines:?}");
+        // TASK-746: nerdctl exits 1 for its own failure. A clear answer fails, an unclear one warns.
+        let mut never = ran(Some(1), "no users found");
+        never.engine_says_started = Some(smoke::Started::Never);
+        let err = verdict(never.clone(), &[]).unwrap_err();
+        assert!(err.contains("did not start the container"), "{err}");
+        assert!(err.contains("no users found"), "{err}");
+        never.engine_says_started = Some(smoke::Started::Unclear);
+        let lines = verdict(never.clone(), &[]).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("may not have run"), "{lines:?}");
+        assert!(lines[0].contains("no users found"), "{lines:?}");
+        // A 125 keeps its deprecation, whatever the answer.
+        (never.code, never.engine_says_started) = (Some(125), Some(smoke::Started::Never));
+        let lines = verdict(never, &[]).unwrap();
+        assert!(lines[0].contains("3.0 will fail the pack"), "{lines:?}");
         // ld.so refused a version the staged libc lacks, with exit 1.
         let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
         let err = verdict(ran(Some(1), line), &[]).unwrap_err();

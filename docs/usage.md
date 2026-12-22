@@ -919,6 +919,7 @@ These results fail the pack, because the binary did not start:
 - the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
+- nerdctl exits with code 1 and says that the container never started
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
 These runs pass:
@@ -926,6 +927,8 @@ These runs pass:
 - an app that starts and exits with an error code other than 126 or 127
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
+- a nerdctl run that exits with code 1, when nerdctl gives no clear answer whether the container
+  started. A warning on standard error quotes its messages.
 
 Scratchsmith removes the container after the run, also when the run fails or when
 [a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
