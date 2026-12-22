@@ -504,8 +504,9 @@ program that uses `$ORIGIN` is given a `DST` in another directory, and the messa
 to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
 `SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix. If one of the program's needed names has `$ORIGIN` after its start, such as
-`/x/$ORIGIN/libx.so`, the pack accepts only the path with the prefix.
+the prefix, and an entry such as `/x/$ORIGIN/lib` is read only with it. The pack accepts only the
+path with the prefix if a library loads only from there, or if a needed name with `$ORIGIN` does not
+start with `$ORIGIN/` or has another token.
 
 <details markdown="1">
 <summary markdown="block">
@@ -946,8 +947,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code when they cannot run the image. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version or the file of a `$ORIGIN` name that it needs.
-  The program started, but that object will not.
+  start, because the image lacks a library version, or a library that it needs by a name with a `$`
+  token. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1269,7 +1270,7 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. An entry such as
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
   `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
@@ -1466,7 +1467,8 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), the last line names it.
+tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
+lines come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`

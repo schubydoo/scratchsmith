@@ -135,8 +135,8 @@ scratchsmith warns, and 3.0 fails the pack.
 `pack` warns that a file will not start when the image lacks one of these:
 
 - a glibc or libstdc++ version that the file needs
-- the file that the loader opens for a needed name with `$ORIGIN`, `$LIB` or `$PLATFORM`, if `pack`
-  found the library in a directory that is itself named so
+- every file that the loader can open for a needed name with `$ORIGIN`, `$LIB` or `$PLATFORM`, if
+  `pack` found the library at the name as written
 
 If that file is the program that the smoke run starts, or a library that it loads at the start, the
 pack [already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
@@ -204,8 +204,9 @@ that is the same stream, so it holds the archive and then the warning.
 
 </summary>
 
-The kernel reads such a path (`PT_INTERP`) from the working directory, and scratchsmith from its own.
-So it can pack in one directory and fail in another.
+The kernel reads such a path (`PT_INTERP`) from the working directory, and scratchsmith from the
+current directory. So the program can pack in one directory and fail in another. `pack` also warns
+when `--workdir` keeps the program from starting.
 
 </details>
 
