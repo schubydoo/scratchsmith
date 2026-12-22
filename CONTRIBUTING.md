@@ -73,10 +73,12 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, `skopeo`, `busybox`, a `cosign` with `sign --signing-config`, the `registry:2` pull,
+`tini`, `busybox`, a `cosign` with `sign --signing-config`, the `registry:2` pull,
 Docker's containerd image store, the host locale sources and the host's `os-release` stay optional
 everywhere. So do the other host libraries that some tests borrow, such as `libz.so.1` and
-`libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test skips on other architectures.
+`libm.so.6`. The x86_64-only `$PLATFORM` CPU-name test skips on other architectures. `skopeo` is
+optional in the PR suite, but the ignored distro-image tests (below) fail without it when the
+strict gate is on.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to
 get the local behavior back. That variable reads by the same opt-out words, so an empty value
@@ -101,10 +103,15 @@ alias like `libpthread.so.0`, and a search path dropped for a `$LIB` token. On e
 musl runs, `graph` must also resolve exactly the files that `ld-musl-x86_64.so.1 --list` maps.
 The nightly workflow sweeps it too, and the same two variables repeat a case.
 
-`a_root_from_a_distro_image_packs_its_own_program` in `tests/pack.rs` follows the distro-image
-recipe in `docs/usage.md`. It needs `skopeo` and the network, so it is ignored in the PR suite and
-runs weekly in `distro-image.yml`. Run it by hand with
+The three `a_root_from_a_distro_image` tests in `tests/pack.rs` follow the distro-image recipes in
+`docs/usage.md`. They need `skopeo` and the network, and one needs `gcc-aarch64-linux-gnu`, so they
+are ignored in the PR suite. `distro-image.yml` runs them weekly and on a PR that changes
+`tests/pack.rs` or the workflow itself. Run them by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
+
+`arm64.yml` packs and runs images on a native arm64 runner each week. On a PR, arm64
+programs run only under qemu, in `tests/cross_arch.rs`. So if you change arm64 behavior, ask a
+maintainer for a run of `arm64.yml`.
 
 ```sh
 git clone https://github.com/schubydoo/scratchsmith
@@ -128,8 +135,8 @@ A change that breaks one of these is wrong, even with every test green:
   built deterministically.
 - **Do not overstate.** Docs must not claim a capability the code does not have.
 - **Do not break the contract silently.** The CLI flags and positionals, `scratchsmith.toml`
-  keys, `--format json` fields, the `[hooks]` environment variables, and exit codes are
-  SemVer-stable within a major version. Change them
+  keys, `--format json` fields, the `[hooks]` environment variables, the GitHub Action's inputs
+  and outputs, and exit codes are SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no deprecation cycle in a minor or patch. The security exception refuses input
@@ -196,6 +203,8 @@ A change that breaks one of these is wrong, even with every test green:
    cycle, in a major, and a security-exception refusal land with a re-baseline in the same PR: copy
    `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
    prints a warning that the released spec changed, and the maintainer reviews it.
+   The job also compares the inputs and outputs of `action.yml` with `tests/action.released.yml`,
+   under the same rules. There, a re-baseline copies `action.yml` over the released file.
    After a usage version bump, regenerate `tests/scratchsmith.usage.kdl` with
    `BLESS=1 cargo test --test usage_spec`. Then regenerate the released spec from the last tag.
    Export the tag to a temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock`,

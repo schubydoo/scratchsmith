@@ -1,0 +1,488 @@
+name: Scratchsmith
+description: Pack a prebuilt dynamic Linux binary (glibc, or musl on x86_64) into a minimal, non-root FROM scratch OCI image, no Dockerfile.
+author: schubydoo
+branding:
+  icon: package
+  color: orange
+
+# Composite (not Docker): `pack` needs docker + ldconfig (and optionally syft/grype) on the runner,
+# which the FROM scratch release image deliberately lacks. So this downloads the signed release
+# binary for the runner arch, verifies it against the release checksums, and runs `pack` on the
+# GitHub-hosted runner (which has Docker). Inputs map to real `pack` flags; the `args` input is the
+# escape hatch for anything without a dedicated input. `--sign` and `--runtime` are deliberately left
+# to `args`: signing needs `pack --push --sign`, and this action publishes with `docker push` (not the
+# daemonless push). So with `push` set, the Pack step adds `--runtime docker` (it overrides a config
+# file's `runtime`) and fails on another `--runtime` in `args`: `docker tag` reads docker's store
+# under a fixed tag, where an older image can sit.
+# scratchsmith (v2.6.0 or later) rewrites the runner's workflow commands in its own output and its
+# hooks', because that output carries names that the packed binary's supplier chose. Hook output
+# keeps `::add-mask::`, so a hook can still mask a secret; scratchsmith's own keeps none, so a name
+# cannot mask the digest in this action's outputs (TASK-432).
+
+inputs:
+  binary:
+    description: Path to the dynamically linked ELF binary to pack (glibc, or musl on x86_64).
+    required: true
+  version:
+    description: >-
+      scratchsmith release to use — a tag like `v1.0.0`, or `latest`. Defaults to the ref this
+      action was called with when that is a version tag (so `@v1.0.0` uses the v1.0.0 CLI), else
+      `latest`.
+    required: false
+    default: ""
+  output:
+    description: If set, stage the rootfs into this directory instead of building an image (`--no-build`). The directory must be new or empty.
+    required: false
+    default: ""
+  user:
+    description: Image user `UID[:GID]`. Empty keeps the non-root default (`65532:65532`). Root warns, in any spelling such as `00`. An empty uid such as `:1000`, or a uid of only spaces, is deprecated (it runs as root, or does not start), and 3.0 refuses it.
+    required: false
+    default: ""
+  strip:
+    description: Strip symbols from the binary and libraries.
+    required: false
+    default: "false"
+  smoke:
+    description: After building, run the image once and fail if the binary can't start. It cannot be combined with `output`, because `output` builds no image.
+    required: false
+    default: "false"
+  sbom:
+    description: Generate an SBOM of the packed rootfs (requires `syft` on the runner).
+    required: false
+    default: "false"
+  sbom-format:
+    description: SBOM format (`cyclonedx-json` or `spdx-json`) when `sbom` is enabled.
+    required: false
+    default: cyclonedx-json
+  ca-certs:
+    description: Add the TLS CA bundle to the image.
+    required: false
+    default: "false"
+  tz:
+    description: Add the resolved local timezone to the image.
+    required: false
+    default: "false"
+  init:
+    description: Add a minimal init (tini) as pid 1 wrapping the entrypoint.
+    required: false
+    default: "false"
+  tmp:
+    description: >-
+      Add an empty, writable `/tmp` to the image (mode `1777`, owned by uid 0), so the non-root
+      user can write there with no `--tmpfs` mount. Needs scratchsmith v2.1.0 or later.
+    required: false
+    default: "false"
+  add-file:
+    description: >-
+      Host files to copy into the image, one `SRC:DST` per line. A bare absolute `SRC` keeps its
+      own path. Regular files only, and a missing source, a directory, or a `DST` already in the
+      image fails the pack. A `symlinks` mode that stages a link changes two of those rules, and
+      only for a source that is itself a symlink. A preserved link is staged as a link, so a link
+      to a directory no longer fails. Under `skip-unsafe`, an entry the pack cannot honor stages
+      nothing and warns. A taken `DST` still fails under every mode. The file lands owned by
+      uid 0 at mode `0644`, or `0755` for an executable source, so do not add a secret this way.
+    required: false
+    default: ""
+  add-binary:
+    description: >-
+      Host ELF programs to copy into the image with the shared libraries they need, one
+      `SRC:DST` per line. A bare absolute `SRC` keeps its own path. Each program's libraries
+      resolve by its own loader's rules, and an added shared library's by the rules of the packed
+      binary's libc. A library both need is staged once. An ELF for another architecture, a program for another loader, or a program or
+      library that uses the other libc fails the pack, and so does one that uses `$ORIGIN` with a `DST` outside its real directory.
+      A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith v2.1.0 or
+      later.
+    required: false
+    default: ""
+  locale:
+    description: >-
+      Compiled glibc locales to stage at `/usr/lib/locale`, one name per line (for example
+      `en_US.UTF-8`). A name, never a path. Needs a prebuilt directory on the runner, or
+      `localedef` plus the glibc sources at `/usr/share/i18n`. Staging a locale does not select
+      it, so also set `LANG` through `env`. The host `locale-archive` is never copied. glibc
+      only: set for a musl binary, it fails the pack.
+    required: false
+    default: ""
+  symlinks:
+    description: >-
+      What a symlink you name becomes in the image: `copy-all`, `preserve`, `copy-unsafe`, or
+      `skip-unsafe`. Covers the packed binary's own path and each `add-file` source, never the
+      resolved libraries. Empty keeps the default (`copy-all`), which copies the target's
+      content and leaves no link in the image.
+    required: false
+    default: ""
+  include:
+    description: >-
+      Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line. A
+      relative path starts at the directory of the binary's real file. A relative path with a
+      directory in it needs scratchsmith v2.6.5 or later.
+    required: false
+    default: ""
+  sysroot:
+    description: >-
+      Read the libraries, the loader and the NSS modules under this root directory instead of
+      the runner's `/`, for example a pinned glibc root, or an arm64 root such as
+      `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way
+      round). A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith
+      v2.4.0 or later.
+    required: false
+    default: ""
+  nss:
+    description: >-
+      NSS modules to stage for glibc lookups, comma-separated (`files,dns`, or `none`). Fewer
+      modules trim CVE surface. Empty keeps the default (`files,dns`). glibc only: set for a
+      musl binary, it fails the pack. A module whose file beside glibc's `libc.so.6` is not a
+      shared object of libc's ELF class and machine, such as a link to a host file, fails the pack
+      with exit `1`. Leave that module out of this list.
+    required: false
+    default: ""
+  packages:
+    description: >-
+      Where to record the distribution packages that own the bundled files, comma-separated
+      (`report`, `sbom`, `image`, or `none`). `sbom` shows them to `sbom` and `scan`. `image`
+      keeps the package records in the image. A `sbom` you set does nothing, and warns, unless the
+      `sbom` or the `scan` input is on. Empty keeps the default (`report,sbom`). Set `report` to
+      keep the 1.x result.
+    required: false
+    default: ""
+  entrypoint:
+    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks.
+    required: false
+    default: ""
+  cmd:
+    description: Default arguments appended to the entrypoint, one per line.
+    required: false
+    default: ""
+  env:
+    description: Image environment entries, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value.
+    required: false
+    default: ""
+  workdir:
+    description: Image WORKDIR.
+    required: false
+    default: ""
+  label:
+    description: OCI image labels, one `KEY=VALUE` per line. A line with no `=` fails the pack. Write `KEY=` for an empty value.
+    required: false
+    default: ""
+  healthcheck:
+    description: >-
+      Container HEALTHCHECK in exec form — one token per line (e.g. the binary's absolute path on the runner, then `--health`). It runs
+      inside the scratch image, so it must name an executable present there, typically the binary.
+    required: false
+    default: ""
+  upx:
+    description: Compress the packed binary with UPX (it self-decompresses at runtime). Not with `scan-fail-on` for a Go program. With `sbom` or `scan` it is deprecated, and 3.0 refuses it.
+    required: false
+    default: "false"
+  sbom-file:
+    description: SBOM output path (default `sbom.json`). Requires `sbom` enabled — ignored on its own.
+    required: false
+    default: ""
+  scan:
+    description: Vulnerability-scan the packed rootfs with grype (the files, even when `sbom` is set).
+    required: false
+    default: "false"
+  scan-fail-on:
+    description: >-
+      Fail the pack on a grype finding at or above this severity
+      (`negligible`/`low`/`medium`/`high`/`critical`). Implies `scan`.
+    required: false
+    default: ""
+  max-size:
+    description: >-
+      Fail the pack if the fully-staged image exceeds this size — e.g. `12MB`, `512KiB`, or a bare
+      byte count (K/M/G are x1000, Ki/Mi/Gi are x1024).
+    required: false
+    default: ""
+  deny:
+    description: Fail the pack if a listed library ships (any soname or file name it has in the image, add-binary libraries included), one per line.
+    required: false
+    default: ""
+  require:
+    description: Fail the pack if a listed library does NOT ship (same scope as `deny`), one per line.
+    required: false
+    default: ""
+  args:
+    description: Extra raw `pack` flags, split on whitespace (no quoting) and appended (escape hatch for anything not mapped above). A `--config` file passed here runs its `[hooks]` commands on the runner.
+    required: false
+    default: ""
+  push:
+    description: >-
+      If set to a registry ref (e.g. `ghcr.io/you/app:tag`), tag the built image as this and
+      `docker push` it. The action then packs with `--runtime docker`, which overrides a `--config`
+      file's `runtime`. `--runtime podman` or `--runtime nerdctl` in `args` fails the step before
+      the pack. For podman or nerdctl, leave `push` empty and put `--push <ref>` in `args`.
+      Requires a prior registry login (e.g. docker/login-action) and an image build (not compatible
+      with `output`).
+    required: false
+    default: ""
+
+outputs:
+  image:
+    description: The loaded image tag (empty when `output` staged a rootfs, or when `--no-build`, `--push` or `--oci-archive` in `args`, or a `--config` file that sets `push`, replaced the load into the container engine).
+    value: ${{ steps.pack.outputs.image }}
+  rootfs:
+    description: The staged rootfs directory (empty when an image was built).
+    value: ${{ steps.pack.outputs.rootfs }}
+  report:
+    description: The full pack report as JSON.
+    value: ${{ steps.pack.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    # cosign verifies the release's signed checksums manifest (authenticity), below.
+    - name: Install cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+    - name: Download and verify the scratchsmith binary
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        REPO: schubydoo/scratchsmith
+      run: |
+        set -euo pipefail
+        # Give up on a connection that stalls for 30s, so a dead network fails this step
+        # instead of holding the job until its timeout. A stall limit, not a total cap, and
+        # the same one install.sh uses. Unlike install.sh this retries: one blip on a shared
+        # runner must not fail the caller's workflow, and a 404 is not retried, so a version
+        # that does not exist still fails fast.
+        fetch=(curl -fsSL --retry 3 --connect-timeout 30 --speed-time 30 --speed-limit 1)
+        # Runner arch → release tarball arch token.
+        case "$(uname -m)" in
+          x86_64) arch=linux-amd64 ;;
+          aarch64|arm64) arch=linux-arm64 ;;
+          *) echo "::error::unsupported runner arch $(uname -m); scratchsmith ships linux amd64/arm64"; exit 1 ;;
+        esac
+        # Version precedence: explicit input → the calling ref (ONLY for the default,
+        # empty input) → latest. An explicit `latest` resolves the newest release; it
+        # must NOT silently fall back to the pinned ref.
+        ver="${INPUT_VERSION:-}"
+        if [ -z "$ver" ]; then
+          case "$ACTION_REF" in
+            v[0-9]*.[0-9]*.[0-9]*) ver="$ACTION_REF" ;;
+          esac
+        fi
+        if [ -z "$ver" ] || [ "$ver" = "latest" ]; then
+          # Follow the web redirect from /releases/latest to /releases/tag/<tag>, not the REST
+          # API. The API counts against GITHUB_TOKEN's 1,000/hr, which every run in the caller's
+          # repository shares, and a busy hour failed this step with HTTP 403.
+          url="$("${fetch[@]}" -I -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+          ver="${url##*/releases/tag/}"
+          [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::could not resolve the latest scratchsmith release from ${url}"; exit 1; }
+        fi
+        [ -n "$ver" ] || { echo "::error::could not resolve a scratchsmith release version"; exit 1; }
+        ver="${ver#v}" # normalise to the bare X.Y.Z used inside the tarball name
+        tarball="scratchsmith-v${ver}-${arch}.tar.gz"
+        base="https://github.com/${REPO}/releases/download/v${ver}"
+        tmp="$(mktemp -d)"
+        echo "Downloading ${tarball} (scratchsmith v${ver})"
+        "${fetch[@]}" -o "${tmp}/${tarball}" "${base}/${tarball}"
+        "${fetch[@]}" -o "${tmp}/checksums.txt" "${base}/checksums.txt"
+        "${fetch[@]}" -o "${tmp}/checksums.txt.sigstore.json" "${base}/checksums.txt.sigstore.json"
+        # Authenticity FIRST: verify the cosign keyless signature over checksums.txt
+        # (bound to the release workflow's identity). THEN integrity: the tarball hash
+        # against the now-trusted manifest. A signature alone doesn't tie to this
+        # tarball; a checksum alone trusts an unverified manifest — both is the guarantee.
+        ( cd "$tmp" && cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com )
+        ( cd "$tmp" && sha256sum --ignore-missing --strict -c checksums.txt )
+        tar -xzf "${tmp}/${tarball}" -C "$tmp"
+        # Install to a fixed runner path the pack step reads directly. Avoids writing
+        # to GITHUB_PATH (zizmor github-env) and needs no cross-step env sharing.
+        dest="${RUNNER_TEMP}/scratchsmith-bin"
+        mkdir -p "$dest"
+        install -m 0755 "$tmp/scratchsmith-v${ver}-${arch}/scratchsmith" "$dest/scratchsmith"
+    - name: Pack
+      id: pack
+      shell: bash
+      env:
+        IN_BINARY: ${{ inputs.binary }}
+        IN_OUTPUT: ${{ inputs.output }}
+        IN_USER: ${{ inputs.user }}
+        IN_STRIP: ${{ inputs.strip }}
+        IN_SMOKE: ${{ inputs.smoke }}
+        IN_SBOM: ${{ inputs.sbom }}
+        IN_SBOM_FORMAT: ${{ inputs.sbom-format }}
+        IN_CA_CERTS: ${{ inputs.ca-certs }}
+        IN_TZ: ${{ inputs.tz }}
+        IN_INIT: ${{ inputs.init }}
+        IN_TMP: ${{ inputs.tmp }}
+        IN_ADD_FILE: ${{ inputs.add-file }}
+        IN_ADD_BINARY: ${{ inputs.add-binary }}
+        IN_LOCALE: ${{ inputs.locale }}
+        IN_SYMLINKS: ${{ inputs.symlinks }}
+        IN_INCLUDE: ${{ inputs.include }}
+        IN_SYSROOT: ${{ inputs.sysroot }}
+        IN_ARGS: ${{ inputs.args }}
+        IN_PUSH: ${{ inputs.push }}
+        IN_ENTRYPOINT: ${{ inputs.entrypoint }}
+        IN_CMD: ${{ inputs.cmd }}
+        IN_ENV: ${{ inputs.env }}
+        IN_WORKDIR: ${{ inputs.workdir }}
+        IN_LABEL: ${{ inputs.label }}
+        IN_HEALTHCHECK: ${{ inputs.healthcheck }}
+        IN_UPX: ${{ inputs.upx }}
+        IN_SBOM_FILE: ${{ inputs.sbom-file }}
+        IN_SCAN: ${{ inputs.scan }}
+        IN_SCAN_FAIL_ON: ${{ inputs.scan-fail-on }}
+        IN_MAX_SIZE: ${{ inputs.max-size }}
+        IN_NSS: ${{ inputs.nss }}
+        IN_PACKAGES: ${{ inputs.packages }}
+        IN_DENY: ${{ inputs.deny }}
+        IN_REQUIRE: ${{ inputs.require }}
+      run: |
+        set -euo pipefail
+        [ -n "$IN_BINARY" ] || { echo "::error::input 'binary' is required"; exit 1; }
+        # Preflight: fail loud with a hint rather than a confusing pack error.
+        if [ "$IN_SBOM" = "true" ] && ! command -v syft >/dev/null 2>&1; then
+          echo "::error::sbom: true needs syft on the runner — add a step that installs it (e.g. anchore/sbom-action's installer) before this action."
+          exit 1
+        fi
+        if { [ "$IN_SCAN" = "true" ] || [ -n "$IN_SCAN_FAIL_ON" ]; } && ! command -v grype >/dev/null 2>&1; then
+          echo "::error::scan needs grype on the runner — add a step that installs it (e.g. anchore/scan-action's installer) before this action."
+          exit 1
+        fi
+        if [ "$IN_UPX" = "true" ] && ! command -v upx >/dev/null 2>&1; then
+          echo "::error::upx: true needs upx on the runner — add a step that installs it (e.g. apt-get install -y upx-ucl) before this action."
+          exit 1
+        fi
+        # A locale with a prebuilt host directory needs no tool, so only a name WITHOUT one
+        # requires localedef. Mirrors the source order the stager itself uses.
+        if [ -n "$IN_LOCALE" ] && ! command -v localedef >/dev/null 2>&1; then
+          while IFS= read -r loc; do
+            [ -n "$loc" ] || continue
+            # A name containing a slash is invalid and the CLI says so. Judging the name here
+            # would let this preflight pre-empt that error, which also decouples the selftest
+            # that proves the --locale wiring from the wiring itself.
+            case "$loc" in */*) continue ;; esac
+            if [ ! -d "/usr/lib/locale/$loc" ]; then
+              echo "::error::locale '$loc' has no prebuilt directory on the runner and localedef is missing — add a step that installs it (e.g. apt-get install -y libc-bin locales) before this action."
+              exit 1
+            fi
+          done <<< "$IN_LOCALE"
+        fi
+        args=("pack" "$IN_BINARY" "--format" "json")
+        [ -n "$IN_OUTPUT" ] && args+=("--no-build" "--output" "$IN_OUTPUT")
+        [ -n "$IN_USER" ] && args+=("--user" "$IN_USER")
+        [ "$IN_STRIP" = "true" ] && args+=("--strip")
+        [ "$IN_SMOKE" = "true" ] && args+=("--smoke")
+        [ "$IN_CA_CERTS" = "true" ] && args+=("--ca-certs")
+        [ "$IN_TZ" = "true" ] && args+=("--tz")
+        [ "$IN_INIT" = "true" ] && args+=("--init")
+        [ "$IN_TMP" = "true" ] && args+=("--tmp")
+        [ "$IN_UPX" = "true" ] && args+=("--upx")
+        [ -n "$IN_ENTRYPOINT" ] && args+=("--entrypoint" "$IN_ENTRYPOINT")
+        [ -n "$IN_WORKDIR" ] && args+=("--workdir" "$IN_WORKDIR")
+        # One token, so a root path with spaces reaches the CLI whole.
+        [ -n "$IN_SYSROOT" ] && args+=("--sysroot" "$IN_SYSROOT")
+        [ -n "$IN_MAX_SIZE" ] && args+=("--max-size" "$IN_MAX_SIZE")
+        # --nss takes a comma-separated value; pass it through as one token.
+        [ -n "$IN_NSS" ] && args+=("--nss" "$IN_NSS")
+        # --packages takes a comma-separated value too, and clap rejects a bad one.
+        [ -n "$IN_PACKAGES" ] && args+=("--packages" "$IN_PACKAGES")
+        # --symlinks takes one enum value. Pass it verbatim so clap, not this script, is what
+        # rejects a bad mode — a check here would drift from the enum on the next mode added.
+        [ -n "$IN_SYMLINKS" ] && args+=("--symlinks" "$IN_SYMLINKS")
+        [ "$IN_SCAN" = "true" ] && args+=("--scan")
+        [ -n "$IN_SCAN_FAIL_ON" ] && args+=("--scan-fail-on" "$IN_SCAN_FAIL_ON")
+        if [ "$IN_SBOM" = "true" ]; then
+          args+=("--sbom" "--sbom-format" "$IN_SBOM_FORMAT")
+          [ -n "$IN_SBOM_FILE" ] && args+=("--sbom-file" "$IN_SBOM_FILE")
+        fi
+        # One flag per non-empty line for the list-valued inputs.
+        while IFS= read -r lib; do
+          [ -n "$lib" ] && args+=("--include" "$lib")
+        done <<< "$IN_INCLUDE"
+        # A spec is SRC:DST (split on the last colon) or a bare absolute SRC: one token either way.
+        while IFS= read -r f; do
+          [ -n "$f" ] && args+=("--add-file" "$f")
+        done <<< "$IN_ADD_FILE"
+        # The same SRC[:DST] shape as add-file, one program per line.
+        while IFS= read -r b; do
+          [ -n "$b" ] && args+=("--add-binary" "$b")
+        done <<< "$IN_ADD_BINARY"
+        while IFS= read -r loc; do
+          [ -n "$loc" ] && args+=("--locale" "$loc")
+        done <<< "$IN_LOCALE"
+        while IFS= read -r c; do
+          [ -n "$c" ] && args+=("--cmd" "$c")
+        done <<< "$IN_CMD"
+        while IFS= read -r e; do
+          [ -n "$e" ] && args+=("--env" "$e")
+        done <<< "$IN_ENV"
+        while IFS= read -r lbl; do
+          [ -n "$lbl" ] && args+=("--label" "$lbl")
+        done <<< "$IN_LABEL"
+        while IFS= read -r hc; do
+          [ -n "$hc" ] && args+=("--healthcheck" "$hc")
+        done <<< "$IN_HEALTHCHECK"
+        while IFS= read -r d; do
+          [ -n "$d" ] && args+=("--deny" "$d")
+        done <<< "$IN_DENY"
+        while IFS= read -r r; do
+          [ -n "$r" ] && args+=("--require" "$r")
+        done <<< "$IN_REQUIRE"
+        # Verbatim escape-hatch flags (word-split intentionally). Split once, so the check
+        # below sees the same tokens as the CLI.
+        extra=()
+        # shellcheck disable=SC2206
+        [ -n "$IN_ARGS" ] && extra=($IN_ARGS)
+        # `push` reads docker's store under a fixed tag. An image loaded into another engine
+        # leaves docker's older image of that tag to be pushed. The flag beats a config
+        # file's `runtime`. v1.0.x has no --runtime and loads only into docker.
+        if [ -n "$IN_PUSH" ]; then
+          pack_help="$("${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" pack --help)"
+          case "$pack_help" in *--runtime*)
+            rt_set=false rt="" prev=""
+            for a in ${extra[@]+"${extra[@]}"}; do
+              case "$prev" in
+                # The value of a flag that takes hyphen values is not a flag.
+                --cmd|--healthcheck) prev=""; continue ;;
+                --runtime) rt_set=true; rt="$a" ;;
+              esac
+              case "$a" in --runtime=*) rt_set=true; rt="${a#--runtime=}" ;; esac
+              prev="$a"
+            done
+            if [ "$rt_set" = false ]; then
+              args+=("--runtime" "docker")
+            elif [ "$rt" != "docker" ]; then
+              echo "::error::the 'push' input needs the image in docker, but 'args' sets --runtime $rt. Remove --runtime, or leave 'push' empty and put --push <ref> in 'args'."
+              exit 1
+            fi ;;
+          esac
+        fi
+        args+=(${extra[@]+"${extra[@]}"})
+        # Write the report to RUNNER_TEMP, not the caller's workspace (a composite
+        # step runs in GITHUB_WORKSPACE, where a stray report.json would clobber a
+        # real file or get swept into a later `git add .` / artifact glob).
+        report_file="${RUNNER_TEMP}/scratchsmith-report.json"
+        # The report, the warnings and hook output carry names from the packed binary and its
+        # libraries, which their supplier chose. scratchsmith rewrites workflow commands in all of
+        # it but a hook's `::add-mask::` (TASK-404, TASK-432). No `::stop-commands::` window here: it would
+        # turn off a hook's add-mask too, and print the hook's secret in the job log.
+        "${RUNNER_TEMP}/scratchsmith-bin/scratchsmith" "${args[@]}" | tee "$report_file"
+        report="$(cat "$report_file")"
+        image="$(jq -r '.tag // empty' "$report_file")"
+        rootfs="$(jq -r '.staged_dir // empty' "$report_file")"
+        {
+          echo "image=$image"
+          echo "rootfs=$rootfs"
+          echo "report<<SSEOF"
+          echo "$report"
+          echo "SSEOF"
+        } >> "$GITHUB_OUTPUT"
+    - name: Push the built image
+      if: ${{ inputs.push != '' }}
+      shell: bash
+      env:
+        IN_PUSH: ${{ inputs.push }}
+        IMAGE: ${{ steps.pack.outputs.image }}
+      run: |
+        set -euo pipefail
+        [ -n "$IMAGE" ] || { echo "::error::push was requested but no image was loaded. Did you set the 'output' input, put --no-build, --push or --oci-archive in 'args', or set push in a --config file?"; exit 1; }
+        docker tag "$IMAGE" "$IN_PUSH"
+        docker push "$IN_PUSH"

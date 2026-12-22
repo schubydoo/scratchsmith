@@ -336,6 +336,133 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
 }
 
 #[test]
+fn an_oci_archive_on_another_path_to_a_stream_is_unchecked_and_warns() {
+    // TASK-662: 3.0 checks it as it does `/dev/stdout`. Until then it goes out as in 2.6.x, a
+    // command included, and the warning comes after it, as the stream can be standard error.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), true);
+    assert!(archive.windows(3).any(|w| w == b"##["));
+    for (i, redirect) in ["3>&1", "3>&2"].into_iter().enumerate() {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "exec \"$0\" pack --label \"note=##[error]x\" --oci-archive /dev/fd/3 \"$1\" {redirect}"
+            ))
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg(fixture)
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{redirect}");
+        let after = stream_of(i, &out).strip_prefix(archive.as_slice());
+        let after = after.unwrap_or_else(|| panic!("{redirect}: the archive differs"));
+        let stderr = if i == 0 { &out.stderr[..] } else { after };
+        let stderr = String::from_utf8_lossy(stderr);
+        let start = "warning: in GitHub Actions, --oci-archive /dev/fd/3 leads to standard output";
+        assert!(stderr.starts_with(start), "{redirect}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{redirect}: {stderr}");
+    }
+    // No runner reads the null device, though it is standard output here.
+    let streams = [std::process::Stdio::null(), std::process::Stdio::piped()];
+    let out = pack_archive(tmp.path(), "/dev/null", true, streams);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn an_oci_archive_on_another_path_to_a_streams_file_starts_the_file() {
+    // TASK-662: such a path opens the file again, at offset 0 and truncated. The text after the
+    // archive then went to the stream's old offset, over the archive's start.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), false);
+    let hooks = [
+        ("post.toml", "post-pack = [[\"echo\", \"after\"]]"),
+        // Leaves a process that writes on, until this pack ends and SIGPIPE stops it.
+        (
+            "busy.toml",
+            "pre-pack = [[\"sh\", \"-c\", \"while sleep 0.01; do echo busy; done &\"]]",
+        ),
+    ];
+    for (name, hook) in hooks {
+        std::fs::write(tmp.path().join(name), format!("[hooks]\n{hook}\n")).unwrap();
+    }
+    let file = tmp.path().join("f");
+    std::os::unix::fs::symlink("f", tmp.path().join("link")).unwrap();
+    let report = "wrote OCI archive";
+    // Text of an earlier command of the step. A stream that is already past the archive's end
+    // stays there, so the report does not go over what the file holds.
+    let long = archive.len() + 100_000;
+    for (redirect, before, args, after) in [
+        ("> f 3>&1", 0, "pack --oci-archive /dev/fd/3", report),
+        ("> f", 0, "pack --oci-archive link", report),
+        ("1<> f 3>&1", 0, "pack --oci-archive /dev/fd/3", report),
+        (">> f 3>&1", 0, "pack --oci-archive /dev/fd/3", report),
+        ("> f 3>&1", 4, "pack --oci-archive /dev/fd/3", report),
+        ("> f 3>&1", long, "pack --oci-archive /dev/fd/3", report),
+        (
+            "> f 3>&1",
+            0,
+            "pack --format json --oci-archive /dev/fd/3",
+            "\"packages\"",
+        ),
+        (
+            "> f 2>&1 3>&1",
+            0,
+            "--verbose pack --oci-archive /dev/fd/3",
+            report,
+        ),
+        (
+            "> f 2>&1 3>&1",
+            0,
+            "pack --config busy.toml --oci-archive /dev/fd/3",
+            report,
+        ),
+        (
+            "2> f 3>&2",
+            0,
+            "pack --config post.toml --oci-archive /dev/fd/3",
+            "\nafter\n",
+        ),
+    ] {
+        let case = format!("{args} {redirect}, after {before} bytes");
+        std::fs::write(&file, b"kept\n").unwrap();
+        let out = Command::new("sh")
+            .current_dir(tmp.path())
+            .arg("-c")
+            .arg(format!(
+                "exec {redirect}; yes | head -c {before}; exec \"$0\" {args} \"$1\""
+            ))
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg(fixture)
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
+        assert_eq!(stderr, "", "{case}");
+        let got = std::fs::read(&file).unwrap();
+        let rest = got.strip_prefix(archive.as_slice());
+        let mut rest = rest.unwrap_or_else(|| panic!("{case}: the archive is not whole"));
+        if before > archive.len() {
+            let gap;
+            (gap, rest) = rest.split_at(before - archive.len());
+            assert!(gap.iter().all(|&b| b == 0), "{case}");
+        }
+        let rest = std::str::from_utf8(rest).unwrap();
+        assert!(
+            !rest.starts_with('\0') && rest.contains(after),
+            "{case}: {rest}"
+        );
+    }
+}
+
+#[test]
 fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
     // No runner reads the null device as a log, so the archive goes there as it is.
     if small_fixture().is_none() {
