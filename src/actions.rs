@@ -234,8 +234,8 @@ struct StreamRoute {
     failed: Option<Arc<Mutex<Option<std::io::Error>>>>,
     pump: Pump,
     // Earlier pumps that did not drain, a hook's included: a process still holds their pipes.
-    // The next archive and the end of the run wait for each again, unless it stayed silent since,
-    // and the archive watches them while it is written.
+    // The next archive and the end of the run wait for each again, unless it stayed silent since
+    // or text of that process already came, and the archive watches them while it is written.
     undrained: Vec<Pump>,
 }
 
@@ -450,7 +450,8 @@ impl HookOutput {
     /// Close this end of the pipe and wait for the filter to write the rest, for as long as a
     /// slow reader takes (TASK-664). A process the hook left running may still hold the pipe, so
     /// the wait for its text has a limit. The end of the run then waits for the filter again,
-    /// unless it stayed silent since, and warns about a last line that it could not write.
+    /// unless it stayed silent since or text of that process already came, and warns about a last
+    /// line that it could not write.
     pub fn finish(self) {
         self.finish_within(DRAIN_WAIT);
     }
@@ -966,7 +967,8 @@ impl<W: Write> Checked<W> {
     /// # Errors
     ///
     /// Fails when the bytes still held cannot be written, when a filter that did not drain wrote
-    /// to the stream before them, and when an earlier write failed or was refused.
+    /// to the stream between the first byte and them, and when an earlier write failed or was
+    /// refused.
     pub fn finish(&mut self) -> std::io::Result<()> {
         let Checked { to, check } = self;
         check.take(None, to)?;
@@ -1544,6 +1546,21 @@ mod tests {
         beat.stop();
     }
 
+    // Whether the filter's pipe takes `len` bytes at once. In a smaller one, the write blocks until
+    // the slow reader wakes, so nothing is left to wait for, and a broken wait passes the test.
+    fn takes_at_once(filter: &std::io::PipeWriter, len: usize) -> bool {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(filter);
+        // SAFETY: fcntl on a pipe that `filter` keeps open, with integer arguments only.
+        let size = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+        let size = usize::try_from(size).unwrap();
+        if size < len {
+            crate::test_support::skip_required(&format!(
+                "the filter's pipe holds {size} bytes, and the slow-reader test needs {len}"
+            ));
+        }
+        size >= len
+    }
+
     #[test]
     fn a_hooks_end_waits_for_a_slow_reader() {
         // TASK-664: what scratchsmith writes next comes after the hook's output.
@@ -1552,7 +1569,9 @@ mod tests {
         let sink = std::os::fd::OwnedFd::from(real_writer);
         let (mut writer, pump) = super::start_filter(&sink, true, None).unwrap();
         let text = "a line of text\n".repeat(8 * size / 15);
-        // Before the write, which blocks until this reads if the filter's pipe is a small one.
+        if !takes_at_once(&writer, text.len()) {
+            return;
+        }
         let reader = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1000));
             let mut got = Vec::new();
@@ -1835,6 +1854,8 @@ mod tests {
 
     // Set to a case, this makes `writes_past_a_holder` the stand-in of the test below it.
     const HOLDER_STAND_IN: &str = "SCRATCHSMITH_HOLDER_STAND_IN";
+    // The file that the stand-in makes at its end. libtest exits 0 when a name matches no test.
+    const HOLDER_ENDED: &str = "SCRATCHSMITH_HOLDER_ENDED";
 
     #[test]
     fn writes_past_a_holder() {
@@ -1894,6 +1915,7 @@ mod tests {
             "apart" | "null" => wrote.unwrap(),
             _ => assert_eq!(wrote.unwrap_err().to_string(), super::LATE_TEXT),
         }
+        std::fs::write(std::env::var_os(HOLDER_ENDED).unwrap(), "").unwrap();
     }
 
     #[test]
@@ -1901,6 +1923,7 @@ mod tests {
         // TASK-663, TASK-666: `raw_output` watches each filter that writes to the archive's own
         // stream and did not drain: that stream's, a hook's, and with `2>&1` the other one's.
         // Text on another stream, or in the null device, breaks no archive.
+        let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
         for case in ["stderr", "pipe", "hook", "shared", "apart", "null"] {
             let null = || {
                 let null = std::fs::File::options().write(true).open("/dev/null");
@@ -1920,9 +1943,11 @@ mod tests {
                 "null" => (null(), null()),
                 _ => (null(), to),
             };
+            let ended = dir.path().join(case);
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["actions::tests::writes_past_a_holder", "--exact"])
                 .env(HOLDER_STAND_IN, case)
+                .env(HOLDER_ENDED, &ended)
                 .env("GITHUB_ACTIONS", "true")
                 .stdin(std::process::Stdio::null())
                 .stdout(stdout)
@@ -1935,6 +1960,7 @@ mod tests {
             got.read_to_end(&mut text).unwrap();
             let text = String::from_utf8_lossy(&text);
             assert!(status.success(), "{case}: {text}");
+            assert!(ended.exists(), "{case}: the child ran no test: {text}");
         }
     }
 
@@ -2328,8 +2354,10 @@ mod tests {
         let (mut writer, pump) =
             start_pump(&std::os::fd::OwnedFd::from(real_writer), None).unwrap();
         let text = "a line of text\n".repeat(8 * size / 15);
+        if !takes_at_once(&writer, text.len()) {
+            return;
+        }
         let start = std::time::Instant::now();
-        // Before the write, which blocks until this reads if the filter's pipe is a small one.
         let reader = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1000));
             let mut got = Vec::new();
@@ -2337,6 +2365,8 @@ mod tests {
             got
         });
         writer.write_all(text.as_bytes()).unwrap();
+        // The wait below ends after 200 ms, which a busy host can take to start the pump.
+        wait_for_writes(&pump, 1);
         drop(writer);
         assert_eq!(
             super::end_pumps(vec![(0, pump)], Duration::from_millis(200)),

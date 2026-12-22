@@ -961,9 +961,6 @@ pub(crate) mod tests {
 
     #[test]
     fn as_pid_1_a_sigterm_exits_143() {
-        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
-        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
-
         // Kills the stand-in, and with it every process of its namespace, and `unshare`.
         struct Reap(std::process::Child, Option<Pid>);
         impl Drop for Reap {
@@ -976,6 +973,8 @@ pub(crate) mod tests {
             }
         }
 
+        // TASK-556. As PID 1 of a pid namespace (a container run with no `--init`), scratchsmith
+        // cannot end by its own signal: the kernel drops it. It exits 128 + 15 instead.
         let usable = Command::new("unshare")
             .args(["-Urpf", "--mount-proc", "true"])
             .stdout(Stdio::null())
