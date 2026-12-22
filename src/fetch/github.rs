@@ -337,7 +337,7 @@ struct Server {
     /// Whether the API may send the download on to this address.
     may_follow: fn(&Url) -> bool,
     /// The most a release's JSON may hold. The 683 files of the release 20250918 of
-    /// astral-sh/python-build-standalone take 1.2 MB.
+    /// astral-sh/python-build-standalone take more than 1 MB.
     release_max: u64,
     /// The most a release file may hold.
     asset_max: u64,
