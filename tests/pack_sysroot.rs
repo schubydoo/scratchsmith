@@ -701,9 +701,10 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
 
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
 // `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
-// after the start of an entry, a library that is only under the host's name of that directory
-// stages for the place with the prefix. No library is named `lib*`, or ld.so.cache would find it.
-// There is no musl case, because `--sysroot` refuses a musl binary.
+// after the start of an entry, a library can be only under the host's name of that directory. Then
+// the program runs only at the place with the prefix (`old`), or at both if ld.so.cache finds the
+// library, as it does no other here (`cached`). There is no musl case, because `--sysroot` refuses a
+// musl binary.
 #[test]
 fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -722,52 +723,24 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
     let host_dir = |name: &str| root.join("opt").join(name);
     let old = format!("x{}/lib", host_dir("old").display());
-    // The program, its DT_SONAME for the library, where the library is in the root, the flag and
-    // the value of the search path, and whether the program runs at its image place.
+    let cached = format!("x{}/lib", host_dir("cached").display());
+    // The program, its DT_SONAME for the library, where the library is in the root, the value of the
+    // search path, and whether the program runs at its image place.
     let cases = [
-        (
-            "runpath",
-            "f.so",
-            "opt/runpath/lib",
-            "--enable-new-dtags",
-            "$ORIGIN/lib",
-            true,
-        ),
-        (
-            "rpath",
-            "f.so",
-            "opt/lib",
-            "--disable-new-dtags",
-            "/none:${ORIGIN}/../lib",
-            true,
-        ),
-        (
-            "needed",
-            "$ORIGIN/f.so",
-            "opt/needed",
-            "--enable-new-dtags",
-            "/none",
-            true,
-        ),
-        (
-            "mid",
-            "f.so",
-            "x/opt/mid/lib",
-            "--enable-new-dtags",
-            "/x/$ORIGIN/lib",
-            true,
-        ),
-        (
-            "old",
-            "f.so",
-            &old,
-            "--enable-new-dtags",
-            "/x/$ORIGIN/lib",
-            false,
-        ),
+        ("runpath", "f.so", "opt/runpath/lib", "$ORIGIN/lib", true),
+        ("rpath", "f.so", "opt/lib", "/none:${ORIGIN}/../lib", true),
+        ("needed", "$ORIGIN/f.so", "opt/needed", "/none", true),
+        ("mid", "f.so", "x/opt/mid/lib", "/x/$ORIGIN/lib", true),
+        ("old", "f.so", &old, "/x/$ORIGIN/lib", false),
+        ("cached", "libf.so", &cached, "/x/$ORIGIN/lib", true),
     ];
-    for (name, soname, lib_dir, tags, rpath, at_image) in cases {
-        let lib = root.join(lib_dir).join("f.so");
+    for (name, soname, lib_dir, rpath, at_image) in cases {
+        let tags = match name {
+            "rpath" => "--disable-new-dtags",
+            _ => "--enable-new-dtags",
+        };
+        let lib = Path::new(soname).file_name().unwrap();
+        let lib = root.join(lib_dir).join(lib);
         let prog = host_dir(name).join("prog");
         link_with(&prog, &lib, soname, &format!("-Wl,{tags},-rpath,{rpath}"));
         let out = base.join("out");
@@ -794,9 +767,12 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
             pack(src, place).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             runs(place);
             let elsewhere = Path::new("/usr/local/bin/prog");
-            let err = format!("{:#}", pack(src, elsewhere).expect_err(name));
-            let hint = format!("`--add-binary {}:{}`", src.display(), image.display());
-            assert!(err.contains(&hint), "{name}: {err}");
+            let refused = [Some(elsewhere), (!at_image).then_some(&*image)];
+            for dst in refused.into_iter().flatten() {
+                let err = format!("{:#}", pack(src, dst).expect_err(name));
+                let hint = format!("`--add-binary {}:{}`", src.display(), place.display());
+                assert!(err.contains(&hint), "{name}: {err}");
+            }
         }
         // The place with the prefix stays accepted, also where the program does not start. The
         // loader would look for the library of `mid` under the prefix, where the root has none.

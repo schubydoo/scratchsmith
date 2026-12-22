@@ -72,6 +72,7 @@ impl TextReport for DepGraphReport {
             );
         }
         for w in &self.warnings {
+            let w = crate::display::escape_if_line_breaking(w);
             let _ = writeln!(out, "warning: {w}");
         }
         out.trim_end().to_string()

@@ -1351,6 +1351,36 @@ fn an_origin_inside_an_entry_is_read_as_the_image_names_it_first() {
     assert!(res.notes[0].contains(why), "{}", res.notes[0]);
 }
 
+// TASK-744. Only the binary's own entry, also as an RPATH that a library inherits, ties it to its
+// host directory. A library stages at one place, wherever `--add-binary` puts the program.
+#[test]
+fn only_the_binarys_own_entry_needs_its_host_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &canonical(tmp.path());
+    let (exe, mid) = (root.join("opt/m/exe"), root.join("opt/l/libmid.so"));
+    let host = |dir: &Path| root.join(format!("x{}/g.so", dir.display()));
+    let copies = [host(&root.join("opt/m")), host(&root.join("opt/l"))];
+    for f in [&exe, &mid].into_iter().chain(&copies) {
+        touch(f);
+    }
+    let old = "/x/$ORIGIN";
+    let own = elf(&["libmid.so"], &[], &["/opt/l"], None);
+    let inherited = elf(&["libmid.so"], &["/x/$ORIGIN:/opt/l"], &[], None);
+    let needs_g = |runpaths: &[&str]| elf(&["g.so"], &[], runpaths, None);
+    for (exe_info, mid_info, needs) in [
+        (own, needs_g(&[old]), false),
+        (inherited, needs_g(&[]), true),
+        (needs_g(&[old]), needs_g(&[]), true),
+    ] {
+        let mut infos = HashMap::from([(exe.clone(), exe_info), (mid.clone(), mid_info)]);
+        infos.extend(copies.iter().map(|f| (f.clone(), elf(&[], &[], &[], None))));
+        let res = resolve_with(&exe, &Sysroot::new(root), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.missing, [] as [&str; 0]);
+        assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+        assert_eq!(res.needs_host_dir, needs, "{:?}", res.notes);
+    }
+}
+
 // TASK-724. The walk expands only these as the loader does.
 #[test]
 fn an_origin_that_does_not_start_its_name_is_told_apart() {
@@ -1441,6 +1471,19 @@ fn a_token_name_expands_as_the_loader_expands_it() {
     assert_eq!(expand(EM_X86_64, name), x86);
     assert_eq!(expand(EM_AARCH64, name), ["f-aarch64.so"]);
     assert_eq!(expand(EM_RISCV, name), ["f-<platform>.so"]);
+    // A path past PATH_MAX does not open, so no more of it is kept.
+    let long = expanded_names(
+        &"$ORIGIN/".repeat(3000),
+        Path::new(&format!("/{}", "\u{e9}".repeat(1000))),
+        &info(EM_AARCH64),
+        "lib/x",
+    );
+    assert!(
+        long[0].ends_with("...") && long[0].len() > 4090,
+        "{}",
+        long[0].len()
+    );
+    assert!(long[0].len() <= 4099, "{}", long[0].len());
 }
 
 // The stager links a bare name only where the loader looks for it, so an edge says whether a

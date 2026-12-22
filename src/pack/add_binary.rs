@@ -57,7 +57,6 @@ pub(super) fn add_binary_libs(
         start.keeps_host_dir = add.dst.parent() == real.parent();
         let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
-        origin_fits(info, add, &real, &resolution.image_path(&real), &shown)?;
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
@@ -71,6 +70,12 @@ pub(super) fn add_binary_libs(
             Some(refusal) => anyhow!(refusal),
             None => e.context(format!("--add-binary {shown}")),
         })?;
+        let place = if theirs.needs_host_dir || !resolver::origin_leads(info) {
+            real.clone()
+        } else {
+            resolution.image_path(&real)
+        };
+        origin_fits(info, add, &real, &place, &shown)?;
         added_libs_fit(binary, main, &start, &theirs, &shown)?;
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
@@ -244,14 +249,14 @@ fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
 
 // ld.so expands `$ORIGIN` against the directory the program sits in inside the image. So an ELF
 // that searches through `$ORIGIN` must land in the directory whose libraries the resolver staged,
-// or they are not the ones ld.so looks for at run time. That is `image`, the file's place in the
-// image without a `--sysroot` prefix, unless a needed name holds `$ORIGIN` in another place than its
-// start. Its real host directory passes too, as in 2.6.5.
+// or they are not the ones ld.so looks for at run time. That is the directory of `place`, the file's
+// place in the image without a `--sysroot` prefix. It is `real` when `origin_leads` is false or the
+// file `needs_host_dir`. Its real host directory passes too, as in 2.6.5.
 fn origin_fits(
     info: &resolver::ElfInfo,
     add: &AddFile,
     real: &Path,
-    image: &Path,
+    place: &Path,
     shown: &str,
 ) -> Result<()> {
     let uses_origin = info
@@ -263,11 +268,6 @@ fn origin_fits(
     if !uses_origin {
         return Ok(());
     }
-    let place = if resolver::origin_leads(info) {
-        image
-    } else {
-        real
-    };
     let dir = add.dst.parent();
     if dir != place.parent() && dir != real.parent() {
         bail!(

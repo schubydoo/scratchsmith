@@ -471,12 +471,22 @@ fn a_needed_origin_path_opens_in_the_image() {
     assert!(!graph.contains("warning"), "{graph}");
 }
 
+// A `PATH` with a container engine, made in `dir`, that starts anything.
+fn path_with_an_engine_that_starts_anything(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    let engine = bin.join("docker");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
 // TASK-678. The resolver takes a file in a directory that is itself named `$ORIGIN`, which glibc
 // never opens. So the pack says that the program will not start, unless the image has the file the
 // loader does open.
 #[test]
 fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
-    use std::os::unix::fs::PermissionsExt;
     if !cc_available() {
         skip_required("no C compiler");
         return;
@@ -499,16 +509,7 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
     let written = "$ORIGIN/libfoo.so";
     run(Command::new("cc").args(["-shared", "-fPIC", "-o", written, "foo.c"]));
     run(Command::new("cc").args(["-o", "app", "main.c", written]));
-    // A container engine that starts anything.
-    let engine = dir.join("bin/docker");
-    std::fs::create_dir(dir.join("bin")).unwrap();
-    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
-    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        dir.join("bin").display(),
-        std::env::var("PATH").unwrap()
-    );
+    let path = path_with_an_engine_that_starts_anything(&dir);
 
     let here = dir.to_str().unwrap();
     let copy = format!("{here}/{written}:{here}/libfoo.so");
@@ -667,6 +668,44 @@ fn a_needed_token_name_found_as_written_starts_with_the_files_the_warning_names(
         let start = start.replace("the loader ", "the loader in the image ");
         let line = format!("\nwarning: {start}{verb} as \"");
         assert_eq!(graph.matches(&line).count(), 1, "{case}: {graph}");
+    }
+}
+
+// TASK-737. A file that only another CPU opens is no fault of the program that the smoke run just
+// started, so its warning adds no deprecation.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn a_library_missing_for_some_cpus_warns_and_the_smoke_run_still_counts() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let path = path_with_an_engine_that_starts_anything(&dir);
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    let written = "$PLATFORM/libfoo.so";
+    std::fs::create_dir(dir.join("$PLATFORM")).unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    let main = "int foo(void);int main(void){return foo();}";
+    std::fs::write(dir.join("main.c"), main).unwrap();
+    run(Command::new("cc").args(["-shared", "-fPIC", "-o", written, "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", written]));
+    let copy = format!("{}:/x86_64/libfoo.so", dir.join(written).display());
+    for (added, some_cpus) in [(&[][..], false), (&["--add-file", &copy], true)] {
+        let (report, stderr) = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .env("PATH", &path)
+            .args(["pack", "--smoke", "app"])
+            .args(added));
+        let there = "as \"/haswell/libfoo.so\" or \"/xeon_phi/libfoo.so\" on some CPUs, and the \
+                     image has no such file, so it will not start there";
+        assert_eq!(report.contains(there), some_cpus, "{report}");
+        assert_eq!(stderr.contains("is deprecated"), !some_cpus, "{stderr}");
     }
 }
 

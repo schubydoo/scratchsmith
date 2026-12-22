@@ -662,6 +662,10 @@ pub struct Resolution {
     /// A relative `PT_INTERP` and the current directory, which a pack from the host reads it
     /// from. `None` for an absolute one, and under a `--sysroot` root, where it names no file.
     pub relative_loader: Option<(String, PathBuf)>,
+    /// Whether the binary reaches a library only through a `$ORIGIN` read as its host directory
+    /// under a `--sysroot`, and the image's ld.so.cache cannot load it either. The binary then
+    /// loads it only from that directory, prefix included.
+    pub needs_host_dir: bool,
     /// Every transitive shared library, deduplicated by real path.
     pub libs: Vec<ResolvedLib>,
     /// Sonames that could not be located. Non-empty means the image would be broken,
@@ -970,7 +974,8 @@ impl Resolution {
     }
 
     /// Each `DT_NEEDED` edge whose file is not the one the loader opens (`DepEdge::as_written`),
-    /// with the paths it can open, in the image, and how many of those a message names.
+    /// with the paths it can open, in the image, and how many of those a message names. That is
+    /// one, or all when the CPU decides which one it opens.
     pub(crate) fn opened_elsewhere(&self) -> impl Iterator<Item = (&DepEdge, Vec<PathBuf>, usize)> {
         let edges = self.edges.iter().filter(|e| e.declared && e.as_written);
         edges.map(|e| {
@@ -1094,6 +1099,8 @@ impl Resolution {
             // One loader per image: `pack` refuses an added program whose loader differs.
             interpreter: _,
             relative_loader: _,
+            // Judged for the place of the added file alone.
+            needs_host_dir: _,
             libs,
             missing,
             edges,
@@ -2883,6 +2890,11 @@ impl<'a> GlibcWalk<'a> {
     // then the glibc-hwcaps notes.
     fn finish(self) -> Resolution {
         let mut resolution = self.resolution;
+        resolution.needs_host_dir = self.gaps.iter().any(|(gap, libs)| {
+            gap.kind == GapKind::HostOrigin
+                && gap.owner == self.root_path
+                && libs.iter().any(|(_, miss)| miss.is_some())
+        });
         resolution.notes = self
             .gaps
             .iter()
@@ -3830,12 +3842,17 @@ fn token_after(text: &str) -> Option<(&'static str, &str)> {
 }
 
 // What glibc's loader opens for `name`, in one pass as it expands it, for an object in `origin_dir`:
-// one name for each value that `$PLATFORM` has on some CPU, the usual one first.
+// one name for each value that `$PLATFORM` has on some CPU, the usual one first. Each edge keeps
+// its names, and a name can hold many tokens, so a name is cut past the longest path that opens.
 fn expanded_names(name: &str, origin_dir: &Path, info: &ElfInfo, lib: &str) -> Vec<String> {
+    const PATH_MAX: usize = 4096;
     let origin = origin_dir.to_string_lossy();
     let expand = |platform: &str| {
         let (mut expanded, mut rest) = (String::new(), name);
         while let Some((before, after)) = rest.split_once('$') {
+            if expanded.len() > PATH_MAX {
+                break;
+            }
             expanded.push_str(before);
             let Some((token, tail)) = token_after(after) else {
                 expanded.push('$');
@@ -3849,7 +3866,12 @@ fn expanded_names(name: &str, origin_dir: &Path, info: &ElfInfo, lib: &str) -> V
             });
             rest = tail;
         }
-        expanded + rest
+        expanded.push_str(rest);
+        if expanded.len() > PATH_MAX {
+            expanded.truncate(expanded.floor_char_boundary(PATH_MAX));
+            expanded.push_str("...");
+        }
+        expanded
     };
     let mut names = vec![expand(match info.platform() {
         // Not a value, but a text that says so in a message, and that names no file.

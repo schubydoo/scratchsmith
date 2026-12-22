@@ -345,7 +345,8 @@ struct TokenNeed {
     // The image path of the object that needs it.
     from: PathBuf,
     name: String,
-    // The paths that the loader can open it as, in the image. A warning names the first `shown`.
+    // The paths that the loader can open it as, in the image. A warning names the first `shown`:
+    // one, or each when the CPU decides which one the loader opens.
     paths: Vec<PathBuf>,
     shown: usize,
 }
@@ -364,8 +365,8 @@ fn token_needs(resolution: &resolver::Resolution) -> Vec<TokenNeed> {
 
 // A warning for each of `needs` that the loader cannot open in the staged image. The loader reads a
 // relative path from `workdir`, and looks a name with no `/` up on its search path. For such a name,
-// a file anywhere in the image counts.
-fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Vec<String> {
+// a file anywhere in the image counts. With each warning, whether it holds on every CPU.
+fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Vec<(String, bool)> {
     let workdir = Path::new("/").join(workdir.unwrap_or("/"));
     let is_bare = |at: &Path| resolver::is_bare(&at.to_string_lossy());
     let opens = |at: &PathBuf| {
@@ -378,12 +379,15 @@ fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Ve
     };
     let mut warnings = Vec::new();
     for need in needs {
-        if need.paths.iter().any(opens) {
+        let absent: Vec<_> = need.paths.iter().filter(|at| !opens(at)).collect();
+        let by_cpu = need.shown > 1;
+        let everywhere = absent.len() == need.paths.len();
+        if absent.is_empty() || !(by_cpu || everywhere) {
             continue;
         }
         let bare = is_bare(&need.paths[0]);
         let mut climbs = false;
-        let shown = need.paths[..need.shown].iter().map(|at| {
+        let shown = absent[..need.shown.min(absent.len())].iter().map(|&at| {
             if bare {
                 return at.clone();
             }
@@ -406,20 +410,23 @@ fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Ve
                 "that path without its `..` parts, and add each folder before a `..` too",
             ),
         };
-        let by_cpu = if shown.len() > 1 {
-            " (by the CPU, so add each one)"
-        } else {
-            ""
+        let (when, start) = match (by_cpu, everywhere) {
+            (false, _) => ("", "not start"),
+            (true, true) => (" (by the CPU, so add each one)", "not start"),
+            (true, false) => (" on some CPUs", "not start there"),
         };
         let warning = format!(
-            "{} needs `{}`, which the loader {verb} as {}{by_cpu}, and the image has no such file, \
-             so it will not start. Add the library with --add-file SRC:DST, where DST is {place}",
+            "{} needs `{}`, which the loader {verb} as {}{when}, and the image has no such file, \
+             so it will {start}. Add the library with --add-file SRC:DST, where DST is {place}",
             display::printable(&need.from),
             display::escape_for_display(&need.name),
             shown.join(" or "),
         );
         // An object can list a name twice.
-        resolver::push_unique(&mut warnings, warning);
+        let warning = (warning, everywhere);
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
     }
     warnings
 }
@@ -1248,7 +1255,8 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         added,
         tree.machine,
     )?;
-    warnings.extend(token_warnings(&token_needs, out_dir, None));
+    let unopened = token_warnings(&token_needs, out_dir, None);
+    warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
     let delivered = Delivered::Rootfs {
         staged_dir: tree.root.display().to_string(),
     };
@@ -1276,7 +1284,7 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
-    /// `StagedRootfs::will_not_start` and the `token_warnings`, for the smoke-run.
+    /// `StagedRootfs::will_not_start` and the `token_warnings` for every CPU, for the smoke-run.
     will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
@@ -1356,8 +1364,13 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
     let unopened = token_warnings(&token_needs, &dest, workdir);
-    warnings.extend(unopened.iter().cloned());
-    will_not_start.extend(unopened);
+    for (warning, everywhere) in unopened {
+        // The smoke-run's CPU may be one on which the file starts.
+        if everywhere {
+            will_not_start.push(warning.clone());
+        }
+        warnings.push(warning);
+    }
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -2224,13 +2237,19 @@ mod tests {
     fn a_token_warning_shows_once_a_path_that_add_file_takes() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("app/bin")).unwrap();
-        let need = |at: &str| TokenNeed {
+        let named = |name: &str, paths: &[&str], shown| TokenNeed {
             from: PathBuf::from("/app/bin/a\n"),
-            name: "$ORIGIN/x\n.so".to_string(),
-            paths: vec![at.into()],
-            shown: 1,
+            name: name.to_string(),
+            paths: paths.iter().map(PathBuf::from).collect(),
+            shown,
         };
-        let warn = |needs: &[TokenNeed]| token_warnings(needs, tmp.path(), None);
+        let need = |at: &str| named("$ORIGIN/x\n.so", &[at], 1);
+        let marked = |needs: &[TokenNeed]| token_warnings(needs, tmp.path(), None);
+        let warn = |needs: &[TokenNeed]| -> Vec<_> {
+            let (warnings, everywhere): (Vec<_>, Vec<_>) = marked(needs).into_iter().unzip();
+            assert!(everywhere.iter().all(|e| *e), "{warnings:?}");
+            warnings
+        };
         let twice = [need("/app/bin/../x\n.so"), need("/app/bin/../x\n.so")];
         assert_eq!(
             warn(&twice),
@@ -2245,6 +2264,20 @@ mod tests {
         assert!(gap[0].ends_with(dst), "{gap:?}");
         std::fs::write(tmp.path().join("app/x\n.so"), "").unwrap();
         assert_eq!(warn(&twice), Vec::<String>::new());
+
+        // One of several paths of an `$ORIGIN` name is enough. The CPU picks one of the others, so
+        // each must be there, and a missing one is no fault on every CPU.
+        let paths = ["/app/x\n.so", "/app/y.so", "/app/z.so"];
+        assert_eq!(warn(&[named("$ORIGIN/y.so", &paths, 1)]), [] as [&str; 0]);
+        let warnings = marked(&[named("$PLATFORM/y.so", &paths, 3)]);
+        assert_eq!(
+            warnings,
+            [(
+                r#"/app/bin/a\n needs `$PLATFORM/y.so`, which the loader opens as "/app/y.so" or "/app/z.so" on some CPUs, and the image has no such file, so it will not start there. Add the library with --add-file SRC:DST, where DST is that path"#
+                    .to_string(),
+                false
+            )]
+        );
     }
 
     #[test]

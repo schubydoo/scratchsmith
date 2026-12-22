@@ -59,14 +59,14 @@ fn dep_graph_text_renders_diamond_and_missing() {
         libc: None,
         nodes: vec![node("/app", "app", &[], &["libx.so\nerror: forged\x1b[2J"])],
         missing: vec!["libx.so\nerror: forged\x1b[2J".into()],
-        warnings: vec![],
+        warnings: vec!["w\nerror: forged".into()],
         missing_shown: String::new(),
     };
     let forged_text = forged.to_text();
     assert_eq!(
         forged_text.lines().count(),
-        2,
-        "one line for app, one for the soname: {forged_text}"
+        3,
+        "one line for app, one for the soname, one for the warning: {forged_text}"
     );
     assert!(!forged_text.contains('\x1b'), "{forged_text:?}");
     assert!(
