@@ -635,8 +635,11 @@ pub struct DepEdge {
     /// For a name that starts with `$ORIGIN/`, which glibc's loader expands: the path it opens,
     /// on the host, also when no file is there. `None` for any other name and for musl.
     pub opened: Option<PathBuf>,
-    /// Whether `to` is not the file at `opened`, but one found at the name as written, which
-    /// glibc's loader does not open.
+    /// For a found name with any other token that glibc's loader expands: the names it opens
+    /// instead, as the image has them. More than one when `$PLATFORM` depends on the CPU.
+    pub expanded: Vec<String>,
+    /// Whether `to` is a file found at the name as written, which glibc's loader does not open,
+    /// because `opened` or `expanded` is another one.
     pub as_written: bool,
 }
 
@@ -967,12 +970,16 @@ impl Resolution {
     }
 
     /// Each `DT_NEEDED` edge whose file is not the one the loader opens (`DepEdge::as_written`),
-    /// with the paths it can open, in the image.
-    pub(crate) fn opened_elsewhere(&self) -> impl Iterator<Item = (&DepEdge, Vec<PathBuf>)> {
+    /// with the paths it can open, in the image, and how many of those a message names.
+    pub(crate) fn opened_elsewhere(&self) -> impl Iterator<Item = (&DepEdge, Vec<PathBuf>, usize)> {
         let edges = self.edges.iter().filter(|e| e.declared && e.as_written);
         edges.map(|e| {
+            if !e.expanded.is_empty() {
+                let paths = e.expanded.iter().map(PathBuf::from).collect();
+                return (e, paths, e.expanded.len());
+            }
             let paths = e.origin_paths().into_iter().flatten();
-            (e, paths.map(|at| self.image_path(&at)).collect())
+            (e, paths.map(|at| self.image_path(&at)).collect(), 1)
         })
     }
 
@@ -2787,14 +2794,23 @@ impl<'a> GlibcWalk<'a> {
         // Record the edge before the visited check, so a diamond or a repeat keeps its
         // edge even though the target is staged only once.
         let opened = at_origin(soname, &object.origin_dir);
+        let expanded = if opened.is_none() && names_token(soname) {
+            let origin_dir = self.resolution.image_path(&object.origin_dir);
+            expanded_names(soname, &origin_dir, root_info, &self.libs[0])
+        } else {
+            Vec::new()
+        };
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
             to: Some(real.clone()),
             declared,
             beside_file: !matched,
-            as_written: opened.as_ref().is_some_and(|at| at != found),
+            as_written: opened
+                .as_ref()
+                .map_or(!expanded.is_empty(), |at| at != found),
             opened,
+            expanded,
         });
         if !self.visited.insert(real.clone()) {
             return false;
@@ -3794,19 +3810,58 @@ pub(crate) fn origin_leads(info: &ElfInfo) -> bool {
         .all(|name| !names_origin(name) || at_origin(name, Path::new("/")).is_some())
 }
 
-// Whether glibc's loader finds a token to expand in `name`. As in glibc 2.28 and later, an
-// unbraced token counts only when no letter, digit or `_` follows.
+// Whether glibc's loader finds a token to expand in `name`.
 fn names_token(name: &str) -> bool {
-    name.match_indices('$').any(|(at, _)| {
-        let after = &name[at + 1..];
-        ["ORIGIN", "LIB", "PLATFORM"].iter().any(|token| {
-            let braced = after.strip_prefix('{').and_then(|a| a.strip_prefix(token));
-            braced.is_some_and(|rest| rest.starts_with('}'))
-                || after.strip_prefix(token).is_some_and(|rest| {
-                    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                })
-        })
+    name.match_indices('$')
+        .any(|(at, _)| token_after(&name[at + 1..]).is_some())
+}
+
+// The token that the text after a `$` starts with, and the text after that token. As in glibc 2.28
+// and later, an unbraced token counts only when no letter, digit or `_` follows.
+fn token_after(text: &str) -> Option<(&'static str, &str)> {
+    ["ORIGIN", "LIB", "PLATFORM"].into_iter().find_map(|token| {
+        let braced = text.strip_prefix('{').and_then(|t| t.strip_prefix(token));
+        let rest = braced.and_then(|t| t.strip_prefix('}')).or_else(|| {
+            text.strip_prefix(token)
+                .filter(|t| !t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        })?;
+        Some((token, rest))
     })
+}
+
+// What glibc's loader opens for `name`, in one pass as it expands it, for an object in `origin_dir`:
+// one name for each value that `$PLATFORM` has on some CPU, the usual one first.
+fn expanded_names(name: &str, origin_dir: &Path, info: &ElfInfo, lib: &str) -> Vec<String> {
+    let origin = origin_dir.to_string_lossy();
+    let expand = |platform: &str| {
+        let (mut expanded, mut rest) = (String::new(), name);
+        while let Some((before, after)) = rest.split_once('$') {
+            expanded.push_str(before);
+            let Some((token, tail)) = token_after(after) else {
+                expanded.push('$');
+                rest = after;
+                continue;
+            };
+            expanded.push_str(match token {
+                "ORIGIN" => &origin,
+                "LIB" => lib,
+                _ => platform,
+            });
+            rest = tail;
+        }
+        expanded + rest
+    };
+    let mut names = vec![expand(match info.platform() {
+        // Not a value, but a text that says so in a message, and that names no file.
+        "" => "<platform>",
+        platform => platform,
+    })];
+    if info.machine == goblin::elf::header::EM_X86_64 {
+        for platform in X86_64_CPU_PLATFORMS {
+            push_unique(&mut names, expand(platform));
+        }
+    }
+    names
 }
 
 // An --include name for the walk. An absolute path that names no file in the root as it is typed

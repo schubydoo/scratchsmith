@@ -943,8 +943,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code when they cannot run the image. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
-  started, but that object will not.
+  start, because the image lacks a library version that it needs, or a library that it needs by a
+  name with a token such as `$ORIGIN`. The program started, but that object will not.
 
 ### Check the hardening of a binary
 

@@ -557,6 +557,93 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
     assert!(stderr.contains(&want), "{stderr}");
 }
 
+// TASK-737. The same for the other tokens and places. The program does not start in the image, and
+// it starts once the image has the files that the warning names.
+#[test]
+fn a_needed_token_name_found_as_written_starts_with_the_files_the_warning_names() {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let absolute = format!("{}/abs/$LIB/libfoo.so", base.display());
+    for (case, name) in [
+        ("lib", "$LIB/libfoo.so"),
+        ("platform", "${PLATFORM}/libfoo.so"),
+        ("inside", "lib/$ORIGIN/libfoo.so"),
+        ("two", "$ORIGIN/$LIB/libfoo.so"),
+        ("glued", "$ORIGIN-x/libfoo.so"),
+        ("absolute", &absolute),
+        ("bare", "libfoo-$PLATFORM.so"),
+    ] {
+        let dir = base.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let run = |cmd: &mut Command| {
+            let out = cmd.current_dir(&dir).output().expect("run");
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{case}: {stderr}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            "int foo(void);int main(void){return foo();}",
+        )
+        .unwrap();
+        let lib = dir.join(name);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        let soname = format!("-Wl,-soname,{name}");
+        run(Command::new("cc")
+            .args(["-shared", "-fPIC", &soname, "-o"])
+            .arg(&lib)
+            .arg("foo.c"));
+        run(Command::new("cc")
+            .args(["-o", "app", "main.c", "-Wl,-rpath,$ORIGIN"])
+            .arg(&lib));
+        // The warnings of a pack, and whether the program starts in the image.
+        let pack = |out: &str, added: &[String]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            cmd.args(["pack", "--format", "json", "-n", "-o", out, "app"]);
+            cmd.args(added.iter().flat_map(|file| ["--add-file", file]));
+            let report: serde_json::Value = serde_json::from_str(&run(&mut cmd)).unwrap();
+            let warnings = report["warnings"].as_array().unwrap().clone();
+            std::fs::create_dir_all(dir.join(out).join("proc")).unwrap();
+            let ran = in_rootfs(&dir.join(out), &dir.join("app")).output();
+            (warnings, ran.unwrap().status.code())
+        };
+        let (warnings, code) = pack("without", &[]);
+        assert_eq!(code, Some(127), "{case}: {warnings:?}");
+        assert_eq!(warnings.len(), 1, "{case}: {warnings:?}");
+        let warning = warnings[0].as_str().unwrap();
+        let start = format!("{}/app needs `{name}`, which the loader ", dir.display());
+        assert!(warning.starts_with(&start), "{warning}");
+        assert!(warning.contains("so it will not start"), "{warning}");
+        let place = if case == "bare" { "/usr/lib/" } else { "" };
+        let added: Vec<_> = warning.split('"').skip(1).step_by(2).collect();
+        let added: Vec<_> = added
+            .iter()
+            .map(|at| format!("{}:{place}{at}", lib.display()))
+            .collect();
+        let by_cpu = name.contains("PLATFORM") && cfg!(target_arch = "x86_64");
+        assert_eq!(added.len(), if by_cpu { 3 } else { 1 }, "{warning}");
+        assert_eq!(pack("with", &added), (vec![], Some(0)), "{case}");
+
+        // The loader reads a relative path from the working directory, and no other directory helps.
+        let args = ["pack", "--oci-archive", "app.tar", "--workdir", "/srv"];
+        let report = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .arg("app"));
+        assert!(!report.contains("Set --workdir"), "{case}: {report}");
+        let relative = ["lib", "platform", "inside"].contains(&case);
+        assert_eq!(report.contains("\"/srv/"), relative, "{case}: {report}");
+    }
+}
+
 // TASK-678. musl expands no token in a DT_NEEDED name: its loader opens the name as written.
 #[test]
 fn a_needed_origin_path_is_missing_for_musl() {

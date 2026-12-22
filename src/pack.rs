@@ -166,8 +166,8 @@ struct StagedRootfs {
     will_not_start: Vec<String>,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
-    /// See `origin_needs`. Every sink checks them once everything is staged.
-    origin_needs: Vec<OriginNeed>,
+    /// See `token_needs`. Every sink checks them once everything is staged.
+    token_needs: Vec<TokenNeed>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -313,7 +313,7 @@ fn build_rootfs(
         warnings,
         will_not_start,
         relative_needs: relative_needs(&resolution),
-        origin_needs: origin_needs(&resolution),
+        token_needs: token_needs(&resolution),
         interpreter,
         libc,
         bundled,
@@ -324,11 +324,12 @@ fn build_rootfs(
 
 // The DT_NEEDED names such as `lib/libx.so`, each with the image path of the object that needs
 // it. The resolver reads one from that object's directory, and the loader opens it from the
-// working directory. Not a name whose `$ORIGIN` it expands.
+// working directory. Not a name with a token that it expands.
 fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
     let needs = resolution.edges.iter().filter(|e| {
         e.declared
             && e.opened.is_none()
+            && e.expanded.is_empty()
             && !resolver::is_bare(&e.soname)
             && Path::new(&e.soname).is_relative()
     });
@@ -337,38 +338,85 @@ fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-// A DT_NEEDED name such as `$ORIGIN/libx.so`, with the image path of the object that needs it and
-// the paths that the loader can open it as.
-type OriginNeed = (PathBuf, String, Vec<PathBuf>);
+// A DT_NEEDED name with a token such as `$ORIGIN` or `$LIB`, whose file was found at the name as
+// written, for example in a directory that is itself named `$ORIGIN`. The loader expands the token,
+// so it does not open that file.
+struct TokenNeed {
+    // The image path of the object that needs it.
+    from: PathBuf,
+    name: String,
+    // The paths that the loader can open it as, in the image. A warning names the first `shown`.
+    paths: Vec<PathBuf>,
+    shown: usize,
+}
 
-// The names whose file was found at the name as written, in a directory that is itself named
-// `$ORIGIN`. The loader expands the token, so it does not open that file.
-fn origin_needs(resolution: &resolver::Resolution) -> Vec<OriginNeed> {
+fn token_needs(resolution: &resolver::Resolution) -> Vec<TokenNeed> {
     let needs = resolution.opened_elsewhere();
     needs
-        .map(|(e, paths)| (resolution.image_path(&e.from), e.soname.clone(), paths))
+        .map(|(e, paths, shown)| TokenNeed {
+            from: resolution.image_path(&e.from),
+            name: e.soname.clone(),
+            paths,
+            shown,
+        })
         .collect()
 }
 
-// A warning for each of `needs` that the loader cannot open in the staged image.
-fn origin_warnings(needs: &[OriginNeed], dest: &Path) -> Vec<String> {
-    let absent = needs
-        .iter()
-        .filter(|(.., paths)| !paths.iter().any(|at| stager::opens_file(dest, at)));
+// A warning for each of `needs` that the loader cannot open in the staged image. The loader reads a
+// relative path from `workdir`, and looks a name with no `/` up on its search path. For such a name,
+// a file anywhere in the image counts.
+fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Vec<String> {
+    let workdir = Path::new("/").join(workdir.unwrap_or("/"));
+    let is_bare = |at: &Path| resolver::is_bare(&at.to_string_lossy());
+    let opens = |at: &PathBuf| {
+        if is_bare(at) {
+            let mut files = crate::walk(dest).into_iter().filter_map(Result::ok);
+            files.any(|file| file.file_name() == at)
+        } else {
+            stager::opens_file(dest, &workdir.join(at))
+        }
+    };
     let mut warnings = Vec::new();
-    for (from, name, paths) in absent {
-        // Shown with no `..`, which --add-file refuses in DST.
-        let staged = stager::staged_path(dest, &paths[0], false).ok();
-        let at = staged
-            .as_deref()
-            .and_then(|host| host.strip_prefix(dest).ok())
-            .map_or_else(|| paths[0].clone(), |rel| Path::new("/").join(rel));
+    for need in needs {
+        if need.paths.iter().any(opens) {
+            continue;
+        }
+        let bare = is_bare(&need.paths[0]);
+        let mut climbs = false;
+        let shown = need.paths[..need.shown].iter().map(|at| {
+            if bare {
+                return at.clone();
+            }
+            // Shown with no `..`, which --add-file refuses in DST.
+            let at = workdir.join(at);
+            let staged = stager::staged_path(dest, &at, false).ok();
+            let staged = staged.as_deref().and_then(|p| p.strip_prefix(dest).ok());
+            climbs |= staged.is_none();
+            staged.map_or(at, |rel| Path::new("/").join(rel))
+        });
+        let shown: Vec<_> = shown
+            .map(|at| display::quoted(&at.to_string_lossy()))
+            .collect();
+        let (verb, place) = match (bare, climbs) {
+            (true, _) => ("looks for", "that name in /usr/lib"),
+            (false, false) => ("opens", "that path"),
+            // The loader's `..` needs the folder that it climbs out of.
+            (false, true) => (
+                "opens",
+                "that path without its `..` parts, and add each folder before a `..` too",
+            ),
+        };
+        let by_cpu = if shown.len() > 1 {
+            " (by the CPU, so add each one)"
+        } else {
+            ""
+        };
         let warning = format!(
-            "{} needs `{}`, which the loader opens as {}, and the image has no such file, so it \
-             will not start. Add the library with --add-file SRC:DST, where DST is that path",
-            display::printable(from),
-            display::escape_for_display(name),
-            display::quoted(&at.to_string_lossy()),
+            "{} needs `{}`, which the loader {verb} as {}{by_cpu}, and the image has no such file, \
+             so it will not start. Add the library with --add-file SRC:DST, where DST is {place}",
+            display::printable(&need.from),
+            display::escape_for_display(&need.name),
+            shown.join(" or "),
         );
         // An object can list a name twice.
         resolver::push_unique(&mut warnings, warning);
@@ -1180,7 +1228,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         tree,
         size,
         mut warnings,
-        origin_needs,
+        token_needs,
         interpreter,
         libc,
         bundled,
@@ -1200,7 +1248,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         added,
         tree.machine,
     )?;
-    warnings.extend(origin_warnings(&origin_needs, out_dir));
+    warnings.extend(token_warnings(&token_needs, out_dir, None));
     let delivered = Delivered::Rootfs {
         staged_dir: tree.root.display().to_string(),
     };
@@ -1228,7 +1276,7 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
-    /// `StagedRootfs::will_not_start` and the `origin_warnings`, for the smoke-run.
+    /// `StagedRootfs::will_not_start` and the `token_warnings`, for the smoke-run.
     will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
@@ -1281,7 +1329,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut warnings,
         mut will_not_start,
         relative_needs,
-        origin_needs,
+        token_needs,
         interpreter,
         libc,
         bundled,
@@ -1307,7 +1355,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
     warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
-    let unopened = origin_warnings(&origin_needs, &dest);
+    let unopened = token_warnings(&token_needs, &dest, workdir);
     warnings.extend(unopened.iter().cloned());
     will_not_start.extend(unopened);
 
@@ -1445,7 +1493,7 @@ fn smoke_verdict(
         ));
     }
     // The pack already warned that the binary, an added binary or a staged library needs a
-    // version or an `$ORIGIN/` path the image lacks. The loader refuses that in the binary and
+    // version or a library path that the image lacks. The loader refuses that in the binary and
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
@@ -2173,14 +2221,16 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_warning_shows_once_a_path_that_add_file_takes() {
+    fn a_token_warning_shows_once_a_path_that_add_file_takes() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("app/bin")).unwrap();
-        let need = |at: &str| {
-            let name = "$ORIGIN/x\n.so".to_string();
-            (PathBuf::from("/app/bin/a\n"), name, vec![at.into()])
+        let need = |at: &str| TokenNeed {
+            from: PathBuf::from("/app/bin/a\n"),
+            name: "$ORIGIN/x\n.so".to_string(),
+            paths: vec![at.into()],
+            shown: 1,
         };
-        let warn = |needs: &[OriginNeed]| origin_warnings(needs, tmp.path());
+        let warn = |needs: &[TokenNeed]| token_warnings(needs, tmp.path(), None);
         let twice = [need("/app/bin/../x\n.so"), need("/app/bin/../x\n.so")];
         assert_eq!(
             warn(&twice),
@@ -2188,9 +2238,11 @@ mod tests {
                 r#"/app/bin/a\n needs `$ORIGIN/x\n.so`, which the loader opens as "/app/x\n.so", and the image has no such file, so it will not start. Add the library with --add-file SRC:DST, where DST is that path"#
             ]
         );
-        // No directory to climb out of, so the path stays as it is.
+        // No directory to climb out of, so the path stays as it is, and the image needs that too.
         let gap = warn(&[need("/gap/../x.so")]);
         assert!(gap[0].contains(r#"opens as "/gap/../x.so""#), "{gap:?}");
+        let dst = "DST is that path without its `..` parts, and add each folder before a `..` too";
+        assert!(gap[0].ends_with(dst), "{gap:?}");
         std::fs::write(tmp.path().join("app/x\n.so"), "").unwrap();
         assert_eq!(warn(&twice), Vec::<String>::new());
     }

@@ -23,8 +23,8 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
     - A needed name that starts with `$ORIGIN/`, such as `$ORIGIN/libx.so`, is a path from the
       directory of the object that needs it, as in `ld.so`. Scratchsmith tries every name as
       written first, which `ld.so` does not. It then expands only a `$ORIGIN/` at the start. A name
-      with any other token that is not found as written is missing, with a hint. If a `$ORIGIN/`
-      name is found as written and the image lacks the expanded path, `pack` warns.
+      with any other token that is not found as written is missing, with a hint. If a name with any
+      token is found as written and the image lacks the file that `ld.so` opens, `pack` warns.
     - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
       of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
       every copy is of another arch, or the binary names the file by path, that file still stages.

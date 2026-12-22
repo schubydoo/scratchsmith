@@ -1287,7 +1287,7 @@ fn origin_in_a_name_is_the_directory_of_the_object() {
     // The loader does not open it at `x`, so the stager must not link it there.
     let opened: Vec<_> = res.opened_paths().map(|(_, at, _)| at).collect();
     assert_eq!(opened, [literal.as_path()]);
-    let (_, elsewhere) = res.opened_elsewhere().next().unwrap();
+    let (_, elsewhere, _) = res.opened_elsewhere().next().unwrap();
     assert_eq!(elsewhere, [Path::new("/A/bin/libx.so"); 2]);
     // An --include alone says nothing of how the program opens it.
     let res = resolve(root, &[], &["$ORIGIN/libx.so"]);
@@ -1417,6 +1417,30 @@ fn only_a_leading_origin_expands_in_a_name() {
         assert_eq!(res.missing, [name.as_str()]);
         assert_eq!(res.hints, [format!("{hint}{fix}")]);
     }
+}
+
+// TASK-737. As ld.so expands a name, in one pass: a value that holds a token is not read again.
+#[test]
+fn a_token_name_expands_as_the_loader_expands_it() {
+    use goblin::elf::header::{EM_AARCH64, EM_RISCV, EM_X86_64};
+    let info = |machine| ElfInfo {
+        machine,
+        ..elf(&[], &[], &[], None)
+    };
+    let expand =
+        |machine, name: &str| expanded_names(name, Path::new("/a/$LIB"), &info(machine), "lib/x");
+    for (name, want) in [
+        ("$LIB/${ORIGIN}/f.so", "lib/x//a/$LIB/f.so"),
+        ("$ORIGIN-x$LIB", "/a/$LIB-xlib/x"),
+        ("$LIBx/$/$$LIB", "$LIBx/$/$lib/x"),
+    ] {
+        assert_eq!(expand(EM_X86_64, name), [want], "{name}");
+    }
+    let name = "f-$PLATFORM.so";
+    let x86 = ["f-x86_64.so", "f-haswell.so", "f-xeon_phi.so"];
+    assert_eq!(expand(EM_X86_64, name), x86);
+    assert_eq!(expand(EM_AARCH64, name), ["f-aarch64.so"]);
+    assert_eq!(expand(EM_RISCV, name), ["f-<platform>.so"]);
 }
 
 // The stager links a bare name only where the loader looks for it, so an edge says whether a
