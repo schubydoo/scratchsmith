@@ -200,6 +200,33 @@ fn apply_layer_keeps_sticky_and_plain_modes() {
     assert_eq!(mode_of(&dest.join("etc/conf")), 0o644);
 }
 
+// TASK-753: tar sets a directory's modification time as it writes the entry, so a directory that
+// nothing is written into later has the time of its entry. A time that the file system cannot
+// hold fails nothing.
+#[test]
+fn an_empty_directory_gets_the_modification_time_of_its_entry() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str, mtime| {
+        let mut h = tar::Header::new_gnu();
+        h.set_path(name).unwrap();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_mode(0o755);
+        h.set_size(0);
+        h.set_mtime(mtime);
+        (h, Vec::new())
+    };
+    let layer = tar_raw(vec![
+        dir("old/", 1000),
+        dir("huge/", i64::MAX.cast_unsigned()),
+        dir("negative/", u64::MAX),
+    ]);
+    apply_layer(Cursor::new(&layer), tmp.path(), &mut Applied::default()).unwrap();
+    assert_eq!(tmp.path().join("old").metadata().unwrap().mtime(), 1000);
+    assert!(tmp.path().join("huge").is_dir());
+    assert!(tmp.path().join("negative").is_dir());
+}
+
 #[test]
 fn apply_layer_extracts_files() {
     let tmp = tempfile::tempdir().unwrap();
