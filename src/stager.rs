@@ -1332,7 +1332,7 @@ fn stage_nss_modules(
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
-    let libc_info = crate::resolver::read_elf_info_in(resolution.root(), &libc.path)?;
+    let libc_info = resolved_info(resolution, &libc.path)?;
     for name in modules {
         stage_nss_module(
             resolution,
@@ -1345,6 +1345,17 @@ fn stage_nss_modules(
         )?;
     }
     Ok(())
+}
+
+// What the resolver read of a library or the loader, so a file swapped in at the path since is not
+// judged in place of the one that ships (TASK-687). A resolution has no record only of a file that
+// was no ELF when the resolver read it. A second read is harmless there: no loader takes the file
+// that ships, whatever the path holds now.
+fn resolved_info(resolution: &Resolution, path: &Path) -> Result<crate::resolver::ElfInfo> {
+    match resolution.objects.get(path) {
+        Some(object) => Ok(object.info.clone()),
+        None => crate::resolver::read_elf_info_in(resolution.root(), path),
+    }
 }
 
 // One NSS module: check, copy, digest, re-check. The TOCTOU guards rely on that order.
@@ -2243,8 +2254,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
 // architecture: every library it loads is of its machine.
 fn foreign_loader(resolution: &Resolution) -> Option<u16> {
     let interp = resolution.interpreter.as_ref()?;
-    let bytes = crate::resolver::read_in_root(resolution.root(), &interp.source).ok()?;
-    let machine = crate::resolver::parse_elf_info(&bytes).ok()?.machine;
+    let machine = resolved_info(resolution, &interp.source).ok()?.machine;
     (machine != crate::resolver::host_machine()).then_some(machine)
 }
 
@@ -3381,6 +3391,53 @@ mod tests {
             "{:?}",
             result.warnings
         );
+    }
+
+    // TASK-687. libc and the loader swapped for ELFs of another machine after the resolver read
+    // them: the NSS modules are still judged against the libc that ships, and the cache is still
+    // built for the loader that ships.
+    #[test]
+    fn a_libc_or_loader_swapped_after_the_resolution_is_not_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let id = Path::new("/usr/bin/id");
+        let host = crate::resolver::Sysroot::new("/");
+        let on_host = crate::resolver::resolve(id, &host).unwrap();
+        let copy = |from: &Path, image: &Path| {
+            let at = under(&root, image);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::copy(from, &at).unwrap();
+            at
+        };
+        let app = copy(id, id);
+        for lib in &on_host.libs {
+            copy(&lib.path, &lib.path.with_file_name(&lib.soname));
+        }
+        let interp = on_host.interpreter.unwrap();
+        copy(&interp.source, &interp.image_path);
+
+        let res = crate::resolver::resolve(&app, &crate::resolver::Sysroot::new(&root)).unwrap();
+        let libc = glibc(&res).unwrap().path.clone();
+        let modules = NssSelection::default().modules();
+        for name in &modules {
+            let so = tiny_so(crate::resolver::host_machine());
+            make_file(&libc.with_file_name(name), &so);
+        }
+        let loader = res.interpreter.as_ref().unwrap().source.clone();
+        for swapped in [&libc, &loader] {
+            fs::remove_file(swapped).unwrap();
+            fs::write(swapped, tiny_so(foreign_machine())).unwrap();
+        }
+
+        assert_eq!(foreign_loader(&res), None);
+        let dest = base.join("dest");
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert_eq!(report.warnings, [] as [String; 0]);
+        for name in modules {
+            let staged = under(&dest, &res.image_path(&libc.with_file_name(name)));
+            assert!(staged.is_file(), "{name}");
+        }
     }
 
     // TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
