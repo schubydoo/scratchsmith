@@ -4103,6 +4103,43 @@ fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
     }
 }
 
+// TASK-703: the records that only the SBOM reads are gone before the archive is written.
+#[test]
+fn an_oci_archive_holds_no_package_records_after_an_sbom() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if !dpkg_host() {
+        skip_required("no dpkg database on this host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("app.tar");
+    let asked = tmp.path().join("asked");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--sbom", "--sbom-file"])
+        .arg(tmp.path().join("sbom.json"))
+        .arg("--oci-archive")
+        .arg(&archive)
+        .arg(bin)
+        .env(
+            "PATH",
+            fake_tools(tmp.path(), &[("syft", FAKE_RECORD_READER)]),
+        )
+        .env("ASKED", &asked)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    // They were in the tree when syft read it.
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "syft records\n");
+    let (_, paths) = oci_config_and_paths(&archive);
+    assert!(paths.iter().any(|p| p == "etc/passwd"), "{paths:?}");
+    let left = |p: &String| p.starts_with("var/lib") || p == "etc/os-release";
+    assert!(!paths.iter().any(left), "{paths:?}");
+}
+
 // TASK-486: the --upx warning points at --smoke, unless the pack already runs it.
 #[test]
 fn the_upx_warning_names_smoke_only_when_it_is_off() {

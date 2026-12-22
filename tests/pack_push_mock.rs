@@ -186,6 +186,47 @@ fn a_missing_cosign_fails_sign_before_anything_is_pushed() {
     }
 }
 
+// TASK-703: with --push-untagged there is no tag to sign, so cosign gets the digest that the
+// manifest was pushed to. `tests/pack.rs` makes and checks a real signature.
+#[test]
+fn an_untagged_push_is_signed_by_its_digest() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let (rt, server) = mock_registry();
+    let host = server.address().to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let asked = tmp.path().join("asked");
+    let tools = fake_tools(tmp.path(), &[("cosign", r#"echo "$*" >> "$ASKED""#)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "--push-untagged", "--push"])
+        .arg(format!("{host}/app"))
+        .arg("--sign")
+        .arg(bin)
+        .env("PATH", tools)
+        .env("ASKED", &asked)
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let requests = rt.block_on(server.received_requests()).unwrap();
+    let pushed: Vec<&str> = requests
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .filter_map(|r| r.url.path().strip_prefix("/v2/app/manifests/"))
+        .collect();
+    let [digest] = pushed[..] else {
+        panic!("not one manifest: {pushed:?}");
+    };
+    assert!(digest.starts_with("sha256:"), "{digest}");
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap(),
+        format!("version\nsign --yes {host}/app@{digest}\n")
+    );
+}
+
 #[test]
 fn a_signing_that_fails_after_the_push_says_the_image_is_not_signed() {
     // TASK-232. cosign answers `version`, then fails to sign the pushed image. With --sbom, a
