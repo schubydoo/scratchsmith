@@ -60,23 +60,23 @@ A breaking change to any of these requires a new **major** version. This page is
         - Outside GitHub Actions, standard output open only for reading (`1< file`): from 2.6.5, such
           a run exits `1` with `error: writing stdout failed:`. That covers
           `pack --oci-archive /dev/stdout 1< file` too. It still writes the whole archive to the
-          file, but its report is lost, so it exits `1` where it exited `0`. A closed standard output
+          file, but its report is lost, so it exits `1`. A closed standard output
           (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
         - Under GitHub Actions, the wait at the end for scratchsmith's own output filter: from 2.6.5,
           scratchsmith waits for as long as a slow reader takes. A process that scratchsmith started
           can still hold the stream open. If it does, the wait ends after 5 seconds with no progress,
           or at once when the filter can tell that it gets text from that process. After the 5
           seconds, the filter can still hold the start of a last line of standard output with no line
-          break. Such a run now exits `1` with an error, where it exited `0`. When the wait ends on
+          break. Such a run exits `1` with an error. When the wait ends on
           the other process's text, the run reports nothing, because the filter cannot tell whose
           text the held line is. The same loss on standard error keeps the exit code and gets a
           warning, unless the run prints the error for standard output. For a hook's output, that
           holds also when the wait ended on the other process's text.
         - A failed write of a message to standard error does not change the exit code, under GitHub
           Actions or not.
-    - `pack --smoke --runtime nerdctl`: from 2.7.0, if nerdctl's messages show that the container
-      never started, such a run exits `1`.
-    - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
+    - `pack --smoke --runtime nerdctl`: from 2.7.0, a run that nerdctl ends with exit code `1` exits
+      `1` if nerdctl's messages show that the container never started.
+    - Config files: for `scratchsmith.toml` the `0`/`1`/`2` rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
       `[profile.a.profile.b]` table is refused when the file loads, so it exits `1` too.
@@ -118,9 +118,9 @@ shipped as a fix under the wrong-exit-`0` rule.
 <details>
 <summary>Up to 2.6.4, outside GitHub Actions: a failed write to standard output</summary>
 
-Up to 2.6.4, outside Actions, such a write ended the run with a panic, which in a release binary
-aborts the process (SIGABRT, which a shell reports as `134`). That abort was a crash, not an exit
-code the contract promises.
+Up to 2.6.4, outside Actions, a failed write of a command's output to standard output ended the run
+with a panic, which in a release binary aborts the process (SIGABRT, which a shell reports as `134`).
+That abort was a crash, not an exit code the contract promises.
 
 </details>
 
@@ -174,6 +174,9 @@ wrong-exit-`0` rule.
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
 | **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
+
+Neither the fix of a wrong exit `0` nor the security exception allows a removal, a rename or a changed
+default.
 
 ### The fix of a wrong exit `0`
 

@@ -196,7 +196,6 @@ exceptions, the
 [security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
 and the
 [fix of a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
-Neither allows a removal, a rename or a changed default.
 
 **Not** frozen (these can change in any release): human-readable text and warning wording, log
 output, the text reports (`--format text`) such as the `graph` tree, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced

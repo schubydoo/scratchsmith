@@ -143,8 +143,7 @@ A change that breaks one of these is wrong, even with every test green:
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no deprecation cycle in a minor or patch: the
   [security exception](COMPATIBILITY.md#the-security-exception) and the
-  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0). Neither allows a removal,
-  a rename or a changed default.
+  [fix of a wrong exit `0`](COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
 
 ## Making a change
 
