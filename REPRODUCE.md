@@ -43,8 +43,7 @@ Install those three:
 ## Build
 
 For v2.6.4 and older, run this first, in the same shell. The script at those tags does not tell
-cargo-zigbuild which zig to use. If your machine has the `ziglang` Python package, cargo-zigbuild
-then uses that zig, not the one on your `PATH` (see [Compare](#compare)):
+cargo-zigbuild which zig to use (see [Compare](#compare)):
 
 ```sh
 export CARGO_ZIGBUILD_ZIG_COMMAND="$(realpath "$(dirname "$(command -v zig)")")/zig"
