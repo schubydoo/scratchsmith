@@ -228,6 +228,12 @@ impl Copy<'_> {
                 self.clash.get_or_insert(at);
                 continue;
             };
+            // It can also take its place before the copy knows the id. One that is empty does no
+            // harm, and one that holds something is not from this pack.
+            if at.parent().is_some() && !names_in(&to)?.is_empty() {
+                self.clash.get_or_insert(at);
+                continue;
+            }
             for name in names_in(&from)? {
                 let at = at.join(OsStr::from_bytes(name.to_bytes()));
                 match self.entry(&from, &to, &name, &at) {
@@ -568,13 +574,24 @@ mod tests {
         fn folder(at: &Path) {
             replace_etc(at, |victim, etc| std::fs::rename(victim, etc).unwrap());
         }
+        // As a full folder that came before the copy knew the id.
+        fn fill(at: &Path) {
+            if at == Path::new("etc") {
+                let etc = BASE.with(|base| base.borrow().join("out/etc"));
+                std::fs::write(etc.join("theirs"), "").unwrap();
+            }
+        }
         let id = required!(glibc_id(), NO_GLIBC_ID);
-        for change in [link as fn(&Path), folder] {
+        for (change, etc) in [
+            (link as fn(&Path), &[][..]),
+            (folder, &[]),
+            (fill, &["theirs"]),
+        ] {
             let (_tmp, out, _) = base();
             BEFORE_FILL.with(|hook| hook.set(Some(change)));
             let result = pack_into(id, &out);
             BEFORE_FILL.with(|hook| hook.set(None));
-            assert!(names(&out.join("etc")).is_empty(), "the victim was filled");
+            assert_eq!(names(&out.join("etc")), etc, "it was filled");
             let err = format!("{:#}", result.expect_err("a replaced directory"));
             assert!(err.contains("something else changed"), "{err}");
             assert!(out.join("usr/bin/id").is_file(), "the rest is not there");
