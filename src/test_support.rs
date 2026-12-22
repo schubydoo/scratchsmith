@@ -39,6 +39,8 @@
 ///   it runs from `tests/pack.rs`.
 /// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`
 ///   and the comparison with Go's pattern match in `src/fetch.rs`, which reads Go's source.
+/// - `ci.yml` installs `cosign` in both suite jobs, for the test in `tests/pack.rs` that signs a
+///   pushed image with a local key.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.

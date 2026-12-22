@@ -165,6 +165,11 @@ jobs:
       # ⚠️ Required by tests/common::skip_required, like the apt packages above.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # tests/pack.rs signs a pushed image with the real cosign and a local key, and compares
+      # cosign's own error text. The action's SHA also fixes the cosign version.
+      # ⚠️ Required by tests/common::skip_required, like the apt packages above.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # tests/pack_go.rs builds a module from a file:// proxy with the host's Go, so `pack go`
       # runs end to end. cache off: the repo has no go.sum for the cache key.
       # ⚠️ Required by tests/common::skip_required, like the apt packages above.
@@ -236,6 +241,9 @@ jobs:
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install syft
         uses: $/.github/actions/install-syft
+      # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # ⚠️ Required by tests/common::skip_required — see the note on the test job's copy.
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
