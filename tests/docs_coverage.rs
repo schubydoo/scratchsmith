@@ -248,9 +248,10 @@ fn links_with_no_version(text: &str) -> Vec<&str> {
             &rest[..end.unwrap_or(rest.len())]
         })
         .filter(|path| {
-            path.starts_with(|c: char| c.is_ascii_alphabetic())
-                && !path.starts_with("latest/")
-                && !path.starts_with("dev/")
+            // A bare `latest` can end a sentence.
+            let first = path.split('/').next().unwrap().trim_end_matches('.');
+            first.starts_with(|c: char| c.is_ascii_alphabetic())
+                && !["latest", "dev"].contains(&first)
         })
         .collect()
 }
@@ -260,17 +261,28 @@ fn site_links_name_a_version() {
     let base = "https://schubydoo.github.io/scratchsmith";
     let sample = format!("({base}/usage/#x) ({base}/latest/usage/) ({base}/2.6/usage/) {base}/");
     assert_eq!(links_with_no_version(&sample), ["usage/"]);
+    let short = format!("({base}/latest) {base}/dev. {base}/latest-news {base}/devel/");
+    assert_eq!(links_with_no_version(&short), ["latest-news", "devel/"]);
 
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    for dir in [".", ".changeset", "docs"] {
-        let Ok(entries) = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)) else {
+    let mut dirs: Vec<_> = [".", ".changeset", "docs", "src"]
+        .map(|d| root.join(d))
+        .into();
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             // knope removes every fragment on the release branch, and so the folder.
-            assert_eq!(dir, ".changeset");
+            assert!(dir.ends_with(".changeset"), "reading {}", dir.display());
             continue;
         };
         for path in entries.map(|e| e.unwrap().path()) {
+            let wanted = path.extension().is_some_and(|x| x == "md" || x == "rs")
+                || path.ends_with("action.yml")
+                || path.ends_with("install.sh");
+            if path.is_dir() && dir.starts_with(root.join("src")) {
+                dirs.push(path);
             // The changelog holds old links, and nobody edits it by hand.
-            if path.extension().is_some_and(|x| x == "md") && !path.ends_with("CHANGELOG.md") {
+            } else if wanted && !path.ends_with("CHANGELOG.md") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let links = links_with_no_version(&text).into_iter();
                 found.extend(links.map(|link| format!("{}: {link}", path.display())));
