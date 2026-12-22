@@ -475,16 +475,16 @@ impl DockerCleanup {
     pub fn image(tag: &str) -> Self {
         Self::new(&format!(
             "docker ps -a --format '{{{{.Image}}}} {{{{.ID}}}}' | while read -r image id; do
-                 [ \"$image\" != {tag} ] || docker rm -f -v \"$id\"
+                 [ \"$image\" != '{tag}' ] || docker rm -f -v \"$id\"
              done
-             docker rmi -f {tag}"
+             docker rmi -f '{tag}'"
         ))
     }
 
     /// Removes the container `name` on drop, with its anonymous volumes: an image that
     /// declares a `VOLUME`, such as registry:2, leaves one behind on a plain `rm -f`.
     pub fn container(name: &str) -> Self {
-        Self::new(&format!("docker rm -f -v {name}"))
+        Self::new(&format!("docker rm -f -v '{name}'"))
     }
 }
 

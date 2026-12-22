@@ -20,9 +20,9 @@ use std::sync::{Mutex, PoisonError};
 
 mod common;
 use common::{
-    cc, cc_available, docker_available, fake_tools, grype_available, own_name, skip_optional,
-    skip_required, small_fixture, strip_available, syft_available, tool_available, unique_name,
-    upx_available, DockerCleanup, FAKE_SYFT,
+    cc, cc_available, docker_available, fake_tools, fake_tools_dir, grype_available, own_name,
+    skip_optional, skip_required, small_fixture, strip_available, syft_available, tool_available,
+    unique_name, upx_available, DockerCleanup, FAKE_SYFT,
 };
 
 // One Docker test of a process at a time: they share the daemon, and the smoke runs have time
@@ -1087,8 +1087,8 @@ fn upx_packed_image_smoke_runs() {
         skip_required("no id binary to pack");
         return;
     };
-    let (_own, bin) = own_name(bin);
     let _g = docker_lock();
+    let (_own, bin) = own_name(bin);
     // upx compresses the binary; smoke:true runs the image once and bails if the loader could
     // not start it — so a successful return proves the compressed image still starts.
     let opts = PackOptions {
@@ -1387,12 +1387,13 @@ fn smoke_containers(tag: &str) -> Vec<String> {
 // A fake docker logs what it is asked to do, so this test needs no daemon.
 #[test]
 fn a_killed_test_leaves_no_image() {
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     const LOG: &str = "SCRATCHSMITH_CLEANUP_LOG";
     if std::env::var_os(LOG).is_some() {
         let _image = DockerCleanup::image("scratchsmith/killed-test:packed");
-        let _ = Command::new("kill")
-            .args(["-KILL", &std::process::id().to_string()])
+        // The whole process group, as nextest does.
+        let _ = Command::new("/bin/sh")
+            .args(["-c", "kill -KILL 0"])
             .status();
         unreachable!("SIGKILL did not end the test");
     }
@@ -1400,10 +1401,18 @@ fn a_killed_test_leaves_no_image() {
     let log = tmp.path().join("log");
     let docker = r#"echo "$*" >> "$SCRATCHSMITH_CLEANUP_LOG"
 [ "$1" = ps ] && printf 'other-tag 1\nscratchsmith/killed-test:packed 2\nid-of-scratchsmith/killed-test:packed 3\n'"#;
+    // The cleanup outlives this test, so its PATH never leads to the real docker.
+    let tools = [
+        ("docker", docker),
+        ("sh", r#"exec /bin/sh "$@""#),
+        ("cat", "exec /bin/cat"),
+        ("sleep", r#"exec /bin/sleep "$@""#),
+    ];
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["a_killed_test_leaves_no_image", "--exact"])
-        .env("PATH", fake_tools(tmp.path(), &[("docker", docker)]))
+        .env("PATH", fake_tools_dir(tmp.path(), &tools))
         .env(LOG, &log)
+        .process_group(0)
         .status()
         .unwrap();
     assert_eq!(status.signal(), Some(9), "{status}");
@@ -2151,7 +2160,10 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let Some((mut cleanup, port)) = start_registry("ss-test-reg") else {
         return;
     };
-    let reference = &*format!("localhost:{port}/scratchsmith/test:v1");
+    // Unique, as a later registry can get the same port, and the image is reproducible: the cleanup
+    // of this run must not remove what another run pulled.
+    let repo = &*unique_name("scratchsmith/test");
+    let reference = &*format!("localhost:{port}/{repo}:v1");
 
     let report = scratchsmith::pack::pack(
         bin,
@@ -2171,7 +2183,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     .expect("re-push should succeed (blobs already present)");
 
     // The `--push` flag path through the CLI (a distinct tag on the same registry).
-    let cli_ref = &*format!("localhost:{port}/scratchsmith/test:cli");
+    let cli_ref = &*format!("localhost:{port}/{repo}:cli");
     let cli = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args(["pack", "--push", cli_ref, bin.to_str().unwrap()])
         .output()
@@ -2188,7 +2200,7 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("asked");
     let sbom = tmp.path().join("sbom.json");
-    let signed_ref = &*format!("localhost:{port}/scratchsmith/test:signed");
+    let signed_ref = &*format!("localhost:{port}/{repo}:signed");
     let signed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
         .args([
             "pack",
@@ -2209,8 +2221,8 @@ fn push_to_local_registry_is_pullable_and_runnable() {
         "cli --push --sign failed: {}",
         String::from_utf8_lossy(&signed.stderr)
     );
-    let digest = registry_digest(port, "scratchsmith/test", "signed");
-    let by_digest = format!("localhost:{port}/scratchsmith/test@{digest}");
+    let digest = registry_digest(port, repo, "signed");
+    let by_digest = format!("localhost:{port}/{repo}@{digest}");
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         format!(
@@ -2220,10 +2232,9 @@ fn push_to_local_registry_is_pullable_and_runnable() {
     );
 
     // The pushed image pulls and runs, by the digest the registry stored for the tag.
-    let (repo_ref, tag) = reference.rsplit_once(':').unwrap();
-    let repo = repo_ref.split_once('/').unwrap().1;
-    let by_digest = format!("{repo_ref}@{}", registry_digest(port, repo, tag));
-    cleanup.add(&format!("docker rmi -f {by_digest}"));
+    let digest = registry_digest(port, repo, "v1");
+    let by_digest = format!("localhost:{port}/{repo}@{digest}");
+    cleanup.add(&format!("docker rmi -f '{by_digest}'"));
     let pull = Command::new("docker")
         .args(["pull", &by_digest])
         .output()
