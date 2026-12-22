@@ -31,9 +31,11 @@ A breaking change to any of these requires a new **major** version. This page is
   environment, `SCRATCHSMITH_BINARY` (the absolute path of the binary to pack) and
   `SCRATCHSMITH_REPORT` (a file with the `pack` report as JSON, for `post-pack`), and what
   they hold.
-- **GitHub Action**: the names of the inputs and outputs of the root `action.yml`, which inputs
-  are required, the default and the accepted values of each input, and what each output holds. The
-  rules for a flag hold for an input.
+- **GitHub Action** (from v2.7): the names and meaning of the inputs of the root `action.yml`, which
+  of them are required, their defaults and accepted values, and the names of the outputs and what
+  each one holds. The rules for a flag hold for an input. The CLI contract covers what you put in
+  `args`. `version` keeps its form (a tag or `latest`), but which releases the action accepts
+  follows the security exception below. The `report` output follows the rule for `--format json`.
 - **Exit codes**:
     - `0` on success.
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
@@ -113,9 +115,9 @@ A breaking change to any of these requires a new **major** version. This page is
 
 | Change | Bump | Rule |
 |--------|------|------|
-| **Additive**: a new flag, subcommand, optional config key, JSON field, or Action output or optional input | **minor** | Never breaks anyone. Ship it. |
+| **Additive**: a new flag, subcommand, optional config key, JSON field, Action output, or optional Action input | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
+| **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
 A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
@@ -144,6 +146,8 @@ deprecation cycle:
    warning: --old-flag is deprecated; use --new-flag instead. It will be removed in 3.0.
    ```
    The **exit code is unchanged**. A deprecated-but-successful run still exits `0`.
+   A deprecated Action input warns in the job log, through its `deprecationMessage` or a warning
+   line of the action. An Action output cannot warn, so only the docs and the changelog announce it.
 2. The deprecation is announced in the **CHANGELOG**, in a **Deprecated** section, and listed in a
    **Deprecations** section of the docs, with the migration path.
 3. It stays for a real window: **at minimum the rest of the current major line.**
@@ -222,7 +226,9 @@ change:
   the `action.yml` of the last release. It fails on a removed or renamed input or output, a changed
   default, or a newly required input. Each release PR copies `action.yml` over the released file.
   A break that lands on purpose does the same, under the rule for the released spec above. The
-  check does not see which values an input accepts or what an output holds, so review those by hand.
+  check reads only the `default:` in the file. It does not see a default that the action's script
+  sets, such as the release that an empty `version` means. It also does not see which values an
+  input accepts, or what an input means or an output holds. Review those by hand.
 - **Exit codes**: the exit-code tests in `tests/cli.rs` pin `0` / `2` / `1`.
   `post_parse_usage_refusals_exit_2` covers the refusals made after the parse, and the musl
   refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and

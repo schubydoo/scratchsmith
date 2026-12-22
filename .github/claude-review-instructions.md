@@ -73,9 +73,11 @@ if tests pass — flag it Important:
    capability the code doesn't have** — "daemonless", "signed", "reproducible images"
    have specific gates; overstating one is an Important finding.
 8. **The GitHub Action is contract.** The inputs and outputs of the root `action.yml` follow the
-   rules of a CLI flag (`COMPATIBILITY.md`). CI fails on a removed or renamed one, a changed default
-   and a newly required input. It does not see an input that accepts less, or an output that holds
-   something else. Outside a planned major, each is an Important finding.
+   rules of a CLI flag (`COMPATIBILITY.md`). CI fails on a removed or renamed one, a changed
+   `default:` and a newly required input. It does not see a changed default that the action's script
+   sets, an input that accepts less or means something else, or an output that holds something else.
+   Outside a planned major, each is an Important finding, unless the security exception of point 1
+   covers the refused input.
 
 ## Do not report
 

@@ -179,8 +179,8 @@ stable contract. A breaking change to any of them requires a new major version:
   change is always deliberate.
 - **Hook environment**: `SCRATCHSMITH_BINARY` and `SCRATCHSMITH_REPORT`, the two variables a
   `[hooks]` command gets, and what they hold.
-- **GitHub Action**: the inputs (names and defaults) and the outputs of the
-  [action](github-action.md).
+- **GitHub Action** (from v2.7): the inputs and outputs of the [action](github-action.md), the
+  defaults of the inputs, and what the outputs hold.
 - **Exit codes**: `0` on success, `2` on a usage error and `1` on any other failure.
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
   full rule, with its exceptions and history.
