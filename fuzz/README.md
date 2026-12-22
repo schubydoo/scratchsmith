@@ -68,9 +68,11 @@ carries a character that breaks a line.
   and the `toml` crate limits its nesting.
 - `supplychain::parse_grype`: `serde_json` reads the JSON, and the code only counts severities.
 - `SmokeOutcome::exec_format_failed` and `loader_failed`: they search the run's stderr for
-  fixed phrases, one of them only after an exec word on the same line, and `loader_failed` looks
-  at the exit code too. The unit tests in `src/smoke.rs` hold a line for each phrase, and a
-  target can only repeat the same rules.
+  fixed phrases, and `loader_failed` looks at the exit code too. Two phrases have a condition.
+  `no such file or directory` counts only after an exec word on the same line. `not found (required
+  by` does not count if it is only about weak versions, unless the kept stderr is full. The unit
+  tests in `src/smoke.rs` hold a line for each phrase and crafted version names, and a target can
+  only repeat the same rules.
 
 ## Seeds
 

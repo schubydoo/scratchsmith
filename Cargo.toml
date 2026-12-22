@@ -80,11 +80,13 @@ base64 = "0.23"
 # `process`: kill the process group of a step that ran past its limit, and read the stack limit
 # (`src/proc.rs`).
 # `stdio`: route standard output and error through the workflow-command filter
-# (`src/actions.rs`). `event`: see whether a process still holds that filter's pipe.
+# (`src/actions.rs`). `event`: see whether a process still holds that filter's pipe, and copy
+# the output of a step (`src/proc.rs`).
 rustix = { version = "1", features = ["event", "fs", "process", "stdio"] }
 # Pass a SIGINT, SIGTERM, SIGHUP or SIGQUIT on to the process group of a running tool or hook,
 # then end by it (`src/proc.rs`). It adds signal-hook-registry. libc, already in the build,
-# reads whether a signal came in ignored and raises the signal again.
+# reads whether a signal came in ignored, raises the signal again, and makes the Landlock calls
+# (`src/confine.rs`).
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 libc = "0.2"
 # The ordered, bounded fetch of an index's sources (src/registry.rs). Already in the tree
