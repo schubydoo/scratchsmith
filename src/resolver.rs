@@ -682,7 +682,7 @@ pub struct Resolution {
     /// and what `pack` read of the packed binary and of an `--add-binary` file: held open, so the
     /// stager copies those very bytes and never opens the path again (TASK-405), or, past
     /// [`MAX_PINS`], the SHA-256 of the bytes read, which the staged copy must match (TASK-410).
-    /// A library added to a musl image has no entry of its own: only its [`StartFile`] holds it.
+    /// A library added to a musl image has no entry of its own: only its `StartFile` holds it.
     pub pins: Pins,
     /// What the resolver read from each library and the loader that is an ELF, by real path, and
     /// what `pack` read from the packed binary and from an `--add-binary` file, except a library
