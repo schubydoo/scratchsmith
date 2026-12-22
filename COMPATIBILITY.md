@@ -16,7 +16,7 @@ A breaking change to any of these requires a new **major** version. This page is
   The contract also covers their short aliases, their defaults, and whether they take a value
   or are repeatable. It covers the accepted **enum values** too (for example
   `--sbom-format cyclonedx-json`, `--scan-fail-on high`), and the ecosystem word of
-  `pack <ecosystem> <source>`, which is `go`.
+  `pack <ecosystem> <source>`, which is `go` or `github`.
 - **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key
   that takes a fixed set, such as `[fetch] ecosystem = "go"`.
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`,
@@ -25,8 +25,8 @@ A breaking change to any of these requires a new **major** version. This page is
   `fortify_detectable` in the `lint` report. `libc` is `"glibc"`, `"musl"` or null, and a new
   value would be an additive enum value. The `verify` report's `kind` is `"image"` or
   `"index"`, held to the same rule. v2.5 added the `pack` report's `source` object (null for a
-  file) and `timings.fetch_ms`. `source.ecosystem` is `"go"` and `source.verified` lists
-  `"go-sumdb"` or nothing, each an enum held to the same rule.
+  file) and `timings.fetch_ms`. `source.ecosystem` is `"go"` or `"github"`, and `source.verified`
+  lists `"go-sumdb"`, `"user-sha256"` or nothing, each an enum held to the same rule.
 - **Hook environment**: the variables a `[hooks]` command gets beside scratchsmith's own
   environment, `SCRATCHSMITH_BINARY` (the absolute path of the binary to pack) and
   `SCRATCHSMITH_REPORT` (a file with the `pack` report as JSON, for `post-pack`), and what
@@ -62,9 +62,9 @@ A breaking change to any of these requires a new **major** version. This page is
       ends by that signal. New: as PID 1 of a pid namespace, where the kernel drops that
       signal, it exits `128` plus the signal number, once a tool or hook has started. This is
       outside the `0`/`1`/`2` contract, and additive.
-    - `pack go` exception: one command-line refusal exits `1`. If no file named `go` exists,
-      `pack go` with no source exits `1`. A file of that name can be packed, so this counts as a
-      missing file.
+    - Ecosystem word exception: one command-line refusal exits `1`. If no file named `go` exists,
+      `pack go` with no source exits `1`, and `github` works the same way. A file of that name can
+      be packed, so this counts as a missing file.
     - History: before 2.0.0, a refusal made after the parse exited `1`. That change is a 2.0.0
       break. It had no deprecation cycle, because 1.x promised only a non-zero code for these
       refusals. The 2.0.0 migration notes in [docs/deprecations.md](docs/deprecations.md) list it.
@@ -234,7 +234,8 @@ change:
   refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and
   `tests/verify.rs`. The `pack go` refusals are pinned by
   `a_source_that_is_not_exact_exits_2_on_the_command_line_and_in_the_config` and
-  `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, and the `[hooks]` refusals by
+  `other_refusals_exit_2_before_any_build` in `tests/pack_go.rs`, the `pack github` refusals by
+  `refusals_exit_2_before_any_request` in `tests/pack_github.rs`, and the `[hooks]` refusals by
   `bad_values_and_conflicts_exit_2_before_anything_runs` in `tests/hooks.rs`. The failed writes to
   standard output under Actions are pinned by `doctor_exits_1_on_a_full_stdout_under_actions`,
   `doctor_exits_1_under_actions_when_stdout_and_stderr_are_full` and

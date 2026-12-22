@@ -1460,7 +1460,7 @@ fn registry_clients(endpoint: &str) -> Result<Clients> {
 
 // The variable that names the user's own trust store, if one is set. `is_set` is a parameter
 // so the rule is testable without touching the process environment.
-fn explicit_trust_store(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+pub(crate) fn explicit_trust_store(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
     ["SSL_CERT_FILE", "SSL_CERT_DIR"]
         .into_iter()
         .find(|var| is_set(var))

@@ -120,7 +120,7 @@ pub struct Config {
     /// Container engine for the default load + smoke-run: `docker` (default), `podman`, or
     /// `nerdctl`. Ignored by the daemonless sinks.
     pub runtime: Option<crate::image::Runtime>,
-    /// A program to build and pack instead of `binary` (`pack go <source>`).
+    /// A program to fetch and pack instead of `binary` (`pack <ecosystem> <source>`).
     pub fetch: Option<Fetch>,
     /// Commands to run before and after the pack (`[hooks]`).
     #[serde(default)]
@@ -132,19 +132,28 @@ pub struct Config {
     pub profile: HashMap<String, Config>,
 }
 
-/// The `[fetch]` table: the program to build, given as on the command line,
-/// `pack <ecosystem> <source>`. Both keys are required, so the table says what it builds.
+/// The `[fetch]` table: the program to fetch, given as on the command line,
+/// `pack <ecosystem> <source>`. Those two keys are required, so the table says what it packs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fetch {
-    /// `go`.
+    /// `go` or `github`.
     pub ecosystem: crate::fetch::Ecosystem,
-    /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3`.
+    /// The source spec, such as `github.com/owner/repo/cmd/tool@v1.2.3` for `go` and
+    /// `owner/repo@v1.2.3` for `github`.
     pub source: String,
-    /// Build with cgo on (`--cgo`).
+    /// Build with cgo on (`--cgo`). `go` only.
     #[serde(default)]
     pub cgo: bool,
+    /// The release file to download (`--asset`). `github` only.
+    pub asset: Option<String>,
+    /// The program's path in the release file, when that is an archive (`--asset-member`).
+    /// `github` only.
+    #[serde(rename = "asset-member")]
+    pub asset_member: Option<String>,
+    /// The SHA-256 of the release file (`--sha256`). `github` only.
+    pub sha256: Option<String>,
 }
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.
@@ -816,6 +825,16 @@ mod tests {
         // The profile's table replaces the base one whole, so its unset `cgo` is off.
         assert!(base.cgo);
         assert!(!next.cgo);
+        let release: Config = toml::from_str(
+            "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nasset = \"a.tgz\"\n\
+             asset-member = \"bin/a\"\nsha256 = \"00\"",
+        )
+        .unwrap();
+        let release = release.fetch.unwrap();
+        assert_eq!(release.ecosystem, crate::fetch::Ecosystem::Github);
+        assert_eq!(release.asset.as_deref(), Some("a.tgz"));
+        assert_eq!(release.asset_member.as_deref(), Some("bin/a"));
+        assert_eq!(release.sha256.as_deref(), Some("00"));
         // Dotted keys are the same table, as the configuration page writes them.
         let dotted: Config =
             toml::from_str("fetch.ecosystem = \"go\"\nfetch.source = \"a.com/b@v1.0.0\"").unwrap();
@@ -825,7 +844,7 @@ mod tests {
             "[fetch]\necosystem = \"go\"",
             "[fetch]\necosystem = \"cargo\"\nsource = \"x\"",
             "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = \"yes\"",
-            "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\nasset = \"x\"",
+            "[fetch]\necosystem = \"github\"\nsource = \"o/r@v1\"\nsha256 = 1",
         ] {
             assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
         }

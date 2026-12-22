@@ -1690,6 +1690,8 @@ mod tests {
                 spec: "example.com/hello@v1.0.0".into(),
                 name: "example.com/hello".into(),
                 version: "v1.0.0".into(),
+                asset: None,
+                asset_member: None,
                 digest: None,
                 builder: "host:go1.24.7".into(),
                 verified: vec![],

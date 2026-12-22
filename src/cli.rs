@@ -2,6 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::{escape_if_line_breaking, printable};
+use crate::fetch::Ecosystem;
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -10,11 +11,38 @@ use std::path::{Path, PathBuf};
 
 pub use crate::error::{is_usage, usage, UsageError};
 
-/// What a pack packs: a file, or a program to build first.
+/// What a pack packs: a file, or a program to build or download first.
 enum Target {
     Path(PathBuf),
     /// The spec, and whether to build with cgo on.
     Fetch(crate::fetch::SourceSpec, bool),
+    Github(crate::fetch::github::Request),
+}
+
+// The flags that belong to one ecosystem: `--cgo` to `go`, the others to `github`.
+struct SourceFlags {
+    cgo: bool,
+    github: crate::fetch::github::Options,
+}
+
+impl SourceFlags {
+    // Refuse the flags of an ecosystem that is not the one to pack. `what` is the target.
+    fn refuse_foreign(&self, ecosystem: Option<Ecosystem>, what: &str) -> Result<()> {
+        if self.cgo && ecosystem != Some(Ecosystem::Go) {
+            bail!(UsageError(format!(
+                "--cgo builds a Go program with cgo on, and {what}. Drop --cgo, or build from \
+                 the module: pack go <package>@<version> --cgo"
+            )));
+        }
+        if !self.github.is_empty() && ecosystem != Some(Ecosystem::Github) {
+            bail!(UsageError(format!(
+                "--asset, --asset-member and --sha256 name a file of a GitHub release, and \
+                 {what}. Drop them, or pack the release file: pack github <owner>/<repo>@<tag> \
+                 --asset <NAME> --sha256 <HEX>"
+            )));
+        }
+        Ok(())
+    }
 }
 
 // Pick the pack target. A path on the command line wins over the config, and so does a source;
@@ -23,7 +51,7 @@ enum Target {
 fn pack_target(
     binary: Option<PathBuf>,
     source: Option<String>,
-    cgo: bool,
+    flags: SourceFlags,
     file_binary: Option<PathBuf>,
     file_fetch: Option<crate::config::Fetch>,
     config: Option<&Path>,
@@ -45,49 +73,54 @@ fn pack_target(
             printable(path)
         )));
     }
+    let a_file = |path: &Path| format!("\"{}\" is a file to pack, not a source", printable(path));
     match (binary, source) {
         (Some(word), Some(spec)) => {
-            let ecosystem = word.to_str().and_then(crate::fetch::Ecosystem::from_word);
-            let Some(crate::fetch::Ecosystem::Go) = ecosystem else {
+            let Some(ecosystem) = word.to_str().and_then(Ecosystem::from_word) else {
                 bail!(UsageError(format!(
-                    "\"{}\" is not an ecosystem to build from: the one ecosystem is `go`. To \
-                     pack a file, pass only its path",
+                    "\"{}\" is not an ecosystem to fetch from: the ecosystems are `go` and \
+                     `github`. To pack a file, pass only its path",
                     printable(&word)
                 )));
             };
-            let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-            Ok(Target::Fetch(spec, cgo))
+            flags.refuse_foreign(
+                Some(ecosystem),
+                &format!("this is pack {}", ecosystem.word()),
+            )?;
+            match ecosystem {
+                Ecosystem::Go => {
+                    let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
+                    Ok(Target::Fetch(spec, flags.cgo))
+                }
+                Ecosystem::Github => {
+                    let request = crate::fetch::github::Request::new(&spec, flags.github);
+                    Ok(Target::Github(request.map_err(UsageError)?))
+                }
+            }
         }
-        (Some(path), None) if cgo => Err(cgo_without_source(&path)),
         (Some(path), None) => {
+            flags.refuse_foreign(None, &a_file(&path))?;
             if path == Path::new("go") && !path.exists() {
                 bail!(
                     "no file named go to pack. To build and pack a Go program, pass a source \
                      after it: pack go <package>@<version>"
                 );
             }
+            if path == Path::new("github") && !path.exists() {
+                bail!(
+                    "no file named github to pack. To pack a file of a GitHub release, pass a \
+                     source after it: pack github <owner>/<repo>@<tag>"
+                );
+            }
             Ok(Target::Path(path))
         }
         (None, Some(_)) => unreachable!("clap fills the first positional first"),
         (None, None) => match (file_binary, file_fetch) {
-            (Some(path), _) if cgo => Err(cgo_without_source(&path)),
-            (Some(path), _) => Ok(Target::Path(path)),
-            (None, Some(fetch)) => match fetch.ecosystem {
-                crate::fetch::Ecosystem::Go => {
-                    let spec = crate::fetch::parse_source_spec(&fetch.source).map_err(|e| {
-                        // The user typed no `pack go`, so the message doesn't say it.
-                        let e = match e.strip_prefix("pack go: ") {
-                            Some(rest) => rest.to_string(),
-                            None => match e.strip_prefix("pack go ") {
-                                Some(rest) => format!("the source {rest}"),
-                                None => e,
-                            },
-                        };
-                        UsageError(format!("`[fetch] source` in {}: {e}", at()))
-                    })?;
-                    Ok(Target::Fetch(spec, cgo || fetch.cgo))
-                }
-            },
+            (Some(path), _) => {
+                flags.refuse_foreign(None, &a_file(&path))?;
+                Ok(Target::Path(path))
+            }
+            (None, Some(fetch)) => fetch_table_target(fetch, flags, &at()),
             (None, None) => bail!(UsageError(
                 "no binary to pack: pass one on the command line, or set `binary` or `[fetch]` in \
                  --config"
@@ -97,13 +130,49 @@ fn pack_target(
     }
 }
 
-fn cgo_without_source(path: &Path) -> anyhow::Error {
-    UsageError(format!(
-        "--cgo builds a Go program with cgo on, and \"{}\" is a file to pack, not a source. \
-         Drop --cgo, or build from the module: pack go <package>@<version> --cgo",
-        printable(path)
-    ))
-    .into()
+// The target of a config's `[fetch]` table, with the flags over its keys. `at` is where it is set.
+fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str) -> Result<Target> {
+    let word = fetch.ecosystem.word();
+    let this = format!("`[fetch]` in {at} has `ecosystem = \"{word}\"`");
+    flags.refuse_foreign(Some(fetch.ecosystem), &this)?;
+    let keys = crate::fetch::github::Options {
+        asset: fetch.asset,
+        member: fetch.asset_member,
+        sha256: fetch.sha256,
+    };
+    match fetch.ecosystem {
+        Ecosystem::Go => {
+            if !keys.is_empty() {
+                bail!(UsageError(format!(
+                    "{this}, and `asset`, `asset-member` and `sha256` are for `github`. Remove \
+                     them"
+                )));
+            }
+            let spec = crate::fetch::parse_source_spec(&fetch.source).map_err(|e| {
+                // The user typed no `pack go`, so the message doesn't say it.
+                let e = match e.strip_prefix("pack go: ") {
+                    Some(rest) => rest.to_string(),
+                    None => match e.strip_prefix("pack go ") {
+                        Some(rest) => format!("the source {rest}"),
+                        None => e,
+                    },
+                };
+                UsageError(format!("`[fetch] source` in {at}: {e}"))
+            })?;
+            Ok(Target::Fetch(spec, flags.cgo || fetch.cgo))
+        }
+        Ecosystem::Github => {
+            if fetch.cgo {
+                bail!(UsageError(format!(
+                    "{this}, and `cgo` is for `go`. Remove it"
+                )));
+            }
+            let options = flags.github.or(keys);
+            let request = crate::fetch::github::Request::new(&fetch.source, options)
+                .map_err(|e| UsageError(format!("`[fetch]` in {at}: {e}")))?;
+            Ok(Target::Github(request))
+        }
+    }
 }
 
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
@@ -170,11 +239,12 @@ pub struct Cli {
 #[allow(clippy::struct_excessive_bools)] // each bool is a flag of `pack`, so contract
 pub struct PackArgs {
     /// Path to the binary to pack (or set `binary` in --config). With SOURCE after it, the
-    /// ecosystem to build SOURCE with instead: `go`.
+    /// ecosystem to fetch SOURCE from instead: `go` or `github`.
     pub binary: Option<PathBuf>,
-    /// A program to build and pack, after the ecosystem word: for `go`, a Go package and an
-    /// exact version, `<package>@<version>`. Needs `go`. To build the `[fetch]` source in
-    /// --config instead, pass no positional.
+    /// A program to fetch and pack, after the ecosystem word. For `go`, a Go package and an
+    /// exact version to build, `<package>@<version>`. Needs `go`. For `github`, a repository and
+    /// the exact tag of a release, `<owner>/<repo>@<tag>`, with --asset and --sha256. To fetch
+    /// the `[fetch]` source in --config instead, pass no positional.
     #[arg(value_name = "SOURCE")]
     pub source: Option<String>,
     /// Read defaults from a scratchsmith.toml; CLI flags override it. Its `[hooks]` commands
@@ -339,7 +409,7 @@ pub struct PackArgs {
     #[arg(long = "require", value_name = "SONAME")]
     pub require: Vec<String>,
     /// Pack again each time the binary changes, until interrupted. For the default load
-    /// and --oci-archive only. Not with --format json, a program built from a source, or
+    /// and --oci-archive only. Not with --format json, a program from a source, or
     /// `[hooks]`.
     #[arg(long, conflicts_with_all = ["push", "no_build"])]
     pub watch: bool,
@@ -349,6 +419,18 @@ pub struct PackArgs {
     /// into the image: use it only for code you trust.
     #[arg(long)]
     pub cgo: bool,
+    /// The release file to download, by its exact name: the program itself, or a .tar.gz or
+    /// .tgz archive that holds it (pack github or `[fetch]` only).
+    #[arg(long, value_name = "NAME")]
+    pub asset: Option<String>,
+    /// The program's path in the --asset archive. Needed when the archive holds more than one
+    /// file.
+    #[arg(long, value_name = "PATH")]
+    pub asset_member: Option<String>,
+    /// The SHA-256 that the --asset file must have, 64 hex digits. Always needed with it: the
+    /// file is not opened before its hash is checked.
+    #[arg(long, value_name = "HEX")]
+    pub sha256: Option<String>,
     /// Skip the `[hooks]` commands of the config file for this pack.
     #[arg(long)]
     pub no_hooks: bool,
@@ -362,8 +444,8 @@ pub struct PackArgs {
 // subcommands land in minor releases — marking it so keeps that a non-breaking library change.
 #[non_exhaustive]
 pub enum Command {
-    /// Pack a dynamic ELF binary, or a Go program built from its module, into a minimal
-    /// scratch image.
+    /// Pack a dynamic ELF binary, a Go program built from its module, or a file of a GitHub
+    /// release into a minimal scratch image.
     Pack(Box<PackArgs>),
     /// Report a binary's ELF hardening posture (PIE/RELRO/NX/canary/FORTIFY).
     Lint {
@@ -811,7 +893,14 @@ fn resolve_target(
     let target = pack_target(
         args.binary.take(),
         args.source.take(),
-        args.cgo,
+        SourceFlags {
+            cgo: args.cgo,
+            github: crate::fetch::github::Options {
+                asset: args.asset.take(),
+                member: args.asset_member.take(),
+                sha256: args.sha256.take(),
+            },
+        },
         file.binary.take(),
         file.fetch.take(),
         trace.config.as_deref(),
@@ -840,11 +929,11 @@ fn resolve_target(
         crate::hooks::Plan::new(std::mem::take(&mut file.hooks), args.no_hooks, &hooks_from)
             .map_err(UsageError)?;
     if !hooks.is_empty() {
-        // A hook after the build could change the program after its source was
+        // A hook after the fetch could change the program after its source was
         // checked, and the report, labels and SBOM would still name that source.
-        if matches!(target, Target::Fetch(..)) {
+        if !matches!(target, Target::Path(_)) {
             bail!(UsageError(
-                "[hooks] cannot run with a program built from a source yet: a hook \
+                "[hooks] cannot run with a program from a source yet: a hook \
                  could change the program after scratchsmith checked where it came \
                  from. Pass --no-hooks, or set `enabled = false` in [hooks]"
                     .into()
@@ -860,11 +949,11 @@ fn resolve_target(
             ));
         }
     }
-    if args.watch && matches!(target, Target::Fetch(..)) {
+    if args.watch && !matches!(target, Target::Path(_)) {
         bail!(UsageError(
-            "--watch packs again each time the binary file changes, and a program built \
-             from a source has no file to watch. Drop --watch, or pack the built binary \
-             by its path"
+            "--watch packs again each time the binary file changes, and a program from a \
+             source has no file to watch. Drop --watch, or pack the program's file by its \
+             path"
                 .into()
         ));
     }
@@ -1243,7 +1332,7 @@ fn conflict_message(
     }
 }
 
-// Build last, after every flag and config refusal: a build can take minutes. Then the pre-pack
+// Fetch last, after every flag and config refusal: a build can take minutes. Then the pre-pack
 // hook, the pack, the report and the post-pack hook, once or on each change with --watch.
 fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
     let PackRequest {
@@ -1259,6 +1348,11 @@ fn deliver(request: PackRequest, sink: &crate::pack::Sink) -> Result<()> {
         Target::Path(path) => (path, None),
         Target::Fetch(spec, cgo) => {
             let fetched = crate::fetch::fetch_go(&spec, cgo)?;
+            opts.apply_fetched(&fetched);
+            (fetched.binary.clone(), Some(fetched))
+        }
+        Target::Github(request) => {
+            let fetched = crate::fetch::github::fetch(&request)?;
             opts.apply_fetched(&fetched);
             (fetched.binary.clone(), Some(fetched))
         }

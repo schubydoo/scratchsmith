@@ -124,7 +124,7 @@ Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table 
 | **Pluggable runtime**: `--runtime` (docker / podman / nerdctl) for the default load sink | ✅ |
 | **Package provenance**: `--packages` (name the distribution package behind each bundled library, in the report, the SBOM, or the image) | ✅ |
 | **Watch mode**: `pack --watch` (pack again each time the binary changes) | ✅ |
-| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with `pack go` or `--watch` yet) | ✅ |
+| **Hooks**: a `[hooks]` table runs your own commands before and after `pack` (argv lists, no shell; `--no-hooks` skips them; not with `pack go`, `pack github` or `--watch` yet) | ✅ |
 | Shell completions: `--completions <bash\|zsh\|fish>` | ✅ |
 | **Signed releases**: amd64 + arm64 binaries, cosign-signed `checksums.txt` + SLSA provenance, signed multi-arch GHCR image | ✅ |
 | **`:toolbox` image**: a runnable image (Wolfi + the tools `pack` uses; no Go, so not `pack go`) that runs `pack` *inside* a container | ✅ |
@@ -137,6 +137,7 @@ Scratchsmith resolves, stages, packs, scans, signs and verifies. Open the table 
 | **Multi-arch image index**: `index` (combine per-arch pushes into one tag, daemonless) | ✅ |
 | **Rootfs diff**: `diff <a> <b>` (compare two staged rootfs directories: files added, removed and changed, mode changes and empty directories, plus the size delta, and `--exit-code` gates CI. To compare images, `unpack` them first, and compare their `stripped_setid` lists for setuid changes) | ✅ |
 | **Fetch and pack a Go program**: `pack go <package>@<version>` (build it with the host's Go, for the host's architecture; exact versions only). cgo is off unless `--cgo`, which links the program against the host's libc (on a glibc host, a dynamic glibc program with working NSS; on x86_64 Alpine, a musl program) | ✅ |
+| **Fetch and pack a GitHub release file**: `pack github <owner>/<repo>@<tag> --asset <name> --sha256 <hex>` (the program, or a `.tar.gz` that holds it) | ✅ |
 | **Unpack an OCI image**: `unpack <archive> <dir>` (extract the layers of an OCI archive or a `docker save` archive from Docker 25 or later to audit an image you did not build; `--platform` picks one image of a multi-arch archive) | ✅ |
 
 <!-- --8<-- [end:capabilities] -->

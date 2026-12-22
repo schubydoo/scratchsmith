@@ -329,12 +329,12 @@ fn bad_values_and_conflicts_exit_2_before_anything_runs() {
             "[fetch]\necosystem = \"go\"\nsource = \"example.com/m@v1.0.0\"\n\n\
              [hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
             &[],
-            "[hooks] cannot run with a program built from a source",
+            "[hooks] cannot run with a program from a source",
         ),
         (
             "[hooks]\npre-pack = [[\"touch\", \"ran\"]]\n",
             &["go", "example.com/m@v1.0.0"],
-            "[hooks] cannot run with a program built from a source",
+            "[hooks] cannot run with a program from a source",
         ),
         // A locale name needs no file to check, so it is refused before the hook too.
         (

@@ -2,6 +2,7 @@
   "$defs": {
     "Ecosystem": {
       "enum": [
+        "github",
         "go"
       ],
       "type": "string"
@@ -155,6 +156,18 @@
     },
     "SourceReport": {
       "properties": {
+        "asset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset_member": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "builder": {
           "type": "string"
         },
@@ -184,6 +197,8 @@
         }
       },
       "required": [
+        "asset",
+        "asset_member",
         "builder",
         "digest",
         "ecosystem",

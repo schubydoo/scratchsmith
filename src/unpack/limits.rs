@@ -79,7 +79,7 @@ pub(super) const META_MAX: u64 = 1024 * 1024;
 
 // tar quotes archive bytes (entry paths, link names, raw header fields) in its own errors, so
 // escape the whole cause chain before it joins ours. It is a whole message, so no quotes.
-pub(super) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
+pub(crate) fn escape_tar_err(err: std::io::Error) -> anyhow::Error {
     let err = anyhow::Error::from(err);
     let (text, cut) = bounded(format_args!("{err:#}"), TAR_ERR_MAX);
     anyhow::Error::msg(text + &cut)

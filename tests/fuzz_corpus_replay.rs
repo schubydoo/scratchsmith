@@ -10,8 +10,8 @@
 //!   `cd .. && cargo llvm-cov --test fuzz_corpus_replay -- --ignored`
 //!
 //! Only the byte-in targets are replayable here; `resolve_graph`, `unpack_structured`,
-//! `ld_cache` and `walk_in_root` take `Arbitrary`-structured input, so measure those with
-//! `cargo +nightly fuzz coverage` (also from `fuzz/`).
+//! `ld_cache`, `walk_in_root` and `github_archive` take `Arbitrary`-structured input, so measure
+//! those with `cargo +nightly fuzz coverage` (also from `fuzz/`).
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
@@ -120,5 +120,23 @@ fn replay_source_spec() {
 fn replay_go_build_info() {
     for b in corpus("go_build_info") {
         let _ = scratchsmith::fetch::parse_build_info(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_spec() {
+    for b in corpus("github_spec") {
+        let _ = scratchsmith::fetch::github::parse_release_spec(&String::from_utf8_lossy(&b));
+    }
+}
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_github_release() {
+    for b in corpus("github_release") {
+        if let Ok(release) = scratchsmith::fetch::github::parse_release(&b) {
+            let _ = release.asset("tool");
+        }
     }
 }

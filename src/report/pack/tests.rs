@@ -7,6 +7,8 @@ fn sample_source() -> crate::fetch::SourceReport {
         spec: "example.com/hello/cmd/hi@v1.0.0".into(),
         name: "example.com/hello".into(),
         version: "v1.0.0".into(),
+        asset: None,
+        asset_member: None,
         digest: Some("h1:abc=".into()),
         builder: "host:go1.24.7".into(),
         verified: vec!["go-sumdb".into()],
@@ -25,6 +27,27 @@ fn the_text_report_names_what_was_built() {
         "{}",
         r.to_text()
     );
+}
+
+#[test]
+fn the_text_report_names_what_was_downloaded() {
+    let mut r = sample_report();
+    r.source = Some(crate::fetch::SourceReport {
+        ecosystem: crate::fetch::Ecosystem::Github,
+        spec: "o/r@v1".into(),
+        name: "o/r".into(),
+        version: "v1".into(),
+        asset: Some("t\n.tgz".into()),
+        asset_member: Some("bin/t\x1b[2J".into()),
+        digest: Some("sha256:00".into()),
+        builder: "none".into(),
+        verified: vec!["user-sha256".into()],
+    });
+    let line = "downloaded bin/t\\u{1b}[2J in t\\n.tgz from o/r@v1 (sha256:00)\n";
+    assert!(r.to_text().contains(line), "{}", r.to_text());
+    r.source.as_mut().unwrap().asset_member = None;
+    let line = "downloaded t\\n.tgz from o/r@v1 (sha256:00)\n";
+    assert!(r.to_text().contains(line), "{}", r.to_text());
 }
 
 #[test]
@@ -98,6 +121,8 @@ fn json_report_schema_is_stable() {
     assert_eq!(
         sorted_keys(&source),
         [
+            "asset",
+            "asset_member",
             "builder",
             "digest",
             "ecosystem",

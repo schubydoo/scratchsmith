@@ -69,6 +69,7 @@ The table shows where to read for a task:
 | Pack an arm64 binary on an amd64 host, or the other way round | [Pack for another architecture](#pack-for-another-architecture) |
 | Publish the images of two architectures under one tag | [Multi-arch images](#multi-arch-images) |
 | Build a Go program from its module and pack it | [Fetch and pack a Go module](#fetch-and-pack-a-go-module) |
+| Pack a program from a GitHub release | [Fetch and pack a GitHub release file](#fetch-and-pack-a-github-release-file) |
 | Extract an image that you did not build | [Unpack an image](#unpack-an-image) |
 | Move the temporary files of a pack to another file system (`$TMPDIR`) | [Temporary directories](#temporary-directories) |
 | Pack in GitHub Actions or inside a container | [In CI](#in-ci), [Run `pack` in a container](#run-pack-in-a-container-the-toolbox-image) |
@@ -334,7 +335,7 @@ scratchsmith pack /opt/app/bin/app \
 ```
 
 The packed binary keeps its host path in the image (its real path, after symlinks), and that path
-is the default entrypoint. A program that `pack go` built sits at `/usr/local/bin/<name>`
+is the default entrypoint. A program from `pack go` or `pack github` sits at `/usr/local/bin/<name>`
 instead. So an `--entrypoint` or `--healthcheck` that runs the binary must name its path in the
 image. Scratchsmith does not check either one.
 
@@ -777,7 +778,7 @@ Each entry names one package and the files in the image that it owns:
 ```
 
 - `source` is the source package, which is the name that security advisories use. (It is not
-  the report's top-level `source`, which `pack go` sets.)
+  the report's top-level `source`, which `pack go` and `pack github` set.)
 - `type` is `deb` on a dpkg host and `rpm` on an rpm host.
 - On an rpm host, `version` is the version and the release with a hyphen between them, such as
   `2.34-83.el9.7`. If the package has an epoch, the epoch and a colon come first.
@@ -1052,8 +1053,9 @@ scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d21786
 You need `go` on your PATH (`scratchsmith doctor` shows whether it is there). The first word
 after `pack` is the ecosystem and the second is the source. With one word, `pack` reads it as a
 file path as before, so `pack go` alone packs a file named `go`. When there is no such file, it
-exits `1` and says how to build a Go program instead. `go` is the only ecosystem. Another word
-before a source exits `2`. To pack a file, pass only its path.
+exits `1` and says how to build a Go program instead. The other ecosystem is
+[`github`](#fetch-and-pack-a-github-release-file). Another word before a source exits
+`2`. To pack a file, pass only its path.
 
 - **Exact versions only.** The version is a full semver tag (`v1.4.2`, `v2.0.0-rc.1`) or a Go
   pseudo-version (`v0.0.0-20250915201037-7f05d217867b`), with no build metadata other than
@@ -1099,13 +1101,13 @@ before a source exits `2`. To pack a file, pass only its path.
   the `label` key. With `--sbom`, the SBOM names the module and version as its subject. The
   text report names the module, the version and the Go that built it. The JSON report gains a
   `source` object, and `timings.fetch_ms` counts the build.
-- **Not with `--watch`.** A program built from a source has no file to watch, so `--watch`
+- **Not with `--watch`.** A program from a source has no file to watch, so `--watch`
   with `pack go` or `[fetch]` exits `2`.
 - **Not with hooks yet.** A [hook](#run-your-own-steps-before-and-after-a-pack) could change
   the program after its source was checked, so a `[hooks]` table that lists a command exits
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
-The `[fetch]` table of `scratchsmith.toml` names the same build, with `ecosystem = "go"`,
+The `[fetch]` table of `scratchsmith.toml` can name the same build, with `ecosystem = "go"`,
 `source` and `cgo` (see [Configuration](configuration.md)). A path or `pack go` on the command
 line replaces it. `pack go` builds for Linux on the host's architecture only. The `:toolbox`
 image has no Go, so run `pack go` on a host that has it.
@@ -1211,6 +1213,27 @@ through Go's own resolver.
   so `--cgo` is refused before the build, with exit code `1`.
 - **Only with a source.** `--cgo` with a path to a file exits `2`, since there is nothing to
   build.
+
+### Fetch and pack a GitHub release file
+
+`pack github` downloads one file of a GitHub release, by its exact tag, and packs it:
+
+```sh
+scratchsmith pack github cli/cli@v2.80.0 \
+  --asset gh_2.80.0_linux_amd64.tar.gz \
+  --asset-member gh_2.80.0_linux_amd64/bin/gh \
+  --sha256 e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b
+```
+
+- `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
+- `--asset-member` is the program's path in the archive, needed when there is more than one file.
+- `--sha256` is required. GitHub shows the hash beside each file on the release page. For an older
+  file with no hash, download it, check it, and run `sha256sum`. A wrong hash exits `1` before
+  scratchsmith opens the file. The hash proves that you got that file, not who made it.
+
+The image path, labels and refusals are those of `pack go`, with the repository and tag as source
+and version. Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to
+`api.github.com`. The limits are 512 MiB for the file, 2 GiB unpacked and 30 minutes.
 
 ### Pack against a sysroot
 
@@ -1954,7 +1977,7 @@ and it drops the reports after the first failed write.
 - `--no-build`. That sink stages into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
-- A program built from a source, with `pack go` or the `[fetch]` table. It has no file on the
+- A program from a source, with `pack go`, `pack github` or the `[fetch]` table. It has no file on the
   host to watch.
 - [Hooks](#run-your-own-steps-before-and-after-a-pack) from the configuration file, when
   `[hooks]` lists a command to run. A hook that writes the binary would start the next pack.
@@ -2024,8 +2047,8 @@ trust. In CI, do not pass it a file from a pull request you have not read.
 - **Turning them off.** `--no-hooks` skips the hooks for one pack. `enabled = false` in
   `[hooks]` turns them off in the file, and in a profile it turns off the base's. The values
   are still checked: `timeout-secs = 0` or an empty command exits `2` even with the hooks off.
-- **Not yet.** Hooks run only for `pack`, and in this version not with a program built from a
-  source (`pack go` or `[fetch]`) or with `--watch`. Each of those fails with exit code `2`
+- **Not yet.** Hooks run only for `pack`, and in this version not with a program from a
+  source (`pack go`, `pack github` or `[fetch]`) or with `--watch`. Each of those fails with exit code `2`
   when `[hooks]` lists a command to run, until you pass `--no-hooks` or set `enabled = false`.
 
 ### In CI
@@ -2261,7 +2284,7 @@ The other fields of the pack report:
   is set and the others are null: the loaded image tag, the `--oci-archive` path, the `--push`
   reference, or the `--no-build` directory.
 - `entrypoint`: the packed binary's real path in the image, after symlinks
-  (`/usr/local/bin/<name>` for a `pack go` build). It does not change with `--entrypoint` or
+  (`/usr/local/bin/<name>` for a program from a source). It does not change with `--entrypoint` or
   `--init`.
 - `size`: `entries` (each with `path`, `before` and `after` in bytes), `total_before`,
   `total_after`, and the booleans `stripped` and `upx`. It covers the ELF payload: the binary,
@@ -2278,11 +2301,12 @@ The other fields of the pack report:
   `unknown` and `total`. Otherwise null.
 - `signed`: the by-digest reference that `--sign` signed, otherwise null.
 - `packages`: see [The `packages` list in the JSON report](#the-packages-list-in-the-json-report).
-- `source`: with `pack go` or `[fetch]`, where the program came from, otherwise null. Its
-  fields are `ecosystem` (`go`), `spec` (the source as given), `name` (the module), `version`,
-  `digest` (the module's `h1:` hash, or null), `builder` (`host:` and the Go version that built
-  it) and `verified` (`["go-sumdb"]` when the Go checksum database checked the module you
-  named, else empty).
+- `source`: with `pack go`, `pack github` or `[fetch]`, where the program came from, otherwise
+  null. Its fields are `ecosystem` (`go` or `github`), `spec` (the source as given), `name` (the
+  module or repository), `version`, `asset` and `asset_member` (for `github`), `digest` (the
+  module's `h1:` hash or null, or the release file's `sha256:` hash), `builder` (`host:` and the
+  Go version that built it, or `none`) and `verified` (`["user-sha256"]` for `github`,
+  `["go-sumdb"]` when the Go checksum database checked the module you named, else empty).
 
 `--format json` also carries `timings`: the time that each phase of the pack took, in
 milliseconds. Use it to find the slow part of a pack in CI, or to turn the phases into the spans
@@ -2315,7 +2339,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 
 | Field | Phase |
 |---|---|
-| `fetch_ms` | Build the program from its source (`pack go` or `[fetch]`) |
+| `fetch_ms` | Build or download the program (`pack go`, `pack github` or `[fetch]`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
 | `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, and the package lookup |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
@@ -2323,7 +2347,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
 | `smoke_ms` | Smoke-run the image (`--smoke`) |
 | `sign_ms` | Sign the image and attest the SBOM (`--sign`) |
-| `total_ms` | The whole pack, from the first read of the binary (with `pack go` or `[fetch]`, from the start of the build) to the finished report. Hook run time is not counted |
+| `total_ms` | The whole pack, from the first read of the binary (for a program from a source, from the start of the build or download) to the finished report. Hook run time is not counted |
 
 A phase that did not run is `null`. With `--no-build`, `deliver_ms` is `null`, because no image
 is built. The phases add up to a little less than `total_ms`. The text report does not show the
@@ -2557,5 +2581,5 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` stages the image, the archive it hands the engine, the rpm database for `--packages`, and a
-`pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
+`pack go` build or `pack github` program in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
 and 0600 for the archive), whatever your umask.

@@ -144,6 +144,33 @@ fn every_documented_pack_go_command_parses() {
 }
 
 #[test]
+fn every_documented_pack_github_command_parses() {
+    use clap::Parser;
+    use scratchsmith::cli::{Cli, Command};
+    use scratchsmith::fetch::github::{Options, Request};
+    let docs = user_docs().replace("\\\n", " ");
+    let mut found = 0;
+    for line in docs
+        .lines()
+        .filter(|l| l.starts_with("scratchsmith pack github "))
+    {
+        found += 1;
+        let cli =
+            Cli::try_parse_from(line.split_whitespace()).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let Some(Command::Pack(pack)) = cli.command else {
+            panic!("{line}: not a pack")
+        };
+        let options = Options {
+            asset: pack.asset,
+            member: pack.asset_member,
+            sha256: pack.sha256,
+        };
+        Request::new(&pack.source.unwrap(), options).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+    assert!(found >= 1, "the docs lost their pack github demo");
+}
+
+#[test]
 fn every_config_key_has_a_row_in_the_configuration_table() {
     let doc = read("docs/configuration.md");
     let missing: Vec<_> = config_keys()
@@ -170,6 +197,9 @@ binary = "/usr/bin/tool"
 fetch.ecosystem = "go"
 fetch.source = "github.com/o/r@v1.0.0"
 fetch.cgo = true
+fetch.asset = "tool.tar.gz"
+fetch.asset-member = "bin/tool"
+fetch.sha256 = "00"
 entrypoint = "/usr/bin/tool"
 cmd = ["--serve"]
 env = ["FOO=bar"]

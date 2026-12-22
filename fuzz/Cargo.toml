@@ -141,3 +141,24 @@ path = "fuzz_targets/bearer_realm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "github_spec"
+path = "fuzz_targets/github_spec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_release"
+path = "fuzz_targets/github_release.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_archive"
+path = "fuzz_targets/github_archive.rs"
+test = false
+doc = false
+bench = false

@@ -57,7 +57,7 @@ fn a_tar_meta_entry_over_the_limit_fails_before_tar_reads_it() {
         let err = guarded_names(&mut left, u64::MAX, Source::File).unwrap_err();
         assert!(
             err.to_string().contains(&format!(
-                "refusing a {what} of {big} bytes in the OCI archive, over the limit of \
+                "refusing a {what} of {big} bytes in the archive, over the limit of \
                  {META_MAX}"
             )),
             "{err}"

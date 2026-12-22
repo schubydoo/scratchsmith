@@ -132,8 +132,8 @@ impl<R: Read> TarGuard<R> {
                 "GNU long link"
             };
             return Err(std::io::Error::other(format!(
-                "refusing a {what} of {size} bytes in the OCI archive, over the limit of \
-                 {META_MAX}; an OCI layout's names are a few hundred bytes"
+                "refusing a {what} of {size} bytes in the archive, over the limit of \
+                 {META_MAX}; an honest archive's names are a few hundred bytes"
             )));
         }
         if !buffered {
@@ -168,7 +168,7 @@ impl<R: Read> TarGuard<R> {
     fn sparse_ext(&mut self, block: &[u8], end: u64, chain: SparseChain) -> std::io::Result<()> {
         if chain.left == 0 {
             return Err(std::io::Error::other(format!(
-                "refusing a GNU sparse entry in the OCI archive whose extension blocks run past \
+                "refusing a GNU sparse entry in the archive whose extension blocks run past \
                  {META_MAX} bytes"
             )));
         }

@@ -1,6 +1,9 @@
 //! `pack go <package>@<version>`: build a Go program from its module with the host Go
 //! toolchain, then hand the binary to the pack pipeline. The source spec is user input that
-//! decides what code is fetched, so it is parsed strictly here and fuzzed.
+//! decides what code is fetched, so it is parsed strictly here and fuzzed. `pack github` is in
+//! `github`.
+
+pub mod github;
 
 use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
@@ -27,24 +30,26 @@ fn go_hint() -> String {
 /// cannot keep that path as a packed file does.
 pub const IMAGE_BIN_DIR: &str = "/usr/local/bin";
 
-/// A source of programs with its own build tool. Today only Go modules.
+/// A source of programs: Go modules, or the files of GitHub releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive] // another ecosystem is a later, additive change
 pub enum Ecosystem {
     Go,
+    Github,
 }
 
 impl Ecosystem {
     /// Every ecosystem, for the CLI surface test: each word is a stable value.
-    pub const ALL: &'static [Ecosystem] = &[Ecosystem::Go];
+    pub const ALL: &'static [Ecosystem] = &[Ecosystem::Go, Ecosystem::Github];
 
     /// The word that names it on the command line, in `[fetch] ecosystem` and in the report.
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Go => "go",
+            Self::Github => "github",
         }
     }
 
@@ -250,20 +255,26 @@ fn is_version_element(s: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SourceReport {
-    /// `go`.
+    /// `go` or `github`.
     pub ecosystem: Ecosystem,
     /// The source spec as given.
     pub spec: String,
-    /// The module the program was built from.
+    /// The module the program was built from, or the repository `<owner>/<repo>`.
     pub name: String,
-    /// The module version that was built.
+    /// The module version that was built, or the release's tag.
     pub version: String,
-    /// The module's hash, as the Go checksum database records it (`h1:...`).
+    /// The release file (`github`).
+    pub asset: Option<String>,
+    /// The path of the program in the release file, when that is an archive (`github`).
+    pub asset_member: Option<String>,
+    /// The module's hash, as the Go checksum database records it (`h1:...`), or the hash of the
+    /// release file (`sha256:...`).
     pub digest: Option<String>,
-    /// What built it: `host:<go version>`.
+    /// What built it: `host:<go version>`, or `none` for a release file.
     pub builder: String,
     /// The integrity checks that applied: `go-sumdb` when the Go command checked the module
-    /// against the checksum database.
+    /// against the checksum database, `user-sha256` when the release file had the hash that the
+    /// user gave.
     pub verified: Vec<String>,
 }
 
@@ -274,22 +285,22 @@ pub struct PackedSource {
     pub image_path: PathBuf,
     /// The report's `source` object.
     pub report: SourceReport,
-    /// The fetch and build, in milliseconds.
+    /// The fetch, and the build if there is one, in milliseconds.
     pub fetch_ms: u64,
 }
 
-/// A program built from a source, ready to pack. The temporary directory that holds it is
+/// A program from a source, ready to pack. The temporary directory that holds it is
 /// removed when this drops.
 #[derive(Debug)]
 pub struct Fetched {
-    /// The built program on the host.
+    /// The program on the host.
     pub binary: PathBuf,
     pub source: PackedSource,
     /// Environment settings that were ignored, and a checksum database that did not apply.
     pub warnings: Vec<String>,
-    /// Labels for the image, `KEY=VALUE`: the module and its version.
+    /// Labels for the image, `KEY=VALUE`: the repository and the version.
     pub labels: Vec<String>,
-    /// Holds the built program, so it must live until the pack ends.
+    /// Holds the program, so it must live until the pack ends.
     _dir: tempfile::TempDir,
 }
 
@@ -419,6 +430,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
         spec: spec.spec.clone(),
         name: info.module.clone(),
         version: info.version.clone(),
+        asset: None,
+        asset_member: None,
         digest: info.sum,
         builder: format!("host:{}", info.go),
         verified: if sumdb {
