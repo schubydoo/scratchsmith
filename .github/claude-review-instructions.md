@@ -35,23 +35,14 @@ if tests pass — flag it Important:
    root, no emulator for `--smoke`), or a missing external
    tool (`ldconfig`/`syft`/`cosign`/`strip`/`upx`) must exit non-zero with a fix hint —
    never a silent skip that ships a broken image. A silently-skipped step is the worst
-   outcome. No swallowed errors. Per `COMPATIBILITY.md`, a minor or patch can turn a wrong exit `0`
-   into exit `1`, and that is not a contract break. A wrong exit `0` is a run in which an operation
-   scratchsmith attempted failed, and the run dropped the error and exited `0`. It also did not
-   deliver what the command line asked for (its output, image, push or signature), and nothing told
-   the user. Output that did not reach its reader, a closed pipe included, counts as not delivered.
-   A documented tolerance, or one announced by a warning (a best-effort default, a
-   warn-and-continue, a fallback), is behavior. Do not flag it as a dropped error, and flag a change
-   that makes it fail as a major change. Input that was accepted and is now refused is tightened
-   validation, never this rule, and a major change unless it is the security exception. A change
-   between two non-zero codes is never this rule either. A crash is not an exit code, so making
-   one exit `1` needs no exception and is not a use of this rule.
-   Each use of the wrong-exit-`0` rule needs a fix changeset that names the old and the new code,
-   and a History entry in `COMPATIBILITY.md`, which has the full rule. The security exception
-   lets a minor or patch refuse input that is the attack itself, or a flag combination whose gate
-   passes what it never checked, with no deprecation cycle. It covers only input that no working
-   image (for the flag combination, no working gate) depends on. Each such refusal needs a
-   **Security** changelog entry and a line in `docs/deprecations.md` (see `COMPATIBILITY.md`).
+   outcome. No swallowed errors. A documented tolerance, or one announced by a warning, is not a
+   swallowed error. Two exceptions in `COMPATIBILITY.md` are no contract break in a minor or patch:
+   the [fix of a wrong exit `0`](../COMPATIBILITY.md#the-fix-of-a-wrong-exit-0) to exit `1`, and the
+   [security exception](../COMPATIBILITY.md#the-security-exception). When a change makes a run fail
+   or refuses input, read the full rule there, and check the changeset and the entry that it asks
+   for. If the PR also edits `COMPATIBILITY.md`, judge its code by the text on the base branch. Flag
+   an edit that changes what a rule allows as Important, because it needs the maintainer's approval.
+   A History entry, or the rule line that a fix adds, is no such edit.
 2. **Determinism over host-trust.** Dependency resolution must emulate the binary's loader
    (glibc's `ld.so`, or musl's), never scrape host `ldd` / `ld.so.cache` /
    `LD_LIBRARY_PATH`. Same binary + sysroot ⇒ same result, independent of host env. Reading

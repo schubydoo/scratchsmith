@@ -5,7 +5,7 @@ Scratchsmith keeps its contract in
 Only a major version can change it, except for the security refusals that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
-[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#classifying-a-change)
+[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
 allows. Nothing else on it disappears without notice. This page lists everything on the way out,
 and what you write instead.
 
@@ -15,12 +15,11 @@ This page has four lists, one for each kind of change:
   refuses them or changes their result. When a run prints a deprecation warning, look here.
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
-- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): a minor or patch
-  release can refuse input that is the attack itself, or a flag pair whose gate passes what it
-  never checked. When a command fails, or gives another result, after an upgrade to a minor or
-  patch release, look here first. Such a release can also turn a wrong exit `0` into exit `1`. The
-  exit code history in
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#what-is-a-stable-contract-frozen-within-a-major-version)
+- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
+  patch release refuses under the security exception. When a command fails, or gives another
+  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  turn a wrong exit `0` into exit `1`. The exit code history in
+  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
   ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
@@ -231,9 +230,9 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and one flag pair made a gate pass what it never checked.
-COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-That rule covers only input that no working image (for the flag pair, no working gate) depends on.
+Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+[security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
+in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
 seven groups, by what the case is about:
 
