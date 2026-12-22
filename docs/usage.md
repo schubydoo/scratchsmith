@@ -1531,7 +1531,7 @@ escaped too.
 | `changed` | A list of the changed paths |
 | `mode_changed` | The files whose mode changed, each with `path`, and `before` and `after` as four octal digits |
 | `dirs_added`, `dirs_removed` | The empty directories |
-| `size_before`, `size_after` | The total file bytes of each tree |
+| `size_before`, `size_after` | The total file bytes of each tree. A total past 18446744073709551615 (2^64 - 1) shows as that number |
 
 </details>
 
