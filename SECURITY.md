@@ -63,7 +63,7 @@ Report security-relevant behavior such as the following:
 - Another local user can read the staged files of a pack.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
-toolchain on code you named, as you. It does not sandbox that build. Report any of these for
+toolchain on code you named, as you. Only `--cgo-confine` sandboxes that build. Report any of these for
 `pack go`:
 
 - a version that is not exact and is still built
@@ -79,10 +79,12 @@ purpose. Report any of these for `--cgo`:
 
 - a build that runs host code beyond that compiler scope
 - a cgo build that starts without `--cgo` or `cgo = true`
+- with `--cgo-confine`, a build that runs unconfined, or that passes a limit named in
+  [Build with cgo](docs/usage.md#build-with-cgo)
 
 That C code can copy any file you can read into the program, for example with the
 assembler's `.incbin`, and so into the image, and nothing in the report, the lint or the SBOM
-shows it. scratchsmith does not confine a cgo build. So use `--cgo` only for a module whose
+shows it. Without `--cgo-confine`, scratchsmith does not confine a cgo build. So use `--cgo` only for a module whose
 code and dependencies you would run as you, or build in an account or container that holds no
 secrets. A pack there cannot `--push` with your registry login, so write the image
 with `--oci-archive` and push it from where the login lives.

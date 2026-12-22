@@ -2,6 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::{escape_if_line_breaking, printable};
+use crate::fetch::Cgo;
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -13,8 +14,39 @@ pub use crate::error::{is_usage, usage, UsageError};
 /// What a pack packs: a file, or a program to build first.
 enum Target {
     Path(PathBuf),
-    /// The spec, and whether to build with cgo on.
-    Fetch(crate::fetch::SourceSpec, bool),
+    Fetch(crate::fetch::SourceSpec, Cgo),
+}
+
+// The cgo flags as given, or as the flags and `[fetch]` set them together.
+#[derive(Clone, Copy)]
+struct CgoFlags {
+    cgo: bool,
+    confine: bool,
+}
+
+impl CgoFlags {
+    fn build(self) -> Result<Cgo> {
+        match (self.cgo, self.confine) {
+            (true, true) => Ok(Cgo::Confined),
+            (true, false) => Ok(Cgo::On),
+            (false, false) => Ok(Cgo::Off),
+            (false, true) => bail!(UsageError(
+                "--cgo-confine (or `cgo-confine = true` in [fetch]) confines a cgo build, and \
+                 cgo is off. Add --cgo (or `cgo = true` in [fetch]), or drop it: a build with \
+                 cgo off compiles no C code"
+                    .into()
+            )),
+        }
+    }
+
+    // The flag that asks for a build, for the refusal of a file to pack.
+    fn given(self) -> Option<&'static str> {
+        match self {
+            Self { cgo: true, .. } => Some("--cgo"),
+            Self { confine: true, .. } => Some("--cgo-confine"),
+            _ => None,
+        }
+    }
 }
 
 // Pick the pack target. A path on the command line wins over the config, and so does a source;
@@ -23,7 +55,7 @@ enum Target {
 fn pack_target(
     binary: Option<PathBuf>,
     source: Option<String>,
-    cgo: bool,
+    flags: CgoFlags,
     file_binary: Option<PathBuf>,
     file_fetch: Option<crate::config::Fetch>,
     config: Option<&Path>,
@@ -56,10 +88,10 @@ fn pack_target(
                 )));
             };
             let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-            Ok(Target::Fetch(spec, cgo))
+            Ok(Target::Fetch(spec, flags.build()?))
         }
-        (Some(path), None) if cgo => Err(cgo_without_source(&path)),
         (Some(path), None) => {
+            refuse_cgo_for_a_file(flags, &path)?;
             if path == Path::new("go") && !path.exists() {
                 bail!(
                     "no file named go to pack. To build and pack a Go program, pass a source \
@@ -70,8 +102,10 @@ fn pack_target(
         }
         (None, Some(_)) => unreachable!("clap fills the first positional first"),
         (None, None) => match (file_binary, file_fetch) {
-            (Some(path), _) if cgo => Err(cgo_without_source(&path)),
-            (Some(path), _) => Ok(Target::Path(path)),
+            (Some(path), _) => {
+                refuse_cgo_for_a_file(flags, &path)?;
+                Ok(Target::Path(path))
+            }
             (None, Some(fetch)) => match fetch.ecosystem {
                 crate::fetch::Ecosystem::Go => {
                     let spec = crate::fetch::parse_source_spec(&fetch.source).map_err(|e| {
@@ -85,7 +119,11 @@ fn pack_target(
                         };
                         UsageError(format!("`[fetch] source` in {}: {e}", at()))
                     })?;
-                    Ok(Target::Fetch(spec, cgo || fetch.cgo))
+                    let flags = CgoFlags {
+                        cgo: flags.cgo || fetch.cgo,
+                        confine: flags.confine || fetch.cgo_confine,
+                    };
+                    Ok(Target::Fetch(spec, flags.build()?))
                 }
             },
             (None, None) => bail!(UsageError(
@@ -97,13 +135,15 @@ fn pack_target(
     }
 }
 
-fn cgo_without_source(path: &Path) -> anyhow::Error {
-    UsageError(format!(
-        "--cgo builds a Go program with cgo on, and \"{}\" is a file to pack, not a source. \
-         Drop --cgo, or build from the module: pack go <package>@<version> --cgo",
+fn refuse_cgo_for_a_file(flags: CgoFlags, path: &Path) -> Result<()> {
+    let Some(flag) = flags.given() else {
+        return Ok(());
+    };
+    bail!(UsageError(format!(
+        "{flag} builds a Go program with cgo on, and \"{}\" is a file to pack, not a source. \
+         Drop {flag}, or build from the module: pack go <package>@<version> --cgo",
         printable(path)
-    ))
-    .into()
+    )))
 }
 
 // `--sysroot DIR`, canonical, so a library path read under it starts with exactly this
@@ -349,6 +389,11 @@ pub struct PackArgs {
     /// into the image: use it only for code you trust.
     #[arg(long)]
     pub cgo: bool,
+    /// Confine the --cgo build with Landlock: it reads only the system's folders such as /usr,
+    /// the Go root and the module cache, writes only its temporary directory, and uses no TCP.
+    /// Needs Linux 6.7 or later, and fails without it.
+    #[arg(long)]
+    pub cgo_confine: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.
     #[arg(long)]
     pub no_hooks: bool,
@@ -811,13 +856,16 @@ fn resolve_target(
     let target = pack_target(
         args.binary.take(),
         args.source.take(),
-        args.cgo,
+        CgoFlags {
+            cgo: args.cgo,
+            confine: args.cgo_confine,
+        },
         file.binary.take(),
         file.fetch.take(),
         trace.config.as_deref(),
         trace.profile.as_deref(),
     )?;
-    if matches!(target, Target::Fetch(_, true))
+    if matches!(target, Target::Fetch(_, Cgo::On | Cgo::Confined))
         && (args.sysroot.is_some() || file.sysroot.is_some())
     {
         bail!(UsageError(

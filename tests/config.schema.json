@@ -13,6 +13,10 @@
           "default": false,
           "type": "boolean"
         },
+        "cgo-confine": {
+          "default": false,
+          "type": "boolean"
+        },
         "ecosystem": {
           "$ref": "#/$defs/Ecosystem"
         },

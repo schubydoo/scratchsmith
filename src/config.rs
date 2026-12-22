@@ -145,6 +145,9 @@ pub struct Fetch {
     /// Build with cgo on (`--cgo`).
     #[serde(default)]
     pub cgo: bool,
+    /// Confine that cgo build with Landlock (`--cgo-confine`; needs `cgo`).
+    #[serde(default, rename = "cgo-confine")]
+    pub cgo_confine: bool,
 }
 
 /// The `[hooks]` table: the user's own commands, each an argv run with no shell.

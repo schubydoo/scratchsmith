@@ -10,6 +10,7 @@ have none), and **a command-line value overrides the file**.
 | `fetch.ecosystem` | *(first of two positional args)* | In the `[fetch]` table: build the program from a source instead of packing a file. `go` is the one value. Needs `fetch.source`. A file that sets both `binary` and `[fetch]` (after any profile layers over it) fails the pack with exit code 2. See [Usage](usage.md#fetch-and-pack-a-go-module). |
 | `fetch.source` | *(second positional arg)* | In the `[fetch]` table: the source to build, `<package>@<version>` with an exact version, such as `github.com/owner/repo/cmd/tool@v1.4.2`. A version that is not exact fails the pack with exit code 2. Needs `fetch.ecosystem`. |
 | `fetch.cgo` | `--cgo` | In the `[fetch]` table: build the Go program with cgo on. Default `false`. Set it only for code you trust. See [More about `fetch.cgo` and `packages`](#more-about-fetchcgo-and-packages) and [Usage](usage.md#build-with-cgo). |
+| `fetch.cgo-confine` | `--cgo-confine` | In the `[fetch]` table: confine the cgo build with Landlock. Default `false`. With cgo off, it fails the pack with exit code 2. See [Usage](usage.md#build-with-cgo). |
 | `entrypoint` | `--entrypoint` | Image `ENTRYPOINT` (defaults to the packed binary's real path, after symlinks). In 3.0, the default for a link that `pack` warns about becomes the path you name (see [Deprecations](deprecations.md#linked-name-entrypoint)). The binary keeps its real host path in the image (a program that `pack go` built sits at `/usr/local/bin/<name>`), so an entrypoint that runs it must name that path. |
 | `cmd` | `--cmd` | Default arguments appended to the entrypoint (list, and `--cmd` is repeatable). |
 | `env` | `--env` | Image environment entries, each `KEY=VALUE` (list). An entry with no `=` fails the pack with exit code 2. Write `KEY=` for an empty value. The image always sets `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. An `env` entry for `PATH` replaces it. |
@@ -114,6 +115,7 @@ push = "ghcr.io/you/tool:1.4.2"
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
+# cgo-confine = true            # limit what that build can read (Linux 6.7 or later)
 ```
 
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
@@ -177,7 +179,7 @@ access. It can copy any file you can read into the image, so set the key only fo
 - If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the
   pack with exit code 1 before the build.
 - A source on the command line replaces the whole `[fetch]` table, this key included. So pass
-  `--cgo` with it.
+  `--cgo`, and `--cgo-confine` if you use it.
 
 `packages` works as follows:
 

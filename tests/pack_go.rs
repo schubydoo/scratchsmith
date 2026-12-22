@@ -5,7 +5,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
@@ -445,43 +445,46 @@ fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
+// Add version `version` of the module `module`, which asks for Go `go`, to the file proxy in
+// `root`.
+fn publish(root: &Path, module: &str, version: &str, go: &str, files: &[(&str, &str)]) {
+    let dir = root.join(module).join("@v");
+    std::fs::create_dir_all(&dir).unwrap();
+    let gomod = &format!("module {module}\n\ngo {go}\n");
+    std::fs::write(
+        dir.join(format!("{version}.info")),
+        format!(r#"{{"Version":"{version}","Time":"2024-01-02T03:04:05Z"}}"#),
+    )
+    .unwrap();
+    std::fs::write(dir.join(format!("{version}.mod")), gomod).unwrap();
+    let files = [&[("go.mod", gomod.as_str())], files].concat();
+    std::fs::write(
+        dir.join(format!("{version}.zip")),
+        module_zip(&format!("{module}@{version}"), &files),
+    )
+    .unwrap();
+}
+
 // A full pseudo-version, as Go names a commit with no tag.
 const PSEUDO_VERSION: &str = "v0.0.0-20240102030405-abcdef012345";
 
 // A file proxy that serves `example.com/hello`: a program that prints a greeting, and in
-// `hellocgo` one that calls a C function, so it builds only with cgo on. The greeting imports
+// `hellocgo` one that calls a C function, so it builds only with cgo on. Its answer is 42, or
+// what `-DANSWER` in the user's CGO_CFLAGS says. The greeting imports
 // `os/user`, which links libc when cgo is on. Version v1.1.0 asks for a Go that does not exist.
 fn file_proxy(root: &Path) -> String {
     let main = "package main\n\nimport (\n\t\"fmt\"\n\t\"os/user\"\n)\n\nfunc main() {\n\t_, err := user.Current()\n\tfmt.Println(\"hello from go\", err)\n}\n";
-    let cgo_main = "package main\n\n// int answer(void) { return 42; }\nimport \"C\"\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"cgo says\", C.answer()) }\n";
-    let dir = root.join("example.com/hello/@v");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("list"), "v1.0.0\nv1.1.0\n").unwrap();
+    let cgo_main = "package main\n\n// #ifndef ANSWER\n// #define ANSWER 42\n// #endif\n// int answer(void) { return ANSWER; }\nimport \"C\"\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"cgo says\", C.answer()) }\n";
+    let files = [("main.go", main), ("hellocgo/main.go", cgo_main)];
     for (version, go) in [
         ("v1.0.0", "1.21"),
         ("v1.1.0", "1.999.0"),
         (PSEUDO_VERSION, "1.21"),
     ] {
-        let gomod = &format!("module example.com/hello\n\ngo {go}\n");
-        std::fs::write(
-            dir.join(format!("{version}.info")),
-            format!(r#"{{"Version":"{version}","Time":"2024-01-02T03:04:05Z"}}"#),
-        )
-        .unwrap();
-        std::fs::write(dir.join(format!("{version}.mod")), gomod).unwrap();
-        std::fs::write(
-            dir.join(format!("{version}.zip")),
-            module_zip(
-                &format!("example.com/hello@{version}"),
-                &[
-                    ("go.mod", gomod),
-                    ("main.go", main),
-                    ("hellocgo/main.go", cgo_main),
-                ],
-            ),
-        )
-        .unwrap();
+        publish(root, "example.com/hello", version, go, &files);
     }
+    let list = root.join("example.com/hello/@v/list");
+    std::fs::write(list, "v1.0.0\nv1.1.0\n").unwrap();
     format!("file://{}", root.display())
 }
 
@@ -731,6 +734,233 @@ fn cgo_builds_a_dynamic_program_and_packs_its_libraries() {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+// Whether this host can run a confined cgo build. CI has all three.
+fn can_confine() -> bool {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go or no C compiler for a cgo build");
+        return false;
+    }
+    // SAFETY: with a null attribute, a size of 0 and flag 1, the call only returns the version.
+    let landlock = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0_usize,
+            1 as libc::c_uint,
+        )
+    };
+    if landlock < 4 {
+        skip_required("no Landlock with TCP rules (Linux 6.7)");
+        return false;
+    }
+    true
+}
+
+// `pack go <package>@v1.0.0 --cgo` with `extra`, from the proxy in `tmp`, with a module cache and
+// a build cache in `tmp` that the packs of one test share. Returns the output and the program.
+fn pack_cgo(tmp: &Path, package: &str, extra: &[&str], out_dir: &str) -> (Output, PathBuf) {
+    let out_dir = tmp.join(out_dir);
+    let modcache = tmp.join("modcache");
+    let out = scratchsmith()
+        .args(["pack", "go", &format!("{package}@v1.0.0"), "--cgo"])
+        .args(extra)
+        .args(["--packages", "none", "-n", "-o"])
+        .arg(&out_dir)
+        // Settings of the go env file, which `go env -w` writes, must reach the build.
+        .env("GOENV", tmp.join("goenv"))
+        .env("GOSUMDB", "off")
+        .env("GOMODCACHE", &modcache)
+        .env("GOCACHE", tmp.join("gocache"))
+        .env_remove("CGO_CFLAGS")
+        .output()
+        .unwrap();
+    // Go keeps its module cache read-only; clear it so the temporary directory can go.
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+    let name = package.rsplit('/').next().unwrap();
+    (out, out_dir.join("usr/local/bin").join(name))
+}
+
+// TASK-391. The assembler's `.incbin` copies any file that the build can read into the program.
+#[test]
+fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {
+    const SECRET: &str = "a-fake-registry-token-for-this-test";
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let secret = tmp.path().join("config.json");
+    std::fs::write(&secret, SECRET).unwrap();
+    let proxy = tmp.path().join("proxy");
+    for (module, file) in [
+        ("example.com/leak", secret.to_str().unwrap()),
+        // The build's environment, where CI often keeps a token.
+        ("example.com/environ", "/proc/self/environ"),
+    ] {
+        let main = format!(
+            "package main\n\n// __asm__(\".data\\n.incbin \\\"{file}\\\"\\n.text\");\n\
+             // int answer(void) {{ return 42; }}\nimport \"C\"\n\n\
+             func main() {{ println(C.answer()) }}\n"
+        );
+        publish(&proxy, module, "v1.0.0", "1.21", &[("main.go", &main)]);
+        std::fs::write(proxy.join(module).join("@v/list"), "v1.0.0\n").unwrap();
+    }
+    let goenv = format!("GOPROXY=file://{}\n", proxy.display());
+    std::fs::write(tmp.path().join("goenv"), goenv).unwrap();
+
+    let leaks = |program: &Path| {
+        let program = std::fs::read(program).unwrap();
+        program
+            .windows(SECRET.len())
+            .any(|w| w == SECRET.as_bytes())
+    };
+    let (out, program) = pack_cgo(tmp.path(), "example.com/leak", &[], "free");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(leaks(&program), "the attack does not work without the flag");
+    let (out, _) = pack_cgo(tmp.path(), "example.com/environ", &[], "free-environ");
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // After the packs above, so the user's build cache holds the object with the secret in it.
+    for (package, file) in [
+        ("example.com/leak", "config.json"),
+        ("example.com/environ", "/proc/self/environ"),
+    ] {
+        let (out, program) = pack_cgo(tmp.path(), package, &["--cgo-confine"], "confined");
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{package}: {said}");
+        assert!(said.contains(file), "{package}: {said}");
+        assert!(said.contains("With --cgo-confine"), "{package}: {said}");
+        assert!(!program.exists(), "{package}");
+    }
+}
+
+// TASK-391. The confined build runs in two steps. The first, `go install -n`, must download all
+// that the second needs, since the second can read no proxy. It gets every Go setting.
+#[test]
+fn a_confined_cgo_build_gives_the_same_program() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let goenv = format!("GOPROXY={proxy}\nCGO_CFLAGS=-O2 -DANSWER=7\n");
+    std::fs::write(tmp.path().join("goenv"), goenv).unwrap();
+    let package = "example.com/hello/hellocgo";
+    let (confined, program) = pack_cgo(tmp.path(), package, &["--cgo-confine"], "confined");
+    assert!(confined.status.success(), "{}", stderr(&confined));
+    let ran = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 7\n");
+    let (free, plain) = pack_cgo(tmp.path(), package, &[], "free");
+    assert!(free.status.success(), "{}", stderr(&free));
+    assert!(std::fs::read(&program).unwrap() == std::fs::read(&plain).unwrap());
+}
+
+// TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.
+// A seccomp filter stands in for a kernel without it, and a fake `go` logs each call.
+#[test]
+fn a_confined_build_without_landlock_fails_before_the_download() {
+    use std::os::unix::process::CommandExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+         *) echo \"$1\" >> {} ; exit 1 ;;\n\
+         esac",
+        ran.display()
+    );
+    let mut pack = scratchsmith();
+    pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]));
+    let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
+    // Load the system call's number, and answer ENOSYS to landlock_create_ruleset.
+    let mut filter = [
+        filter(0x20, 0, 0),
+        filter(
+            0x15,
+            1,
+            u32::try_from(libc::SYS_landlock_create_ruleset).unwrap(),
+        ),
+        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32),
+        filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let without_landlock = move || {
+        let program = libc::sock_fprog {
+            len: 4,
+            filter: filter.as_mut_ptr(),
+        };
+        // SAFETY: two system calls on a filter that outlives them.
+        let failed = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) != 0
+        };
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: the closure makes only system calls between fork and exec.
+    unsafe { pack.pre_exec(without_landlock) };
+    let out = pack.arg("--cgo-confine").output().unwrap();
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("needs Landlock version 4, from Linux 6.7"),
+        "{said}"
+    );
+    assert!(!ran.exists(), "go ran past `go env`");
+}
+
+// The confinement is of a cgo build, so with cgo off it is refused, not ignored. The flag and the
+// key each work with cgo from the other place: with no Go on PATH, such a pack stops after the
+// flag checks.
+#[test]
+fn the_confinement_needs_cgo_from_either_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    let config_arg = config.to_str().unwrap();
+    let go = ["go", "a.com/b@v1.0.0", "--cgo-confine"];
+    for (key, args, code, says) in [
+        (
+            "cgo",
+            &["--config", config_arg, "--cgo-confine"][..],
+            1,
+            "go not found",
+        ),
+        (
+            "cgo-confine",
+            &["--config", config_arg, "--cgo"],
+            1,
+            "go not found",
+        ),
+        ("cgo-confine", &["--config", config_arg], 2, "cgo is off"),
+        ("", &go, 2, "cgo is off"),
+        (
+            "",
+            &["./app", "--cgo-confine"],
+            2,
+            "--cgo-confine builds a Go program",
+        ),
+    ] {
+        let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
+        std::fs::write(&config, format!("{fetch}\n{key} = true\n")).unwrap();
+        let out = scratchsmith()
+            .arg("pack")
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+    }
 }
 
 // `go` has no `--version`, so the shared probe does not fit.

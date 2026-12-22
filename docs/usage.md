@@ -1106,7 +1106,7 @@ before a source exits `2`. To pack a file, pass only its path.
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
 The `[fetch]` table of `scratchsmith.toml` names the same build, with `ecosystem = "go"`,
-`source` and `cgo` (see [Configuration](configuration.md)). A path or `pack go` on the command
+`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path or `pack go` on the command
 line replaces it. `pack go` builds for Linux on the host's architecture only. The `:toolbox`
 image has no Go, so run `pack go` on a host that has it.
 
@@ -1198,10 +1198,26 @@ through Go's own resolver.
 - **Code you trust.** The C code that cgo compiles can copy any file you can read into the
   program, for example with the assembler's `.incbin`, and so into the image. That includes
   registry credentials, SSH keys and cloud keys, and nothing in the report, the lint or the
-  SBOM shows it. scratchsmith does not confine the build. So use `--cgo` only for a module
-  whose code and dependencies you would run as you, or run the pack in an account or
-  container that holds no secrets. There, write the image with `--oci-archive` and push it
-  from where your registry login lives. A build with cgo off compiles no C code.
+  SBOM shows it. Without `--cgo-confine`, scratchsmith does not confine the build. So use
+  `--cgo` only for a module whose code and dependencies you would run as you, or run the pack
+  in an account or container that holds no secrets. There, write the image with
+  `--oci-archive` and push it from where your registry login lives. A build with cgo off
+  compiles no C code.
+- **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
+    - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
+      the Go root, the module cache and Go's checksum database files.
+    - It writes only `/dev/null` and its own temporary directory. It does not use your build
+      cache, so it compiles everything again.
+    - It uses no TCP. A step before it, which is not confined and compiles nothing, downloads
+      the modules with your logins.
+
+    It needs Linux 6.7 or later with Landlock on. Without that, the pack exits `1` before the
+    download. With cgo off, it exits `2`. A compiler, header or library elsewhere, as with
+    Nix, Homebrew or conda, fails the build.
+- **What the confinement does not stop.** The C code can still copy what the build reads, such
+  as a private module in your module cache. If code gets past the compiler flags that Go
+  allows and runs, it can also read the build's environment variables, change file permissions,
+  and use UDP and Unix sockets, such as Docker's. The packed program itself is not confined.
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
