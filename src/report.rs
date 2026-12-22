@@ -36,16 +36,24 @@ fn shown(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// A report that `cli::emit` may print. Only `json_reports!` implements it, so a report with no
 /// schema golden does not compile there.
-pub(crate) trait JsonReport: TextReport + Serialize {}
+pub(crate) trait JsonReport: TextReport + Serialize {
+    /// The golden of the report's JSON Schema, `tests/<GOLDEN>`. It has no default, so an impl
+    /// written by hand without one does not compile either. Only `json_reports!` also registers it
+    /// for the comparison.
+    #[cfg_attr(not(test), allow(dead_code))]
+    const GOLDEN: &'static str;
+}
 
-// Each `--format json` report and the golden of its JSON Schema, `tests/<golden>`.
+// Each `--format json` report and its `GOLDEN`.
 macro_rules! json_reports {
     ($($report:ty => $golden:literal,)+) => {
-        $(impl JsonReport for $report {})+
+        $(impl JsonReport for $report {
+            const GOLDEN: &'static str = $golden;
+        })+
 
         #[cfg(test)]
         fn report_schemas() -> Vec<(&'static str, serde_json::Value)> {
-            vec![$(($golden, tests::schema::<$report>()),)+]
+            vec![$((<$report>::GOLDEN, tests::schema::<$report>()),)+]
         }
     };
 }

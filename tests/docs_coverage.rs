@@ -1,6 +1,7 @@
 //! Every user-facing switch is documented: each long flag of each subcommand, each
 //! `scratchsmith.toml` key, and each GitHub Action input and output. A new one that reaches no
-//! doc fails here, in the PR that adds it, instead of in a late docs audit.
+//! doc fails here, in the PR that adds it, instead of in a late docs audit. The other way round,
+//! each documented `pack go` command is valid.
 
 // A test fixture needs no owner-only dir (clippy.toml).
 #![allow(clippy::disallowed_methods)]
@@ -109,6 +110,37 @@ fn config_keys() -> Vec<String> {
             None => vec![key.to_string()],
         })
         .collect()
+}
+
+// The demos need the network, so no test runs them. This one keeps their command lines valid. It
+// knows no shell quoting, so a value with a space fails here.
+#[test]
+fn every_documented_pack_go_command_parses() {
+    use clap::Parser;
+    use scratchsmith::cli::{Cli, Command};
+    let docs = user_docs();
+    let commands = docs.lines().filter_map(|l| {
+        // A workflow example has the command in a `run:` step.
+        let l = l.trim_start().trim_start_matches("- run: ");
+        l.starts_with("scratchsmith pack go ").then_some(l)
+    });
+    let (mut found, mut with_cgo) = (0, false);
+    for line in commands {
+        found += 1;
+        let cli =
+            Cli::try_parse_from(line.split_whitespace()).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let Some(Command::Pack(pack)) = cli.command else {
+            panic!("{line}: not a pack")
+        };
+        let source = pack
+            .source
+            .as_deref()
+            .unwrap_or_else(|| panic!("{line}: no source"));
+        scratchsmith::fetch::parse_source_spec(source).unwrap_or_else(|e| panic!("{line}: {e}"));
+        with_cgo |= pack.cgo;
+    }
+    assert!(found >= 5, "only {found} commands found");
+    assert!(with_cgo, "the docs lost their --cgo demo");
 }
 
 #[test]

@@ -47,6 +47,9 @@ pub struct SmokeOutcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// Whether the engine says that the container started. `None`: not asked, because the exit
+    /// code was not 125. A program that exits with another code may well have started.
+    pub engine_says_started: Option<bool>,
 }
 
 impl SmokeOutcome {
@@ -76,11 +79,12 @@ impl SmokeOutcome {
             || self.stderr.lines().any(exec_not_found)
     }
 
-    /// Exit code 125, which docker, podman and nerdctl use when they cannot run the image at
-    /// all. A program can exit 125 itself too, so the code alone does not tell them apart.
+    /// Exit code 125, which docker and podman use when they cannot run the image at all, from a
+    /// container that the engine does not say has started. A program can exit 125 itself too,
+    /// so the code alone does not tell them apart.
     #[must_use]
     pub fn runtime_failed(&self) -> bool {
-        self.code == Some(125)
+        self.code == Some(125) && self.engine_says_started != Some(true)
     }
 }
 
@@ -100,9 +104,10 @@ fn exec_not_found(line: &str) -> bool {
     })
 }
 
-/// Run the packed image once (`<runtime> run --rm <tag> <args>`) under a timeout, so a
+/// Run the packed image once (`<runtime> run <tag> <args>`) under a timeout, so a
 /// missing-library or missing-loader failure is caught before the image is trusted.
 /// A timeout is treated as "started" — a long-running entrypoint is not a failure.
+/// The container is removed afterwards, also on an error and when a signal ends scratchsmith.
 ///
 /// # Errors
 ///
@@ -115,28 +120,131 @@ pub fn smoke_run(
     args: &[&str],
     timeout_secs: u32,
 ) -> Result<SmokeOutcome> {
-    // A name, so the container can be removed at the limit. Signalling the CLI is not enough:
-    // it forwards SIGTERM to the container, and a PID 1 with no handler ignores it, so the
-    // CLI waits for good.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let name = format!("scratchsmith-smoke-{}-{nanos}", std::process::id());
-    let mut cmd = Command::new(runtime.binary());
-    cmd.args(["run", "--rm", "--name", &name]);
+    let container = Container::new(runtime);
+    // Not `--rm`: a 125 needs the container, to ask the engine whether it started.
+    let mut cmd = container.engine(&["run", "--name", &container.name]);
+    if runtime == Runtime::Podman {
+        // `podman rm -f` sends SIGTERM and waits 10 s before SIGKILL, where docker and nerdctl
+        // send SIGKILL at once.
+        cmd.args(["--stop-timeout", "0"]);
+    }
     if let Some(platform) = platform {
         cmd.args(["--platform", platform]);
     }
     cmd.arg(tag).args(args);
-    let remove = || {
-        let _ = Command::new(runtime.binary())
-            .args(["rm", "-f", &name])
-            .output();
-    };
     let limit = std::time::Duration::from_secs(timeout_secs.into());
-    run_bounded(cmd, limit, SMOKE_GRACE, remove)
-        .with_context(|| format!("running {} run for the smoke test", runtime.binary()))
+    // Signalling the CLI at the limit is not enough: it forwards SIGTERM to the container, and
+    // a PID 1 with no handler ignores it, so the CLI waits for good.
+    let stop = || container.stop();
+    let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
+        .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
+    if outcome.code == Some(125) {
+        outcome.engine_says_started = Some(container.started());
+    }
+    Ok(outcome)
 }
+
+// The container of one smoke run. It belongs to the engine, so it outlives the engine's CLI and
+// scratchsmith: it is removed on drop, or by `AtSignal` when a signal ends scratchsmith. After a
+// SIGKILL it stays, and its name tells what it is.
+struct Container {
+    runtime: Runtime,
+    name: String,
+    // Set once `stop` has removed it, so the drop has nothing left to do.
+    removed: std::cell::Cell<bool>,
+    _at_signal: crate::proc::AtSignal,
+}
+
+impl Container {
+    fn new(runtime: Runtime) -> Self {
+        let name = container_name();
+        let rm = [runtime.binary(), "rm", "-f", &name].map(String::from);
+        Self {
+            runtime,
+            _at_signal: crate::proc::AtSignal::new(rm.into()),
+            name,
+            removed: std::cell::Cell::new(false),
+        }
+    }
+
+    fn engine(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(self.runtime.binary());
+        cmd.args(args);
+        cmd
+    }
+
+    // Whether the engine says that the container started. No container, no answer and an answer
+    // of another shape all count as no.
+    fn started(&self) -> bool {
+        let format = "{{.State.StartedAt}}";
+        let cmd = self.engine(&[
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            format,
+            &self.name,
+        ]);
+        run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {})
+            .is_ok_and(|got| got.code == Some(0) && is_start_time(&got.stdout))
+    }
+
+    // Remove it while its CLI still runs. An `rm -f` that prints no name found no container, and
+    // the CLI can still make one, so then the drop tries again.
+    fn stop(&self) {
+        let done = |got: SmokeOutcome| got.code == Some(0) && !got.stdout.trim().is_empty();
+        self.removed.set(self.remove().is_ok_and(done));
+    }
+
+    fn remove(&self) -> Result<SmokeOutcome> {
+        let cmd = self.engine(&["rm", "-f", &self.name]);
+        run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {})
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        if self.removed.get() {
+            return;
+        }
+        let why = match self.remove() {
+            Ok(got) if got.code == Some(0) => return,
+            Ok(got) => got.stderr,
+            Err(e) => format!("{e:#}"),
+        };
+        // An older docker fails here when the run made no container.
+        if why.to_ascii_lowercase().contains("no such container") {
+            return;
+        }
+        let engine = self.runtime.binary();
+        crate::stderr::line(format_args!(
+            "warning: {engine} did not remove the smoke-run's container. Remove it with \
+             `{engine} rm -f {}`. Its messages:{}",
+            self.name,
+            crate::proc::quote_output(why.as_bytes(), crate::proc::QUOTED_LINES)
+        ));
+    }
+}
+
+// Random, not only the pid: packs in two containers can share an engine and a pid, and `rm -f`
+// must never reach another pack's container.
+fn container_name() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    format!("scratchsmith-smoke-{}-{random:016x}", std::process::id())
+}
+
+// Whether `State.StartedAt` is a real time. A container that never started has Go's zero time,
+// `0001-01-01T00:00:00Z` from docker and `0001-01-01 00:00:00 +0000 UTC` from podman, or an
+// empty line from nerdctl.
+fn is_start_time(answer: &str) -> bool {
+    answer.trim().split_once('-').is_some_and(|(year, _)| {
+        year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && year != "0001"
+    })
+}
+
+// How long the engine gets to answer about the container, or to remove it.
+const ENGINE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 // How long the CLI gets to exit once its container is removed, before it is killed.
 const SMOKE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -151,11 +259,11 @@ fn run_bounded(
 ) -> Result<SmokeOutcome> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    // Watched, so a signal that ends scratchsmith ends the CLI before the container is removed.
+    let mut child = crate::proc::spawn_watched(&mut cmd)?;
     // Drain both pipes on threads, so a chatty process cannot fill one and stall.
     // The packed binary writes them, so only their tails are held (TASK-333).
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -169,7 +277,7 @@ fn run_bounded(
     let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
     let wait_until = |child: &mut std::process::Child, deadline: std::time::Instant| loop {
-        match child.try_wait() {
+        match crate::proc::try_reap(child) {
             Ok(Some(status)) => return Ok(Some(status)),
             Ok(None) if std::time::Instant::now() >= deadline => return Ok(None),
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
@@ -183,7 +291,7 @@ fn run_bounded(
         stop();
         if wait_until(&mut child, std::time::Instant::now() + grace)?.is_none() {
             let _ = child.kill();
-            child.wait()?;
+            crate::proc::reap(&mut child);
         }
         None
     };
@@ -191,6 +299,7 @@ fn run_bounded(
         code: status,
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
+        engine_says_started: None,
     })
 }
 
@@ -203,6 +312,7 @@ mod tests {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
+            engine_says_started: None,
         }
     }
 
@@ -253,10 +363,44 @@ mod tests {
         ] {
             assert!(outcome(Some(1), line).loader_failed(), "{line}");
         }
-        // Exit code 125 is the runtime's own failure: the binary never ran.
-        assert!(outcome(Some(125), "docker: Error response from daemon").runtime_failed());
+        // Exit code 125 is the runtime's own failure, unless the container started.
+        let mut failed = outcome(Some(125), "docker: Error response from daemon");
+        assert!(failed.runtime_failed());
+        failed.engine_says_started = Some(false);
+        assert!(failed.runtime_failed());
+        failed.engine_says_started = Some(true);
+        assert!(!failed.runtime_failed());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
+    }
+
+    #[test]
+    fn two_smoke_runs_of_one_pid_never_share_a_container_name() {
+        assert_ne!(container_name(), container_name());
+    }
+
+    #[test]
+    fn only_a_real_start_time_says_that_the_container_started() {
+        // TASK-415. What docker 29.10, podman 5.4 and nerdctl 2.4 print for a program that ran.
+        for ran in [
+            "2026-12-22T09:13:10.379108087Z\n",
+            "2026-12-22 01:13:17.789920954 -0800 PST\n",
+            "2026-12-22T09:13:36.631634126Z\n",
+        ] {
+            assert!(is_start_time(ran), "{ran:?}");
+        }
+        // And for a container that never started, then answers of another shape.
+        for not in [
+            "0001-01-01T00:00:00Z\n",
+            "0001-01-01 00:00:00 +0000 UTC\n",
+            "\n",
+            "",
+            "<no value>\n",
+            "not-a-time\n",
+            "2026\n",
+        ] {
+            assert!(!is_start_time(not), "{not:?}");
+        }
     }
 
     #[test]
@@ -331,6 +475,47 @@ mod tests {
         assert!(!outcome(None, "").loader_failed());
     }
 
+    #[test]
+    fn stops_a_run_at_its_limit() {
+        // The child of the test below. On its own it does nothing.
+        if std::env::var_os("FAKE_LOG").is_some() {
+            let outcome = smoke_run(Runtime::Docker, "x", None, &[], 1).unwrap();
+            assert_eq!(outcome.code, None);
+        }
+    }
+
+    #[test]
+    fn a_container_removed_at_the_limit_is_not_removed_again() {
+        // TASK-415. The fake `rm` ends the run, as a real one does. It prints the name when it
+        // removed a container, and nothing when it found none: then the drop tries again.
+        let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
+        for (says, removals) in [("echo \"$3\"", 1), (":", 2)] {
+            let (log, docker) = (dir.path().join("log"), dir.path().join("docker"));
+            let script = format!(
+                "#!/bin/sh\necho \"$1\" >> \"$FAKE_LOG\"\ncase \"$1\" in\n\
+                 run) echo $$ > \"$FAKE_LOG.pid\"; exec sleep 30 ;;\n\
+                 rm) kill \"$(cat \"$FAKE_LOG.pid\")\" 2>/dev/null; {says} ;;\nesac\n"
+            );
+            // Written by a child: see `fake_tools_dir` in tests/common/mod.rs (ETXTBSY).
+            let write = "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+            let status = Command::new("sh")
+                .args(["-c", write, docker.to_str().unwrap(), &script])
+                .status();
+            assert!(status.unwrap().success());
+            let path = format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            let envs = [("PATH", path), ("FAKE_LOG", log.display().to_string())];
+            crate::test_support::rerun("smoke::tests::stops_a_run_at_its_limit", envs).unwrap();
+            let calls = std::fs::read_to_string(&log).unwrap();
+            let expected = format!("run\n{}", "rm\n".repeat(removals));
+            assert_eq!(calls, expected, "{says}");
+            std::fs::remove_file(&log).unwrap();
+        }
+    }
+
     // A smoke run names the platform only for an image of another architecture than the
     // host's, and a run the kernel could not exec reads as a missing emulator.
     #[test]
@@ -349,6 +534,7 @@ mod tests {
             code: Some(255),
             stdout: String::new(),
             stderr: stderr.into(),
+            engine_says_started: None,
         };
         assert!(outcome("exec /app: exec format error\n").exec_format_failed());
         assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());

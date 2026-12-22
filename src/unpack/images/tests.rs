@@ -432,6 +432,15 @@ fn the_no_match_error_shows_how_docker_reads_the_flag() {
         err.starts_with("the archive holds no image for linux/arm/v7. It holds"),
         "{err}"
     );
+    // Nor does one without a variant: arm64's default, v8, decides nothing.
+    let p: Platform = "linux/arm64".parse().unwrap();
+    let err = run_for(&archive, &tmp.path().join("z"), Some(&p))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "the archive holds no image for linux/arm64. It holds \"linux/arm/v6\""
+    );
 }
 
 // TASK-557: a variant or an OS that Docker reads another way shows its reading too.
@@ -1256,6 +1265,8 @@ fn an_absent_variant_names_the_ones_that_the_archive_holds() {
         listed(&digest_of(&v7.manifest), &arm("v7")),
         listed(&digest_of(b"gone"), &arm("v6")),
         listed(&digest_of(b"gone too"), &arm("v5")),
+        // The same variant twice is named once.
+        listed(&digest_of(&v7.manifest), &arm("v7")),
     ];
     let archive = partial_save(tmp.path(), &entries, &[&v7]);
     for (platform, hint) in [
@@ -1276,6 +1287,19 @@ fn an_absent_variant_names_the_ones_that_the_archive_holds() {
             )
         );
     }
+
+    // No variant in the flag picks an image that has none, and i386 has no default one.
+    let plain = test_image("386", "held");
+    let on = serde_json::json!({ "os": "linux", "architecture": "386" });
+    let sse2 = serde_json::json!({ "os": "linux", "architecture": "386", "variant": "sse2" });
+    let entries = [
+        listed(&digest_of(b"gone"), &sse2),
+        listed(&digest_of(&plain.manifest), &on),
+    ];
+    let archive = partial_save(tmp.path(), &entries, &[&plain]);
+    let out = tmp.path().join("out");
+    let err = run_for(&archive, &out, Some(&"linux/386".parse().unwrap())).unwrap_err();
+    assert!(!err.to_string().contains("It holds"), "{err}");
 }
 
 // The other refusals stay with an absent image beside them.

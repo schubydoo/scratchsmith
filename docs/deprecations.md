@@ -44,10 +44,11 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A `diff` argument that is not a directory](#diff-file-argument), such as `diff a.tar b.tar` | 2.1.0 | Refused | Two rootfs directories, such as from `pack --no-build --output` or `unpack` |
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
-| [A `--smoke` run that exits with code 125](#smoke-exit-125) | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
+| [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
 | [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
+| [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 
 Each row has a section below that explains the problem with the input.
 
@@ -112,13 +113,15 @@ image's passwd, finds none, and does not start the container, so the pack does n
 <details markdown="1" id="smoke-exit-125">
 <summary markdown="block">
 
-### A `--smoke` run that exits with code 125: the program possibly did not start
+### A `--smoke` run that exits with code 125: the engine does not say that the program started
 
 </summary>
 
-docker, podman and nerdctl exit with code 125 when they cannot run the image at all, so a
-smoke run that exits 125 may not have started the program. A program can also exit 125 itself,
-and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the pack.
+docker and podman exit with code 125 when they cannot run the image at all. A program can also
+exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
+engine whether the container started. If it did, the 125 is the program's own: the smoke run
+passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
+scratchsmith warns, and 3.0 fails the pack.
 
 </details>
 
@@ -174,6 +177,22 @@ and has the rules of the warning.
 - To get the 3.0 result now, set `--symlinks copy-unsafe --entrypoint /usr/bin/id`.
 
 Either one stops the warning.
+
+</details>
+
+<details markdown="1" id="oci-archive-other-path">
+<summary markdown="block">
+
+### An `--oci-archive` path such as `/dev/fd/3` in GitHub Actions: the archive skips the check
+
+</summary>
+
+In GitHub Actions, scratchsmith checks an archive that it writes to `/dev/stdout` or `/dev/stderr`
+(see [An archive on a stream in GitHub Actions](usage.md#an-archive-on-a-stream-in-github-actions)).
+After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the stream is the
+runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
+the pack writes the archive as before, and then prints the warning on standard error. After `3>&2`,
+that is the same stream, so it holds the archive and then the warning.
 
 </details>
 
@@ -700,13 +719,13 @@ the filter changes, and the pack fails with exit `1`. No working image depends o
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.
 
-Before an archive to any stream but `/dev/null`, the filter writes out the text that came before it.
-A process that scratchsmith started can still hold the stream open. The filter can then get text
-from that process, or get no text and write none for 5 seconds. Then the pack warns and writes the
-archive. If that process writes to the stream while the archive goes out, the pack fails with exit
-`1`. Otherwise it exits `0`. In every earlier release, such text went into the middle of the
-archive, so that archive was always broken too. In GitHub Actions, the dependable choice is a file
-path for `--oci-archive`.
+Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
+before it, unless the stream goes to `/dev/null`. A process that scratchsmith started can still hold
+the stream open. The filter can then get text from that process, or get no text and write none for 5
+seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
+archive goes out, the pack fails with exit `1`. Otherwise it exits `0`. From 2.6.0 to 2.6.4, such
+text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
+the dependable choice is a file path for `--oci-archive`.
 
 </details>
 

@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# resolve_graph and unpack_structured build structured inputs from arbitrary bytes.
+# Some targets build structured inputs from arbitrary bytes.
 arbitrary = { version = "1", features = ["derive"] }
 tempfile = "3"
 anyhow = "1"

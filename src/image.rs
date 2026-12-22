@@ -32,7 +32,7 @@ pub struct ImageConfig {
 }
 
 /// The container engine (docker, podman or nerdctl) for the default sink and `--smoke` run.
-/// Podman and nerdctl accept the same `load -i` / `run --rm` invocations as Docker, so
+/// Podman and nerdctl accept the same `load -i` / `run` invocations as Docker, so
 /// they're drop-in. The daemonless sinks (`--oci-archive`, `--push`) don't use a runtime at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -200,7 +200,13 @@ pub fn write_oci_archive(
             .map_err(anyhow::Error::from)
             .and_then(|mut file| {
                 write(&mut file)?;
-                Ok(file.finish()?)
+                let unchecked = file.unchecked();
+                file.finish()?;
+                // After the archive, as the stream can be standard error itself.
+                if unchecked {
+                    crate::stderr::line(format_args!("{}", unchecked_path(out)));
+                }
+                Ok(())
             })
             .with_context(|| format!("writing the OCI archive {}", printable(out)));
     }
@@ -237,6 +243,17 @@ pub fn write_oci_archive(
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
     Ok(())
+}
+
+// The deprecation line for an archive that GitHub Actions' runner may read and that no check saw.
+// 3.0 checks it as it does one at `/dev/stdout` (TASK-662, decision-126).
+fn unchecked_path(out: &Path) -> String {
+    format!(
+        "warning: in GitHub Actions, --oci-archive {} leads to standard output or standard error \
+         and skips the check for workflow commands. This is deprecated, and 3.0 will check the \
+         archive as it does at /dev/stdout. Name a file path for --oci-archive",
+        printable(out)
+    )
 }
 
 // The name `docker load` gives an image on the containerd store: `app` becomes

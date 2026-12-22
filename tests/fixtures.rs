@@ -1844,6 +1844,7 @@ fn a_musl_library_added_to_a_glibc_image_is_refused() {
         )),
         "{stderr}"
     );
+    assert!(!stderr.contains("Rebuild the binary"), "{stderr}");
 }
 
 // TASK-278 (decision-045, Option A): a shared library added to a musl image resolves by musl's

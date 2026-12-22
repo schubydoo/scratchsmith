@@ -161,6 +161,71 @@ fn a_failed_pre_pack_hook_stops_the_pack() {
     assert!(!tmp.path().join("post").exists());
 }
 
+// TASK-289: the pack itself fails, on its size gate, after the pre-pack hook. Post-pack runs
+// only after a pack that worked.
+#[test]
+fn a_failed_pack_runs_no_post_pack_hook() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\npre-pack = [[\"touch\", \"pre\"]]\npost-pack = [[\"touch\", \"post\"]]\n",
+    )
+    .unwrap();
+    let fixture = fixture.to_str().unwrap();
+    let pack = |out_dir, extra: &[&str]| {
+        let mut args = vec!["pack", "--config", "s.toml", "-n", "-o", out_dir];
+        args.extend_from_slice(extra);
+        args.push(fixture);
+        scratchsmith(tmp.path(), &args)
+    };
+    let out = pack("over", &["--max-size", "1"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("over the --max-size limit"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(tmp.path().join("pre").exists(), "the pre-pack hook ran");
+    assert!(!tmp.path().join("post").exists());
+    // The same pack without the gate runs the hook.
+    let out = pack("fits", &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(tmp.path().join("post").exists());
+}
+
+// TASK-289: a hook runs with no shell, so an argument reaches the program as it is written.
+#[test]
+fn a_shell_metacharacter_in_a_hook_is_not_expanded() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "$HOME *; touch ran; `touch ran` $(touch ran) > ran";
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        format!("[hooks]\npre-pack = [[\"touch\", \"{name}\"]]\n"),
+    )
+    .unwrap();
+    let out = scratchsmith(
+        tmp.path(),
+        &[
+            "pack",
+            "--config",
+            "s.toml",
+            "-n",
+            "-o",
+            "rootfs",
+            fixture.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(tmp.path().join(name).exists(), "{}", text(&out.stderr));
+    assert!(!tmp.path().join("ran").exists());
+}
+
 #[test]
 fn a_hook_past_its_limit_is_stopped() {
     let Some(fixture) = small_fixture() else {
@@ -213,6 +278,31 @@ fn no_hooks_and_enabled_false_skip_them() {
         let out = scratchsmith(tmp.path(), &args);
         assert!(out.status.success(), "{extra:?}: {}", text(&out.stderr));
         assert!(!text(&out.stderr).contains("running the"), "{extra:?}");
+    }
+}
+
+// TASK-289: a profile that adds hooks does not turn them on again. Its own `enabled` does.
+#[test]
+fn hooks_off_in_the_base_stay_off_when_a_profile_adds_some() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("s.toml"),
+        "[hooks]\nenabled = false\n\n\
+         [profile.adds.hooks]\npre-pack = [[\"touch\", \"adds\"]]\n\n\
+         [profile.on.hooks]\nenabled = true\npre-pack = [[\"touch\", \"on\"]]\n",
+    )
+    .unwrap();
+    let fixture = fixture.to_str().unwrap();
+    for (profile, runs) in [("adds", false), ("on", true)] {
+        let rootfs = format!("rootfs-{profile}");
+        let mut args = vec!["pack", "--config", "s.toml", "--profile", profile];
+        args.extend(["-n", "-o", &rootfs, fixture]);
+        let out = scratchsmith(tmp.path(), &args);
+        assert!(out.status.success(), "{profile}: {}", text(&out.stderr));
+        assert_eq!(tmp.path().join(profile).exists(), runs, "{profile}");
     }
 }
 

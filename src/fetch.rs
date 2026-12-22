@@ -395,7 +395,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     std::fs::create_dir(&bin)
         .with_context(|| format!("creating {}", crate::display::printable(&bin)))?;
     let target = format!("{}@{}", spec.package, spec.version);
-    let binary = go_install(&target, &spec.name, &env, cgo, &bin)?;
+    let binary = go_install(&target, &spec.name, &env, cgo, &bin, GO_INSTALL_LIMIT)?;
     let info = build_info(&binary)?;
     if info.path != spec.package {
         bail!(
@@ -469,7 +469,14 @@ fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
 }
 
 // Run `go install <target>` into `bin`, and return the path of the one program it must build.
-fn go_install(target: &str, name: &str, env: &GoEnv, cgo: bool, bin: &Path) -> Result<PathBuf> {
+fn go_install(
+    target: &str,
+    name: &str,
+    env: &GoEnv,
+    cgo: bool,
+    bin: &Path,
+    limit: Duration,
+) -> Result<PathBuf> {
     crate::stderr::line(format_args!("building {target} with go install"));
     let mut command = go_command();
     command
@@ -483,7 +490,7 @@ fn go_install(target: &str, name: &str, env: &GoEnv, cgo: bool, bin: &Path) -> R
         &mut command,
         "go install",
         &go_hint(),
-        GO_INSTALL_LIMIT,
+        limit,
         crate::proc::Output::Step,
     )?;
     if !status.success() {
@@ -970,10 +977,11 @@ func main() {
 }
 "#;
         let tmp = tempfile::tempdir().unwrap();
-        // A copy, because Go lets no other module import a package that `cmd` vendors.
+        // A copy, because Go lets no other module import a package that `cmd` vendors. Writable,
+        // as a read-only GOROOT would give a folder that nothing can write or remove.
         let dir = tmp.path().join("mod");
-        let copied = Command::new("cp")
-            .arg("-r")
+        let copied = Command::new("sh")
+            .args(["-c", r#"cp -r "$0" "$1" && chmod -R u+w "$1""#])
             .args([x_mod, &dir])
             .status()
             .unwrap();
@@ -994,7 +1002,11 @@ func main() {
         let out = go_command()
             .args(["run", "."])
             .current_dir(&dir)
-            .envs([("GOFLAGS", ""), ("GOWORK", "off"), ("GOPROXY", "off")])
+            .envs([("GOENV", "off"), ("GO111MODULE", "on"), ("GOFLAGS", "")])
+            .envs([("GOWORK", "off"), ("GOPROXY", "off")])
+            .env_remove("GOOS")
+            .env_remove("GOARCH")
+            .env_remove("GOEXPERIMENT")
             .output()
             .unwrap();
         assert!(
@@ -1009,6 +1021,7 @@ func main() {
             .collect()
     }
 
+    // A Go release that changes the matcher turns this test red, and that is its purpose.
     #[test]
     fn prefix_patterns_match_as_the_go_command_matches_them() {
         let goroot = go_command().args(["env", "GOROOT"]).output().ok();
@@ -1178,6 +1191,45 @@ func main() {
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
         assert_eq!(ignored_settings(&quiet, on, true), [] as [String; 0]);
+    }
+
+    // The child half of `go_install_is_stopped_at_its_limit`, which sets the fake `go`'s PATH.
+    #[test]
+    fn a_go_install_that_hangs() {
+        const LIMIT: Duration = Duration::from_secs(1);
+        if std::env::var_os(HANGING_GO).is_none() {
+            return;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let env = GoEnv::default();
+        let err = go_install("a.com/b@v1.0.0", "b", &env, false, bin.path(), LIMIT).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("go install did not finish within 1 second"),
+            "{err}"
+        );
+    }
+
+    const HANGING_GO: &str = "SCRATCHSMITH_TEST_HANGING_GO";
+
+    // TASK-289. The real limit is too long to wait for, so the test pins its value and stops a
+    // hanging `go` at a short one.
+    #[test]
+    fn go_install_is_stopped_at_its_limit() {
+        assert_eq!(GO_INSTALL_LIMIT, Duration::from_mins(30));
+        let dir = tempfile::tempdir().unwrap();
+        // A child writes the script: a fork in another test thread could hold our write fd
+        // open, and the exec would then fail (ETXTBSY).
+        let script = r#"printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$0" && chmod 755 "$0""#;
+        let wrote = Command::new("/bin/sh")
+            .args(["-c", script])
+            .arg(dir.path().join("go"))
+            .status();
+        assert!(wrote.unwrap().success());
+        let started = Instant::now();
+        let envs = [(HANGING_GO, "1".as_ref()), ("PATH", dir.path().as_os_str())];
+        crate::test_support::rerun("fetch::tests::a_go_install_that_hangs", envs).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

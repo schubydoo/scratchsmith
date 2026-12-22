@@ -7,6 +7,7 @@ use super::json::{checked_json, Doc};
 use super::limits::{shown, SHOWN_MAX};
 use crate::platform::Platform;
 use anyhow::{bail, Context, Result};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 // The image manifest to apply: the one for `platform`, or the index's first with none given, and
@@ -201,11 +202,12 @@ fn is_for_another(
         let digest = d["digest"].as_str().and_then(|d| strip_sha256(d).ok());
         digest.is_some_and(|digest| blobs.contains_key(digest))
     };
-    let others: Vec<String> = level
+    let others: BTreeSet<String> = level
         .iter()
         .filter(held)
         .filter_map(read_as)
         .filter(|other| wanted.matches(other) && other.variant != image.variant)
+        .filter(|other| other.variant.is_some())
         .map(|other| shown(other, SHOWN_MAX))
         .collect();
     let hint = if others.is_empty() {

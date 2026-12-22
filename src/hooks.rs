@@ -1,6 +1,7 @@
 //! `[hooks]`: the user's own commands, run before and after `pack`. Each is an argv run with no
 //! shell, from the directory where scratchsmith runs, with this process's environment plus
 //! two variables. Its output goes to stderr, so stdout stays the report.
+//! A future `--dry-run` must not run hooks (decision-057).
 
 use crate::config::Hooks;
 use anyhow::{bail, Result};
@@ -165,6 +166,17 @@ mod tests {
         // The values are checked even when the hooks are off, so a typo does not wait.
         let err = Plan::new(hooks(&[&[]], &[]), true, "s.toml").unwrap_err();
         assert!(err.contains("pre-pack command 1 is empty"), "{err}");
+    }
+
+    #[test]
+    fn a_command_may_run_600_seconds_by_default() {
+        let limit = |hooks| Plan::new(hooks, false, "s").unwrap().limit;
+        assert_eq!(limit(hooks(&[&["true"]], &[])), Duration::from_secs(600));
+        let set = Hooks {
+            timeout_secs: Some(5),
+            ..hooks(&[&["true"]], &[])
+        };
+        assert_eq!(limit(set), Duration::from_secs(5));
     }
 
     #[test]
