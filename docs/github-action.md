@@ -32,7 +32,8 @@ installs:
 ```
 
 With `smoke`, the runner also needs an emulator for that architecture, which
-`docker/setup-qemu-action` registers. See [Pack against a sysroot](usage.md#pack-against-a-sysroot).
+`docker/setup-qemu-action` registers. See
+[Pack for another architecture](usage.md#pack-for-another-architecture).
 `sysroot` needs scratchsmith v2.4.0 or later.
 
 To publish the built image, log in first and set `push`:
@@ -142,8 +143,9 @@ or later) rewrites the runner's [workflow
 commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) in
 its own output and in hook output. So a line such as `::error::` or `::group::`, which can hold
 names from the packed binary, does nothing. From v2.6.5, an OCI archive on standard output or
-standard error is the exception, as the `--oci-archive` part of
-[Quick start](usage.md#quick-start) explains.
+standard error is the exception, as
+[An archive on a stream in GitHub Actions](usage.md#an-archive-on-a-stream-in-github-actions)
+explains.
 
 In hook output it keeps a line that starts with `::add-mask::`, in lowercase and after any
 leading whitespace. So a hook that masks a secret still keeps it out of the job log.

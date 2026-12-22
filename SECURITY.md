@@ -49,7 +49,7 @@ Report security-relevant behavior such as the following:
 - `unpack` reads an entry differently from how a container runtime reads it, so the unpacked
   tree is not the image that runs.
 - An archive makes `unpack` use more memory, disk or time than
-  [its limits](docs/usage.md#unpack-an-image) allow.
+  [its limits](docs/usage.md#the-limits-of-unpack) allow.
 - An ELF makes `pack`, `graph` or `lint` copy more than
   [the name limits](docs/deprecations.md#an-elf-whose-names-exceed-what-any-loader-opens) allow.
 - A `--sysroot` pack reads or ships a host file.

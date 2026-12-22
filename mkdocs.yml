@@ -58,6 +58,9 @@ plugins:
 extra_css:
   - assets/extra.css
 
+extra_javascript:
+  - assets/extra.js
+
 markdown_extensions:
   - admonition
   - attr_list
