@@ -904,6 +904,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with a PAX global header after an extension header
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1057,6 +1068,17 @@
     <span class="md-ellipsis">
       
         A layer entry that a container runtime reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-pax-global-header-between-an-extension-header-and-its-entry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A PAX global header between an extension header and its entry
       
     </span>
   </a>
@@ -1809,6 +1831,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An OCI archive with a PAX global header after an extension header
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1962,6 +1995,17 @@
     <span class="md-ellipsis">
       
         A layer entry that a container runtime reads another way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-pax-global-header-between-an-extension-header-and-its-entry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A PAX global header between an extension header and its entry
       
     </span>
   </a>
@@ -2273,7 +2317,7 @@ image's passwd, finds none, and does not start the container, so the pack does n
 <summary>
 <h3 id="a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started">A <code>--smoke</code> run that exits with code 125: the engine does not say that the program started<a class="headerlink" href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" title="Permanent link">&para;</a></h3>
 </summary>
-<p>docker and podman exit with code 125 when they cannot run the image at all. A program can also
+<p>docker and podman exit with code 125 for most failures of their own. A program can also
 exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
 engine whether the container started. If it did, the 125 is the program's own: the smoke run
 passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
@@ -2377,7 +2421,7 @@ seven groups, by what the case is about:</p>
 <tr>
 <td><a href="#the-archive-that-unpack-reads">The archive that <code>unpack</code> reads</a></td>
 <td><code>unpack</code></td>
-<td><code>index.json</code>, <code>manifest.json</code>, two images for one platform, JSON keys, size limits, an archive that changes</td>
+<td><code>index.json</code>, <code>manifest.json</code>, two images for one platform, JSON keys, tar headers, size limits, an archive that changes</td>
 </tr>
 <tr>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
@@ -2506,6 +2550,8 @@ release is under each of them, with the part that changed.</p>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
 <li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
+<li><a href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header</a></li>
+<li><a href="#a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry</a></li>
 </ul>
 </li>
 </ul>
@@ -2893,7 +2939,16 @@ nothing, because it checked the realm it used.</p>
 </details>
 <h3 id="the-archive-that-unpack-reads">The archive that <code>unpack</code> reads<a class="headerlink" href="#the-archive-that-unpack-reads" title="Permanent link">&para;</a></h3>
 <p>These cases are about the archive itself: the image that its <code>index.json</code> and <code>manifest.json</code>
-name, its JSON files, its size, and a change to it while <code>unpack</code> runs.</p>
+name, its JSON files, its tar headers, its size, and a change to it while <code>unpack</code> runs.</p>
+<details>
+<summary>
+<h4 id="an-oci-archive-with-a-pax-global-header-after-an-extension-header">An OCI archive with a PAX global header after an extension header<a class="headerlink" href="#an-oci-archive-with-a-pax-global-header-after-an-extension-header" title="Permanent link">&para;</a></h4>
+</summary>
+<p>This is <a href="#a-pax-global-header-between-an-extension-header-and-its-entry">the same case as in a layer</a>,
+among the entries of the archive itself. Through 2.6.5, <code>unpack</code> accepted such an archive, as
+<code>docker load</code> does. Now it refuses the archive with the same error, and exits <code>1</code> before it
+writes any file.</p>
+</details>
 <details>
 <summary>
 <h4 id="an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way">An OCI archive with two <code>index.json</code> files, or a name image tools read another way<a class="headerlink" href="#an-oci-archive-with-two-indexjson-files-or-a-name-image-tools-read-another-way" title="Permanent link">&para;</a></h4>
@@ -3121,12 +3176,28 @@ entries another way, so the tree it wrote was not the image that runs:</p>
   bit. A blank directory mode, which Go reads as 0, ended the layer midway.</li>
 </ul>
 <p>Now <code>unpack</code> refuses a layer with any of these but the PAX global header, and exits <code>1</code> before
-it writes or deletes any file for that layer. It skips a PAX global header, as Docker does. The
-same checks apply to the entries of the OCI archive itself. Each refused entry is one that a
-runtime reads as different files than <code>unpack</code> did, and Docker's and BuildKit's tar writers emit
-none of them, so no working image depends on the old reading. A prefix or mode that both readers
-agree on, such as a GNU header whose times parse, or a blank mode on an entry that is not a
-directory, still unpacks.</p>
+it writes or deletes any file for that layer. It skips a PAX global header, as Docker does, but
+<a href="#a-pax-global-header-between-an-extension-header-and-its-entry">not one between an extension header and its entry</a>.
+The same checks apply to the entries of the OCI archive itself. Each entry that this list refuses
+is one that a runtime reads as different files than <code>unpack</code> did, and Docker's and BuildKit's tar
+writers emit none of them, so no working image depends on the old reading. A prefix or mode that
+both readers agree on, such as a GNU header whose times parse, or a blank mode on an entry that is
+not a directory, still unpacks.</p>
+</details>
+<details>
+<summary>
+<h4 id="a-pax-global-header-between-an-extension-header-and-its-entry">A PAX global header between an extension header and its entry<a class="headerlink" href="#a-pax-global-header-between-an-extension-header-and-its-entry" title="Permanent link">&para;</a></h4>
+</summary>
+<p>An extension header (a PAX header, a GNU long name or a GNU long link) describes the entry after
+it. Tar readers disagree when a PAX global header stands between the two. Docker drops the
+extension header, but GNU tar and Python's <code>tarfile</code> apply it to the entry. So one layer can show
+Docker one file name and show another name to a check that uses such a reader. Through 2.6.5,
+<code>unpack</code> read it as Docker does and exited <code>0</code>.</p>
+<p>Now <code>unpack</code> refuses the layer and exits <code>1</code> before it writes or deletes any file for that layer.
+The error comes from the tar library:
+<code>pax global extensions entry found between an extension entry and the member it describes</code>.
+Docker still accepts such an image. We found no tool that writes one: we looked at archives from
+Docker, BuildKit, skopeo, Podman, GNU tar, Git, Go and Python.</p>
 </details>
 <details>
 <summary>

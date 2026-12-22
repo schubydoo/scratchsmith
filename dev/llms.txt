@@ -10,7 +10,7 @@
 - [GitHub Action](https://schubydoo.github.io/scratchsmith/dev/github-action/): Inputs; Outputs
 - [Configuration](https://schubydoo.github.io/scratchsmith/dev/configuration/): More about user, add-file, locale, nss and deny; More about fetch.cgo and packages; Profiles; Hooks
 - [Deprecations](https://schubydoo.github.io/scratchsmith/dev/deprecations/): Deprecated input shapes; Tolerances; Refused without a deprecation cycle; Removed in 2.0.0
-- [Verifying releases](https://schubydoo.github.io/scratchsmith/dev/verifying/): The toolbox image; Verifying from the bundle; Rebuilding a release binary; Verifying an image you signed with pack
+- [Verifying releases](https://schubydoo.github.io/scratchsmith/dev/verifying/): The toolbox image; Check that a file belongs to the release; Verifying from the bundle; Rebuilding a release binary; Verifying an image you signed with pack
 - [Comparison & limitations](https://schubydoo.github.io/scratchsmith/dev/comparison/): Why not just static-link + FROM scratch?; How Scratchsmith compares; Limitations
 - [Architecture](https://schubydoo.github.io/scratchsmith/dev/architecture/): How it works; The musl backend; Stability
 
