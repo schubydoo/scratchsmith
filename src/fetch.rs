@@ -519,7 +519,7 @@ fn go_install(
             ". With --cgo-confine the build reads little more than the system's folders such \
                     as /usr, the Go root and the module cache, so it finds no compiler, header or \
                     library elsewhere. It also gets few of your environment variables: --verbose \
-                    names those that it does not get";
+                    names those that it does not get, or gets with another value";
         (command, crate::proc::Output::Private, hint)
     } else {
         (go_command(), crate::proc::Output::Step, "")
@@ -689,14 +689,15 @@ fn confine_build(
         // a file already. With this it only runs the compiler.
         .env("CCACHE_DISABLE", "1");
     crate::verbose::line(|| {
-        let given: BTreeSet<_> = command.get_envs().map(|(name, _)| name).collect();
-        let held_back: BTreeSet<_> = std::env::vars_os()
-            .filter(|(name, _)| !given.contains(name.as_os_str()))
+        let given: BTreeMap<_, _> = command.get_envs().collect();
+        let changed: BTreeSet<_> = std::env::vars_os()
+            .filter(|(name, value)| given.get(name.as_os_str()) != Some(&Some(value)))
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
         format!(
-            "the confined build does not get these environment variables: {}",
-            quoted_list(held_back)
+            "the confined build does not get these environment variables, or gets them with \
+             another value: {}",
+            quoted_list(changed)
         )
     });
     // The checksum database's signed state, which Go keeps in the first GOPATH entry.
@@ -1506,15 +1507,34 @@ func main() {
         assert_eq!(file_url(Path::new("/a b,c|d%")), "file:///a%20b%2Cc%7Cd%25");
     }
 
-    // A user reads in docs/usage.md what a confined build gets.
+    // A user reads in docs/usage.md what a confined build gets, and which Go settings it does not.
     #[test]
     fn the_docs_list_what_a_confined_build_gets() {
+        // Those that `confine_build` sets itself.
+        const REPLACED: [&str; 8] = [
+            "GOCACHE",
+            "GOCACHEPROG",
+            "GOENV",
+            "GONOPROXY",
+            "GOPROXY",
+            "GOSUMDB",
+            "GOTMPDIR",
+            "TMPDIR",
+        ];
+        const EXAMPLES: [&str; 3] = ["CC", "CGO_CFLAGS", "GITHUB_TOKEN"];
         let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/usage.md");
         let docs = std::fs::read_to_string(docs).unwrap();
-        let (_, list) = docs.split_once("- **Confine the build.**").unwrap();
-        let (list, _) = list.split_once("- **What the confinement").unwrap();
-        for name in PASSED_VARIABLES.iter().chain(&DOWNLOAD_SETTINGS) {
-            assert!(list.contains(&format!("`{name}`")), "{name}");
+        let (_, gets) = docs.split_once("    - It gets only these").unwrap();
+        let (gets, rest) = gets.split_once("    - It does not get").unwrap();
+        let (not, _) = rest.split_once("    - ").unwrap();
+        for (text, lists) in [
+            (gets, [&PASSED_VARIABLES[..], &EXAMPLES]),
+            (not, [&DOWNLOAD_SETTINGS, &REPLACED]),
+        ] {
+            let is_name = |c: char| c.is_ascii_uppercase() || c == '_';
+            let quoted = text.split('`').skip(1).step_by(2);
+            let names: BTreeSet<_> = quoted.filter(|name| name.chars().all(is_name)).collect();
+            assert_eq!(names, BTreeSet::from_iter(lists.concat()));
         }
     }
 

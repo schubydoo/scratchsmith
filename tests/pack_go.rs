@@ -7,6 +7,7 @@
 
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -848,7 +849,8 @@ fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {
     let proxy = tmp.path().join("proxy");
     for (module, file) in [
         ("example.com/leak", secret.to_str().unwrap()),
-        // The build's environment, where CI often keeps a token.
+        // The file with the build's environment, where CI often keeps a token. A confined build
+        // gets no token, and cannot read this file either.
         ("example.com/environ", "/proc/self/environ"),
     ] {
         let main = format!(
@@ -1004,14 +1006,36 @@ const ADDED: [&str; 14] = [
 ];
 
 // What it does not get.
-const HELD_BACK: [(&str, &str); 6] = [
+const HELD_BACK: [(&str, &str); 7] = [
     ("GITHUB_TOKEN", "a-fake-token"),
     ("AWS_SECRET_ACCESS_KEY", "a-fake-token"),
+    ("GOOGLE_APPLICATION_CREDENTIALS", "/a-fake-token"),
     ("HTTPS_PROXY", "http://user:a-fake-token@127.0.0.1:9"),
     ("NETRC", "/a-fake-token"),
     ("GOAUTH", "a-fake-token"),
     ("GOINSECURE", "a-fake-token.example"),
 ];
+
+// Each with a value that the build gets another one for. A real Go is needed to see the GO ones.
+const REPLACED: [(&str, &str); 6] = [
+    ("CCACHE_DISABLE", "true"),
+    ("GOBIN", "/listed"),
+    ("GOFLAGS", "-v"),
+    (
+        "GOSUMDB",
+        "sum.golang.org https://user:a-fake-token@127.0.0.1:9",
+    ),
+    ("GOTMPDIR", "/tmp"),
+    ("GOTOOLCHAIN", "auto"),
+];
+
+// The names on the `--verbose` line about the environment of a confined build, if it is there.
+fn names_on_the_verbose_line(said: &str) -> Option<Vec<String>> {
+    let start = "verbose: the confined build does not get these environment variables, or gets \
+                 them with another value: ";
+    let names = said.lines().find_map(|line| line.strip_prefix(start))?;
+    Some(serde_json::from_str(names).expect(names))
+}
 
 // TASK-763. The C compiler of the build shows its environment. It gets the Go settings, from the
 // environment and from the go env file, and a short list beside them. The module cache is a place
@@ -1032,16 +1056,13 @@ fn a_confined_build_gets_only_the_listed_variables() {
     let change = |pack: &mut Command| {
         pack.envs(LISTED)
             .envs(HELD_BACK)
+            .envs(REPLACED)
             .env("CC", tools.join("show-env"))
             .env("CGO_CFLAGS", "-DFROM=environment")
             // The checksum database is on, and the module is private, but from the proxy.
             .env("GOPRIVATE", "example.com")
             .env("GONOPROXY", "none")
-            .env_remove("GONOSUMDB")
-            .env(
-                "GOSUMDB",
-                "sum.golang.org https://user:a-fake-token@127.0.0.1:9",
-            );
+            .env_remove("GONOSUMDB");
     };
     let package = "example.com/hello/hellocgo";
     let run = |extra: &[&str]| {
@@ -1058,7 +1079,7 @@ fn a_confined_build_gets_only_the_listed_variables() {
 
     // `pack_cgo_with` cleared the module cache.
     common::fake_tools_dir(&tmp.path().join("modcache"), &[("show-env", script)]);
-    let said = run(&["--cgo-confine"]);
+    let said = run(&["--cgo-confine", "--verbose"]);
     assert!(!said.contains("a-fake-token"), "{said}");
     assert!(!said.contains("GOPRIVATE=example.com"), "{said}");
     for (name, value) in LISTED {
@@ -1079,6 +1100,15 @@ fn a_confined_build_gets_only_the_listed_variables() {
             said.contains(&format!("\n{setting}\n")),
             "{setting}: {said}"
         );
+    }
+    let changed = names_on_the_verbose_line(&said).unwrap();
+    let is_changed = |name: &str| changed.iter().any(|changed| changed == name);
+    for (name, _) in HELD_BACK.iter().chain(&REPLACED) {
+        assert!(is_changed(name), "{name}: {changed:?}");
+    }
+    let same = ["PATH", "CC", "CGO_CFLAGS", "GOMODCACHE", "GONOPROXY"];
+    for name in LISTED.iter().map(|(name, _)| *name).chain(same) {
+        assert!(!is_changed(name), "{name}: {changed:?}");
     }
     // Beside those that it got, the go command sets its own defaults for the compiler.
     let is_go_setting = |name: &str| {
@@ -1103,8 +1133,9 @@ fn a_failed_confined_build_says_how_to_see_what_was_held_back() {
     if !can_confine() {
         return;
     }
-    let hint = "It also gets few of your environment variables: --verbose names those";
-    let verbose = "verbose: the confined build does not get these environment variables: [";
+    let hint = "It also gets few of your environment variables: --verbose names those that it \
+                does not get, or gets with another value";
+    let not_utf8 = std::ffi::OsStr::from_bytes(b"Y\xff");
     for (extra, listed) in [(None, false), (Some("--verbose"), true)] {
         let tmp = tempfile::tempdir().unwrap();
         let mut pack = pack_with_go_root(tmp.path(), "env; exit 1");
@@ -1115,6 +1146,7 @@ fn a_failed_confined_build_says_how_to_see_what_was_held_back() {
             // cgo sets these two again for the compiler, so only the go command shows them.
             .envs([("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8")])
             .env("X\nerror: forged", "a-fake-token")
+            .env(not_utf8, "a-fake-token")
             .output()
             .unwrap();
         let said = stderr(&out);
@@ -1125,12 +1157,13 @@ fn a_failed_confined_build_says_how_to_see_what_was_held_back() {
         assert!(said.contains(hint), "{said}");
         assert!(!said.contains("a-fake-token"), "{said}");
         assert!(!said.contains("\nerror: forged"), "{said}");
-        let line = said.lines().find(|line| line.starts_with(verbose));
-        assert_eq!(line.is_some(), listed, "{said}");
-        if let Some(line) = line {
-            assert!(line.contains("\"GITHUB_TOKEN\""), "{line}");
-            assert!(line.contains("\"X\\nerror: forged\""), "{line}");
-            assert!(!line.contains("\"PATH\""), "{line}");
+        let names = names_on_the_verbose_line(&said);
+        assert_eq!(names.is_some(), listed, "{said}");
+        for name in ["GITHUB_TOKEN", "X\nerror: forged", "Y\u{fffd}"] {
+            let there = names
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|n| n == name));
+            assert!(there, "{name:?}: {names:?}");
         }
     }
 }

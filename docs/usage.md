@@ -1243,12 +1243,9 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
-    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`.
-      `--verbose` names the others that you have set:
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`:
         - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
-        - the Go settings, such as `CC` and `CGO_CFLAGS`, also from `go env -w`. The build does
-          not get the ones for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`, `GOINSECURE`,
-          `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), `GOCACHE`, `GOCACHEPROG` or `GOTMPDIR`.
+        - the Go settings that a build uses, such as `CC` and `CGO_CFLAGS`, also from `go env -w`
         - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
         - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
           `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
@@ -1256,7 +1253,13 @@ through Go's own resolver.
         - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
           `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
           `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - It does not get your Go settings for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`,
+      `GOINSECURE`, `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), or your `GOENV`, `GOCACHE`,
+      `GOCACHEPROG`, `GOTMPDIR` and `TMPDIR`.
     - If your compiler runs through ccache, ccache is off.
+
+    With `--verbose`, the pack names each variable of yours that the build does not get, or gets
+    with another value.
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
@@ -1272,7 +1275,9 @@ through Go's own resolver.
     - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
       such as Docker's
 
-    The packed program is not confined.
+    A later minor release can stop more of these (see
+    [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md)). The
+    packed program is not confined.
 
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
@@ -1630,6 +1635,8 @@ scratchsmith graph --verbose ./app
   it writes)
 - for `pack --push`: whether the registry has each blob, or why the check failed, and so
   whether it is uploaded
+- for `pack go --cgo-confine`: the environment variables that the build does not get, or gets
+  with another value
 
 Standard output and every other line stay as they are without the flag, so `--format json` still
 prints only JSON. The wording of the `verbose: ` lines is for reading, not parsing, and can change

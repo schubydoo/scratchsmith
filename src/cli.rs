@@ -216,8 +216,9 @@ pub struct Cli {
     /// Emit a shell completion script to stdout and exit (bash, zsh, fish).
     #[arg(long, value_enum, value_name = "SHELL")]
     pub completions: Option<Shell>,
-    /// Print each library-resolution and staging decision (pack and graph), and each blob
-    /// check of a push, on stderr.
+    /// Print on stderr each library-resolution and staging decision (pack and graph), each blob
+    /// check of a push, and the environment variables that a --cgo-confine build does not get, or
+    /// gets with another value.
     #[arg(long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
