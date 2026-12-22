@@ -2335,15 +2335,10 @@ Some errors end with `at path` and a path in double quotes, often of a temporary
 apostrophe shows as it is, and a byte that is not UTF-8 shows as `\xFF`, for example.
 
 The text reports, such as those of `pack`, `index`, `unpack` and `verify`, escape a path, a
-reference, an identity or an issuer only when it holds such a character. So do the errors about a
-`--locale` name, a size, an identity pattern, a profile, a required or denied library, a label or
-env entry with no `=`, the Go package path of a built program, or an `--add-file` or `--add-binary`
-value that is not a valid `SRC:DST`. So do the errors from the command-line parser, such as one for
-an unknown flag, and the errors about the TOML of the config file. Without such a character, these
-show the value as you typed it, a quote or a backslash included. When a TOML error quotes a line of
-the file, a tab in that line also stays as it is. An error about the file itself, such as one that
-cannot be read, escapes its path as in the list above. So does the error about a `locale` in the
-config file that is a path and not a name, but there an apostrophe stays as it is.
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.
 
 </details>
 

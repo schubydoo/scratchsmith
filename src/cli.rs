@@ -475,30 +475,42 @@ pub enum Command {
     },
 }
 
-/// Escape a typed value in clap's parse error when it holds a character that breaks or reorders a
+/// Escape each typed value in clap's parse error that holds a character that breaks or reorders a
 /// line. clap builds the text from these values when it prints, so any other error prints as before.
 pub fn escape_parse_error(err: &mut clap::Error) {
-    use clap::error::{ContextKind, ContextValue};
-    for kind in [
-        ContextKind::InvalidArg,
-        ContextKind::InvalidSubcommand,
-        ContextKind::InvalidValue,
-    ] {
-        let Some(ContextValue::String(typed)) = err.get(kind) else {
-            continue;
+    use clap::error::ContextValue::{String as One, Strings, StyledStrs};
+    let context: Vec<_> = err.context().map(|(k, v)| (k, v.clone())).collect();
+    let typed: Vec<&String> = context
+        .iter()
+        .flat_map(|(_, value)| match value {
+            One(text) => std::slice::from_ref(text),
+            Strings(texts) => texts,
+            _ => &[],
+        })
+        .filter(|text| text.contains(crate::display::breaks_a_line))
+        .collect();
+    if typed.is_empty() {
+        return;
+    }
+    let shown = |text: &String| escape_if_line_breaking(text).into_owned();
+    for (kind, value) in &context {
+        let value = match value {
+            One(text) => One(shown(text)),
+            Strings(texts) => Strings(texts.iter().map(shown).collect()),
+            // A tip repeats a value inside text that clap has already styled. The usage is styled
+            // text too, but it names no value.
+            StyledStrs(tips) => StyledStrs(
+                tips.iter()
+                    .map(|tip| {
+                        let tip = tip.ansi().to_string();
+                        let tip = typed.iter().fold(tip, |tip, t| tip.replace(*t, &shown(t)));
+                        tip.into()
+                    })
+                    .collect(),
+            ),
+            _ => continue,
         };
-        let std::borrow::Cow::Owned(shown) = escape_if_line_breaking(typed) else {
-            continue;
-        };
-        // A tip repeats the value inside text that clap has already styled.
-        if let Some(ContextValue::StyledStrs(tips)) = err.get(ContextKind::Suggested) {
-            let tips = tips
-                .iter()
-                .map(|tip| tip.ansi().to_string().replace(typed, &shown).into())
-                .collect();
-            err.insert(ContextKind::Suggested, ContextValue::StyledStrs(tips));
-        }
-        err.insert(kind, ContextValue::String(shown));
+        err.insert(*kind, value);
     }
 }
 
@@ -1696,6 +1708,59 @@ mod tests {
         ] {
             let (before, after) = shown(&[&["scratchsmith"], args].concat());
             assert_eq!(after, before);
+        }
+    }
+
+    // Each shape of parse error that shows a typed value, with a hostile value and an honest one. The
+    // characters that break a line must be the same in both: clap's own newlines and styles.
+    #[test]
+    fn no_shape_of_parse_error_shows_a_line_breaking_character() {
+        use std::os::unix::ffi::OsStringExt;
+        const HOSTILE: &str = "q\nerror: forged\r\x1b[2J\u{9b}\u{2028}\u{202e}";
+        let render = |args: &[&[u8]], value: &str| {
+            let args = args.iter().map(|arg| {
+                let at = arg.iter().position(|b| *b == b'@');
+                let mut bytes = arg[..at.unwrap_or(arg.len())].to_vec();
+                if at.is_some() {
+                    bytes.extend(value.as_bytes());
+                }
+                std::ffi::OsString::from_vec(bytes)
+            });
+            let mut err = Cli::try_parse_from(args).unwrap_err();
+            escape_parse_error(&mut err);
+            let text = err.render();
+            let colored = text.ansi().to_string();
+            [text.to_string(), colored]
+        };
+        let breaks = |text: &str| -> String {
+            let breaks = text.chars().filter(|c| crate::display::breaks_a_line(*c));
+            breaks.collect()
+        };
+        let honest = HOSTILE.replace(crate::display::breaks_a_line, "");
+        let shapes: [&[&[u8]]; 12] = [
+            &[b"@"],
+            &[b"help", b"@"],
+            &[b"diff", b"a", b"b", b"@"],
+            &[b"pack", b"x", b"--@"],
+            &[b"pack", b"x", b"--\xff@"],
+            &[b"pack", b"x", b"--strip=@"],
+            &[b"pack", b"x", b"--packages", b"@"],
+            &[b"pack", b"x", b"--nss", b"files,@"],
+            &[b"pack", b"x", b"--label", b"@"],
+            &[b"pack", b"x", b"--env", b"@"],
+            &[b"unpack", b"a", b"b", b"--platform", b"@"],
+            &[b"pack", b"x", b"--format=@"],
+        ];
+        for shape in shapes {
+            let args = [&[&b"scratchsmith"[..]], shape].concat();
+            let name = String::from_utf8_lossy(&shape.concat()).into_owned();
+            for (hostile, plain) in render(&args, HOSTILE).iter().zip(render(&args, &honest)) {
+                assert!(
+                    hostile.contains(r"q\nerror: forged\r"),
+                    "{name}: {hostile:?}"
+                );
+                assert_eq!(breaks(hostile), breaks(&plain), "{name}: {hostile:?}");
+            }
         }
     }
 

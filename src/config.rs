@@ -168,10 +168,16 @@ pub struct Hooks {
 fn parse_error(err: &toml::de::Error) -> String {
     use crate::display::{breaks_a_line, escape_for_display, escape_if_line_breaking};
     let text = err.to_string();
-    let quote = text
+    // A text that does not end with the message is escaped as the quoted line is.
+    let (quote, message) = text
         .strip_suffix('\n')
         .and_then(|text| text.strip_suffix(err.message()))
-        .unwrap_or_default();
+        .map_or((text.as_str(), String::new()), |quote| {
+            (
+                quote,
+                format!("{}\n", escape_if_line_breaking(err.message())),
+            )
+        });
     let mut shown = String::new();
     let mut chars = quote.chars().peekable();
     while let Some(c) = chars.next() {
@@ -182,7 +188,7 @@ fn parse_error(err: &toml::de::Error) -> String {
             shown.push(c);
         }
     }
-    format!("{shown}{}\n", escape_if_line_breaking(err.message()))
+    shown + &message
 }
 
 impl Config {
@@ -512,6 +518,19 @@ mod tests {
         assert!(text.ends_with("`profile`\n"), "{text:?}");
         let text = parse_error(&error("user = \"a\rb\""));
         assert!(text.contains("1 | user = \"a\\rb\"\n"), "{text:?}");
+        // Without its input, toml names the keys after the message.
+        for (config, keys) in [
+            ("user = 1", "in `user`\n"),
+            (
+                "[profile.\"a\\u001bb\"]\nuser = 1",
+                "in `profile.a\\u{1b}b.user`\n",
+            ),
+        ] {
+            let mut err = error(config);
+            err.set_input(None);
+            let message = "invalid type: integer `1`, expected a string\n";
+            assert_eq!(parse_error(&err), format!("{message}{keys}"));
+        }
     }
 
     #[test]
