@@ -324,9 +324,9 @@ fn a_soname_with_a_dotdot_part_makes_no_link_on_either_cache_route() {
     }
 }
 
-// TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped. For
-// the host's own architecture (TASK-361), only the unit test
-// `stager::tests::a_failed_soname_link_escapes_its_path` has the same check.
+// TASK-371: the foreign-arch cache writer names a link it cannot make with the path escaped. The
+// stager's own soname link (TASK-361), made on every architecture before the cache step, has only
+// the unit test `stager::tests::a_failed_soname_link_escapes_its_path`.
 #[test]
 fn a_soname_link_that_cannot_be_made_is_escaped_in_the_error() {
     let tmp = tempfile::tempdir().unwrap();
@@ -477,8 +477,8 @@ fn a_link_out_of_the_root_brings_no_hint_note_or_warning() {
 }
 
 // TASK-357, 358: a link in the root's package database that this host's tool would follow to a
-// host file. The tool never reads the database, for either manager and with the lookup asked for or by
-// default.
+// host file. The tool never reads the database, for either manager and with the lookup asked for
+// or by default.
 #[test]
 fn a_package_database_link_out_of_the_root_is_refused_before_the_tool_reads_it() {
     for (admin, data, tool) in [
