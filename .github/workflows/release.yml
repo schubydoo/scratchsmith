@@ -20,6 +20,9 @@ name: Release
 # crates.io publishing is handled by crates-io.yml (also `v*`-tag-triggered).
 # A second job publishes the FUNCTIONAL `:toolbox` image (Wolfi base + the pack toolchain,
 # so `pack` runs inside it) — same identity, distinct `-toolbox` tags.
+# After both, the docker-hub job copies the two images by digest to
+# docker.io/scratchsmith/scratchsmith and signs them there with the same identity (TASK-390).
+# No job or workflow waits for it. If it fails, GHCR is complete: re-run only the failed job.
 #
 # workflow_dispatch is a manual fallback to (re)build the image for an existing
 # release — dispatch it FROM THE TAG (the "Use workflow from" picker lists tags),
@@ -59,6 +62,9 @@ jobs:
       contents: read # download the published release assets
       packages: write # push to GHCR (registry provenance/SBOM go here via BuildKit)
       id-token: write # cosign keyless
+    outputs: # for the docker-hub job
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       # Fail loud on a branch dispatch (the default in the "Run workflow" picker):
       # this job sources binaries from a published release, which only exists for a
@@ -169,6 +175,9 @@ jobs:
       contents: read # download the published release assets
       packages: write # push to GHCR
       id-token: write # cosign keyless
+    outputs: # for the docker-hub job
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Require a release tag
         env:
@@ -249,3 +258,82 @@ jobs:
       - uses: $/.github/actions/sign-and-verify
         with:
           digest: ${{ steps.build.outputs.digest }}
+
+  docker-hub:
+    name: Signed ${{ matrix.image }} image → Docker Hub
+    # Only after both GHCR images are pushed, signed and verified.
+    needs: [image, toolbox]
+    # The environment holds the Docker Hub credentials, and its v* tag rule guards them. No
+    # other job reads the token.
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # checkout, for the local action
+      id-token: write # cosign keyless
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: scratch
+            digest: ${{ needs.image.outputs.digest }}
+            tags: ${{ needs.image.outputs.tags }}
+          - image: toolbox
+            digest: ${{ needs.toolbox.outputs.digest }}
+            tags: ${{ needs.toolbox.outputs.tags }}
+    env:
+      SRC: ghcr.io/${{ github.repository }}
+      DST: docker.io/scratchsmith/scratchsmith
+      DIGEST: ${{ matrix.digest }}
+      TAGS: ${{ matrix.tags }} # the full GHCR references, one per line
+    steps:
+      - name: Require the Docker Hub credentials and the GHCR result
+        env:
+          USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$USERNAME" ] || fail "The variable DOCKERHUB_USERNAME is not set in the environment release-signing. GHCR is complete. Set it, then re-run this job."
+          [ "$HAS_TOKEN" = true ] || fail "The secret DOCKERHUB_TOKEN is not set in the environment release-signing. GHCR is complete. Set it, then re-run this job."
+          [ -n "$DIGEST" ] || fail "The GHCR job gave no digest; check its build step id and outputs."
+          [ -n "$TAGS" ] || fail "The GHCR job gave no tags; check its meta step id and outputs."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The only Docker Hub login. After a DSOS approval it moves to OpenID Connect (decision-152).
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy the image by digest, with no tag
+        # The copy includes the per-platform images and BuildKit's provenance and SBOM manifests.
+        # Reading GHCR needs no login, because the package is public.
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$DST@$DIGEST" "$SRC@$DIGEST"
+          got="sha256:$(docker buildx imagetools inspect --raw "$DST@$DIGEST" | sha256sum | cut -d' ' -f1)"
+          [ "$got" = "$DIGEST" ] || { echo "::error::Docker Hub has $got, not $DIGEST"; exit 1; }
+      - uses: $/.github/actions/sign-and-verify
+        with:
+          image: docker.io/scratchsmith/scratchsmith
+          digest: ${{ matrix.digest }}
+      - name: Move the tags to the signed image
+        run: |
+          set -euo pipefail
+          digest_of() { docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'; }
+          while read -r src; do
+            dst="$DST:${src##*:}"
+            # A late re-run must not move :latest or :X.Y back to an older release, so follow GHCR.
+            now=$(digest_of "$src")
+            if [ "$now" != "$DIGEST" ]; then
+              echo "::warning::$src is now $now, so this run leaves $dst alone."
+              continue
+            fi
+            docker buildx imagetools create --tag "$dst" "$DST@$DIGEST"
+            got=$(digest_of "$dst")
+            [ "$got" = "$DIGEST" ] || { echo "::error::$dst is $got, not $DIGEST"; exit 1; }
+          done <<<"$TAGS"

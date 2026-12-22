@@ -1,9 +1,13 @@
 name: Sign and verify an image
 description: >-
   Sign a pushed image by digest with keyless cosign, then verify the signature immediately.
-  Shared by the `image` and `toolbox` jobs in release.yml.
+  Shared by the `image`, `toolbox` and `docker-hub` jobs in release.yml.
 
 inputs:
+  image:
+    description: The image name without a tag or digest. The registry login is the caller's.
+    required: false
+    default: ghcr.io/${{ github.repository }}
   digest:
     description: The digest the build-push step returned, in `sha256:…` form.
     required: true
@@ -14,6 +18,7 @@ runs:
     - name: Sign and verify the image (keyless)
       shell: bash
       env:
+        IMAGE: ${{ inputs.image }}
         DIGEST: ${{ inputs.digest }}
       run: |
         set -euo pipefail
@@ -22,7 +27,7 @@ runs:
         # empty digest would reach cosign as `ghcr.io/owner/repo@` and fail naming cosign
         # rather than the real cause.
         [ -n "$DIGEST" ] || { echo "::error::sign-and-verify got an empty digest input; check the build-push step id and outputs"; exit 1; }
-        ref="ghcr.io/${GITHUB_REPOSITORY}@${DIGEST}"
+        ref="${IMAGE}@${DIGEST}"
         # --recursive also signs each per-platform manifest, not just the index, so a consumer
         # pinning a per-arch digest can still verify.
         cosign sign --yes --recursive "$ref"

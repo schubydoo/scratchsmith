@@ -25,7 +25,7 @@ release built this way. v2.1.0 and older carry Build Level 2 provenance, signed 
 the `main` branch, where every release is built, so keep it for every version. It needs `gh` 2.68.0
 or newer.
 
-The Build Level 3 provenance covers the tarballs and the SBOM, not the GHCR image. The image packs
+The Build Level 3 provenance covers the tarballs and the SBOM, not the container image. The image packs
 the same release binaries. It carries its own cosign signature, which the `cosign verify` command
 below checks, and BuildKit provenance and SBOM attestations in the registry, which are not Level 3.
 
@@ -47,6 +47,11 @@ cosign verify ghcr.io/schubydoo/scratchsmith:<ver> \
   --certificate-identity 'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v<ver>' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+From v2.7.0 on, `docker.io/scratchsmith/scratchsmith` holds the same images with the same digests.
+The release workflow signs them there too, under the same identity, and the copy includes the
+BuildKit attestations. To check an image from Docker Hub, put that name in place of
+`ghcr.io/schubydoo/scratchsmith`. Nothing else in the image commands changes.
 
 The image check accepts only the release workflow at the `v<ver>` tag. `<ver>` can be a
 pre-release such as `2.6.0-rc.1`: its image is signed at its own `v2.6.0-rc.1` tag and gets only
