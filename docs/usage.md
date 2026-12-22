@@ -919,6 +919,8 @@ These results fail the pack, because the binary did not start:
 - the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
+- with `--runtime nerdctl`, the run exits with code 1, and nerdctl's messages show that the
+  container never started
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
 These runs pass:
@@ -926,6 +928,8 @@ These runs pass:
 - an app that starts and exits with an error code other than 126 or 127
 - a binary still running after 15 seconds, which counts as started. The engine then kills it with
   SIGKILL, so it cannot clean up.
+- with `--runtime nerdctl`, a run that exits with code 1, when nerdctl gives no clear answer whether
+  the container started. A warning on standard error quotes its messages.
 
 Scratchsmith removes the container after the run, also when the run fails or when
 [a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
@@ -940,7 +944,7 @@ another architecture runs under an emulator, as
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
 - The run exits with code 125, and the engine does not say that the container started. docker and
-  podman use that code when they cannot run the image. The warning quotes the engine's messages. A
+  podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
@@ -1555,18 +1559,35 @@ Both arguments must be directories. A file argument, such as an OCI archive, is 
 empty tree and prints a deprecation warning. 3.0 refuses it. To compare two archives, `unpack`
 each one first.
 
-An unpacked tree has no setuid or setgid bits, because `unpack` clears them, so `diff` on two
-unpacked trees does not show a file that became setuid. Compare the `stripped_setid` lists of
-the two unpacks for that:
+An unpacked tree has no setuid or setgid bits, because `unpack` clears them, and its files belong
+to the user who ran `unpack`. So `diff` on two unpacked trees shows neither a file that became setuid
+nor a setuid file that got another owner. Compare the `privileged_paths` lists of the two unpacks for
+that:
 
 ```sh
 scratchsmith unpack --format json old.tar old > old.json
 scratchsmith unpack --format json new.tar new > new.json
-diff <(jq -r '.stripped_setid[]' old.json) <(jq -r '.stripped_setid[]' new.json)
+diff <(jq -nac 'input.privileged_paths[]' old.json || echo 'no list in old.json') \
+  <(jq -nac 'input.privileged_paths[]' new.json || echo 'no list in new.json')
 ```
 
-The lists hold only paths. So a file that changes from setgid to setuid, or a setuid file that gets
-another owner, does not show.
+The system's `diff` exits `1` when a line differs, and also when a report is empty or has no such
+list, as one from before 2.7. Here `ping` became setuid, `wall` went from setgid to setuid,
+and `tool` was setuid already but now belongs to root:
+
+```text
+0a1
+> {"path":"/usr/bin/ping","mode":"4755","uid":0,"gid":0}
+2,3c3,4
+< {"path":"/usr/bin/tool","mode":"4755","uid":1000,"gid":1000}
+< {"path":"/usr/bin/wall","mode":"2755","uid":0,"gid":5}
+---
+> {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
+> {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
+```
+
+This does not compare file capabilities, which can also give a program root's rights. `unpack` does
+not report them.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
@@ -1604,7 +1625,7 @@ file keeps the mode of its source. The image layer rewrites them, to `0755` for 
 umasks, or with a binary at `0775` on one and `0755` on the other, differ in mode although their
 images are the same. A sticky directory such as the `--tmp` `/tmp` keeps `1777` in the layer.
 Stage both builds on one builder, or compare the modes that ship: `unpack` both images and diff
-those trees, which carry the layer's modes.
+those trees, which carry the layer's modes without the setuid and setgid bits.
 
 </details>
 
@@ -1688,11 +1709,11 @@ the error also names how Docker reads each one, such as `"linux/arm/v7", "linux/
 
 `unpack` clears the setuid and setgid bits on every file and directory it writes. An untrusted
 image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
-warning line on standard error for each path in the final image that had one of those bits.
-The `stripped_setid` field of `--format json` lists the same paths. A hard link entry sets the
-mode of the file it shares with its target, as Docker does. So a setuid link to a plain file is
-listed under both names, and a plain link to a setuid file makes the file plain, so neither name
-is listed.
+warning line on standard error for each file or directory in the final image that had one of those
+bits, with the mode and the owner that the image gives it. The `privileged_paths` field of
+`--format json` lists the same ones. A hard link entry sets the mode and owner of the file it
+shares with its target, as Docker does. So a setuid link to a plain file is listed under both
+names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -1800,7 +1821,8 @@ can remove. A finished tree keeps the image's modes, so it may need `chmod -R u+
 `rm -rf`.
 
 Combine `unpack` with `diff` to compare two images: unpack both, then run
-`scratchsmith diff old new`. To pack against the root of a distro image, see
+`scratchsmith diff old new`. [Diff two builds](#diff-two-builds) also shows how to compare setuid
+bits and owners. To pack against the root of a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
 
 <details markdown="1">
@@ -1818,7 +1840,8 @@ Combine `unpack` with `diff` to compare two images: unpack both, then run
 | `dir` | Where it was extracted |
 | `layers` | How many layers were applied |
 | `files` | How many files and symlinks were written |
-| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared |
+| `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared, a symlink too |
+| `privileged_paths` | The same paths without symlinks, on which the bits have no effect. Each has its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root. A `path` that is not UTF-8 is escaped as in the `diff` report, and a backslash in any other `path` shows as `\\`, so a `path` can differ from its `stripped_setid` entry |
 
 </details>
 
@@ -1909,7 +1932,8 @@ These cases are fine or need care:
   entries of the layer are already applied when it exits `1`.
 
 `unpack` reads every gzip member of a layer, as Docker does. It skips a PAX global header, as
-Docker does.
+Docker does. It refuses one between an extension header and the entry that it describes, because
+some tar readers apply the extension header to that entry and Docker drops it.
 
 </details>
 

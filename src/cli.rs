@@ -654,11 +654,8 @@ fn run_command(command: Command) -> Result<()> {
                 crate::stderr::line(format_args!("warning: {warning}"));
             }
             // stderr, so the JSON on stdout stays parseable. The path is archive text.
-            for path in &report.stripped_setid {
-                crate::stderr::line(format_args!(
-                    "warning: cleared the setuid/setgid bit on {}",
-                    crate::unpack::shown_archive_text(path)
-                ));
+            for path in &report.privileged_paths {
+                crate::stderr::line(format_args!("warning: {}", path.warning()));
             }
             emit(&report, format)?;
             Ok(())
