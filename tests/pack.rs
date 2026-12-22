@@ -1904,7 +1904,7 @@ fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
         .args(["rm", "-f", "-v", name])
         .output();
     // Loopback only: a published port bypasses the host firewall, and this unauthenticated
-    // registry serves the tag the test later pulls and runs.
+    // registry serves the image that the test later checks.
     let publish = "127.0.0.1::5000";
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
@@ -2048,6 +2048,8 @@ fn an_untagged_push_is_signed_and_verified_with_a_local_key() {
     assert!(pushed.starts_with(&format!("{repo}@sha256:")), "{pushed}");
     let unsigned = verify(&pushed);
     assert_eq!(unsigned.status.code(), Some(1), "{unsigned:?}");
+    let said = String::from_utf8_lossy(&unsigned.stderr);
+    assert!(said.contains("no signatures found"), "{said}");
     assert_eq!(push(&["--sign"]), pushed);
     let signed = verify(&pushed);
     assert!(signed.status.success(), "{signed:?}");
