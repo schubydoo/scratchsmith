@@ -260,17 +260,40 @@ impl Pump {
 
     // A process still holds the pipe, and nothing came since a wait for this pump ended, so it
     // needs no second one. The look at the pipe comes first: once the last holder closes it, the
-    // pump may not have ended yet, and its last line is still to come. Text that the pump has read
-    // but not counted yet still counts as silent. That is safe: an archive that it lands in fails
-    // ([`Late`]), and at the end of the run it is as text that came a moment later.
+    // pump may not have ended yet, and its last line is still to come. The pump is busy from before
+    // it empties the pipe until it has counted the read, so `busy` comes before the count.
     fn still_silent(&self) -> bool {
         use rustix::event::{poll, PollFd, PollFlags, Timespec};
         let mut pipe = [PollFd::new(&self.pipe, PollFlags::IN)];
         let now = Timespec::default();
         self.waited.is_some()
             && poll(&mut pipe, Some(&now)).is_ok_and(|ready| ready == 0)
-            && self.waited == Some(self.progress.reads.load(Ordering::SeqCst))
             && !self.progress.busy.load(Ordering::SeqCst)
+            && self.waited == Some(self.progress.reads.load(Ordering::SeqCst))
+    }
+
+    // The pipe is empty, and the pump wrote out what it read, but for a line that has no end yet.
+    // The look at the pipe comes first: the pump is busy from before the read that empties it.
+    fn caught_up(&self) -> bool {
+        rustix::io::ioctl_fionread(&self.pipe).is_ok_and(|n| n == 0)
+            && !self.progress.busy.load(Ordering::SeqCst)
+    }
+
+    // Wait until the pump wrote out all that is in its pipe now, for as long as a slow reader takes.
+    // It needs no end of the pipe, so a silent process that holds it costs no wait. One that keeps
+    // writing can keep the pipe full, so text past what was there also ends the wait.
+    fn catch_up(&self) {
+        let read = self.progress.bytes.load(Ordering::SeqCst);
+        let there = rustix::io::ioctl_fionread(&self.pipe).unwrap_or(0);
+        // One read may be under way and not counted yet. The last read counted may not be written
+        // out yet, so it must be one that starts past the text.
+        let past = read + there + 2 * READ_MAX as u64;
+        while !self.caught_up()
+            && self.progress.bytes.load(Ordering::SeqCst) < past
+            && !self.ended()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -280,7 +303,8 @@ struct Progress {
     // Counts its reads that got text, and their bytes.
     reads: AtomicU64,
     bytes: AtomicU64,
-    // Set while it writes to the real stream, where a slow reader can hold it.
+    // Set from before each read that gets text until that text is written to the real stream,
+    // where a slow reader can hold it.
     busy: AtomicBool,
     // Counts its writes to the real stream, bumped under `WRITE` before each one.
     writes: AtomicU64,
@@ -329,6 +353,9 @@ impl Progress {
         self.held.load(Ordering::SeqCst) && (self.hook || !self.holder_text())
     }
 }
+
+// The most that a pump reads at once.
+const READ_MAX: usize = 8192;
 
 static STREAMS: Mutex<[Option<StreamRoute>; 2]> = Mutex::new([None, None]);
 
@@ -485,7 +512,9 @@ impl HookOutput {
 }
 
 /// The pipe for a hook's output, in GitHub Actions. `None` when scratchsmith's output is not
-/// routed, and the hook then writes to scratchsmith's standard error as any child does.
+/// routed, and the hook then writes to scratchsmith's standard error as any child does. The hook's
+/// output has its own filter, so this first waits until scratchsmith's own filter has written out
+/// what came before on standard error, such as the line that names the hook (TASK-679).
 ///
 /// # Errors
 ///
@@ -494,6 +523,11 @@ pub fn hook_output() -> std::io::Result<Option<HookOutput>> {
     let Some(sink) = HOOK_SINK.get() else {
         return Ok(None);
     };
+    let streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(stderr) = &streams[1] {
+        stderr.pump.catch_up();
+    }
+    drop(streams);
     let (writer, pump) = start_filter(sink, true, None)?;
     Ok(Some(HookOutput { writer, pump }))
 }
@@ -1109,10 +1143,11 @@ fn pump(
     failed: Option<&Mutex<Option<std::io::Error>>>,
     progress: &Arc<Progress>,
 ) {
+    use rustix::event::{poll, PollFd, PollFlags};
     let stream = stream_key(to.as_fd());
     let mut to = Lines::new(to, stream);
     to.progress = Some(Arc::clone(progress));
-    let mut buf = [0u8; 8192];
+    let mut buf = [0u8; READ_MAX];
     let mut out = Vec::new();
     let mut ok = true;
     loop {
@@ -1125,6 +1160,10 @@ fn pump(
                 .store(progress.reads.load(Ordering::SeqCst), Ordering::SeqCst);
             progress.emptied.store(true, Ordering::SeqCst);
         }
+        // Wait here and not in the read, so `busy` is set before the text leaves the pipe.
+        let mut ready = [PollFd::new(&from, PollFlags::IN)];
+        let is_ready = rustix::io::retry_on_intr(|| poll(&mut ready, None)).is_ok();
+        progress.busy.store(is_ready, Ordering::SeqCst);
         let len = match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(len) => len,
@@ -1132,10 +1171,10 @@ fn pump(
         progress.reads.fetch_add(1, Ordering::SeqCst);
         progress.bytes.fetch_add(len as u64, Ordering::SeqCst);
         if !ok {
+            progress.busy.store(false, Ordering::SeqCst);
             continue;
         }
         n.feed(&buf[..len], &mut out);
-        progress.busy.store(true, Ordering::SeqCst);
         let wrote = to.write(&out, &mut n);
         progress.busy.store(false, Ordering::SeqCst);
         if let Err(err) = wrote {
@@ -1150,7 +1189,6 @@ fn pump(
     }
     if ok {
         n.finish(&mut out);
-        progress.busy.store(true, Ordering::SeqCst);
         if let Some(failed) = failed {
             if let Err(err) = to.write(&out, &mut n).and_then(|()| to.finish()) {
                 record(failed, err);
@@ -1584,6 +1622,76 @@ mod tests {
         assert!(hook.end(Duration::from_millis(200)).is_none());
         drop(sink);
         assert!(reader.join().unwrap() == text.as_bytes());
+    }
+
+    // Set, this makes `makes_a_hooks_pipe` the stand-in of the test below it.
+    const ORDER_STAND_IN: &str = "SCRATCHSMITH_ORDER_STAND_IN";
+
+    #[test]
+    fn makes_a_hooks_pipe() {
+        if std::env::var_os(ORDER_STAND_IN).is_none() {
+            return;
+        }
+        let routed = super::route_if_actions().expect("the output is not routed");
+        let shown = {
+            let streams = super::STREAMS.lock().unwrap();
+            std::sync::Arc::clone(&streams[1].as_ref().unwrap().pump.progress)
+        };
+        // Another filter's write holds the lock, so the line below cannot go out at once.
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let _all = WRITE.lock().unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        is_locked.recv().unwrap();
+        crate::stderr::line(format_args!("running the hook"));
+        let hook = super::hook_output().unwrap().unwrap();
+        let wrote = shown.writes.load(Ordering::SeqCst);
+        hook.finish();
+        other.join().unwrap();
+        drop(routed);
+        assert_eq!(wrote, 1, "the hook can start before the line is out");
+    }
+
+    #[test]
+    fn a_hooks_pipe_comes_after_the_line_that_names_the_hook() {
+        // TASK-679: the two filters are two threads, so the hook's first output could go out first.
+        let envs = [(ORDER_STAND_IN, "1"), ("GITHUB_ACTIONS", "true")];
+        crate::test_support::rerun("actions::tests::makes_a_hooks_pipe", envs).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_holds_the_pipe_does_not_hold_the_start_of_a_hook() {
+        // A silent one left the pipe empty, so nothing is left to wait for, a line with no end
+        // included.
+        let _serial = serial();
+        let sink = OwnedFd::from(tempfile::tempfile().unwrap());
+        let (mut writer, pump) = start_pump(&sink, None).unwrap();
+        writer.write_all(b"no end").unwrap();
+        pump.catch_up();
+        assert!(pump.caught_up() && pump.progress.unsent());
+        // Two pumps whose pipe is never empty: one that ended, and one that reads text without
+        // end. A wait that goes on past that text ends only after 10 s, when the pump ends.
+        for reads_on in [false, true] {
+            let (tx, done) = std::sync::mpsc::channel();
+            let (reader, mut held) = std::io::pipe().unwrap();
+            held.write_all(b"x").unwrap();
+            let mut pump = hand_made(done);
+            pump.pipe = reader;
+            let progress = std::sync::Arc::clone(&pump.progress);
+            let waits = std::thread::spawn(move || pump.catch_up());
+            if reads_on {
+                let start = std::time::Instant::now();
+                while !waits.is_finished() && start.elapsed() < Duration::from_secs(10) {
+                    progress.bytes.fetch_add(1000, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(waits.is_finished(), "the wait goes on past the text");
+            }
+            drop(tx);
+            wait_until("the wait ends", || waits.is_finished());
+        }
     }
 
     #[test]
