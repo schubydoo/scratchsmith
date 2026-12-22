@@ -600,10 +600,12 @@ scratchsmith pack --include libplugin.so.1 ./app
   binary's own search rules. If `graph` marks it `(missing)`, give a path instead, such as
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
-  directory. For `pack go` and `pack github`, it is read from `/usr/local/bin`. The image has the
-  library at the same path. So a program that opens it by a relative path also needs `--workdir` set
-  to that directory. For a glibc program, a path can also start with `$ORIGIN/`, which here always
-  names that directory. Put it in single quotes in a shell.
+  directory. For `pack github`, it is read from `/usr/local/bin`. `pack go` first looks in the
+  temporary directory of the build, which is [deprecated](deprecations.md#go-relative-include), and
+  then in `/usr/local/bin`. The image has the library at the same path. So a program that opens it by
+  a relative path also needs `--workdir` set to that directory. For a glibc program, a path can also
+  start with `$ORIGIN/`, which here always names that directory (`/usr/local/bin` for both commands).
+  Put it in single quotes in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
@@ -1422,7 +1424,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
   prefix can also be a symlink to `DIR`. So a library outside `DIR` is not found that way. A
   relative one is read from the directory of the binary's real file, which can be outside
-  `DIR`, or from `DIR/usr/local/bin` for a program from a source.
+  `DIR`. For a program from a source, that is `DIR/usr/local/bin`, but `pack go`
+  [first looks](deprecations.md#go-relative-include) in the temporary directory of the build.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
   prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
   paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
@@ -2420,8 +2423,8 @@ scratchsmith graph --verbose ./app
 If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
 `pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
 the file that needs the library, with links followed, and not at the current directory. For an
-`--include`, that file is the binary. For a program from `pack go` or `pack github`, the path starts
-at `/usr/local/bin`. If a glibc library needs a name that starts with `$ORIGIN/`,
+`--include`, that file is the binary. If that file is the program of `pack go` or `pack github`, its
+directory is `/usr/local/bin`. If a glibc library needs a name that starts with `$ORIGIN/`,
 the path starts at the directory where the loader finds that library, which can hold only a link to
 it. For a library path in a `--sysroot` root, absolute names included, the error gives the path as
 that root sees it, and names the root.

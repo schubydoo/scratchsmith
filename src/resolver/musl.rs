@@ -4,7 +4,7 @@
 
 use super::{
     arch_effect, arch_fits, arch_label, arch_of, canonical_in, dirs_for_display, exists_in,
-    find_lib, is_bare, load_interpreter, locate, names_token, open_in, push_unique,
+    find_lib, from_build, is_bare, load_interpreter, locate, names_token, open_in, push_unique,
     refuse_unless_library, refuse_unless_regular, reroot, DepEdge, ElfInfo, GoblinSource, Hit,
     Libc, LinkInfoSource, OnceSource, Resolution, ResolvedLib, StartFile, Sysroot, WalkItem,
 };
@@ -310,7 +310,11 @@ fn walk_musl_library(
     // The library loads through the program's loader, which also names the path file.
     library_info.interpreter = program_info.interpreter;
     let declared = library_info.needed.len();
-    let start = MuslStart { inherited, loaded };
+    let start = MuslStart {
+        inherited,
+        loaded,
+        ..MuslStart::default()
+    };
     let once = OnceSource::new(source);
     let (mut resolution, _) = resolve_musl(
         &library_path,
@@ -333,11 +337,22 @@ pub(super) struct MuslLoaded {
 }
 
 // Where a musl walk starts: the search path of the objects above its root (empty for a
-// program, the program's for a library it dlopen's), and what is already loaded.
+// program, the program's for a library it dlopen's), what is already loaded, and
+// `Resolution::build_includes`.
 #[derive(Default)]
 pub(super) struct MuslStart {
     inherited: Vec<PathBuf>,
     loaded: MuslLoaded,
+    build_includes: Vec<(String, PathBuf)>,
+}
+
+impl MuslStart {
+    pub(super) fn program(build_includes: Vec<(String, PathBuf)>) -> Self {
+        Self {
+            build_includes,
+            ..Self::default()
+        }
+    }
 }
 
 // Resolve a musl program, or a library the program dlopen's (`start` says which), the way musl's
@@ -354,12 +369,14 @@ pub(super) fn resolve_musl(
     let MuslStart {
         inherited,
         mut loaded,
+        build_includes,
     } = start;
     let interp = root_info.interpreter.as_deref().unwrap_or_default();
     let arch = ensure_packable_musl(root_path, root_info)?;
 
     let mut resolution = Resolution {
         sysroot: sysroot.root.clone(),
+        build_includes,
         ..Resolution::default()
     };
     let path_file = musl_path_file(interp, arch);
@@ -512,6 +529,7 @@ impl<'a> MuslWalk<'a> {
             // Each name leaves one edge.
             if let Some(edge) = self.resolution.edges.last_mut() {
                 edge.declared = i < object.declared;
+                edge.opened = from_build(&self.resolution.build_includes, name, edge.declared);
             }
         }
         Ok(())
@@ -551,11 +569,14 @@ impl<'a> MuslWalk<'a> {
             return Ok(());
         }
         let root = self.root();
-        let walked = self.find(object, name).and_then(|(found, system_dir)| {
+        let declared = i < object.declared;
+        let built = from_build(&self.resolution.build_includes, name, declared);
+        let found = built.map(|at| (at, None));
+        let found = found.or_else(|| self.find(object, name));
+        let walked = found.and_then(|(found, system_dir)| {
             let real = canonical_in(root, &found)?;
             Some((Hit { real, found }, system_dir))
         });
-        let declared = i < object.declared;
         let Some((hit, system_dir)) = walked else {
             self.note_miss(object, declared, name);
             return Ok(());

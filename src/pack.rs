@@ -504,6 +504,10 @@ fn read_binary(real: &Path, shown: &Path, opts: &PackOptions) -> Result<(StartFi
     let (mut start, bytes) = resolver::read_start(root, real, shown)?;
     if let Some(source) = &opts.source {
         start.place_at(root, &source.image_path);
+        // Up to 2.6.5 a relative `--include` was read from there. `pack github` is newer.
+        if source.report.ecosystem == crate::fetch::Ecosystem::Go {
+            start.built_at = Some(real.to_path_buf());
+        }
     }
     Ok((start, bytes))
 }
@@ -1966,6 +1970,7 @@ fn init_entrypoint(tini: &str, base: Vec<String>) -> Vec<String> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::fetch::Ecosystem;
     use crate::resolver::tests::{assert_not_found, swap_once, SWAP};
     use crate::test_support::required;
 
@@ -3388,6 +3393,125 @@ mod tests {
         fetched_programs_with_planted_libraries("musl-gcc", true);
     }
 
+    // Up to 2.6.5 `pack go` read a relative --include from the directory of the build, and 2.x still
+    // does. Only the named file comes from there: a library that an ELF names is still looked for
+    // from the program's place in the image.
+    #[test]
+    fn a_relative_include_of_a_go_program_is_read_beside_the_build() {
+        relative_includes_of_a_go_program("cc", false);
+    }
+
+    #[test]
+    fn a_relative_include_of_a_musl_go_program_is_read_beside_the_build() {
+        relative_includes_of_a_go_program("musl-gcc", true);
+    }
+
+    fn relative_includes_of_a_go_program(compiler: &str, musl: bool) {
+        let version = std::process::Command::new(compiler)
+            .arg("--version")
+            .output();
+        required!(version.ok(), "no cc or no musl-gcc");
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        for dir in [
+            "scratchsmith-x",
+            "lib",
+            "link",
+            "root/usr/local/bin",
+            "root/usr/local/lib",
+        ] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+        let cc = |code: &str, args: &[&str], out: &str| {
+            std::fs::write(at("m.c"), code).unwrap();
+            let mut cc = std::process::Command::new(compiler);
+            let built = cc.args([&at("m.c"), "-o", &at(out)]).args(args);
+            let built = built.output().unwrap();
+            assert!(built.status.success(), "{built:?}");
+        };
+        let shared = ["-shared", "-fPIC"];
+        cc("int foo(void) { return 0; }", &shared, "lib/libfoo.so");
+        cc("int bar(void) { return 0; }", &shared, "lib/libbar.so");
+        // A DT_NEEDED without the directory.
+        let bar = ["-L", &at("lib"), "-Wl,--no-as-needed", "-lbar"];
+        let needs_bar = [&shared[..], &bar].concat();
+        cc("int inherits;", &needs_bar, "lib/libinherits.so");
+        let own = [&needs_bar[..], &["-Wl,-rpath,$ORIGIN"]].concat();
+        cc("int own;", &own, "lib/libown.so");
+        // A library that the program includes inherits its RPATH.
+        let main = "int main(void) { return 0; }";
+        let rpath = "-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib";
+        cc(main, &[rpath], "scratchsmith-x/tool");
+        let soname = [&shared[..], &["-Wl,-soname,../lib/libfoo.so"]].concat();
+        cc("int foo(void) { return 0; }", &soname, "link/libfoo.so");
+        let needs_foo = ["-Wl,--no-as-needed", &at("link/libfoo.so")];
+        cc(main, &needs_foo, "scratchsmith-x/needs");
+
+        let mut sysroots = vec![Root::default()];
+        // --sysroot refuses a musl program.
+        if !musl {
+            mirror_libraries(&base.join("scratchsmith-x/tool"), &base.join("root"));
+            // The file of the build's directory wins over this one.
+            let other = "int foo(void) { return 1; } int other;";
+            cc(other, &shared, "root/usr/local/lib/libfoo.so");
+            sysroots.push(Root::new(base.join("root")));
+        }
+        for (n, sysroot) in sysroots.into_iter().enumerate() {
+            let packed = |program: &str, include: &str, source| {
+                let opts = PackOptions {
+                    sysroot: sysroot.clone(),
+                    includes: vec![include.to_owned()],
+                    source,
+                    ..PackOptions::default()
+                };
+                let program = base.join("scratchsmith-x").join(program);
+                let out = tempfile::tempdir_in(&base).unwrap();
+                let result = pack(&program, &opts, Sink::Rootfs(out.path().into()));
+                let staged = crate::walk(out.path()).into_iter().flatten();
+                let mut staged: Vec<_> = staged
+                    .filter(|e| e.file_type().is_file())
+                    .filter_map(|e| {
+                        let name = e.path().strip_prefix(out.path()).ok()?.to_owned();
+                        let ours = Path::new("/").join(name);
+                        let same = std::fs::read(&ours).ok()? == std::fs::read(e.path()).ok()?;
+                        (same && ours.starts_with(&base)).then_some(ours)
+                    })
+                    .collect();
+                staged.sort();
+                result.map(|_| staged).map_err(|e| format!("{e:#}"))
+            };
+            let go = || Some(fetched_by(Ecosystem::Go));
+            let lib = |name: &str| base.join("lib").join(name);
+            assert_eq!(
+                packed("tool", "../lib/libfoo.so", go()),
+                Ok(vec![lib("libfoo.so")]),
+                "{n}"
+            );
+            // Its own search path is that of the same file by its absolute path.
+            assert_eq!(
+                packed("tool", "../lib/libown.so", go()),
+                Ok(vec![lib("libbar.so"), lib("libown.so")]),
+                "{n}"
+            );
+            // The program itself ships in any case.
+            assert_eq!(packed("tool", "./tool", go()), Ok(vec![]), "{n}");
+            for (program, include, missing) in [
+                ("tool", "../lib/libinherits.so", "libbar.so"),
+                ("needs", "../lib/libfoo.so", "../lib/libfoo.so"),
+            ] {
+                packed(program, include, None).expect("the plant does not work");
+                // The root has a file at the place of the second in the image.
+                if n == 1 && program == "needs" {
+                    continue;
+                }
+                let err = packed(program, include, go()).expect_err(include);
+                assert!(err.contains("unresolved dependencies"), "{n}: {err}");
+                assert!(err.contains(missing), "{n}: {err}");
+            }
+        }
+    }
+
     fn fetched_programs_with_planted_libraries(compiler: &str, musl: bool) {
         let version = std::process::Command::new(compiler)
             .arg("--version")
@@ -3451,7 +3575,9 @@ mod tests {
                 let out = base.join(format!("by-path-{n}"));
                 pack(&program, &opts(None), Sink::Rootfs(out))
                     .unwrap_or_else(|e| panic!("the plant does not work: {what}: {e:#}"));
-                for &ecosystem in crate::fetch::Ecosystem::ALL {
+                // `a_relative_include_of_a_go_program_is_read_beside_the_build` has the other case.
+                let go_include = |e: &&_| finds.include.is_some() && **e == Ecosystem::Go;
+                for &ecosystem in Ecosystem::ALL.iter().filter(|e| !go_include(e)) {
                     let out = base.join(format!("{n}-{ecosystem:?}"));
                     let opts = opts(Some(fetched_by(ecosystem)));
                     let result = pack(&program, &opts, Sink::Rootfs(out));
@@ -3479,7 +3605,7 @@ mod tests {
             let opts = PackOptions {
                 sysroot: Root::new(root.clone()),
                 includes: finds.include.iter().map(ToString::to_string).collect(),
-                source: Some(fetched_by(crate::fetch::Ecosystem::Github)),
+                source: Some(fetched_by(Ecosystem::Github)),
                 ..PackOptions::default()
             };
             let out = base.join("found");

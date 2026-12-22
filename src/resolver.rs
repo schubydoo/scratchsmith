@@ -639,7 +639,8 @@ pub struct DepEdge {
     /// ([`MuslSearch::links`]).
     pub beside_file: bool,
     /// For a name that starts with `$ORIGIN/`, which glibc's loader expands: the path it opens,
-    /// on the host, also when no file is there. `None` for any other name and for musl.
+    /// on the host, also when no file is there. For one of [`Resolution::build_includes`], with
+    /// either loader, the path it was read from. `None` for any other name.
     pub opened: Option<PathBuf>,
     /// For a found name with any other token that glibc's loader expands: the names it opens
     /// instead, as the image has them. More than one when `$PLATFORM` depends on the CPU.
@@ -670,6 +671,9 @@ pub struct Resolution {
     /// A relative `PT_INTERP` and the current directory, which a pack from the host reads it
     /// from. `None` for an absolute one, and under a `--sysroot` root, where it names no file.
     pub relative_loader: Option<(String, PathBuf)>,
+    /// Each relative `--include` that `pack go` read from the directory of its build, with the
+    /// path there. Deprecated: 3.0 reads it from the program's place in the image.
+    pub build_includes: Vec<(String, PathBuf)>,
     /// Whether the binary reaches a library only through a `$ORIGIN` read as its host directory
     /// under a `--sysroot`, and the image's ld.so.cache cannot load it either. The binary then
     /// loads it only from that directory, prefix included. Always false for a `StartFile` that
@@ -759,12 +763,14 @@ pub(crate) struct StartFile {
     pub(crate) keeps_host_dir: bool,
     /// Whether the `$ORIGIN` check of `--add-binary` takes it only in that directory.
     pub(crate) needs_host_dir: bool,
+    /// Its real path in the directory where `pack go` built it, for [`Resolution::build_includes`].
+    pub(crate) built_at: Option<PathBuf>,
 }
 
 impl StartFile {
     /// Walk the libraries of a program in a temporary directory from `at`, its place in the image.
     /// `$ORIGIN` and a relative path then never lead to a file beside that directory, where every
-    /// local user can write by default. The program is never opened at `at`, because the host can
+    /// local user can write by default, except a relative `--include` with `built_at`. The program is never opened at `at`, because the host can
     /// have another file there.
     pub(crate) fn place_at(&mut self, root: &Path, at: &Path) {
         self.path = root.join(at.strip_prefix("/").unwrap_or(at));
@@ -785,6 +791,7 @@ pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(Star
         pin: keep(held, &bytes, pin_cap()),
         keeps_host_dir: false,
         needs_host_dir: false,
+        built_at: None,
     };
     Ok((start, bytes))
 }
@@ -1100,8 +1107,24 @@ impl Resolution {
         }
     }
 
-    /// Print the deprecation of a relative `PT_INTERP` that names a file (decision-132).
+    /// Print the deprecation of a relative `PT_INTERP` that names a file (decision-132), and of each
+    /// of `build_includes`.
     pub fn print_deprecations(&self) {
+        for (name, at) in &self.build_includes {
+            // An absolute path outside the root is read under the root, so it names another file.
+            let fix = if at.starts_with(self.root()) {
+                "Write that absolute path instead"
+            } else {
+                "Copy the file into the --sysroot root and write its absolute path instead"
+            };
+            crate::stderr::line(format_args!(
+                "warning: the --include (or `include` key) path {} is relative, so it was read from \
+                 the temporary directory of the Go build, as {}. This is deprecated, and 3.0 will \
+                 read it from /usr/local/bin, the program's directory in the image. {fix}",
+                quoted(name),
+                printable(at)
+            ));
+        }
         if let (Some((interp, dir)), Some(_)) = (&self.relative_loader, &self.interpreter) {
             crate::stderr::line(format_args!(
                 "warning: the loader path (PT_INTERP) `{}` is relative, so it was read from the \
@@ -1131,6 +1154,8 @@ impl Resolution {
             // One loader per image: `pack` refuses an added program whose loader differs.
             interpreter: _,
             relative_loader: _,
+            // Only the packed binary's walk takes an `--include`.
+            build_includes: _,
             // Judged for the place of the added file alone.
             needs_host_dir: _,
             libs,
@@ -1945,6 +1970,7 @@ fn walk_start(
     let entry = (true, read.into());
     once.reads.borrow_mut().insert(start.path.clone(), entry);
     let how = (start.keeps_host_dir, quiet);
+    let includes = Includes::new(includes, start.built_at.as_deref(), sysroot.root.path());
     let mut resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
     // An added file can link this one, and its library copy then lands on the same image path:
@@ -2230,9 +2256,49 @@ fn walk(
         root_info,
         (false, false),
         sysroot,
-        includes,
+        Includes::new(includes, None, sysroot.root.path()),
         source,
     )
+}
+
+// The `--include` names for a walk.
+struct Includes {
+    names: Vec<String>,
+    // As `Resolution::build_includes`.
+    from_build: Vec<(String, PathBuf)>,
+}
+
+impl Includes {
+    // `built_at` is as in `StartFile`.
+    fn new(given: &[String], built_at: Option<&Path>, root: &Path) -> Self {
+        let mut names = Vec::new();
+        let mut from_build = Vec::new();
+        for name in given {
+            let relative = !is_bare(name) && Path::new(name).is_relative();
+            if let Some(program) = built_at.filter(|_| relative) {
+                let at = program.with_file_name(name);
+                if exists_in(root, &at) {
+                    // The program itself ships in any case.
+                    if canonical_in(root, &at).as_deref() == Some(program) {
+                        continue;
+                    }
+                    // Without the build's directory, whose random name would then be in the image.
+                    let dir = at.parent().and_then(|dir| canonical_in(root, dir));
+                    let clean = dir.zip(at.file_name()).map(|(dir, file)| dir.join(file));
+                    from_build.push((name.clone(), clean.unwrap_or(at)));
+                }
+            }
+            names.push(include_in_root(root, name));
+        }
+        Self { names, from_build }
+    }
+}
+
+// The path of `name` in `build_includes`. `None` for a `declared` name: a library that an ELF names
+// never comes from there.
+fn from_build(build_includes: &[(String, PathBuf)], name: &str, declared: bool) -> Option<PathBuf> {
+    let mut found = build_includes.iter().filter(|_| !declared);
+    found.find(|(n, _)| n == name).map(|(_, at)| at.clone())
 }
 
 // `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
@@ -2242,16 +2308,14 @@ fn walk_from(
     mut root_info: ElfInfo,
     (keeps_host_dir, quiet): (bool, bool),
     sysroot: &Sysroot,
-    includes: &[String],
+    includes: Includes,
     source: &dyn LinkInfoSource,
 ) -> Result<Resolution> {
     // Treat --include entries as extra direct dependencies of the binary, so they and
     // their own transitive deps are resolved and staged like anything else. They go after
     // the binary's own DT_NEEDED, so the count of those tells the two apart below.
     let declared_needed = root_info.needed.len();
-    let root = sysroot.root.path();
-    let includes = includes.iter().map(|name| include_in_root(root, name));
-    root_info.needed.extend(includes);
+    root_info.needed.extend(includes.names);
     // musl's loader searches by other rules (decision-043, D1), so a musl binary takes the
     // musl walk and none of what follows.
     if root_info.is_musl() {
@@ -2259,7 +2323,7 @@ fn walk_from(
             root_path,
             &root_info,
             declared_needed,
-            MuslStart::default(),
+            MuslStart::program(includes.from_build),
             sysroot,
             source,
         )
@@ -2269,6 +2333,7 @@ fn walk_from(
 
     let mut resolution = Resolution {
         sysroot: sysroot.root.clone(),
+        build_includes: includes.from_build,
         ..Resolution::default()
     };
 
@@ -2629,6 +2694,7 @@ impl<'a> GlibcWalk<'a> {
         let fits = |path: &Path| arch_fits(source, root, path, root_info);
         let obj_dir = object.obj_dir();
         let found = already
+            .or_else(|| from_build(&self.resolution.build_includes, soname, declared))
             .or_else(|| {
                 find_fitting(
                     soname,
@@ -2869,7 +2935,8 @@ impl<'a> GlibcWalk<'a> {
         });
         // Record the edge before the visited check, so a diamond or a repeat keeps its
         // edge even though the target is staged only once.
-        let opened = at_origin(soname, &object.origin_dir);
+        let opened = from_build(&self.resolution.build_includes, soname, declared)
+            .or_else(|| at_origin(soname, &object.origin_dir));
         let expanded = if opened.is_none() && names_token(soname) {
             let origin_dir = if self.keeps_host_dir && object.obj_path == self.root_path {
                 object.origin_dir.clone()

@@ -913,6 +913,79 @@ fn a_cgo_program_takes_no_library_from_the_temporary_directory() {
     }
 }
 
+// Up to 2.6.5 a relative --include was read from the directory of the build, so `../../lib` is
+// `$TMPDIR/lib`. 2.x still reads it there, with a warning that says what to write.
+#[test]
+fn a_relative_include_is_read_from_the_directory_of_the_build_with_a_warning() {
+    if !tool_available_go() || !cc_available() {
+        skip_required("no go to build a module with or no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let at = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let proxy = file_proxy(&base.join("proxy"));
+    for dir in ["temp/lib", "root"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    std::fs::write(at("foo.c"), "int foo(void) { return 1; }\n").unwrap();
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([at("temp/lib/libfoo.so.1"), at("foo.c")])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    std::os::unix::fs::symlink("libfoo.so.1", at("temp/lib/libfoo.so")).unwrap();
+    std::fs::write(at("fetch.toml"), "include = [\"../../lib/libfoo.so\"]\n").unwrap();
+    let modcache = at("modcache");
+    let pack = |name: &str, args: &[&str]| {
+        let archive = base.join(name);
+        let out = scratchsmith()
+            .args(["pack", "go", "example.com/hello@v1.0.0"])
+            .args(["--packages", "none"])
+            .args(args)
+            .arg("--oci-archive")
+            .arg(&archive)
+            .env("GOPROXY", &proxy)
+            .env("GOSUMDB", "off")
+            .env("GOMODCACHE", &modcache)
+            .env("GOCACHE", at("gocache"))
+            .env("TMPDIR", at("temp"))
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        assert!(out.status.success(), "{name}: {said}");
+        (layer_digests(&archive), said)
+    };
+    let absolute = at("temp/lib/libfoo.so");
+    let relative = ["--include", "../../lib/libfoo.so"];
+    let warning = |fix: &str| {
+        format!(
+            "warning: the --include (or `include` key) path \"../../lib/libfoo.so\" is relative, so \
+             it was read from the temporary directory of the Go build, as {absolute}. This is \
+             deprecated, and 3.0 will read it from /usr/local/bin, the program's directory in the \
+             image. {fix}\n"
+        )
+    };
+    let (layers, said) = pack("absolute", &["--include", &absolute]);
+    assert!(!said.contains("deprecated"), "{said}");
+    let instead = warning("Write that absolute path instead");
+    let config = at("fetch.toml");
+    for args in [&relative[..], &["--config", &config]] {
+        let (same, said) = pack("relative", args);
+        assert_eq!(same, layers, "{args:?}");
+        assert!(said.contains(&instead), "{args:?}: {said}");
+    }
+    let root = at("root");
+    let (_, said) = pack("sysroot", &[&relative[..], &["--sysroot", &root]].concat());
+    let copy = "Copy the file into the --sysroot root and write its absolute path instead";
+    assert!(said.contains(&warning(copy)), "{said}");
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+}
+
 // TASK-391. The assembler's `.incbin` copies any file that the build can read into the program.
 #[test]
 fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {

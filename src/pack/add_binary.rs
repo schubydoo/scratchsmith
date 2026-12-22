@@ -590,6 +590,7 @@ mod tests {
             pin: resolver::Pin::Digest([0; 32]),
             keeps_host_dir: false,
             needs_host_dir: false,
+            built_at: None,
         }
     }
 

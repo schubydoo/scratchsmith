@@ -6,8 +6,9 @@ With `pack go`, `pack github` or a `[fetch]` table, a step comes first. **Fetch*
 <package>@<version>` builds the program into a temporary directory with cgo off (on with
 `--cgo`), for Linux on the host's architecture. `pack github` downloads the program instead. It is
 then packed like any other binary. Only its image path (`/usr/local/bin/<name>`), the directory that
-its `$ORIGIN` and a relative path start from (`/usr/local/bin`), its two OCI labels, the SBOM's
-subject and the report's `source` differ (see Usage for
+its `$ORIGIN` and a relative path start from (`/usr/local/bin`, but see the
+[deprecation](deprecations.md#go-relative-include) of a relative `--include` with `pack go`), its two
+OCI labels, the SBOM's subject and the report's `source` and `timings.fetch_ms` differ (see Usage for
 [Go](usage.md#fetch-and-pack-a-go-module) and
 [GitHub](usage.md#fetch-and-pack-a-github-release-file)).
 
