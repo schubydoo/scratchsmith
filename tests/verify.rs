@@ -1,6 +1,6 @@
 //! `verify` end to end, against a mock registry and a fake cosign that logs its arguments.
-//! A real cosign check needs a keyless signature from a live identity, so it runs in
-//! `push-auth-smoke.yml` instead.
+//! A real check of a keyless signature needs a live identity, so it runs in
+//! `push-auth-smoke.yml` instead. `tests/pack.rs` checks a real signature by a local key.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
