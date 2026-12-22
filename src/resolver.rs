@@ -617,6 +617,9 @@ pub struct DepEdge {
     /// loaded answers the name, and not when musl found it in another directory
     /// ([`MuslSearch::links`]).
     pub beside_file: bool,
+    /// For a name that starts with `$ORIGIN/`, which glibc's loader expands: the path it opens,
+    /// on the host. `None` for any other name, for musl, and when the name was found as written.
+    pub opened: Option<PathBuf>,
 }
 
 /// The closed set of what a binary needs at runtime.
@@ -910,15 +913,23 @@ impl Resolution {
     /// both on the host: the path a name with a slash gives, or a bare name beside its file.
     /// From the edges, as `libs` keeps one name per real file.
     pub(crate) fn opened_paths(&self) -> impl Iterator<Item = (&DepEdge, PathBuf, &Path)> {
-        self.edges.iter().filter_map(|e| {
-            let to = e.to.as_deref()?;
+        let found = self
+            .edges
+            .iter()
+            .filter_map(|e| Some((e, e.to.as_deref()?)));
+        found.flat_map(|(e, to)| {
             let dir = |path: &Path| path.parent().unwrap_or(Path::new("/")).to_path_buf();
-            let at = match (is_bare(&e.soname), e.beside_file) {
-                (true, false) => return None,
-                (true, true) => dir(to).join(&e.soname),
-                (false, _) => named_path(&e.soname, &dir(&e.from), self.root()),
+            let at = match (is_bare(&e.soname), &e.opened) {
+                (true, _) => [e.beside_file.then(|| dir(to).join(&e.soname)), None],
+                // The image's loader can find the object at its real path, not at the link it was
+                // found through here, and `$ORIGIN` is then that directory.
+                (false, Some(at)) => [Some(at.clone()), at_origin(&e.soname, &dir(&e.from))],
+                (false, None) => {
+                    let at = named_path(&e.soname, &dir(&e.from), self.root());
+                    [Some(at), None]
+                }
             };
-            Some((e, at, to))
+            at.into_iter().flatten().map(move |at| (e, at, to))
         })
     }
 
@@ -2200,6 +2211,8 @@ struct GlibcObject {
     searches_rpath: bool,
     // The RPATH view it inherits from its ancestors.
     inherited: SearchDirs,
+    // The directory `$ORIGIN` names for it.
+    origin_dir: PathBuf,
     // What it searches before the default dirs, in order.
     search: SearchDirs,
     // The RPATH view its children inherit.
@@ -2335,6 +2348,7 @@ impl<'a> GlibcWalk<'a> {
             at_start,
             searches_rpath,
             inherited,
+            origin_dir: origin_dir.to_path_buf(),
             search,
             for_children,
         };
@@ -2471,6 +2485,8 @@ impl<'a> GlibcWalk<'a> {
                     &mut skipped,
                 )
             })
+            // After the name as written, so a pack that finds that file keeps its image.
+            .or_else(|| at_origin(soname, &object.origin_dir).filter(|at| exists_in(root, at)))
             .or_else(|| skipped.first().cloned());
         Pick {
             found,
@@ -2588,6 +2604,14 @@ impl<'a> GlibcWalk<'a> {
         ));
         let searched = object.searched_dirs(&self.sysroot.default_dirs);
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
+        let opened = at_origin(soname, &object.origin_dir);
+        if opened.is_none() && names_token(soname) {
+            hints.push(format!(
+                "ld.so expands the token in the name `{}`. Scratchsmith expands only a `$ORIGIN/` \
+                 at the start of a name, and no other token after it.",
+                escape_for_display(soname)
+            ));
+        }
         // RUNPATH hides an ancestor's RPATH from this object. If the library sits
         // there, say so, so the user is not told only that it is missing. The probe
         // names the cause and nothing more: the soname stays missing. An inherited
@@ -2621,6 +2645,7 @@ impl<'a> GlibcWalk<'a> {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
             declared,
+            opened,
             ..DepEdge::default()
         });
     }
@@ -2679,6 +2704,7 @@ impl<'a> GlibcWalk<'a> {
             to: Some(real.clone()),
             declared,
             beside_file: !matched,
+            opened: at_origin(soname, &object.origin_dir).filter(|at| at == found),
         });
         if !self.visited.insert(real.clone()) {
             return false;
@@ -3395,6 +3421,15 @@ impl<'a> MuslWalk<'a> {
 
     fn note_miss(&mut self, object: &MuslObject, name: &str) {
         crate::verbose::line(|| format!("{} needs `{name}`: not found", object.obj_path.display()));
+        if names_token(name) {
+            let hint = format!(
+                "musl expands no `$` token in the name of a library, so its loader opens `{}` as \
+                 written. Link the library by a name with no token, and set its directory in \
+                 RUNPATH.",
+                escape_for_display(name)
+            );
+            push_unique(&mut self.resolution.hints, hint);
+        }
         push_unique(&mut self.resolution.missing, name.to_owned());
         self.resolution.edges.push(object.edge(name, None));
     }
@@ -4383,6 +4418,31 @@ fn named_path(soname: &str, origin_dir: &Path, root: &Path) -> PathBuf {
     }
 }
 
+// The path glibc's loader opens for a name that starts with `$ORIGIN/` or `${ORIGIN}/`, for an
+// object whose origin is `origin_dir`. glibc (2.17 to 2.43) expands each token in a DT_NEEDED or
+// dlopen name, and musl (1.2.5) none. A name with a second token is left as it is written.
+fn at_origin(name: &str, origin_dir: &Path) -> Option<PathBuf> {
+    let rest = name
+        .strip_prefix("${ORIGIN}/")
+        .or_else(|| name.strip_prefix("$ORIGIN/"))?;
+    (!names_token(rest)).then(|| origin_dir.join(rest.trim_start_matches('/')))
+}
+
+// Whether glibc's loader finds a token to expand in `name`. As its `is_dst` does, it takes `$LIB`
+// only when no letter, digit or `_` follows.
+fn names_token(name: &str) -> bool {
+    name.match_indices('$').any(|(at, _)| {
+        let after = &name[at + 1..];
+        ["ORIGIN", "LIB", "PLATFORM"].iter().any(|token| {
+            let braced = after.strip_prefix('{').and_then(|a| a.strip_prefix(token));
+            braced.is_some_and(|rest| rest.starts_with('}'))
+                || after.strip_prefix(token).is_some_and(|rest| {
+                    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+        })
+    })
+}
+
 // An --include name for the walk. An absolute path that names no file in the root as it is typed
 // can spell the root another way (`--sysroot link --include link/lib/x.so`), so it is spelled
 // from `root` when that names one. `exists_in` walks it in the root, so no host file is taken.
@@ -4724,7 +4784,8 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
     }
     let show = |path: &Path| quoted(&path.to_string_lossy());
     let dir = edge.from.parent().unwrap_or(Path::new("/"));
-    let at = named_path(&edge.soname, dir, root);
+    let opened = edge.opened.clone();
+    let at = opened.unwrap_or_else(|| named_path(&edge.soname, dir, root));
     // Shown as a chroot of the root names it: a link or a `..` in it leads the host elsewhere.
     let in_root = |path: &Path| Some(show(&Path::new("/").join(path.strip_prefix(root).ok()?)));
     let mut read = match in_root(&at).filter(|_| !is_host(root)) {
@@ -5981,6 +6042,125 @@ pub(crate) mod tests {
         // Dedup and staging still use the real file.
         let paths: Vec<_> = res.libs.iter().map(|l| l.path.clone()).collect();
         assert_eq!(paths, [canonical(&real_bar), canonical(&dep)]);
+    }
+
+    // TASK-678. glibc expands `$ORIGIN` in a DT_NEEDED or dlopen name, with the directory each
+    // object was found in. A file at the path as written still wins, as before 2.7.
+    #[test]
+    fn origin_in_a_name_is_the_directory_of_the_object() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let (exe, bar) = (root.join("A/bin/app"), root.join("B/libbar.so"));
+        let (x, y) = (root.join("A/bin/libx.so"), root.join("A/lib/liby.so"));
+        // ld.so does not normalize the RUNPATH that finds libbar.so.
+        let y_at = root.join("A/bin/../lib/liby.so");
+        let literal = root.join("A/bin/$ORIGIN/libx.so");
+        for f in [&exe, &bar, &x, &y] {
+            touch(f);
+        }
+        std::os::unix::fs::symlink("../../B/libbar.so", root.join("A/lib/libbar.so")).unwrap();
+        let resolve = |sysroot: &Path, needed: &[&str], includes: &[&str]| {
+            let infos = HashMap::from([
+                (exe.clone(), elf(needed, &[], &["$ORIGIN/../lib"], None)),
+                (bar.clone(), elf(&["${ORIGIN}/liby.so"], &[], &[], None)),
+                (x.clone(), elf(&[], &[], &[], None)),
+                (y.clone(), elf(&[], &[], &[], None)),
+                (literal.clone(), elf(&[], &[], &[], None)),
+            ]);
+            let includes: Vec<_> = includes.iter().map(ToString::to_string).collect();
+            resolve_with(
+                &exe,
+                &Sysroot::new(sysroot),
+                &includes,
+                &MapSource { infos },
+            )
+            .unwrap()
+        };
+        let climbs = "$ORIGIN/../../../../../../A/bin/libx.so";
+        for sysroot in [Path::new("/"), root] {
+            let names = ["$ORIGIN/libx.so", "libbar.so"];
+            for res in [
+                resolve(sysroot, &names, &[]),
+                resolve(sysroot, &names[1..], &names[..1]),
+            ] {
+                assert!(res.missing.is_empty(), "{:?}", res.missing);
+                for (lib, at) in [(&x, &x), (&y, &y_at)] {
+                    let edge = res.edges.iter().find(|e| e.to.as_ref() == Some(lib));
+                    assert_eq!(edge.unwrap().opened.as_ref(), Some(at));
+                }
+                // The image can hold libbar.so in B alone, so liby.so is opened there too.
+                let opened = res.opened_paths().filter(|(.., to)| *to == y);
+                let opened: Vec<_> = opened.map(|(_, at, _)| at).collect();
+                assert_eq!(opened, [y_at.clone(), root.join("B/liby.so")]);
+            }
+            // `..` stops at a sysroot, and on the host it climbs out of the tempdir.
+            let found = resolve(sysroot, &[climbs], &[]).missing.is_empty();
+            assert_eq!(found, sysroot == root, "{sysroot:?}");
+        }
+
+        let res = resolve(root, &["$ORIGIN/gone.so"], &[]);
+        assert_eq!(
+            res.missing_for_display(),
+            format!(
+                "\"$ORIGIN/gone.so\" (read as \"/A/bin/gone.so\" in the --sysroot root {}, from \
+                 the directory of {})",
+                quoted(root.to_str().unwrap()),
+                quoted(exe.to_str().unwrap())
+            )
+        );
+        assert!(res.hints.is_empty(), "{:?}", res.hints);
+
+        touch(&literal);
+        let res = resolve(root, &["$ORIGIN/libx.so"], &[]);
+        assert_eq!(res.libs[0].path, literal);
+        assert_eq!(res.edges[0].opened, None);
+    }
+
+    #[test]
+    fn only_a_leading_origin_expands_in_a_name() {
+        let origin = |name| at_origin(name, Path::new("/app"));
+        for (name, at) in [
+            ("$ORIGIN/x.so", "/app/x.so"),
+            ("${ORIGIN}//lib/x.so", "/app/lib/x.so"),
+            ("$ORIGIN/../a$b/$LIBx/x.so", "/app/../a$b/$LIBx/x.so"),
+        ] {
+            assert_eq!(origin(name).as_deref(), Some(Path::new(at)), "{name}");
+        }
+        // glibc expands a token in these too. They stay missing, with a hint.
+        for name in [
+            "$LIB/x.so",
+            "lib/$ORIGIN/x.so",
+            "$ORIGIN/${LIB}/x.so",
+            "x$PLATFORM",
+        ] {
+            assert_eq!(origin(name), None, "{name}");
+            assert!(names_token(name), "{name}");
+        }
+        // No token to glibc, which opens each as it is written.
+        for name in [
+            "$ORIGINx/x.so",
+            "$ORIGIN_/x.so",
+            "${ORIGIN/x.so",
+            "$/x.so",
+            "lib/x.so",
+        ] {
+            assert_eq!(origin(name), None, "{name}");
+            assert!(!names_token(name), "{name}");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = canonical(tmp.path()).join("app/exe");
+        touch(&exe);
+        let infos = HashMap::from([(exe.clone(), elf(&["$LIB/x\n.so"], &[], &[], None))]);
+        let res = resolve_with(&exe, &Sysroot::new(tmp.path()), &[], &MapSource { infos }).unwrap();
+        assert_eq!(res.missing, ["$LIB/x\n.so"]);
+        assert_eq!(
+            res.hints,
+            [
+                "ld.so expands the token in the name `$LIB/x\\n.so`. Scratchsmith expands only a \
+              `$ORIGIN/` at the start of a name, and no other token after it."
+            ]
+        );
     }
 
     // The stager links a bare name only where the loader looks for it, so an edge says whether a
@@ -11041,6 +11221,27 @@ pub(crate) mod tests {
                     .or_insert_with(|| elf(&[], &[], &[], None));
             }
             MapSource { infos }
+        }
+
+        // TASK-678. musl opens a name as it is written, `$ORIGIN` included.
+        #[test]
+        fn origin_in_a_name_is_not_expanded() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = setup(root);
+            touch(&root.join("app/libx.so"));
+            let name = "$ORIGIN/libx.so";
+            let run = || {
+                let infos = HashMap::from([(exe.clone(), bin(&[name], &[], &[]))]);
+                resolve(&exe, root, infos)
+            };
+            let res = run();
+            assert_eq!(res.missing, [name]);
+            let hint = "musl expands no `$` token in the name of a library";
+            assert!(res.hints[0].starts_with(hint), "{:?}", res.hints);
+            let literal = root.join("app/$ORIGIN/libx.so");
+            touch(&literal);
+            assert_eq!(run().libs[0].path, literal);
         }
 
         // TASK-582: the program walk's pins close before the library walk reads a file of its

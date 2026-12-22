@@ -538,7 +538,9 @@ scratchsmith pack --include libplugin.so.1 ./app
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
   directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs `--workdir` set to that directory.
+  path also needs `--workdir` set to that directory. For a glibc program, a path can also start
+  with `$ORIGIN/`, which names the same directory, as it does in `dlopen`. Put it in single quotes
+  in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.

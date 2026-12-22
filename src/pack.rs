@@ -328,10 +328,13 @@ fn build_rootfs(
 
 // The DT_NEEDED names such as `lib/libx.so`, each with the image path of the object that needs
 // it. The resolver reads one from that object's directory, and the loader opens it from the
-// working directory.
+// working directory. Not a name whose `$ORIGIN` it expands.
 fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
     let needs = resolution.edges.iter().filter(|e| {
-        e.declared && !resolver::is_bare(&e.soname) && Path::new(&e.soname).is_relative()
+        e.declared
+            && e.opened.is_none()
+            && !resolver::is_bare(&e.soname)
+            && Path::new(&e.soname).is_relative()
     });
     needs
         .map(|e| (resolution.image_path(&e.from), e.soname.clone()))

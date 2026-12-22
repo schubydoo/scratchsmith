@@ -430,6 +430,45 @@ fn a_needed_relative_path_warns_unless_the_workdir_has_it() {
     assert!(!report.contains("working directory"), "{report}");
 }
 
+// TASK-678. glibc expands `$ORIGIN` in a DT_NEEDED name, so the loader opens the library beside
+// the program from any working directory. The library keeps the DT_SONAME the name came from.
+#[test]
+fn a_needed_origin_path_opens_in_the_image() {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "int foo(void);int main(void){return foo();}",
+    )
+    .unwrap();
+    let soname = "-Wl,-soname,$ORIGIN/libfoo.so";
+    run(Command::new("cc").args(["-shared", "-fPIC", soname, "-o", "libfoo.so", "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", "libfoo.so"]));
+
+    let scratchsmith = || Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    run(scratchsmith().args(["pack", "-n", "-o", "rootfs", "app"]));
+    std::fs::create_dir_all(dir.join("rootfs/proc")).unwrap();
+    run(&mut in_rootfs(&dir.join("rootfs"), &dir.join("app")));
+    // The loader does not read it from the working directory, so no --workdir is asked for.
+    let report = run(scratchsmith().args(["pack", "--oci-archive", "app.tar", "app"]));
+    assert!(!report.contains("working directory"), "{report}");
+}
+
 // One file with several names, each of which the loader looks for. `libs` keeps the first one: a
 // path here (the program needs `a/libfoo.so`, and its library needs the bare `libfoo.so`), and one
 // of two bare `--include` names (TASK-677).
