@@ -139,40 +139,38 @@ pub(super) fn lookup_owners(
     let owners = |records| packages::owners_in(manager, root, files, conventions, records);
     let found = owners(selection.needs_records());
     // Only an explicit selection has `image`, so this is the default `sbom`. Any failure drops
-    // the records, also when the text report has no `report`. When only the records failed
-    // (rpm 4.11), the owners are kept and the pack stays quiet. Records that failed for another
-    // cause keep the owners too, with a warning. Any other failure retries once
-    // without the records (dpkg's failed `-s` then succeeds quietly). A failure that repeats
-    // warns below.
+    // the records, also when the text report has no `report`. When only the rpm records failed,
+    // the owners are kept. Any other failure, dpkg's failed `-s` included, retries once without
+    // the records. Both warn, and only rpm 4.11 stays quiet. A failure that repeats warns below.
     let (selection, found) = match found {
         Err(err) if selection.sbom && !selection.explicit => {
             let without = PackagesSelection {
                 sbom: false,
                 ..selection
             };
-            // Only the records failed: the owners are known, so the database is not asked again.
+            let cause = lookup_cause(&err, " | ");
+            let mut old_rpm = false;
             let found = match err.downcast::<packages::RecordsFailed>() {
+                // Only the records failed: the owners are known, so the database is not asked again.
                 Ok(failed) => {
-                    let cause = failed.cause();
-                    if cause.downcast_ref::<crate::rpm::NoExportdb>().is_none() {
-                        let missed = match readers {
-                            (true, true) => {
-                                "the SBOM has no package records, and the scan did not see the \
-                                 packages"
-                            }
-                            (false, true) => "the scan did not see the packages",
-                            _ => "the SBOM has no package records",
-                        };
-                        // One line: the text report escapes a whole warning that holds a break.
-                        warnings.push(format!(
-                            "--packages: the package records failed, so {missed}: {}",
-                            lookup_cause(cause, " | ")
-                        ));
-                    }
+                    old_rpm = failed.cause().is::<crate::rpm::NoExportdb>();
                     Ok(failed.owners)
                 }
                 Err(_) => owners(false),
             };
+            if found.is_ok() && !old_rpm {
+                let missed = match readers {
+                    (true, true) => {
+                        "the SBOM has no package records, and the scan did not see the packages"
+                    }
+                    (false, true) => "the scan did not see the packages",
+                    _ => "the SBOM has no package records",
+                };
+                // One line: the text report escapes a whole warning that holds a break.
+                warnings.push(format!(
+                    "--packages: the package records failed, so {missed}: {cause}"
+                ));
+            }
             (without, found)
         }
         found => (selection, found),
