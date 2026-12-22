@@ -2,7 +2,7 @@
 //! toolchain, then hand the binary to the pack pipeline. The source spec is user input that
 //! decides what code is fetched, so it is parsed strictly here and fuzzed.
 
-use crate::display::{quoted, quoted_char, quoted_list};
+use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -400,7 +400,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     if info.path != spec.package {
         bail!(
             "go install {target} built the package {}, not {}",
-            crate::display::escape_if_line_breaking(&info.path),
+            escape_if_line_breaking(&info.path),
             spec.package
         );
     }
@@ -454,7 +454,7 @@ fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
         bail!(
             "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
              host",
-            env.gohostos
+            escape_if_line_breaking(&env.gohostos)
         );
     }
     if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
@@ -462,7 +462,7 @@ fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
             "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
              and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
              on a glibc host",
-            env.gohostarch
+            escape_if_line_breaking(&env.gohostarch)
         );
     }
     Ok(())
