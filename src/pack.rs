@@ -430,7 +430,7 @@ fn version_gaps(
     resolution: &resolver::Resolution,
     opts: &PackOptions,
 ) -> Vec<String> {
-    // musl has no `GLIBC_` symbol versions, so there is nothing to compare.
+    // musl's loader starts a program whatever versions its libraries lack.
     if resolution.musl.is_some() {
         return Vec::new();
     }
