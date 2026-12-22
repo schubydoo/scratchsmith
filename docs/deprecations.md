@@ -116,7 +116,7 @@ image's passwd, finds none, and does not start the container, so the pack does n
 
 </summary>
 
-docker and podman exit with code 125 when they cannot run the image at all. A program can also
+docker and podman exit with code 125 for most failures of their own. A program can also
 exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
 engine whether the container started. If it did, the 125 is the program's own: the smoke run
 passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
