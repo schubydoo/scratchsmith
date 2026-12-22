@@ -922,19 +922,27 @@ These results fail the pack, because the binary did not start:
 These runs pass:
 
 - an app that starts and exits with an error code other than 126 or 127
-- a binary still running after 15 seconds, which counts as started. Its container is removed.
+- a binary still running after 15 seconds, which counts as started. The engine then kills it with
+  SIGKILL, so it cannot clean up.
+
+Scratchsmith removes the container after the run, also when the run fails or when
+[a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). Each try to
+remove it can take 30 seconds, or 10 seconds after a signal. If the removal fails, a warning on
+standard error gives the command to run. After a signal, there is no such warning.
 
 `--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
 `push` key in the configuration file), it is a usage error, exit code 2. An image for
 another architecture runs under an emulator, as
 [Pack for another architecture](#pack-for-another-architecture) explains.
 
-Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
-them. One exits with code 125, which the container engine uses when it cannot run the image,
-though a program may also exit 125 itself. The other follows a pack that already warned that the
-binary, an `--add-binary` file or a staged library will not start, because the image lacks a
-library version or a `$ORIGIN/` path that it needs: the program started, but that object will
-not. The warning quotes the engine's messages for a 125.
+Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
+
+- The run exits with code 125, and the engine does not say that the container started. docker and
+  podman use that code when they cannot run the image. The warning quotes the engine's messages. A
+  program that starts and exits 125 itself passes with no warning.
+- The pack already warned that the binary, an `--add-binary` file or a staged library will not
+  start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
+  started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -2427,11 +2435,18 @@ or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. 
 that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
 2 seconds.
 
+The container engine's command of a `--smoke` run shares the process group too, and gets the same
+signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
+it with `rm -f` before it ends. A SIGKILL to scratchsmith leaves the container. Its name starts
+with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
+`docker rm -f` with that name removes it.
+
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
 SIGINT, stays ignored.
 
 If scratchsmith gets SIGKILL, it can pass nothing on. The kernel kills each tool, but a process
-that the tool started runs on until it finishes. The kernel does not kill `rpmdb --exportdb`, by
+that the tool started runs on until it finishes. The kernel does not kill the engine's command of
+a `--smoke` run, which runs on until its container ends. It does not kill `rpmdb --exportdb`, by
 design: a SIGKILL with no SIGTERM first can leave stale Berkeley DB locks. It ends on its next
 write to the closed pipe, or runs on until it finishes.
 

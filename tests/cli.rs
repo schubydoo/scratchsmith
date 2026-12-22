@@ -4229,6 +4229,162 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
     }
 }
 
+// A fake engine. It logs each call to `$FAKE_LOG`, its `run` exits `$FAKE_RUN`, and its `inspect`
+// prints `$FAKE_STARTED`, or fails as for no container when that is `none`. With `$FAKE_RM`, its
+// `rm` fails with that text.
+const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
+case "$1" in
+run) echo "words of the run" >&2; exit "$FAKE_RUN" ;;
+inspect) if [ "$FAKE_STARTED" = none ]; then echo "no such object" >&2; exit 1; fi
+    echo "$FAKE_STARTED" ;;
+rm) if [ -n "$FAKE_RM" ]; then echo "$FAKE_RM" >&2; exit 1; fi ;;
+esac"#;
+
+// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the standard error and the logged calls. The
+// pack must pass.
+fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+    let bin = small_fixture().expect("checked by the caller");
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log");
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--smoke", "--packages", "none", "--runtime", engine])
+        .arg(bin)
+        .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
+        .env("FAKE_LOG", &log)
+        .env("FAKE_RUN", code)
+        .env("FAKE_STARTED", started)
+        .env("FAKE_RM", rm)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{engine} {code} {started}: {stderr}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    (stderr, calls.lines().map(String::from).collect())
+}
+
+// TASK-415: a 125 warns only when the engine does not say that the container started. The
+// container is removed in every case, by the name that `run` gave it.
+#[test]
+fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    // What each engine answered on a real host: a start time, and its zero value.
+    for (engine, ran, never) in [
+        (
+            "docker",
+            "2026-12-22T09:13:10.379108087Z",
+            "0001-01-01T00:00:00Z",
+        ),
+        (
+            "podman",
+            "2026-12-22 01:13:17.789920954 -0800 PST",
+            "0001-01-01 00:00:00 +0000 UTC",
+        ),
+        ("nerdctl", "2026-12-22T09:13:36.631634126Z", ""),
+    ] {
+        for (code, started, warns) in [
+            ("125", ran, false),
+            ("125", never, true),
+            ("125", "none", true),
+            ("3", never, false),
+        ] {
+            let case = format!("{engine} {code} {started:?}");
+            let (stderr, calls) = smoke_with_fake(engine, code, started, "");
+            assert_eq!(stderr.contains("exited 125"), warns, "{case}: {stderr}");
+            assert_eq!(
+                stderr.contains("words of the run"),
+                warns,
+                "{case}: {stderr}"
+            );
+            let run = calls.iter().find(|c| c.starts_with("run ")).unwrap();
+            assert!(!run.contains("--rm"), "{case}: {run}");
+            let name = run
+                .split(' ')
+                .find(|a| a.starts_with("scratchsmith-smoke-"))
+                .unwrap();
+            assert_eq!(
+                calls.last(),
+                Some(&format!("rm -f {name}")),
+                "{case}: {calls:?}"
+            );
+            let asked = calls.iter().any(|c| c.starts_with("inspect "));
+            assert_eq!(asked, code == "125", "{case}: {calls:?}");
+        }
+    }
+}
+
+// TASK-415: a container that stays is named, and one that was never made is no failure.
+#[test]
+fn a_smoke_container_that_is_not_removed_is_named() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    let (stderr, _) = smoke_with_fake("docker", "0", "", "the daemon is busy");
+    assert!(
+        stderr.contains("Remove it with `docker rm -f scratchsmith-smoke-"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("the daemon is busy"), "{stderr}");
+    let gone = "Error: No such container: scratchsmith-smoke-1-2";
+    let (stderr, _) = smoke_with_fake("docker", "0", "", gone);
+    assert!(!stderr.contains("did not remove"), "{stderr}");
+}
+
+// TASK-415: the engine owns the container, so a signal that ends the pack must also remove it.
+// The CLI ignores the signal, as it does while PID 1 of the container ignores it.
+#[test]
+fn a_signal_during_the_smoke_run_removes_the_container() {
+    use std::os::unix::process::ExitStatusExt;
+    let Some(bin) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let engine = r#"echo "$@" >> "$FAKE_LOG"
+case "$1" in
+run) trap '' TERM INT; echo $$ > "$FAKE_PID"; exec sleep 60 ;;
+rm) echo "$3" ;;
+esac"#;
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (log, pid) = (tmp.path().join("log"), tmp.path().join("pid"));
+        let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--smoke", "--packages", "none"])
+            .arg(bin)
+            .env("PATH", fake_tools(tmp.path(), &[("docker", engine)]))
+            .env("FAKE_LOG", &log)
+            .env("FAKE_PID", &pid)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let started = || std::fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n'));
+        while !started() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = Command::new("kill")
+            .args([format!("-{signal}"), pack.id().to_string()])
+            .status();
+        let status = pack.wait().unwrap();
+        let cli = std::fs::read_to_string(&pid).expect("the fake engine did not start");
+        assert_eq!(status.signal(), Some(signal), "{status}");
+        assert!(
+            common::ended(cli.trim().parse().unwrap()),
+            "the engine's CLI still runs"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let name = calls
+            .split([' ', '\n'])
+            .find(|a| a.starts_with("scratchsmith-smoke-"))
+            .unwrap();
+        assert_eq!(
+            calls.lines().last(),
+            Some(format!("rm -f {name}").as_str()),
+            "{calls}"
+        );
+    }
+}
+
 // TASK-486: the warnings about the package records come last of the package warnings.
 #[test]
 fn the_package_record_warnings_follow_the_lookup_warnings() {

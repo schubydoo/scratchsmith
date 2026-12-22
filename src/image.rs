@@ -32,7 +32,7 @@ pub struct ImageConfig {
 }
 
 /// The container engine (docker, podman or nerdctl) for the default sink and `--smoke` run.
-/// Podman and nerdctl accept the same `load -i` / `run --rm` invocations as Docker, so
+/// Podman and nerdctl accept the same `load -i` / `run` invocations as Docker, so
 /// they're drop-in. The daemonless sinks (`--oci-archive`, `--push`) don't use a runtime at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

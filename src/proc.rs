@@ -289,8 +289,78 @@ fn ignored(signal: i32) -> bool {
     read == 0 && unsafe { old.assume_init() }.sa_sigaction == libc::SIG_IGN
 }
 
+// The commands of the `AtSignal`s that are held.
+static AT_SIGNAL: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+// How long `end_by` waits for each. Longer than `GRACE`, for a busy engine.
+const AT_SIGNAL_LIMIT: Duration = Duration::from_secs(10);
+
+fn at_signal() -> MutexGuard<'static, Vec<Vec<String>>> {
+    AT_SIGNAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// While held, a signal that ends scratchsmith also runs this command, after the children ended,
+/// until it prints something. For what no signal to a child can end: a smoke run's container
+/// belongs to the engine.
+pub(crate) struct AtSignal(Vec<String>);
+
+impl AtSignal {
+    /// `command` is the program and its arguments. The signal thread starts it, and that reads
+    /// `PATH`, so never hold one while `registry::registry_clients` can run.
+    pub(crate) fn new(command: Vec<String>) -> Self {
+        at_signal().push(command.clone());
+        Self(command)
+    }
+}
+
+impl Drop for AtSignal {
+    fn drop(&mut self) {
+        at_signal().retain(|command| *command != self.0);
+        // `end_by` may still run the command. Do not go on: scratchsmith could exit by a code of
+        // its own before the signal ends it.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            park();
+        }
+    }
+}
+
+// Run `command` until it prints something, as `rm -f` does when it removed the container. Docker's
+// daemon can still make the container after its CLI has ended, so an `rm -f` that found none runs
+// again, for `GRACE` at most.
+fn run_at_signal(command: &[String]) {
+    let start = Instant::now();
+    while !printed(command, start + AT_SIGNAL_LIMIT) && start.elapsed() < GRACE {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// Whether `command` printed to its standard output. In a group of its own, so a second Ctrl-C
+// does not stop it. Past `until` it runs on alone.
+fn printed(command: &[String], until: Instant) -> bool {
+    let Some((program, args)) = command.split_first() else {
+        return true;
+    };
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    // A program that cannot start would not start again either.
+    let Ok(mut child) = child else {
+        return true;
+    };
+    while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Not a read, which would block while another process holds the pipe open.
+    let out = child.stdout.as_ref();
+    out.is_some_and(|out| rustix::io::ioctl_fionread(out).is_ok_and(|n| n > 0))
+}
+
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, then end scratchsmith by `signal`, so the exit status is the one it had with no handler.
+// left, run the `AtSignal` commands, then end scratchsmith by `signal`, so the exit status is the
+// one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -315,6 +385,10 @@ fn end_by(signal: i32) -> ! {
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
+    let commands = at_signal().clone();
+    for command in &commands {
+        run_at_signal(command);
+    }
     // SAFETY: plain system calls on a local signal set: restore the default action, unblock the
     // signal and send it to this thread.
     unsafe {
@@ -330,7 +404,8 @@ fn end_by(signal: i32) -> ! {
     std::process::exit(128 + signal)
 }
 
-// To the child's group, or with `alone` to the child alone when it leads none (a terminal tool).
+// To the child's group, or with `alone` to the child alone when it leads none (a terminal
+// tool, or the engine's CLI in a smoke run).
 // The child alone is signalled only while still watched, that is not yet reaped.
 fn send(pid: rustix::process::Pid, signal: rustix::process::Signal, alone: bool) {
     if rustix::process::kill_process_group(pid, signal).is_err() && alone {
@@ -1043,6 +1118,81 @@ pub(crate) mod tests {
         rustix::process::kill_process(stand_in, rustix::process::Signal::TERM).unwrap();
         let status = exit_of(&mut reap.0);
         assert_eq!(status.code(), Some(143), "{status}");
+    }
+
+    #[test]
+    fn an_at_signal_command_is_held_until_the_drop() {
+        let command = vec!["true".to_string(), "held".to_string()];
+        let held = AtSignal::new(command.clone());
+        assert!(at_signal().contains(&command));
+        drop(held);
+        assert!(!at_signal().contains(&command));
+    }
+
+    #[test]
+    fn drops_an_at_signal_while_ending() {
+        // The child of the test below. On its own it does nothing.
+        let Some(running) = std::env::var_os("AT_SIGNAL_RUNNING") else {
+            return;
+        };
+        let running = std::path::PathBuf::from(running);
+        let script = r#": > "$0"; sleep 1; echo removed"#;
+        let command = ["sh", "-c", script, running.to_str().unwrap()].map(String::from);
+        let held = AtSignal::new(command.into());
+        install_handler();
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        while !running.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+        // As a run that goes on and ends by itself.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn an_at_signal_dropped_while_ending_leaves_the_exit_to_the_signal() {
+        // TASK-415. The signal lands after the main thread's own `rm -f` and before the drop, so
+        // the drop runs while `end_by` runs the command.
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["proc::tests::drops_an_at_signal_while_ending", "--exact"])
+            .env("AT_SIGNAL_RUNNING", dir.path().join("running"))
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(libc::SIGTERM),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn an_at_signal_command_runs_until_it_prints() {
+        // TASK-415. `end_by` ends the process, so the command runs here by itself. This one
+        // prints on its third run, as an `rm -f` that at first finds no container.
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        let script = r#"sleep 0.1; echo >> "$0"; [ "$(wc -l < "$0")" -lt 3 ] || echo removed"#;
+        let sh = |script: &str| -> Vec<String> {
+            ["sh", "-c", script, runs.to_str().unwrap()]
+                .map(String::from)
+                .into()
+        };
+        let count = || std::fs::read_to_string(&runs).unwrap().lines().count();
+        run_at_signal(&sh(script));
+        assert_eq!(count(), 3);
+        // One that never prints ends after the grace.
+        let start = Instant::now();
+        run_at_signal(&sh(r#"echo >> "$0""#));
+        assert!(start.elapsed() >= GRACE && start.elapsed() < AT_SIGNAL_LIMIT);
+        assert!(count() > 4, "it ran only once");
+        // Nothing to run, and a program that is gone, are not tried again.
+        let start = Instant::now();
+        run_at_signal(&[]);
+        run_at_signal(&["scratchsmith-no-such-program".into()]);
+        assert!(start.elapsed() < GRACE);
     }
 
     #[test]

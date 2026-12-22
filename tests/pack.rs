@@ -20,9 +20,9 @@ use std::sync::{Mutex, PoisonError};
 
 mod common;
 use common::{
-    docker_args, docker_available, fake_tools, grype_available, own_name, skip_optional,
-    skip_required, small_fixture, strip_available, syft_available, tool_available, upx_available,
-    DockerCleanup, FAKE_SYFT,
+    cc, cc_available, docker_args, docker_available, fake_tools, grype_available, own_name,
+    skip_optional, skip_required, small_fixture, strip_available, syft_available, tool_available,
+    upx_available, DockerCleanup, FAKE_SYFT,
 };
 
 // The Docker tests of one process pack the same binary into the same derived tag, so they must
@@ -1297,32 +1297,119 @@ fn a_smoke_run_of_a_pid_1_that_ignores_sigterm_ends_at_the_limit() {
     let _image = DockerCleanup::image(&tag);
     // Declared after the image guard, so it runs first: a container that still runs keeps
     // `rmi -f` from removing the image.
-    let _smoke = SmokeContainers;
+    let _smoke = SmokeContainers(std::process::id());
     let start = std::time::Instant::now();
     let outcome = smoke_run(Runtime::Docker, &tag, None, &["600"], 3).expect("smoke run");
     let took = start.elapsed();
-    let left = SmokeContainers::ids().unwrap();
+    let left = SmokeContainers::ids(std::process::id()).unwrap();
     assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
     assert_eq!(outcome.code, None, "{outcome:?}");
     assert!(!outcome.loader_failed(), "{outcome:?}");
     assert!(left.is_empty(), "a container was left: {left:?}");
 }
 
-// Removes this process's smoke containers on drop.
-struct SmokeContainers;
+// TASK-415. The real engine tells a program's own exit 125 from a container it did not start.
+#[test]
+fn a_smoke_run_that_exits_125_asks_docker_whether_the_container_started() {
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let _g = docker_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("exit125.c");
+    std::fs::write(&src, "int main(void) { return 125; }\n").unwrap();
+    let built = tmp.path().join("exit125");
+    cc(&[src.as_os_str(), "-o".as_ref(), built.as_os_str()]);
+    let (_dir, bin) = own_name(&built);
+    let name = bin.file_name().unwrap().to_str().unwrap();
+    let _image = DockerCleanup::image(&format!("scratchsmith/{name}:packed"));
+    // Docker finds no user of that name in the image, so it makes the container and stops there.
+    for (extra, code, warns) in [
+        (&[][..], 0, false),
+        (&["--user", "nosuchuser"][..], 0, true),
+        (&["--entrypoint", "/missing"][..], 1, false),
+    ] {
+        let pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--smoke"])
+            .args(extra)
+            .arg(&bin)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = pack.id();
+        let _smoke = SmokeContainers(pid);
+        let out = pack.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{extra:?}: {stderr}");
+        assert_eq!(stderr.contains("exited 125"), warns, "{extra:?}: {stderr}");
+        let left = SmokeContainers::ids(pid).unwrap();
+        assert!(left.is_empty(), "{extra:?} left a container: {left:?}");
+    }
+}
+
+// TASK-415. `sleep` as PID 1 ignores the SIGTERM that the CLI forwards, so only the removal ends
+// the container.
+#[test]
+fn a_sigterm_during_a_smoke_run_leaves_no_container() {
+    use std::os::unix::process::ExitStatusExt;
+    if !docker_available() {
+        skip_required("no Docker daemon");
+        return;
+    }
+    let _g = docker_lock();
+    let sleep = Path::new("/usr/bin/sleep");
+    if !sleep.exists() {
+        skip_required("sleep not present");
+        return;
+    }
+    let (_dir, sleep) = own_name(sleep);
+    let name = sleep.file_name().unwrap().to_str().unwrap();
+    let _image = DockerCleanup::image(&format!("scratchsmith/{name}:packed"));
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--smoke", "--cmd", "600"])
+        .arg(&sleep)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = pack.id();
+    let _smoke = SmokeContainers(pid);
+    // The pack ends at its 15 s limit by itself, so this ends too.
+    let mut seen = false;
+    while !seen && pack.try_wait().unwrap().is_none() {
+        seen = !SmokeContainers::ids(pid).unwrap().is_empty();
+    }
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status();
+    let status = pack.wait().unwrap();
+    assert!(seen, "no smoke container was seen");
+    assert_eq!(status.signal(), Some(15), "{status}");
+    let left = SmokeContainers::ids(pid).unwrap();
+    assert!(left.is_empty(), "a container was left: {left:?}");
+}
+
+// Removes the smoke containers of the scratchsmith process with this pid on drop.
+struct SmokeContainers(u32);
 
 impl SmokeContainers {
-    // Look only for this process's smoke containers (smoke_run names them
-    // scratchsmith-smoke-<pid>-<nanos>). The image is reproducible, so an ancestor filter also
+    // Look only for that process's smoke containers (smoke_run names them
+    // scratchsmith-smoke-<pid>-<random>). The image is reproducible, so an ancestor filter also
     // matched a parallel run of this test from another checkout, and its `rm -f` killed that
     // run's container before its limit: exit 137 there, "a container was left" here (TASK-568).
-    fn ids() -> std::io::Result<Vec<String>> {
+    fn ids(pid: u32) -> std::io::Result<Vec<String>> {
         let out = Command::new("docker")
             .args([
                 "ps",
                 "-aq",
                 "--filter",
-                &format!("name=scratchsmith-smoke-{}-", std::process::id()),
+                &format!("name=scratchsmith-smoke-{pid}-"),
             ])
             .output()?;
         Ok(String::from_utf8_lossy(&out.stdout)
@@ -1335,7 +1422,7 @@ impl SmokeContainers {
 impl Drop for SmokeContainers {
     fn drop(&mut self) {
         // No unwrap: a panic here during another panic aborts, and the image guard never runs.
-        for id in Self::ids().unwrap_or_default() {
+        for id in Self::ids(self.0).unwrap_or_default() {
             drop(DockerCleanup::container(&id));
         }
     }
