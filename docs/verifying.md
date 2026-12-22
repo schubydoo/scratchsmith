@@ -148,7 +148,8 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
 - **An index** that `index --sign` signed: verify checks the signature on the index. It does not
   check the images that the index lists, and `--sbom` is refused. The signature covers the child
   digests the index lists, so sign an index from sources given by digest, as
-  [Multi-arch images](usage.md#multi-arch-images) explains.
+  [Multi-arch images](usage.md#multi-arch-images) explains. To check the images before you sign, see
+  [Check the child images](usage.md#check-the-child-images-before-you-sign-the-index).
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
   does, under the same rules (see [Usage](usage.md#registry-connections)).
 
