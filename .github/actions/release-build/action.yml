@@ -3,6 +3,7 @@ description: >-
   Install the pinned Rust, zig and cargo-zigbuild, then build one static-musl release binary
   with scripts/build-release-binary.sh. release-binaries.yml builds the published binaries
   with it, and reproduce.yml rebuilds them with it from the release tag, so both use one recipe.
+  arm64.yml tests on native arm64 with a binary that it builds with it too.
 
 # The versions pinned here are part of the recipe: REPRODUCE.md sends a third party to this
 # file at the release tag for them. A change to any of them changes the release bytes.

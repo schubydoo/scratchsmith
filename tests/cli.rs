@@ -525,6 +525,33 @@ fn a_config_value_cannot_forge_an_error_line() {
     assert!(bad.is_empty(), "{}", bad.join("\n---\n"));
 }
 
+// TASK-696: clap's error and toml's have several lines on purpose, but a value starts none of them.
+#[test]
+fn a_value_in_a_parser_error_cannot_forge_a_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("s.toml");
+    std::fs::write(&config, "\"a\\nerror: forged\" = 1").unwrap();
+    let flag = format!("--{FORGED}");
+    let strip = format!("--strip={FORGED}");
+    for (args, code) in [
+        (&["pack", "x", "--packages", FORGED][..], 2),
+        (&["pack", "x", "--label", FORGED], 2),
+        (&["pack", "x", &flag], 2),
+        (&["pack", "x", &strip], 2),
+        (&[FORGED], 2),
+        (&["pack", "x", "--config", config.to_str().unwrap()], 1),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(stderr.contains(r"a\nerror: forged"), "{args:?}: {stderr}");
+        assert!(!stderr.contains(FORGED), "{args:?}: {stderr}");
+    }
+}
+
 #[test]
 fn a_locale_already_in_the_tree_is_not_a_usage_error() {
     // The command line names the locale once. Something else put it in the tree first, so the
@@ -980,6 +1007,41 @@ fn pack_of_a_missing_binary_fails_cleanly() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("scratchsmith-xyz"), "got: {stderr}");
+}
+
+// TASK-694. An error about the binary, or about an --add-binary file, calls it what you typed,
+// not its real path.
+#[test]
+fn pack_names_a_bad_binary_as_typed() {
+    let Some(good) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("notes.txt"), "no ELF").unwrap();
+    std::fs::write(tmp.path().join("cut"), b"\x7fELF").unwrap();
+    std::fs::create_dir(tmp.path().join("dir")).unwrap();
+    for (typed, want) in [
+        ("./notes.txt", "parsing ./notes.txt as ELF"),
+        ("./cut", "./cut starts like an ELF and cannot be parsed"),
+        ("./dir", "./dir is not a regular file"),
+    ] {
+        let added = format!("{typed}:/x");
+        for args in [&[typed][..], &[good, "--add-binary", &added]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", "rootfs"])
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(want), "{args:?}: {stderr}");
+            let real = tmp.path().canonicalize().unwrap();
+            assert!(!stderr.contains(real.to_str().unwrap()), "{stderr}");
+            let _ = std::fs::remove_dir_all(tmp.path().join("rootfs"));
+        }
+    }
 }
 
 #[test]

@@ -493,9 +493,14 @@ One image has one loader. The pack fails when the added file:
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
-`$ORIGIN` in an added file's RPATH or RUNPATH names its real directory on the host, and the
-loader reads it from the program's directory in the image. So the pack fails when a program that
-uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST` to use.
+`$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
+host, and the loader reads it from the program's directory in the image. So the pack fails when a
+program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
+to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
+`SRC` gives too. But there the program can fail to start, because its libraries are staged without
+the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -514,8 +519,8 @@ this order:
 - musl's system path
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library needs a version the image lacks, the smoke run passes with a deprecation
-warning, and 3.0 fails it. To check the library, run the image on a path that loads it.
+that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
+it. To check the library, run the image on a path that loads it.
 
 </details>
 
@@ -547,7 +552,8 @@ scratchsmith pack --include libplugin.so.1 ./app
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
   directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs `--workdir` set to that directory.
+  path also needs `--workdir` set to that directory. For a glibc program, a path can also start
+  with `$ORIGIN/`, which here always names that directory. Put it in single quotes in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
@@ -933,8 +939,9 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
 them. One exits with code 125, which docker and podman use when they cannot run the image, and the
 container did not start or the engine gives no clear answer. A program that starts and exits 125
 itself passes with no warning. The other follows a pack that already warned that the binary, an
-`--add-binary` file or a staged library needs a library version the image lacks: the program
-started, but that object will not. The warning quotes the engine's messages for a 125.
+`--add-binary` file or a staged library will not start, because the image lacks a library version or
+a `$ORIGIN/` path that it needs: the program started, but that object will not. The warning quotes
+the engine's messages for a 125.
 
 ### Check the hardening of a binary
 
@@ -1148,11 +1155,42 @@ A Go program that uses cgo links against the host's libc, glibc on most hosts. I
 the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
 program an image for static programs cannot run, and the one scratchsmith is built for.
 `--cgo` builds it with cgo on. The pack then stages the loader and the libraries it needs, and
-on a glibc host the NSS modules, as for any dynamic binary:
+on a glibc host the NSS modules, as for any dynamic binary.
+
+Try it on a glibc host with `outyet`, a small web server from the Go project's examples. It looks
+up `go.googlesource.com` and asks it over TLS whether a Go version is out:
 
 ```sh
-scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
+scratchsmith pack go golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b --cgo --ca-certs
+docker run --rm -p 127.0.0.1:8080:8080 -e GODEBUG=netdns=cgo+2 scratchsmith/outyet:packed -http :8080
 ```
+
+The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
+with Go 1.24.4):
+
+```text
+payload size:
+    12569476  /usr/local/bin/outyet
+      225672  /lib64/ld-linux-x86-64.so.2
+     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+  total 14878876 bytes
+```
+
+Even with cgo on, Go uses its own DNS resolver for most lookups. `GODEBUG=netdns=cgo` selects
+glibc's, and `+2` prints the choice. The container prints:
+
+```text
+2026/12/22 09:56:26 serving http://:8080
+go package net: confVal.netCgo = true  netGo = false
+go package net: GODEBUG setting forcing use of the cgo resolver
+go package net: hostLookupOrder(go.googlesource.com) = cgo
+```
+
+`http://localhost:8080` then answers `YES!`. Without `--cgo`, the program still answers, but
+through Go's own resolver.
 
 - **A C compiler.** cgo runs the C compiler that Go uses, `gcc` unless `CC` names another, on
   every part of the build that uses cgo: the standard library's `net` and `os/user` packages,
@@ -2178,13 +2216,16 @@ scratchsmith graph --verbose ./app
 If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
 `graph` also gives the path that scratchsmith read. That path starts at the directory of the file
 that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. For a library path in a `--sysroot` root, absolute names included, the
-error gives the path as that root sees it, and names the root.
+that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
+starts at the directory where the loader finds that library, which can hold only a link to it. For
+a library path in a `--sysroot` root, absolute names included, the error gives the path as that
+root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
-directory, set the `--workdir` that the warning names. Otherwise, the program probably opens that
-library with `dlopen`. See [Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+directory, set the `--workdir` that the warning names. If it warned that a file will not start, do
+what that warning says. Otherwise, the program probably opens that library with `dlopen`. See
+[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
 and the pack fails if the binary cannot start. See
@@ -2355,13 +2396,10 @@ Some errors end with `at path` and a path in double quotes, often of a temporary
 apostrophe shows as it is, and a byte that is not UTF-8 shows as `\xFF`, for example.
 
 The text reports, such as those of `pack`, `index`, `unpack` and `verify`, escape a path, a
-reference, an identity or an issuer only when it holds such a character. So do the errors about a
-`--locale` name, a size, an identity pattern, a profile, a required or denied library, or an
-`--add-file` or `--add-binary` value that is not a valid `SRC:DST`. Without such a character, these
-show the value as you typed it, a quote or a backslash included. An error about the file itself,
-such as one that cannot be read, escapes its path as in the list above. So does the error about a
-`locale` in the config file that is a path and not a name. An error from the command-line parser
-itself, such as one for an unknown flag, shows your text unescaped.
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.
 
 </details>
 

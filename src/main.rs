@@ -8,7 +8,8 @@ fn main() -> ExitCode {
     // output still in the filter's pipe, so it runs first.
     let cli = match <scratchsmith::cli::Cli as clap::Parser>::try_parse() {
         Ok(cli) => cli,
-        Err(err) => {
+        Err(mut err) => {
+            scratchsmith::cli::escape_parse_error(&mut err);
             let _ = err.print();
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }

@@ -841,9 +841,8 @@ fn stage_locales_with_host(
                 })?;
                 continue;
             }
-            // `name` as it is: the text report escapes a warning, and the JSON keeps the value.
             warnings.push(format!(
-                "--locale {name}: --sysroot {} has no {LOCALE_ROOT}/{name}, so it comes from \
+                "--locale {shown}: --sysroot {} has no {LOCALE_ROOT}/{shown}, so it comes from \
                  this host, and the root's libc may not read it. Compile it in the root to \
                  match",
                 printable(root)
@@ -3589,10 +3588,15 @@ mod tests {
             &host.join("usr/lib/locale/xx_XX.UTF-8/LC_CTYPE"),
             b"host ctype",
         );
+        make_file(&host.join("usr/lib/locale/x\ny/LC_CTYPE"), b"host ctype");
         let dest = base.join("dest");
         let warnings =
-            stage_locales_with_host(&dest, &["xx_XX.UTF-8".to_string()], &root, &host).unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
+            stage_locales_with_host(&dest, &["xx_XX.UTF-8".into(), "x\ny".into()], &root, &host)
+                .unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        // The report escapes a whole line that still holds such a character, the root with it.
+        assert!(warnings[1].contains(r"no /usr/lib/locale/x\ny, so"));
+        assert!(!warnings[1].contains(crate::display::breaks_a_line));
         let expected = format!(
             "--locale xx_XX.UTF-8: --sysroot {} has no /usr/lib/locale/xx_XX.UTF-8, so it comes \
              from this host",

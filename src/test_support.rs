@@ -35,7 +35,10 @@
 /// - `setsid` ships in `util-linux`, which is `Essential: yes`.
 /// - `ci.yml` installs `gcc-aarch64-linux-gnu` and `qemu-user` in both suite jobs, for
 ///   `tests/cross_arch.rs`.
-/// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`.
+/// - `distro-image.yml` installs `skopeo` and `gcc-aarch64-linux-gnu` for the ignored tests that
+///   it runs from `tests/pack.rs`.
+/// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`
+///   and the comparison with Go's pattern match in `src/fetch.rs`, which reads Go's source.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.

@@ -1,0 +1,11 @@
+# libFuzzer dictionary for rpm_rows: the strings that the `rpm -q` row reader branches on, and
+# others that real output holds. A row is name, epoch, version, release, arch and source rpm,
+# tab-separated.
+"\x09"
+"\x090\x09"
+"\x0a"
+"-"
+".src.rpm"
+".nosrc.rpm"
+"(none)"
+"is not owned by any package"
