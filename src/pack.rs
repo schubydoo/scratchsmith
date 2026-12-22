@@ -1222,7 +1222,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         let dest = work.path().join("rootfs");
         let common = match stage_rootfs(binary, Some(&output), &dest, opts) {
             // Nothing is in the output directory yet, and the private one goes away here.
-            Err(e) if output::is_out_of_room(&e) => return Err(e),
+            Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
         };
         // A failed pack leaves what it staged, so the user can look at it.

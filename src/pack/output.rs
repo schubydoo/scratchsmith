@@ -5,9 +5,10 @@
 
 use super::SbomRequest;
 use crate::display::printable;
+use crate::error::ToolFailed;
 use crate::{stager, supplychain};
 use anyhow::{bail, Context, Result};
-use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{Access, AtFlags, FallocateFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
@@ -256,14 +257,30 @@ impl std::fmt::Display for SbomFile {
     }
 }
 
-/// Whether `err`, from a stage in a private directory, says that the directory is out of room.
-pub(super) fn is_out_of_room(err: &anyhow::Error) -> bool {
+/// Whether `err`, from a stage in the private directory `work`, came because `work` is out of
+/// room. After the failure of a tool, the kernel answers that.
+pub(super) fn is_out_of_room(err: &anyhow::Error, work: &Path) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    let full = |e: &std::io::Error| [StorageFull, QuotaExceeded].contains(&e.kind());
+    if err.chain().any(<dyn std::error::Error>::is::<ToolFailed>) {
+        return reserve_a_copy(work).is_err_and(|e| full(&e));
+    }
     err.downcast_ref::<SbomFile>().is_none()
         && err
             .chain()
-            .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
-            .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
+            .filter_map(<dyn std::error::Error>::downcast_ref)
+            .any(full)
+}
+
+// Reserve room in `work` for a second copy of its files, the most that strip or upx needs beside
+// them. The probe file has no name, so its room is free again when this returns.
+fn reserve_a_copy(work: &Path) -> std::io::Result<()> {
+    let files = crate::walk(work).into_iter().filter_map(Result::ok);
+    let files = files.filter(|entry| entry.file_type().is_file());
+    let size = files.filter_map(|file| Some(file.metadata().ok()?.len()));
+    let probe = tempfile::tempfile_in(work)?;
+    rustix::fs::fallocate(&probe, FallocateFlags::empty(), 0, size.sum())?;
+    Ok(())
 }
 
 /// Create the absent output directory. `create_dir` on the last name fails when something
@@ -575,6 +592,8 @@ mod tests {
 
     #[test]
     fn only_a_full_private_directory_is_out_of_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_out_of_room = |err: &anyhow::Error| is_out_of_room(err, tmp.path());
         let err = |kind| anyhow::Error::from(std::io::Error::from(kind));
         for full in [Errno::NOSPC, Errno::DQUOT] {
             assert!(is_out_of_room(
@@ -585,7 +604,12 @@ mod tests {
         }
         assert!(!is_out_of_room(&err(Errno::ACCESS)));
         // Words alone do not say so.
-        assert!(!is_out_of_room(&anyhow::anyhow!("No space left on device")));
+        let said = || anyhow::anyhow!("No space left on device");
+        assert!(!is_out_of_room(&said()));
+        // Not even those of a tool, while a copy of the tree still fits.
+        std::fs::write(tmp.path().join("file"), "x").unwrap();
+        assert!(!is_out_of_room(&crate::error::tool_failed(said())));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

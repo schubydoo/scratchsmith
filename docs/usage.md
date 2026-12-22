@@ -140,7 +140,7 @@ Scratchsmith stages in a [private folder](#temporary-directories) first. The pac
 else changes a file or directory in the output directory that it is copying. Another user who can
 write there can still change the tree afterwards, so use a directory that only you can write to.
 
-If it cannot make the private folder, or a copy into it runs out of room, the pack warns and stages in
+If it cannot make the private folder, or the folder runs out of room, the pack warns and stages in
 the output directory itself. This is [deprecated](deprecations.md#output-staged-in-place) when
 another user can change that directory.
 

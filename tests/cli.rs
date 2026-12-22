@@ -4444,6 +4444,33 @@ fn an_unusable_tmpdir_stages_in_the_output_directory_with_a_warning() {
     }
 }
 
+/// Run the shell line `script` in `dir`, where `small` is a tmpfs of `size` and `$TMPDIR`. The
+/// tmpfs is mounted in a namespace of its own, and goes with it. `$0` is scratchsmith and `$1` is
+/// `bin`. `None` when the host lets no user do that.
+fn with_small_tmpdir(
+    dir: &std::path::Path,
+    size: &str,
+    path: &std::ffi::OsStr,
+    script: &str,
+    bin: &str,
+) -> Option<Output> {
+    std::fs::create_dir_all(dir.join("small")).unwrap();
+    let mounted = |script: &str| {
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c"])
+            .arg(format!(
+                "mount -t tmpfs -o size={size} tmpfs small && {script}"
+            ))
+            .current_dir(dir)
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
+            .env("TMPDIR", dir.join("small"))
+            .env("PATH", path)
+            .output()
+    };
+    let can = mounted("true").is_ok_and(|out| out.status.success());
+    can.then(|| mounted(script).unwrap())
+}
+
 // decision-150: the same when the temporary directory has room for a part of the rootfs only.
 #[test]
 fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
@@ -4452,24 +4479,13 @@ fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tmp.path().join("small")).unwrap();
     std::fs::write(tmp.path().join("big"), vec![1; 3 << 20]).unwrap();
-    // The tmpfs is mounted in a namespace of its own, and goes with it.
-    let mounted = |script: &str| {
-        Command::new("unshare")
-            .args(["-rm", "sh", "-c"])
-            .arg(format!("mount -t tmpfs -o size=2m tmpfs small && {script}"))
-            .current_dir(tmp.path())
-            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
-            .env("TMPDIR", tmp.path().join("small"))
-            .output()
-    };
-    if !mounted("true").is_ok_and(|out| out.status.success()) {
+    let pack = r#""$0" pack -n -o out --packages none --add-file big:/opt/big "$1" && ls -A small"#;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(out) = with_small_tmpdir(tmp.path(), "2m", &path, pack, bin) else {
         skip_required("no unprivileged user namespace for `unshare -rm mount`");
         return;
-    }
-    let pack = r#""$0" pack -n -o out --packages none --add-file big:/opt/big "$1" && ls -A small"#;
-    let out = mounted(pack).unwrap();
+    };
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("Set TMPDIR to"), "{said}");
@@ -4482,6 +4498,84 @@ fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
     // `ls` prints nothing after the report: the private tree is gone.
     let report = String::from_utf8_lossy(&out.stdout);
     assert!(report.ends_with("staged to out\n"), "{report}");
+}
+
+// decision-150: strip, upx, ldconfig and syft say only in words that they had no room, so the
+// kernel decides. The pack never runs again after another failure, such as that of the scan gate:
+// in the output directory another user could hide a file from the second scan.
+#[test]
+fn a_tool_without_room_stages_in_the_output_directory_and_a_failed_gate_does_not() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let packed = |name: &str, size: &str, tools: &[(&str, &str)], flags: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = fake_tools(&dir, tools);
+        let pack = format!(r#""$0" pack -n -o out --packages none {flags} "$1""#);
+        let out = with_small_tmpdir(&dir, size, &path, &pack, bin)?;
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        Some((out.status.code(), said, dir))
+    };
+    let Some((code, said, dir)) = packed("size", "64m", &[], "") else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    assert_eq!(code, Some(0), "{said}");
+    // The tree fits, in blocks of 4 KiB, but not a second copy of its libc.
+    let files = walkdir::WalkDir::new(dir.join("out")).into_iter();
+    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
+    let tree: u64 = files.map(|m| m.len().next_multiple_of(4096)).sum();
+    let tight = format!("{}", tree + (256 << 10));
+
+    if Command::new("strip").arg("--version").output().is_ok() {
+        let (code, said, dir) = packed("real", &tight, &[], "--strip").unwrap();
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("(no room)"), "{said}");
+        assert!(dir.join("out").join(&bin[1..]).exists());
+    } else {
+        skip_required("no strip on this host");
+    }
+
+    // Each fake fails in the private directory only.
+    let fails = r#"echo "$*" >> calls
+case "$*" in */small/*) echo "no luck" >&2; exit 1;; esac
+"#;
+    let ldconfig = format!(
+        r#"{fails}for p in /usr/sbin/ldconfig /sbin/ldconfig; do [ -x $p ] && exec $p "$@"; done"#
+    );
+    let syft = format!("{fails}{FAKE_SYFT}");
+    for (tool, body, flags) in [
+        ("strip", fails, "--strip"),
+        ("upx", fails, "--upx"),
+        ("ldconfig", &*ldconfig, ""),
+        ("syft", &*syft, "--sbom --sbom-file sbom.json"),
+    ] {
+        let fake = [(tool, body)];
+        let (code, said, _) = packed(&format!("{tool}-tight"), &tight, &fake, flags).unwrap();
+        assert_eq!(code, Some(0), "{tool}: {said}");
+        assert!(said.contains("(no room)"), "{tool}: {said}");
+
+        // With room left, the failure is the tool's own.
+        let (code, said, dir) = packed(&format!("{tool}-roomy"), "64m", &fake, flags).unwrap();
+        assert_eq!(code, Some(1), "{tool}: {said}");
+        assert!(said.contains("no luck"), "{tool}: {said}");
+        assert!(!said.contains("TMPDIR"), "{tool}: {said}");
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.lines().all(|c| c.contains("/small/")), "{calls}");
+    }
+
+    let grype = r#"echo "$1" >> calls
+echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
+    let gate = "--scan --scan-fail-on high";
+    let (code, said, dir) = packed("gate", &tight, &[("grype", grype)], gate).unwrap();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("vulnerability scan failed"), "{said}");
+    assert!(!said.contains("TMPDIR"), "{said}");
+    let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
 }
 
 // TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,

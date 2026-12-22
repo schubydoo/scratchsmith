@@ -66,6 +66,7 @@ pub fn generate_sbom(
         &syft_args(rootfs, format, out, source),
         Io::Captured,
     )
+    .map_err(crate::error::tool_failed)
 }
 
 fn syft_args(

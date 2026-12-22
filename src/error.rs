@@ -28,9 +28,49 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
+/// The failure of a tool that ran on the staged files (strip, upx, ldconfig or syft). Such a tool
+/// gives the reason only in words, so `--no-build` asks the kernel if room was short. A gate's
+/// refusal never gets this mark, because the pack can run again after it.
+#[derive(Debug)]
+pub(crate) struct ToolFailed(anyhow::Error);
+
+impl std::fmt::Display for ToolFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ToolFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// Mark `err` as [`ToolFailed`], with its text and causes kept. An I/O error stays as it is: it
+/// has its own reason, such as a tool that is not installed.
+pub(crate) fn tool_failed(err: anyhow::Error) -> anyhow::Error {
+    if err
+        .chain()
+        .any(<dyn std::error::Error>::is::<std::io::Error>)
+    {
+        return err;
+    }
+    ToolFailed(err).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_tool_keeps_its_text_and_causes() {
+        let marked = tool_failed(anyhow::anyhow!("inner").context("outer"));
+        assert!(marked.is::<ToolFailed>());
+        assert_eq!(format!("{marked:#}"), "outer: inner");
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let absent = tool_failed(anyhow::Error::from(absent).context("strip not found"));
+        assert!(!absent.is::<ToolFailed>());
+    }
 
     #[test]
     fn a_marked_error_keeps_its_text_and_a_plain_one_is_not_usage() {

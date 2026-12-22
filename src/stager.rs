@@ -3,6 +3,7 @@
 //! loader cache. Consumes the [`Resolution`] produced by [`crate::resolver`].
 
 use crate::display::printable;
+use crate::error::tool_failed;
 use crate::resolver::{MuslSearch, Pin, Resolution, ResolvedLib, StartFile, MUSL_DEFAULT_DIRS};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
@@ -1606,11 +1607,11 @@ pub fn strip_and_measure_with(
         }
     }
     if let Some(program) = strip {
-        strip_all(program, &elves, crate::proc::exec_args_budget())?;
+        strip_all(program, &elves, crate::proc::exec_args_budget()).map_err(tool_failed)?;
     }
     // Strip first (a smaller input compresses better), then UPX the executable.
     if upx {
-        run_upx(&binary)?;
+        run_upx(&binary).map_err(tool_failed)?;
     }
     for ((path, label), before) in targets.into_iter().zip(sizes_before) {
         let after = std::fs::metadata(&path)?.len();
@@ -2303,7 +2304,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
         write_into(dest, Path::new("/etc/ld.so.cache"), &cache)?;
     } else {
         refuse_climbing_sonames(dest)?;
-        run_ldconfig(dest)?;
+        run_ldconfig(dest).map_err(tool_failed)?;
     }
 
     let cache = staged_path(dest, Path::new("/etc/ld.so.cache"), false)?;
