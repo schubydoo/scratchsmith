@@ -35,7 +35,8 @@ A breaking change to any of these requires a new **major** version. This page is
   of them are required, their defaults and accepted values, and the names of the outputs and what
   each one holds. The rules for a flag hold for an input. The CLI contract covers what you put in
   `args`. `version` keeps its form (a tag or `latest`), but which releases the action accepts
-  follows the security exception below. The `report` output follows the rule for `--format json`.
+  follows the security exception below. The action passes a new CLI flag by default only to a
+  release that has it. The `report` output follows the rule for `--format json`.
 - **Exit codes**:
     - `0` on success.
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
@@ -95,6 +96,11 @@ A breaking change to any of these requires a new **major** version. This page is
       too. It still writes the whole archive to the file, but its report is lost, so it exits `1`
       where it exited `0`. This shipped as a fix under the wrong-exit-`0` rule. A closed standard
       output (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
+    - History: up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0`
+      although nerdctl never started the container, as with `--user` and a name that the image does
+      not have. nerdctl exits `1` for its own failure, and scratchsmith read that as the program's
+      exit code. From 2.7.0, if nerdctl's messages show that the container never started, such a run
+      exits `1`. This shipped as a fix under the wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
@@ -158,7 +164,7 @@ report). A warning on stdout corrupts a JSON parse or a downstream pipe. Warning
 stderr, which never breaks a consumer.
 
 **Defaults are special:** a default value cannot be cleanly "deprecated". **A changed default
-is always a major change.** We do not try to warn our way around it.
+is always a major change.** A notice can come first, but the change still waits for the next major.
 
 **Security exceptions:** some input is the attack itself, such as an ELF that names a host
 secret as a library to copy into the image. A minor/patch can refuse that input without a

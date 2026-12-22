@@ -41,15 +41,14 @@ jobs:
           rustflags: ""
       # The tests fail under CI without these (skip_required), so no quiet skip can pass.
       - name: Install skopeo and the arm64 cross toolchain
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends skopeo \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          skopeo --version
+        uses: $/.github/actions/apt-install
+        with:
+          packages: skopeo gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       # The count catches a renamed test, which the filter would drop with no error.
       - name: Run the recipe tests
         run: |
           set -euo pipefail
+          skopeo --version
           cargo test --test pack -- --ignored a_root_from_a_distro_image | tee "$RUNNER_TEMP/recipe.log"
           grep -q '^test result: ok\. 3 passed; 0 failed' "$RUNNER_TEMP/recipe.log" \
             || { echo "::error::not exactly 3 recipe tests ran; if you added or renamed one, change this count"; exit 1; }
