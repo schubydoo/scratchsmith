@@ -325,6 +325,42 @@ esac"#;
     );
 }
 
+// TASK-758: the JSON report holds a warning as it was made, so the names in it are escaped there.
+#[test]
+fn a_module_in_the_build_information_cannot_forge_a_line_of_a_warning() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let go = format!(
+        r#"case "$1" in
+env) printf '{{"GOHOSTOS":"linux","GOHOSTARCH":"amd64","GONOSUMDB":"*"}}' ;;
+install) cp '{}' "$GOBIN/b" ;;
+version) printf 'x: go1.24.7\n\tpath\ta.com/b\n\tmod\ta.com/b\rforged\tv1\033[2J\n\tdep\ta.com/d\rforged\n' ;;
+esac"#,
+        fixture.display()
+    );
+    let out = scratchsmith()
+        .args(["pack", "go", "a.com/b@v1.0.0", "--packages", "none"])
+        .args(["--format", "json", "-n", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings: Vec<_> = report["warnings"].as_array().unwrap().iter().collect();
+    for says in [
+        r"did not check a.com/b\rforged@v1\u{1b}[2J (",
+        r"did not check a.com/d\rforged, a module that a.com/b\rforged uses",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.as_str().unwrap().contains(says)),
+            "{says}: {warnings:?}"
+        );
+    }
+}
+
 // TASK-696: `go env` is a tool's output too.
 #[test]
 fn the_host_in_go_env_cannot_forge_a_line() {

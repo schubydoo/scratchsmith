@@ -424,7 +424,8 @@ pub fn fetch_go(spec: &SourceSpec, cgo: Cgo) -> Result<Fetched> {
             "the Go checksum database did not check {}@{} (GOSUMDB is off, or GONOSUMDB or \
              GOPRIVATE matches it or holds a pattern scratchsmith cannot read), so nothing \
              checked the module against a public record",
-            info.module, info.version
+            escape_if_line_breaking(&info.module),
+            escape_if_line_breaking(&info.version)
         ));
     }
     warnings.extend(unchecked_deps(&env, &info.module, &info.deps));
@@ -691,16 +692,18 @@ fn unchecked_deps(env: &GoEnv, module: &str, deps: &[String]) -> Option<String> 
         .filter(|dep| !sumdb_checks(env, dep))
         .map(String::as_str)
         .collect();
+    let module = escape_if_line_breaking(module);
+    let names = unchecked.join(", ");
+    let names = escape_if_line_breaking(&names);
     match unchecked.as_slice() {
         [] => None,
-        [one] => Some(format!(
-            "the Go checksum database did not check {one}, a module that {module} uses \
+        [_] => Some(format!(
+            "the Go checksum database did not check {names}, a module that {module} uses \
              (GONOSUMDB or GOPRIVATE matches it, or holds a pattern scratchsmith cannot read)"
         )),
-        many => Some(format!(
+        _ => Some(format!(
             "the Go checksum database did not check these modules that {module} uses \
-             (GONOSUMDB or GOPRIVATE matches them, or holds a pattern scratchsmith cannot read): {}",
-            many.join(", ")
+             (GONOSUMDB or GOPRIVATE matches them, or holds a pattern scratchsmith cannot read): {names}"
         )),
     }
 }
@@ -1278,6 +1281,19 @@ func main() {
         assert_eq!(
             unchecked_deps(&env("off", "", ""), "ex.com/m", &deps(&["corp.com/a"])),
             None
+        );
+        // TASK-758: a control character in any of the names is escaped.
+        let hostile = deps(&["corp.com/a\n", "corp.com/b\u{202e}"]);
+        let one = unchecked_deps(&corp, "ex.com/m\r", &hostile[..1]).unwrap();
+        assert!(
+            one.contains(r"check corp.com/a\n, a module that ex.com/m\r uses"),
+            "{one:?}"
+        );
+        let many = unchecked_deps(&corp, "ex.com/m\r", &hostile).unwrap();
+        assert!(many.contains(r"modules that ex.com/m\r uses"), "{many:?}");
+        assert!(
+            many.ends_with(r": corp.com/a\n, corp.com/b\u{202e}"),
+            "{many:?}"
         );
     }
 
