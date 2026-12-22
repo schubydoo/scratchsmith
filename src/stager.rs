@@ -483,7 +483,8 @@ pub fn stage_added_files_as(
 ///
 /// # Errors
 ///
-/// As [`stage_added_files`]. Also fails when a link in `root` leads a source to copy outside it.
+/// As [`stage_added_files`]. A link that is followed in `root` to a target not in `root` counts as a
+/// source that cannot be read. A source link that `mode` keeps or skips is not followed.
 pub fn stage_added_files_in(
     dest: &Path,
     files: &[AddFile],
@@ -765,8 +766,9 @@ const LOCALE_ROOT: &str = "/usr/lib/locale";
 ///
 /// # Errors
 ///
-/// Fails on a name that is empty or a path, on a locale that is already in `dest`, and when the
-/// copy or `localedef` fails.
+/// Fails on a name that is empty or a path, on a locale that is already in `dest`, on a name that
+/// has no character map, unless that locale is already compiled, and when the copy or `localedef`
+/// fails.
 pub fn stage_locales(dest: &Path, locales: &[String]) -> Result<()> {
     stage_locales_in(dest, locales, Path::new("/")).map(drop)
 }
