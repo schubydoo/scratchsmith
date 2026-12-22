@@ -90,8 +90,9 @@ impl SmokeOutcome {
 // `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
 // only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
 // The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
-// So the strong form wins, wherever it stands. Only the last 64 KiB are kept, and one long name can
-// push the strong form out, so in a full buffer the weak form proves nothing.
+// So in the kept output the strong form wins. Only the last 64 KiB are kept, and one long name can push
+// the strong form out, so in a full buffer the weak form proves nothing. A refusal with over 64 KiB
+// of other loader lines after it still passes (TASK-776).
 fn version_refused(stderr: &str) -> bool {
     let cut = stderr.len() >= crate::proc::STDERR_KEPT;
     stderr.contains("not found (required by")
@@ -406,6 +407,14 @@ mod tests {
         let kept = &long[long.len() - crate::proc::STDERR_KEPT..];
         assert!(!kept.contains(": version `"));
         assert!(outcome(Some(1), kept).loader_failed());
+        // One byte less is no full buffer, and a full one with no such message proves nothing.
+        let room = crate::proc::STDERR_KEPT - weak.len();
+        for (fill, failed) in [(room - 1, false), (room, true)] {
+            let stderr = format!("{weak}{}", "x".repeat(fill));
+            assert_eq!(outcome(Some(0), &stderr).loader_failed(), failed, "{fill}");
+        }
+        let chatty = "x".repeat(crate::proc::STDERR_KEPT);
+        assert!(!outcome(Some(0), &chatty).loader_failed());
     }
 
     #[test]

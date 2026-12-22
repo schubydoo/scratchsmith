@@ -933,7 +933,9 @@ These results fail the pack, because the binary did not start:
 
 - a library or the loader is missing
 - the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
-  A `weak version` in that message does not stop the program, so it does not count.
+  A `weak version` in that message does not stop the program, so it does not count. But if the run
+  prints about 64 KiB or more on standard error, scratchsmith keeps only the end of it and cannot
+  rule out a refusal. Then a `weak version` in the kept part fails the pack too.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
 - the run exits with code 126 or 127, which shells use for a command that did not run
