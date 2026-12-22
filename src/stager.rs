@@ -1041,7 +1041,8 @@ fn copy_dir_from(
 /// What the default-include step added, and what it could not find.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IncludeReport {
-    /// Image paths added (nsswitch, NSS modules, CA bundle).
+    /// The files added: the image paths of nsswitch.conf, passwd and group, and the path that each
+    /// NSS module was read from (under `--sysroot`, with the root's prefix).
     pub staged: Vec<PathBuf>,
     /// Best-effort items that were absent on the host — surfaced, never silently skipped.
     pub warnings: Vec<String>,
@@ -4815,7 +4816,8 @@ mod tests {
 
     // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
     // no file, folder or link outside the output folder, also when links staged earlier are on
-    // the way, and each link it makes is relative and ends inside. The names are pseudo-random with a fixed seed, so a failure repeats.
+    // the way, and each link it makes is relative and ends inside. The names are pseudo-random with
+    // a fixed seed, so a failure repeats.
     #[test]
     fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
         const PARTS: [&str; 14] = [

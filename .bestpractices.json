@@ -133,7 +133,7 @@
   "static_analysis_often_status": "Met",
   "static_analysis_often_justification": "Static analysis runs on every pull request and push, plus scheduled Scorecard and CodeQL runs.",
   "dynamic_analysis_status": "Met",
-  "dynamic_analysis_justification": "Continuous fuzzing runs via ClusterFuzzLite: cargo-fuzz targets for the untrusted-ELF parsing (`resolver::parse_elf_info`) and hardening (`lint`) paths, run on pull requests (code-change mode) and on a batch schedule every other day.",
+  "dynamic_analysis_justification": "Continuous fuzzing runs via ClusterFuzzLite: cargo-fuzz targets for the parsers of untrusted input (ELF files, image archives, registry responses, and the output of package managers and Go), listed in fuzz/README.md, run on pull requests (code-change mode) and on a batch schedule every other day.",
   "dynamic_analysis_unsafe_status": "Met",
   "dynamic_analysis_unsafe_justification": "The fuzz targets build with AddressSanitizer, and the code is memory-safe Rust with no `unsafe` anywhere in its source, so memory-safety defect classes are guarded both at compile time and during fuzzing.",
   "dynamic_analysis_enable_assertions_status": "Met",

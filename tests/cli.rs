@@ -1439,7 +1439,7 @@ fn diff_identical_dirs_report_no_changes() {
 #[test]
 fn pack_deny_gate_fails_when_library_present() {
     // `id` links libc, so `--deny libc.so.6` must fail the pack (a CI policy gate). Uses the
-    // daemonless -n -o sink — the policy check runs before staging, so no Docker is needed.
+    // daemonless -n -o sink, so no Docker is needed.
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;

@@ -1,6 +1,6 @@
 # Fuzzing
 
-Scratchsmith fuzzes every entry point that parses untrusted external bytes. The `fuzz/`
+Scratchsmith fuzzes the main entry points that parse untrusted external bytes. The `fuzz/`
 crate is a member of the root workspace and shares its `Cargo.lock`. It is not a default
 member, so the main build never compiles it. Run a target with cargo-fuzz on nightly, from the
 `fuzz/` folder:
@@ -24,7 +24,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
 | `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Some `DT_NEEDED` and `--include` names start with `$ORIGIN`. Asserts that no hint, no `$PLATFORM` error and no text that names the missing libraries (`Resolution::missing_for_display`) holds a character that breaks a line. Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks, the compression sniff, and the guard that follows tar's reading to bound its meta entries and count every byte read. |
-| `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick among the images of the index and of a nested index. The platform comes from the descriptor or from the image config. The pick skips an absent image of another platform. It refuses no match, several matches, and an absent image that matches or names no platform. Asserts that a pick applies the one image that matches, and fails when none or several do. For the first image, any error passes, and after a success it compares only the number of files. Which platform names mean the same comes from scratchsmith's own table (`Platform::matches`), so a wrong alias there goes unseen. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. Structured input. |
+| `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick among the images of the index and of a nested index. The platform comes from the descriptor or from the image config. The pick skips an absent image of another platform. It fails on no match, on several matches, and on an absent image that matches or names no platform. Asserts that a pick applies the one image that matches, and fails when none or several do. For the first image, any error passes, and after a success it compares only the number of files. Which platform names mean the same comes from scratchsmith's own table (`Platform::matches`), so a wrong alias there goes unseen. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers, the check against rpm's header limits, and the field reads. |
 | `rpm_rows` | `rpm::row_fields` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a line is a row if, and only if, it has six fields and a number as the epoch. Also asserts that each value equals its field, with the epoch compared as a number. The source package name must be the last field without the version, the release and the suffix, or the whole field when it has another form. |
@@ -48,8 +48,8 @@ routes. A library with `no_facts` set has the ELF magic and no scripted facts. W
 refusal of a library that is not an ELF. The target's own loader, `/lib64/ld-fuzz.so.2`, has
 no facts unless `interp_core` gives it some. So `place_interp` alone makes the PT_INTERP read
 fail before the walk starts. Its line-break assertions exercise the search-path entry in the
-`$PLATFORM` error, and the `DT_NEEDED` strings in the missing-library text with the paths built
-from them. They do not exercise the name of a real file, because every file name that the target
+`$PLATFORM` error, and the `DT_NEEDED` and `--include` names in the hints and in the
+missing-library text, with the paths built from them. They do not exercise the name of a real file, because every file name that the target
 creates is a safe one.
 
 With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1`, so the same graph runs
@@ -137,5 +137,5 @@ API change that breaks a target, or a new clippy hit, fails a required check. Ru
 locally:
 
 ```sh
-cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
+RUSTFLAGS="-D warnings" CFLAGS=-O1 cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
 ```
