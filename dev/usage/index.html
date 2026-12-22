@@ -2865,6 +2865,10 @@ one. When that first entry is itself an image index, <code>unpack</code> exits <
 <code>--platform</code>. To unpack one image of a multi-arch archive, name its platform:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>scratchsmith<span class="w"> </span>unpack<span class="w"> </span>--platform<span class="w"> </span>linux/arm64<span class="w"> </span>app.oci.tar<span class="w"> </span>./rootfs
 </code></pre></div>
+<p>With Docker's containerd image store, a <code>docker save</code> archive of a multi-arch image needs
+<code>--platform</code>. Its index lists every platform of the image, but the archive holds only the images
+that were on the host. <code>unpack</code> skips a missing image if its index entry names another platform. If
+the entry matches the platform that you ask for, or names no platform, <code>unpack</code> exits <code>1</code>.</p>
 <p><code>--platform</code> takes <code>os/arch</code> or <code>os/arch/variant</code>. It reads each image's platform from the
 index (as <code>pack --oci-archive</code> writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image
