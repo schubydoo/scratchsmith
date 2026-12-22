@@ -876,25 +876,28 @@ workflow, <code>release-binaries.yml</code>, which signs the provenance with its
 workflow that calls it can't add steps to its jobs. <code>--signer-workflow</code> checks for that identity, so
 a provenance signed by any other workflow in the repository fails the check. v2.2.0 is the first
 release built this way. v2.1.0 and older carry Build Level 2 provenance, signed by
-<code>knope-release.yml</code>. For those, leave out <code>--signer-workflow</code>.</p>
+<code>knope-release.yml</code>. For those, leave out <code>--signer-workflow</code>. <code>--source-ref</code> accepts only a run on
+the <code>main</code> branch, where every release is built, so keep it for every version. It needs <code>gh</code> 2.68.0
+or newer.</p>
 <p>The Build Level 3 provenance covers the tarballs and the SBOM, not the GHCR image. The image packs
 the same release binaries. It carries its own cosign signature, which the <code>cosign verify</code> command
 below checks, and BuildKit provenance and SBOM attestations in the registry, which are not Level 3.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># SLSA Build L3 provenance — the simplest, ref-agnostic check</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># SLSA Build L3 provenance, from the release workflow on main</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># Checksums signature (one cosign signature covers every tarball through its hash)</span>
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>cosign<span class="w"> </span>verify-blob<span class="w"> </span>checksums.txt<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span>--bundle<span class="w"> </span>checksums.txt.sigstore.json<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@refs/heads/main$'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
-<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>sha256sum<span class="w"> </span>-c<span class="w"> </span>--ignore-missing<span class="w"> </span>checksums.txt<span class="w">   </span><span class="c1"># then check the hashes of the files you downloaded</span>
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># The signed GHCR image</span>
-<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v&lt;ver&gt;'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--source-ref<span class="w"> </span>refs/heads/main
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="c1"># Checksums signature (one cosign signature covers every tarball through its hash)</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>cosign<span class="w"> </span>verify-blob<span class="w"> </span>checksums.txt<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--bundle<span class="w"> </span>checksums.txt.sigstore.json<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">'^https://github\.com/schubydoo/scratchsmith/\.github/workflows/knope-release\.yml@refs/heads/main$'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>sha256sum<span class="w"> </span>-c<span class="w"> </span>--ignore-missing<span class="w"> </span>checksums.txt<span class="w">   </span><span class="c1"># then check the hashes of the files you downloaded</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="c1"># The signed GHCR image</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/schubydoo/scratchsmith:&lt;ver&gt;<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">  </span>--certificate-identity<span class="w"> </span><span class="s1">'https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/tags/v&lt;ver&gt;'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 <p>The image check accepts only the release workflow at the <code>v&lt;ver&gt;</code> tag. <code>&lt;ver&gt;</code> can be a
 pre-release such as <code>2.6.0-rc.1</code>: its image is signed at its own <code>v2.6.0-rc.1</code> tag and gets only
@@ -912,7 +915,8 @@ use the <code>vX.Y.Z</code> pattern above. Like <code>:latest</code>, they move 
 of fetching it from GitHub, pass it with <code>--bundle</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>attestation<span class="w"> </span>verify<span class="w"> </span>scratchsmith-v&lt;ver&gt;-linux-amd64.tar.gz<span class="w"> </span>--repo<span class="w"> </span>schubydoo/scratchsmith<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>--bundle<span class="w"> </span>scratchsmith.intoto.jsonl<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--signer-workflow<span class="w"> </span>schubydoo/scratchsmith/.github/workflows/release-binaries.yml<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>--source-ref<span class="w"> </span>refs/heads/main
 </code></pre></div>
 <p><code>gh</code> still fetches Sigstore's trusted root. For a machine with no network, save it first on one
 that has it, with <code>gh attestation trusted-root &gt; trusted_root.jsonl</code>, and add
@@ -959,7 +963,8 @@ OIDC identity of whoever ran <code>--sign</code>. Verify with the identity and i
 <p>For a terminal login with another provider, the identity is still your email, and the issuer is
 that provider's. Sigstore's <a href="https://docs.sigstore.dev/quickstart/verification-cheat-sheet/">verification cheat sheet</a>
 lists them. In CI, <code>--certificate-identity-regexp</code> lets one check hold for every branch or tag
-of the workflow.</p>
+of the workflow. To accept only one branch, put its ref and a <code>$</code> after the <code>@</code>, as in
+<code>release\.yml@refs/heads/main$</code>.</p>
 <h3 id="with-scratchsmith-verify">With <code>scratchsmith verify</code><a class="headerlink" href="#with-scratchsmith-verify" title="Permanent link">&para;</a></h3>
 <p><code>scratchsmith verify</code> runs both checks below with cosign (cosign must be installed). It takes
 cosign's names for the identity and issuer flags:</p>

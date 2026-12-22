@@ -554,10 +554,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-that-exits-with-code-125-the-program-possibly-did-not-start" class="md-nav__link">
+  <a href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --smoke run that exits with code 125: the program possibly did not start
+        A --smoke run that exits with code 125: the engine does not say that the program started
       
     </span>
   </a>
@@ -1101,6 +1101,34 @@
     <span class="md-ellipsis">
       
         An image that makes more files, or longer paths, than any image holds
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-scratchsmith-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scratchsmith release
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A scratchsmith release">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-checksumstxt-signed-from-another-branch-than-main" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A checksums.txt signed from another branch than main
       
     </span>
   </a>
@@ -1431,10 +1459,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#a-smoke-run-that-exits-with-code-125-the-program-possibly-did-not-start" class="md-nav__link">
+  <a href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A --smoke run that exits with code 125: the program possibly did not start
+        A --smoke run that exits with code 125: the engine does not say that the program started
       
     </span>
   </a>
@@ -1989,6 +2017,34 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#a-scratchsmith-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A scratchsmith release
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A scratchsmith release">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-checksumstxt-signed-from-another-branch-than-main" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A checksums.txt signed from another branch than main
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2105,8 +2161,7 @@ and what you write instead.</p>
 open.</p>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The next major version refuses it, or
-changes its result as the table says.</p>
+standard error, and exits with the same code as before. The table says what 3.0 does instead.</p>
 <p>Version 2.0.0 removed the 1.x deprecations, and the list <a href="#removed-in-200">Removed in 2.0.0</a>
 names each one. This table shows the input shapes that are deprecated now.</p>
 <table>
@@ -2144,10 +2199,10 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td>A uid, such as <code>65532</code>, or no <code>user</code> at all for the non-root default</td>
 </tr>
 <tr>
-<td><a href="#smoke-exit-125">A <code>--smoke</code> run that exits with code 125</a></td>
+<td><a href="#smoke-exit-125">A <code>--smoke</code> run that exits with code 125</a> when the container did not start, or when the engine gives no clear answer</td>
 <td>2.6.0</td>
 <td>Fails the pack</td>
-<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (<code>--cmd</code>) can pack without <code>--smoke</code></td>
+<td>Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change</td>
 </tr>
 <tr>
 <td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned that a file will not start</a>, such as an <code>--add-binary</code> file</td>
@@ -2216,11 +2271,13 @@ image's passwd, finds none, and does not start the container, so the pack does n
 </details>
 <details id="smoke-exit-125">
 <summary>
-<h3 id="a-smoke-run-that-exits-with-code-125-the-program-possibly-did-not-start">A <code>--smoke</code> run that exits with code 125: the program possibly did not start<a class="headerlink" href="#a-smoke-run-that-exits-with-code-125-the-program-possibly-did-not-start" title="Permanent link">&para;</a></h3>
+<h3 id="a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started">A <code>--smoke</code> run that exits with code 125: the engine does not say that the program started<a class="headerlink" href="#a-smoke-run-that-exits-with-code-125-the-engine-does-not-say-that-the-program-started" title="Permanent link">&para;</a></h3>
 </summary>
-<p>docker, podman and nerdctl exit with code 125 when they cannot run the image at all, so a
-smoke run that exits 125 may not have started the program. A program can also exit 125 itself,
-and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the pack.</p>
+<p>docker and podman exit with code 125 when they cannot run the image at all. A program can also
+exit 125 itself, and the code alone cannot tell the two apart. Since 2.7.0, scratchsmith asks the
+engine whether the container started. If it did, the 125 is the program's own: the smoke run
+passes with no warning, in 3.0 too. If it did not, or if the engine gives no clear answer,
+scratchsmith warns, and 3.0 fails the pack.</p>
 </details>
 <details id="smoke-version-gap">
 <summary>
@@ -2229,12 +2286,13 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 <p><code>pack</code> warns that a file will not start when the image lacks one of these:</p>
 <ul>
 <li>a glibc or libstdc++ version that the file needs</li>
-<li>the file that the loader opens for a library needed as <code>$ORIGIN/&lt;name&gt;</code></li>
+<li>the file that the loader opens for a library needed as <code>$ORIGIN/&lt;name&gt;</code>, if <code>pack</code> found that
+  library in a directory that is itself named <code>$ORIGIN</code></li>
 </ul>
-<p>If that file is the binary, or a library it loads, the pack
-<a href="#smoke-run-whose-loader-refused-a-library-version">already fails <code>--smoke</code></a>, because the loader
-refuses to start it. The program may never load or run an <code>--add-binary</code> file, an <code>--include</code>
-library, or a library that only one of those loads, so the smoke run only warns until 3.0.</p>
+<p>If that file is the program that the smoke run starts, or a library that it loads at the start, the
+pack <a href="#smoke-run-whose-loader-refused-a-library-version">already fails</a>, because the loader refuses it.
+Otherwise, a smoke run that passes only warns until 3.0. That can be an <code>--add-binary</code> file, an
+<code>--include</code> library, or the binary itself when <code>--entrypoint</code> starts another program.</p>
 </details>
 <details id="upx-with-sbom-or-scan">
 <summary>
@@ -2285,9 +2343,8 @@ the exit code stays the same.</p>
 <p>Some input was the attack itself, and one flag pair made a gate pass what it never checked.
 COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 That rule covers only input that no working image (for the flag pair, no working gate) depends on.
-This section lists each case.</p>
-<p>Each case says what the old versions did, and what scratchsmith does now. The cases are in six
-groups, by what you gave to scratchsmith:</p>
+Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+seven groups, by what the case is about:</p>
 <table>
 <thead>
 <tr>
@@ -2326,6 +2383,11 @@ groups, by what you gave to scratchsmith:</p>
 <td><a href="#the-layers-that-unpack-applies">The layers that <code>unpack</code> applies</a></td>
 <td><code>unpack</code></td>
 <td>Compression, tar entries, PAX records, whiteouts, limits on size and count</td>
+</tr>
+<tr>
+<td><a href="#a-scratchsmith-release">A scratchsmith release</a></td>
+<td>The GitHub Action, <code>install.sh</code></td>
+<td>The signature on <code>checksums.txt</code></td>
 </tr>
 </tbody>
 </table>
@@ -2443,6 +2505,7 @@ release is under each of them, with the part that changed.</p>
 <li>Through 2.6.5:<ul>
 <li><a href="#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs</a>:
   the check of the NSS modules</li>
+<li><a href="#checksums-signed-from-another-branch">A <code>checksums.txt</code> signed from another branch than <code>main</code></a></li>
 </ul>
 </li>
 </ul>
@@ -2460,8 +2523,7 @@ that glibc loads by name to look up users and hosts.</p>
 FIFO waited forever for a writer, or read a writer's stream with no end. Now <code>pack</code> and <code>graph</code>
 refuse such a library before they open it, and exit <code>1</code>. No library is a FIFO, so no working
 image depends on one.</p>
-<p><code>pack</code> also stages the NSS modules, the plugins that glibc loads by name to look up users and
-hosts. glibc loads them from libc's directory
+<p><code>pack</code> also stages the NSS modules from libc's directory
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code>, as <code>--nss</code> selects). Through 2.5.0,
 <code>pack</code> copied whatever sat at those names. Now a module that is not a regular file refuses the
 pack in the same way.</p>
@@ -2589,8 +2651,8 @@ three writes: a rewrite to the same length within the granularity of the modific
 writer that sets the modification time back, and a write through a shared memory map whose time
 update has not landed yet.</p>
 <p>The checks: through 2.6.1, the <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and
-the library version check read each library again by its path. A swap after the walk made them
-judge a file that did not ship. Now they use what the resolver read of each library, and the
+the library version check (glibc only) read each library again by its path. A swap after the walk
+made them judge a file that did not ship. Now they use what the resolver read of each library, and the
 library version check also its read of the loader. So a pack whose check passed on a swapped file
 now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
 again too. With libc and the modules all swapped for files of another architecture, <code>pack</code> staged
@@ -2652,9 +2714,8 @@ the kernel does, so a link such as <code>lib -&gt; libc.so.6/</code> now fails, 
 <p>The stager: as in 2.6.0, the stager copies the file that the resolver's read held open. Past 256
 held files, or fewer under a low <code>ulimit -n</code>, it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
-inside it too: the NSS modules, the locale files, the loader's check of its machine and each
-<code>--add-file</code> source. Since 2.6.2, so does the read of an <code>--add-file</code> link that <code>--symlinks</code>
-keeps.</p>
+inside it too: the NSS modules, the locale files and each <code>--add-file</code> source. Since 2.6.2, so does
+the read of an <code>--add-file</code> link that <code>--symlinks</code> keeps.</p>
 <p>Who can do this: a swap in the root before one of these reads needs someone else who can write the
 root while <code>pack</code> runs, so no working pack depends on it.</p>
 <p>A kept link with no swap: through 2.6.1, scratchsmith also read a kept link through the host
@@ -3147,6 +3208,16 @@ layer could make those records many times its size.</p>
 <li>setuid, setgid and restricted directory paths and hard link names over 64 MiB in all</li>
 </ul>
 <p>A layer whose entries alone pass the first limit is refused before it changes anything.</p>
+</details>
+<h3 id="a-scratchsmith-release">A scratchsmith release<a class="headerlink" href="#a-scratchsmith-release" title="Permanent link">&para;</a></h3>
+<details id="checksums-signed-from-another-branch">
+<summary>
+<h4 id="a-checksumstxt-signed-from-another-branch-than-main">A <code>checksums.txt</code> signed from another branch than <code>main</code><a class="headerlink" href="#a-checksumstxt-signed-from-another-branch-than-main" title="Permanent link">&para;</a></h4>
+</summary>
+<p>Through 2.6.5, the GitHub Action and <code>install.sh</code> (where cosign is installed) accepted a
+<code>checksums.txt</code> that the release workflow signed on any branch. Now they refuse one that was not
+signed on <code>main</code>. Every release so far was signed there, so no working install depends on another
+branch.</p>
 </details>
 <h2 id="removed-in-200">Removed in 2.0.0<a class="headerlink" href="#removed-in-200" title="Permanent link">&para;</a></h2>
 <p>This list shows what version 2.0.0 changed. Most inputs in it now fail, and one gets a new
