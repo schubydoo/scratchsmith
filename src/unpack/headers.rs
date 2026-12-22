@@ -1,5 +1,5 @@
 //! Refuse a tar entry whose header a Go-based container runtime reads another way than the tar
-//! crate does.
+//! crate does, and read an entry's owner as that runtime does.
 
 use super::limits::{escape_tar_err, shown, SHOWN_MAX};
 use anyhow::{bail, Context, Result};
@@ -150,6 +150,35 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
         .ok()
         .and_then(|d| u64::from_str_radix(d, 8).ok())
         .map(u64::cast_signed)
+}
+
+// The owner (uid, gid) that Docker gives the entry's file. A PAX record wins over the header field,
+// the last one if it is repeated, where tar takes the first. `None` where this cannot tell: the
+// value does not parse, the ID is -1, or the last record is empty, so that Go keeps the header's
+// value, which tar may have overwritten. For the same reason, a header field that Go refuses goes
+// unseen beside a PAX record that parses.
+pub(super) fn go_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<(Option<u32>, Option<u32>)> {
+    let old = e.header().as_old();
+    let (mut uid, mut gid) = (go_numeric(&old.uid), go_numeric(&old.gid));
+    if let Some(exts) = e.pax_extensions().map_err(escape_tar_err)? {
+        for ext in exts.flatten() {
+            let id = match ext.key_bytes() {
+                b"uid" => &mut uid,
+                b"gid" => &mut gid,
+                _ => continue,
+            };
+            *id = ext.value().ok().and_then(|v| v.parse().ok());
+        }
+    }
+    Ok((uid.and_then(chowned_id), gid.and_then(chowned_id)))
+}
+
+// The ID that a file has after a runtime passes `id` to lchown, which keeps the low 32 bits. All of
+// them set (-1) leaves the owner as it was, so `None`.
+fn chowned_id(id: i64) -> Option<u32> {
+    u32::try_from(id & 0xffff_ffff)
+        .ok()
+        .filter(|&low| low != u32::MAX)
 }
 
 // PAX records and GNU long names that tar and Go resolve differently (TASK-314): tar takes the
