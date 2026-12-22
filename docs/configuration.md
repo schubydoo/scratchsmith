@@ -135,9 +135,9 @@ source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo-confine = true            # confine that build (Linux 6.7 or later)
 ```
 
-A source on the command line replaces the whole `[fetch]` table. So pass `--cgo`, and
-`--cgo-confine` if you use it. With only `--cgo`, the build is not confined, and the pack warns if
-the table sets `cgo-confine`.
+A source on the command line replaces the whole `[fetch]` table. If the table sets `cgo` and you
+still want it, pass `--cgo`, and `--cgo-confine` to confine the build. With only `--cgo`, the build
+is not confined, and the pack warns if the table sets `cgo-confine`.
 
 ## Profiles
 

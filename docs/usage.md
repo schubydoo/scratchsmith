@@ -355,8 +355,8 @@ runtime that reads only the OCI image config ignores the healthcheck.
 
 `--user` warns when the image runs as root: `root`, uid `0` in any spelling such as `00`, or an
 empty uid such as `:1000`. An empty uid, or one of only whitespace, is deprecated, and 3.0
-refuses it. Docker does not start an image with a uid of only whitespace. See
-[Deprecations](deprecations.md#user-empty-uid).
+refuses it. Docker does not start an image with a uid of only whitespace. Write a uid such as
+`65532`, or leave `user` out. See [Deprecations](deprecations.md#user-empty-uid).
 
 Each `--env` and `--label` entry needs an `=`. An entry with no `=` is an error with exit code 2.
 To set an empty value, end the entry with `=`, as in `--label build=`. The image always sets
@@ -523,12 +523,12 @@ One image has one loader. The pack fails when the added file:
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
-host, and the loader reads it from the program's directory in the image. So the pack fails when a
-program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
-to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+host, and the loader reads it from the file's directory in the image. So the pack fails when a
+program or library that uses `$ORIGIN` is given a `DST` in another directory, and the message names
+the `DST` to use. Under `--sysroot DIR`, that is the file's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
-without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`SRC` gives too until 3.0. But there the file can fail to load, because its libraries are staged
+without the prefix. If one of the file's entries has `$ORIGIN` only after its start, such as
 `/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
@@ -1046,8 +1046,8 @@ same keys work in `scratchsmith.toml` as `deny` and `require`.
 
 If the packed image exceeds the `--max-size` limit, the pack fails:
 
-- The limit counts every file in the image before compression: the program, its libraries, the NSS
-  modules, the files that other flags add, and the `--packages image` records.
+- The limit counts every file in the image, before the layer is compressed: the program, its
+  libraries, the NSS modules, the files that other flags add, and the `--packages image` records.
 - Write it as `12MB`, `512KiB` or a bare byte count. K, M and G are ×1000, and Ki, Mi and Gi are
   ×1024. A decimal part, such as `1.5MB`, and the unit `B` work too. The unit ignores case.
 - A bad size or an unknown unit exits `2`.
@@ -1349,14 +1349,14 @@ scratchsmith pack --config scratchsmith.toml --profile arm64
 
 By default the libraries, the loader and the NSS modules come from the host's `/`. With
 `--sysroot DIR`, or the `sysroot` key, they come from under `DIR` instead, for example a glibc
-root you keep pinned for your builds:
+root you keep pinned for your builds. If `DIR` is not a directory, the command exits `2`.
 
 ```sh
 scratchsmith pack --sysroot /srv/glibc-2.39 ./app
 scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 ```
 
-- **Paths.** If `DIR` is not a directory, the command exits `2`. A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
+- **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
   `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
   An `--add-file` or `--add-binary` path under `DIR` is different. With no `DST`, it keeps its full
   host path until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place

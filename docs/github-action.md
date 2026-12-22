@@ -203,7 +203,7 @@ the `packages` input to `none`.
 | `nss` | `files,dns` | NSS modules to stage for glibc lookups, comma-separated: `files`, `dns`, or `none`. glibc only. See [Usage](usage.md#trim-the-nss-modules). |
 | `packages` | `report,sbom` | Where to record the distribution packages that own the bundled files, comma-separated: `report`, `sbom`, `image`, or `none`. See [Usage](usage.md#name-the-packages-behind-the-bundled-files). With a 1.x `version`, the default is `report`. |
 | `max-size` | | If the packed image exceeds this size, such as `25MB` or `512KiB`, the job fails. See [Usage](usage.md#limit-the-size-of-the-image). |
-| `deny` | | If a listed library ships, the pack fails. One per line. See [Usage](usage.md#gate-on-libraries). A match on every name, and on `add-binary` libraries, needs scratchsmith v2.6.0 or later. |
+| `deny` | | If a listed library ships, the pack fails. One per line. See [Usage](usage.md#gate-on-libraries). A match on every name, and on a library that you add with `add-binary` itself, needs scratchsmith v2.6.0 or later. |
 | `require` | | If a listed library does not ship, the pack fails. One per line, with the same scope as `deny`. |
 | `push` | | Tag the built image as this registry ref and `docker push` it. Needs a prior registry login. Not with `output`. See [the rules](#push). |
 | `args` | | Extra raw `pack` flags, split on whitespace (no quoting) and appended. See [the rules](#args). A `--config` file passed here runs its `[hooks]` commands on the runner. |
