@@ -137,6 +137,28 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. If
+something else puts an entry in the output directory before the copy, or changes a directory before
+the pack fills it, the pack fails. Another user who can write there can still change an entry once it
+is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
+two names is copied twice.
+
+The pack warns and stages in the output directory itself if it cannot make the private folder, or if
+one of these does not fit:
+
+- the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
+  file that they rewrite
+- with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
+  16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
+  that does not fit
+- the copy in the output directory
+
+This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
+directory.
+
+To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
+loader can miss a library found through `$ORIGIN`.
+
 ### Write an OCI archive
 
 Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -516,11 +538,15 @@ A static ELF, or a shared library, names no interpreter, so the interpreter chec
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the program's directory in the image. So the pack fails when a
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
-to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
-`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
-without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
-`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
+that it accepts. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+`--add-binary DIR/opt/tool:/opt/tool`. It is the path with the prefix if the image can load a
+library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`. It is also that
+path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
+
+This check accepts the path with the prefix for every program, and a bare `SRC` gives that path
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start,
+often with no warning that says so, or its pack can fail with `unresolved dependencies`, because its
+libraries belong at paths without the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -968,8 +994,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
-  started, but that object will not.
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a `$` token. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1377,7 +1403,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`.
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
+  `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
@@ -1605,7 +1632,8 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), the last line names it.
+tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
+lines come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -1629,6 +1657,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
+| `warnings` | For a glibc program, a line for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -2114,7 +2143,7 @@ and it drops the reports after the first failed write.
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
   registry is not the place for an image from every save.
-- `--no-build`. That sink stages into one directory, and a second pack into the same directory
+- `--no-build`. That sink writes into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
 - A program from a source (`pack go`, `pack github` or `[fetch]`). It has no file on the host to
@@ -2376,13 +2405,13 @@ object searches. See [Inspect the dependency graph](#inspect-the-dependency-grap
 scratchsmith graph --verbose ./app
 ```
 
-If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
-`graph` also gives the path that scratchsmith read. That path starts at the directory of the file
-that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
-starts at the directory where the loader finds that library, which can hold only a link to it. For
-a library path in a `--sysroot` root, absolute names included, the error gives the path as that
-root sees it, and names the root.
+If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
+`pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory. For an
+`--include`, that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`,
+the path starts at the directory where the loader finds that library, which can hold only a link to
+it. For a library path in a `--sysroot` root, absolute names included, the error gives the path as
+that root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
@@ -2482,7 +2511,7 @@ scratchsmith pack --format json --sbom --oci-archive app.tar ./app | jq .timings
 |---|---|
 | `fetch_ms` | Build or download the program (`pack go`, `pack github` or `[fetch]`) |
 | `resolve_ms` | Read the binary and resolve its libraries |
-| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, and the package lookup |
+| `stage_ms` | Build the root filesystem: libraries, loader, NSS modules (the plugins glibc uses to look up names), extras, added files, locales, strip and UPX, the package lookup, and the copy into `--output` |
 | `sbom_ms` | Generate the SBOM (`--sbom`) |
 | `scan_ms` | Scan for vulnerabilities (`--scan`) |
 | `deliver_ms` | Build the image and load it, write the archive, or push it |
@@ -2722,12 +2751,15 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 ### Temporary directories
 
-`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image, the archive it
-hands the engine, the rpm database for `--packages`, and the program of `pack go` or `pack github`.
-Only your user can open them (mode 0700, and 0600 for the archive), whatever your umask.
+`pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image or `--no-build`
+rootfs, the archive it hands the engine, the rpm database for `--packages`, and the program of
+`pack go` or `pack github`. Only your user can open them (mode 0700, and 0600 for the archive),
+whatever your umask. If there is no room, a `--no-build` pack
+[stages in the output directory](#stage-a-rootfs-directory-and-build-no-image).
 
 `pack github` also keeps the release file there, up to 500 MB, until it has taken the program out.
 That file has no name, so it is gone when scratchsmith ends, however it ends.
 
-If a signal ends scratchsmith, the directory of the program can stay behind: `scratchsmith-go-*` or
-`scratchsmith-github-*`. The second holds up to 2 GB. You can remove it.
+If a signal ends scratchsmith, its directories can stay behind, and so can an `--output` directory
+that is empty or partly filled. The directory of the program is `scratchsmith-go-*` or
+`scratchsmith-github-*`. The second holds up to 2 GB. You can remove what stayed behind.

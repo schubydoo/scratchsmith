@@ -1084,7 +1084,8 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
 }
 
 // `pack go example.com/m@v1.0.0 --cgo` with a Go root whose `go` is this shell script. The `go` on
-// PATH answers `go env` and the dry run, and leaves the rest to that one.
+// PATH answers `go env` and the dry run, and leaves the rest to that one. Not under Actions, where
+// scratchsmith's own stderr is a pipe to its filter, which a signal does not wait for (TASK-780).
 fn pack_with_go_root(tmp: &Path, script: &str) -> Command {
     let root = common::fake_tools_dir(&tmp.join("root"), &[("go", script)]);
     let bin = tmp.join("goroot/bin");
@@ -1101,7 +1102,8 @@ fn pack_with_go_root(tmp: &Path, script: &str) -> Command {
     );
     let mut pack = scratchsmith();
     pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
-        .env("PATH", fake_tools(tmp, &[("go", &go)]));
+        .env("PATH", fake_tools(tmp, &[("go", &go)]))
+        .env_remove("GITHUB_ACTIONS");
     pack
 }
 
@@ -1178,7 +1180,7 @@ fn terminate(pack: &std::process::Child) {
 // pipes on the way, so the build ends at once. It waits in a loop of its own: a `sleep` that the
 // signal meets before its exec would live on until the SIGKILL.
 #[test]
-fn a_signal_loses_no_output_of_a_confined_build() {
+fn a_signal_still_copies_the_last_output_of_a_confined_build() {
     use std::io::Read;
     use std::os::unix::process::ExitStatusExt;
     if !can_confine() {

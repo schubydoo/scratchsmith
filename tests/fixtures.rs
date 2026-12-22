@@ -467,6 +467,19 @@ fn a_needed_origin_path_opens_in_the_image() {
     // The loader does not read it from the working directory, so no --workdir is asked for.
     let report = run(scratchsmith().args(["pack", "--oci-archive", "app.tar", "app"]));
     assert!(!report.contains("working directory"), "{report}");
+    let graph = run(scratchsmith().args(["graph", "app"]));
+    assert!(!graph.contains("warning"), "{graph}");
+}
+
+// A `PATH` with a container engine, made in `dir`, that starts anything.
+fn path_with_an_engine_that_starts_anything(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    let engine = bin.join("docker");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
 // TASK-678. The resolver takes a file in a directory that is itself named `$ORIGIN`, which glibc
@@ -474,7 +487,6 @@ fn a_needed_origin_path_opens_in_the_image() {
 // loader does open.
 #[test]
 fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
-    use std::os::unix::fs::PermissionsExt;
     if !cc_available() {
         skip_required("no C compiler");
         return;
@@ -497,16 +509,7 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
     let written = "$ORIGIN/libfoo.so";
     run(Command::new("cc").args(["-shared", "-fPIC", "-o", written, "foo.c"]));
     run(Command::new("cc").args(["-o", "app", "main.c", written]));
-    // A container engine that starts anything.
-    let engine = dir.join("bin/docker");
-    std::fs::create_dir(dir.join("bin")).unwrap();
-    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
-    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        dir.join("bin").display(),
-        std::env::var("PATH").unwrap()
-    );
+    let path = path_with_an_engine_that_starts_anything(&dir);
 
     let here = dir.to_str().unwrap();
     let copy = format!("{here}/{written}:{here}/libfoo.so");
@@ -544,6 +547,24 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
             assert_eq!(stderr.contains(deprecated), warns && smokes, "{stderr}");
         }
     }
+    // TASK-741. The graph lists the file found as written, so it says what the loader opens.
+    let graph = |format: &str| {
+        run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["graph", "--format", format, "app"]))
+        .0
+    };
+    let want_graph = format!(
+        "{here}/app needs `$ORIGIN/libfoo.so`, which the loader in the image opens as \
+         \"{here}/libfoo.so\". The graph shows {here}/$ORIGIN/libfoo.so, found at the name as \
+         written"
+    );
+    let report: serde_json::Value = serde_json::from_str(&graph("json")).unwrap();
+    assert_eq!(report["warnings"], serde_json::json!([want_graph]));
+    let text = graph("text");
+    assert!(
+        text.ends_with(&format!("\nwarning: {want_graph}\n")),
+        "{text}"
+    );
     // The program starts, and the added file would not.
     std::fs::write(dir.join("plain.c"), "int main(void){return 0;}").unwrap();
     run(Command::new("cc").args(["-o", "plain", "plain.c"]));
@@ -555,6 +576,137 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
     assert_eq!(report["warnings"], serde_json::json!([want]));
     assert!(stderr.contains(deprecated), "{stderr}");
     assert!(stderr.contains(&want), "{stderr}");
+}
+
+// TASK-737. The same for the other tokens and places. The program does not start in the image, and
+// it starts once the image has the files that the warning names.
+#[test]
+fn a_needed_token_name_found_as_written_starts_with_the_files_the_warning_names() {
+    if !chroot_available() {
+        skip_required("no unprivileged user namespace for `unshare -r chroot`");
+        return;
+    }
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let absolute = format!("{}/abs/$LIB/libfoo.so", base.display());
+    for (case, name) in [
+        ("lib", "$LIB/libfoo.so"),
+        ("platform", "${PLATFORM}/libfoo.so"),
+        ("inside", "lib/$ORIGIN/libfoo.so"),
+        ("two", "$ORIGIN/$LIB/libfoo.so"),
+        ("glued", "$ORIGIN-x/libfoo.so"),
+        ("absolute", &absolute),
+        ("bare", "libfoo-$PLATFORM.so"),
+    ] {
+        let dir = base.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let run = |cmd: &mut Command| {
+            let out = cmd.current_dir(&dir).output().expect("run");
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{case}: {stderr}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            "int foo(void);int main(void){return foo();}",
+        )
+        .unwrap();
+        let lib = dir.join(name);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        let soname = format!("-Wl,-soname,{name}");
+        run(Command::new("cc")
+            .args(["-shared", "-fPIC", &soname, "-o"])
+            .arg(&lib)
+            .arg("foo.c"));
+        run(Command::new("cc")
+            .args(["-o", "app", "main.c", "-Wl,-rpath,$ORIGIN"])
+            .arg(&lib));
+        // The warnings of a pack, and whether the program starts in the image.
+        let pack = |out: &str, added: &[String]| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            cmd.args(["pack", "--format", "json", "-n", "-o", out, "app"]);
+            cmd.args(added.iter().flat_map(|file| ["--add-file", file]));
+            let report: serde_json::Value = serde_json::from_str(&run(&mut cmd)).unwrap();
+            let warnings = report["warnings"].as_array().unwrap().clone();
+            std::fs::create_dir_all(dir.join(out).join("proc")).unwrap();
+            let ran = in_rootfs(&dir.join(out), &dir.join("app")).output();
+            (warnings, ran.unwrap().status.code())
+        };
+        let (warnings, code) = pack("without", &[]);
+        assert_eq!(code, Some(127), "{case}: {warnings:?}");
+        assert_eq!(warnings.len(), 1, "{case}: {warnings:?}");
+        let warning = warnings[0].as_str().unwrap();
+        let start = format!("{}/app needs `{name}`, which the loader ", dir.display());
+        assert!(warning.starts_with(&start), "{warning}");
+        assert!(warning.contains("so it will not start"), "{warning}");
+        let place = if case == "bare" { "/usr/lib/" } else { "" };
+        let added: Vec<_> = warning.split('"').skip(1).step_by(2).collect();
+        let added: Vec<_> = added
+            .iter()
+            .map(|at| format!("{}:{place}{at}", lib.display()))
+            .collect();
+        let by_cpu = name.contains("PLATFORM") && cfg!(target_arch = "x86_64");
+        assert_eq!(added.len(), if by_cpu { 3 } else { 1 }, "{warning}");
+        assert_eq!(pack("with", &added), (vec![], Some(0)), "{case}");
+
+        // The loader reads a relative path from the working directory, and no other directory helps.
+        let args = ["pack", "--oci-archive", "app.tar", "--workdir", "/srv"];
+        let report = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .arg("app"));
+        assert!(!report.contains("Set --workdir"), "{case}: {report}");
+        let relative = ["lib", "platform", "inside"].contains(&case);
+        assert_eq!(report.contains("\"/srv/"), relative, "{case}: {report}");
+
+        let graph = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith")).args(["graph", "app"]));
+        let verb = if case == "bare" { "looks for" } else { "opens" };
+        let start = start.replace("the loader ", "the loader in the image ");
+        let line = format!("\nwarning: {start}{verb} as \"");
+        assert_eq!(graph.matches(&line).count(), 1, "{case}: {graph}");
+    }
+}
+
+// TASK-737. A file that only another CPU opens is no fault of the program that the smoke run just
+// started, so its warning adds no deprecation.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn a_library_missing_for_some_cpus_warns_and_the_smoke_run_still_counts() {
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let path = path_with_an_engine_that_starts_anything(&dir);
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    let written = "$PLATFORM/libfoo.so";
+    std::fs::create_dir(dir.join("$PLATFORM")).unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    let main = "int foo(void);int main(void){return foo();}";
+    std::fs::write(dir.join("main.c"), main).unwrap();
+    run(Command::new("cc").args(["-shared", "-fPIC", "-o", written, "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", written]));
+    let copy = format!("{}:/x86_64/libfoo.so", dir.join(written).display());
+    for (added, some_cpus) in [(&[][..], false), (&["--add-file", &copy], true)] {
+        let (report, stderr) = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .env("PATH", &path)
+            .args(["pack", "--smoke", "app"])
+            .args(added));
+        let there = "as \"/haswell/libfoo.so\" or \"/xeon_phi/libfoo.so\" on some CPUs, and the \
+                     image has no such file, so it will not start there";
+        assert_eq!(report.contains(there), some_cpus, "{report}");
+        assert_eq!(stderr.contains("is deprecated"), !some_cpus, "{stderr}");
+    }
 }
 
 // TASK-678. musl expands no token in a DT_NEEDED name: its loader opens the name as written.
@@ -1518,6 +1670,86 @@ fn a_library_needed_by_two_objects_packs_when_only_the_program_has_runpath() {
         .join(lib.strip_prefix("/").unwrap())
         .join("libfoo.so.1");
     assert_eq!(foos, vec![staged]);
+}
+
+// TASK-691. The kernel reads a relative PT_INTERP from the working directory, and scratchsmith from
+// its own. 2.x still packs such a program, says that 3.0 will not, and names the folder.
+#[test]
+fn a_relative_loader_path_is_deprecated_and_names_the_folder_it_was_read_from() {
+    let Some((_, glibc)) = glibc_fixture().filter(|_| cc_available()) else {
+        skip_required("no C compiler, or no glibc host");
+        return;
+    };
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    // The folder's name must not start a line of its own.
+    let (here, empty) = (base.join("a\nwarning: b"), base.join("empty"));
+    std::fs::create_dir_all(here.join("lib")).unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(base.join("main.c"), "int main(void){return 0;}").unwrap();
+    let main = base.join("main.c");
+    let scratchsmith = |dir: &Path, args: &[&str], app: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+        let out = cmd.args(args).arg(app).current_dir(dir).output().unwrap();
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    for (cc, name) in [
+        ("cc", glibc.as_str()),
+        ("musl-gcc", "/lib/ld-musl-x86_64.so.1"),
+    ] {
+        let file = Path::new(name).file_name().unwrap().to_str().unwrap();
+        let (loader, app) = (format!("lib/{file}"), here.join(cc));
+        std::fs::copy(name, here.join(&loader)).unwrap();
+        let built = Command::new(cc)
+            .arg(format!("-Wl,--dynamic-linker={loader}"))
+            .args([Path::new("-o"), &app, &main])
+            .status();
+        assert!(built.unwrap().success());
+        // The kernel's reading, from both folders.
+        assert!(Command::new(&app)
+            .current_dir(&here)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new(&app).current_dir(&empty).status().is_err());
+
+        let want = format!(
+            "warning: the loader path (PT_INTERP) `{loader}` is relative, so it was read from the \
+             current directory, {}/a\\nwarning: b. This is deprecated, and 3.0 will refuse such a \
+             program. Link it with an absolute loader path\n",
+            base.display()
+        );
+        let pack = ["pack", "--format", "json", "--oci-archive", "app.tar"];
+        for args in [&["graph"][..], &pack] {
+            let (code, _, stderr) = scratchsmith(&here, args, &app);
+            assert_eq!((code, &stderr), (Some(0), &want), "{args:?}");
+            let (code, _, stderr) = scratchsmith(&empty, args, &app);
+            let read = format!(
+                "\"{loader}\" (read from the current directory as \"{}/{loader}\")",
+                empty.display()
+            );
+            assert_eq!(code, Some(1), "{stderr}");
+            assert!(stderr.contains(&read), "{stderr}");
+            assert!(!stderr.contains("deprecated"), "{stderr}");
+        }
+        // The image has the loader under `/`, so another working directory does not reach it.
+        for (workdir, warns) in [("/", false), ("/srv", true)] {
+            let args = [&pack[..], &["--workdir", workdir]].concat();
+            let (code, report, stderr) = scratchsmith(&here, &args, &app);
+            assert_eq!(code, Some(0), "{stderr}");
+            let shown = report.contains("so the kernel reads it from the working directory");
+            assert_eq!(
+                report.contains("no such file under /srv. Drop --workdir"),
+                warns
+            );
+            assert_eq!(shown, warns, "{report}");
+        }
+    }
 }
 
 #[test]

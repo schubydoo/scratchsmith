@@ -1,5 +1,6 @@
-//! The usage-error type: a refusal of the command line that `main` exits 2 for. A leaf module,
-//! so the core modules can raise it without depending on `cli`.
+//! Error types that the code asks for by type: `UsageError`, a refusal of the command line that
+//! `main` exits 2 for, and `ToolFailed`, a tool that failed on the staged files. A leaf module, so
+//! the core modules can raise them without depending on `cli` or `pack`.
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
 /// clap cannot see, because it needs the config or the other flags. `main` exits 2 for it, the
@@ -28,9 +29,49 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
+/// The failure of a tool that writes in the staged tree (strip, upx or ldconfig). Such a tool gives
+/// the reason only in words, so `--no-build` asks the kernel if room was short, and can then run the
+/// pack again. So never mark the refusal of a gate, which must get no second run.
+#[derive(Debug)]
+pub(crate) struct ToolFailed(anyhow::Error);
+
+impl std::fmt::Display for ToolFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ToolFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// Mark `err` as [`ToolFailed`], with its text and causes kept. An I/O error stays as it is: it
+/// has its own reason, such as a tool that is not installed.
+pub(crate) fn tool_failed(err: anyhow::Error) -> anyhow::Error {
+    if err
+        .chain()
+        .any(<dyn std::error::Error>::is::<std::io::Error>)
+    {
+        return err;
+    }
+    ToolFailed(err).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_tool_keeps_its_text_and_causes() {
+        let marked = tool_failed(anyhow::anyhow!("inner").context("outer"));
+        assert!(marked.is::<ToolFailed>());
+        assert_eq!(format!("{marked:#}"), "outer: inner");
+        let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let absent = tool_failed(anyhow::Error::from(absent).context("strip not found"));
+        assert!(!absent.is::<ToolFailed>());
+    }
 
     #[test]
     fn a_marked_error_keeps_its_text_and_a_plain_one_is_not_usage() {

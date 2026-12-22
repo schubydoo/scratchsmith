@@ -4,13 +4,15 @@
 mod add_binary;
 mod glibc;
 mod locales;
+mod output;
 mod package_lookup;
 mod tag;
 mod target;
 
-use self::add_binary::add_binary_libs;
+use self::add_binary::{add_binary_libs, loadable_dsts};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
+use self::output::Output;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
 use self::tag::image_tag;
 use self::target::{refuse_for_sysroot, refuse_glibc_only_options, strip_program, tool_runs};
@@ -23,26 +25,28 @@ use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path.
+// Generate the SBOM of the staged rootfs if requested, returning its path. A rootfs that goes to
+// `output` has an SBOM that names that directory, not the private folder.
 fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
+    output: Option<&Output>,
 ) -> Result<Option<PathBuf>> {
-    match sbom {
-        Some(req) => {
-            let named = source.map(|s| (s.report.name.as_str(), s.report.version.as_str()));
-            supplychain::generate_sbom(rootfs, req.format, &req.path, named)?;
-            Ok(Some(req.path.clone()))
-        }
-        None => Ok(None),
+    let Some(req) = sbom else { return Ok(None) };
+    let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
+    match output {
+        Some(output) => output.sbom(rootfs, req, named)?,
+        None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
     }
+    Ok(Some(req.path.clone()))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
@@ -93,7 +97,7 @@ fn check_lib_policy(
     if require.is_empty() && deny.is_empty() {
         return Ok(());
     }
-    let mut present: std::collections::HashSet<String> = added.iter().cloned().collect();
+    let mut present: HashSet<String> = added.iter().cloned().collect();
     let mut name = |needed: &str| {
         present.insert(needed.to_string());
         if let Some((_, last)) = needed.rsplit_once('/') {
@@ -166,21 +170,30 @@ struct StagedRootfs {
     will_not_start: Vec<String>,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
-    /// See `origin_needs`. Every sink checks them once everything is staged.
-    origin_needs: Vec<OriginNeed>,
+    /// See `token_needs`. Every sink checks them once everything is staged.
+    token_needs: Vec<TokenNeed>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
     libc: Option<Libc>,
     /// The files staged so far that a package can own, as `(host path, image path)`.
     bundled: Vec<(PathBuf, PathBuf)>,
-    /// The one read of each `--add-binary` file, which `finish_staging` copies.
-    added: Vec<StartFile>,
+    /// What `finish_staging` needs of the added files.
+    added: Added,
     clock: Clock,
 }
 
+/// See `StagedRootfs::added`.
+struct Added {
+    /// The one read of each `--add-binary` file, which `finish_staging` copies.
+    binaries: Vec<StartFile>,
+    /// See `loadable_dsts`.
+    loadable: HashSet<PathBuf>,
+}
+
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
-/// with `build_rootfs`, so that is where the clock starts.
+/// with `build_rootfs`, so that is where the clock starts. `to_rootfs` can call it twice, and sets
+/// the start of the first.
 struct Clock {
     started: Instant,
     timings: Timings,
@@ -262,6 +275,7 @@ fn build_rootfs(
     };
     let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
+    let added = added_files(&start, added, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -313,7 +327,7 @@ fn build_rootfs(
         warnings,
         will_not_start,
         relative_needs: relative_needs(&resolution),
-        origin_needs: origin_needs(&resolution),
+        token_needs: token_needs(&resolution),
         interpreter,
         libc,
         bundled,
@@ -324,11 +338,12 @@ fn build_rootfs(
 
 // The DT_NEEDED names such as `lib/libx.so`, each with the image path of the object that needs
 // it. The resolver reads one from that object's directory, and the loader opens it from the
-// working directory. Not a name whose `$ORIGIN` it expands.
+// working directory. Not a name with a token that it expands.
 fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
     let needs = resolution.edges.iter().filter(|e| {
         e.declared
             && e.opened.is_none()
+            && e.expanded.is_empty()
             && !resolver::is_bare(&e.soname)
             && Path::new(&e.soname).is_relative()
     });
@@ -337,41 +352,95 @@ fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-// A DT_NEEDED name such as `$ORIGIN/libx.so`, with the image path of the object that needs it and
-// the paths that the loader can open it as.
-type OriginNeed = (PathBuf, String, Vec<PathBuf>);
+// A DT_NEEDED name with a token such as `$ORIGIN` or `$LIB`, whose file was found at the name as
+// written, for example in a directory that is itself named `$ORIGIN`. The loader expands the token,
+// so it does not open that file.
+struct TokenNeed {
+    // The image path of the object that needs it.
+    from: PathBuf,
+    name: String,
+    // The paths that the loader can open it as, in the image. A warning names the first `shown`:
+    // one, or each when the CPU decides which one the loader opens.
+    paths: Vec<PathBuf>,
+    shown: usize,
+}
 
-// The names whose file was found at the name as written, in a directory that is itself named
-// `$ORIGIN`. The loader expands the token, so it does not open that file.
-fn origin_needs(resolution: &resolver::Resolution) -> Vec<OriginNeed> {
+fn token_needs(resolution: &resolver::Resolution) -> Vec<TokenNeed> {
     let needs = resolution.opened_elsewhere();
     needs
-        .map(|(e, paths)| (resolution.image_path(&e.from), e.soname.clone(), paths))
+        .map(|(e, paths, shown)| TokenNeed {
+            from: (e.placed.clone()).unwrap_or_else(|| resolution.image_path(&e.from)),
+            name: e.soname.clone(),
+            paths,
+            shown,
+        })
         .collect()
 }
 
-// A warning for each of `needs` that the loader cannot open in the staged image.
-fn origin_warnings(needs: &[OriginNeed], dest: &Path) -> Vec<String> {
-    let absent = needs
-        .iter()
-        .filter(|(.., paths)| !paths.iter().any(|at| stager::opens_file(dest, at)));
+// A warning for each of `needs` that the loader cannot open in the staged image. The loader reads a
+// relative path from `workdir`, and looks a name with no `/` up on its search path. For such a name,
+// a file anywhere in the image counts. With each warning, whether it holds on every CPU.
+fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Vec<(String, bool)> {
+    let workdir = Path::new("/").join(workdir.unwrap_or("/"));
+    let is_bare = |at: &Path| resolver::is_bare(&at.to_string_lossy());
+    let opens = |at: &PathBuf| {
+        if is_bare(at) {
+            let mut files = crate::walk(dest).into_iter().filter_map(Result::ok);
+            files.any(|file| file.file_name() == at)
+        } else {
+            stager::opens_file(dest, &workdir.join(at))
+        }
+    };
     let mut warnings = Vec::new();
-    for (from, name, paths) in absent {
-        // Shown with no `..`, which --add-file refuses in DST.
-        let staged = stager::staged_path(dest, &paths[0], false).ok();
-        let at = staged
-            .as_deref()
-            .and_then(|host| host.strip_prefix(dest).ok())
-            .map_or_else(|| paths[0].clone(), |rel| Path::new("/").join(rel));
+    for need in needs {
+        let absent: Vec<_> = need.paths.iter().filter(|at| !opens(at)).collect();
+        let by_cpu = need.shown > 1;
+        let everywhere = absent.len() == need.paths.len();
+        if absent.is_empty() || !(by_cpu || everywhere) {
+            continue;
+        }
+        let bare = is_bare(&need.paths[0]);
+        let mut climbs = false;
+        let shown = absent[..need.shown.min(absent.len())].iter().map(|&at| {
+            if bare {
+                return at.clone();
+            }
+            // Shown with no `..`, which --add-file refuses in DST.
+            let at = workdir.join(at);
+            let staged = stager::staged_path(dest, &at, false).ok();
+            let staged = staged.as_deref().and_then(|p| p.strip_prefix(dest).ok());
+            climbs |= staged.is_none();
+            staged.map_or(at, |rel| Path::new("/").join(rel))
+        });
+        let shown: Vec<_> = shown
+            .map(|at| display::quoted(&at.to_string_lossy()))
+            .collect();
+        let (verb, place) = match (bare, climbs) {
+            (true, _) => ("looks for", "that name in /usr/lib"),
+            (false, false) => ("opens", "that path"),
+            // The loader's `..` needs the folder that it climbs out of.
+            (false, true) => (
+                "opens",
+                "the path that this leads to, and the image also needs each folder before a `..`",
+            ),
+        };
+        let (when, start) = match (by_cpu, everywhere) {
+            (false, _) => ("", "not start"),
+            (true, true) => (" (by the CPU, so add each one)", "not start"),
+            (true, false) => (" on some CPUs", "not start there"),
+        };
         let warning = format!(
-            "{} needs `{}`, which the loader opens as {}, and the image has no such file, so it \
-             will not start. Add the library with --add-file SRC:DST, where DST is that path",
-            display::printable(from),
-            display::escape_for_display(name),
-            display::quoted(&at.to_string_lossy()),
+            "{} needs `{}`, which the loader {verb} as {}{when}, and the image has no such file, \
+             so it will {start}. Add the library with --add-file SRC:DST, where DST is {place}",
+            display::printable(&need.from),
+            display::escape_for_display(&need.name),
+            shown.join(" or "),
         );
         // An object can list a name twice.
-        resolver::push_unique(&mut warnings, warning);
+        let warning = (warning, everywhere);
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
     }
     warnings
 }
@@ -395,6 +464,21 @@ fn workdir_warnings<'a>(
             display::printable(&workdir),
             display::printable(from.parent().unwrap_or(Path::new("/"))),
         ))
+    })
+}
+
+// A warning when the kernel cannot open a relative PT_INTERP, which is staged under `/`.
+fn loader_warning(interp: Option<&str>, dest: &Path, workdir: Option<&str>) -> Option<String> {
+    let interp = interp.filter(|interp| Path::new(interp).is_relative())?;
+    let workdir = Path::new("/").join(workdir.unwrap_or("/"));
+    (!stager::opens_file(dest, &workdir.join(interp))).then(|| {
+        format!(
+            "the program's loader path (PT_INTERP) `{}` is relative, so the kernel reads it from \
+             the working directory, and the image has no such file under {}. Drop --workdir, or \
+             link the program with an absolute loader path",
+            display::escape_for_display(interp),
+            display::printable(&workdir),
+        )
     })
 }
 
@@ -449,6 +533,7 @@ fn resolve_libraries(
     let mut resolution = resolver::resolve_start(start, &sysroot, &opts.includes)?;
     let (added_libs, added) =
         add_binary_libs(binary, start, &mut resolution, &opts.add_binaries, &sysroot)?;
+    resolution.print_deprecations();
     resolution.print_notes();
     if !resolution.missing.is_empty() {
         resolution.print_hints();
@@ -458,6 +543,32 @@ fn resolve_libraries(
         );
     }
     Ok((resolution, added_libs, added))
+}
+
+// `loadable` stays empty when no file can get a `sysroot_prefix_warning`, which alone asks it.
+fn added_files(
+    start: &StartFile,
+    binaries: Vec<StartFile>,
+    resolution: &resolver::Resolution,
+    opts: &PackOptions,
+) -> Added {
+    let root = opts.sysroot.path();
+    let files = opts.add_files.iter().chain(&opts.add_binaries);
+    let can_warn = |add: &AddFile| {
+        under_prefix(root, &add.dst).is_some()
+            || add.bare && resolver::under_root(root, &add.src).is_some()
+    };
+    let mut loadable = HashSet::new();
+    if !opts.sysroot.is_host() && files.clone().any(can_warn) {
+        let dsts = files.map(|add| add.dst.as_path()).collect();
+        let programs = opts.add_binaries.iter().zip(&binaries);
+        let programs = programs.map(|(add, read)| (read.path.clone(), add.dst.clone()));
+        let packed = (start.path.clone(), resolution.image_path(&start.path));
+        let programs = programs.chain([packed]).collect();
+        let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
+        loadable = loadable_dsts(programs, &dsts, resolution, &lib);
+    }
+    Added { binaries, loadable }
 }
 
 // A warning for each symbol version that the image lacks, from the one read of each file.
@@ -889,15 +1000,18 @@ struct Finished {
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
 // reached only one would silently apply to one sink and not the other.
+//
+// `output` is the `--no-build` directory that the tree is copied to.
 fn finish_staging(
-    dest: &Path,
+    tree: &StagedTree,
+    output: Option<&Output>,
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
-    added: Vec<StartFile>,
-    machine: Option<u16>,
+    added: Added,
 ) -> Result<Finished> {
+    let (dest, machine) = (tree.root.as_path(), tree.machine);
     let staging = Instant::now();
     let db_root = database_root(opts)?;
     let from = stager::ExtrasFrom {
@@ -908,7 +1022,7 @@ fn finish_staging(
     warnings.extend(said);
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    let bundled = owned_files(dest, opts, &extras, &added, bundled);
+    let bundled = owned_files(dest, opts, &extras, &added.binaries, bundled);
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
     drop(added);
     #[cfg(test)]
@@ -916,6 +1030,9 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
+    if output.is_some() && (reads_tree || selection.image) {
+        output::room_for_tools(dest)?;
+    }
     let (selection, found) = lookup_owners(
         &bundled,
         &conventions,
@@ -953,7 +1070,7 @@ fn finish_staging(
         }
         _ => None,
     };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
+    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
@@ -971,7 +1088,7 @@ fn finish_staging(
 fn stage_requested_files(
     dest: &Path,
     opts: &PackOptions,
-    added: &[StartFile],
+    added: &Added,
     from: stager::ExtrasFrom,
 ) -> Result<(stager::RuntimeResult, Vec<String>)> {
     let mut extras = stager::stage_runtime_extras_in(dest, &opts.extras, from)?;
@@ -985,23 +1102,27 @@ fn stage_requested_files(
         "--add-file",
         root,
     )?);
-    stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
+    stager::stage_added_binaries(dest, &opts.add_binaries, &added.binaries, root)?;
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
-    debug_assert_eq!(opts.add_binaries.len(), added.len());
-    let binaries = opts.add_binaries.iter().zip(added).map(|(add, read)| {
-        let needs_prefix = !resolver::origin_leads(&read.object.info);
-        (add, "--add-binary", needs_prefix)
-    });
-    for (add, flag, needs_prefix) in files.chain(binaries) {
+    debug_assert_eq!(opts.add_binaries.len(), added.binaries.len());
+    let binaries = opts.add_binaries.iter().zip(&added.binaries);
+    let binaries = binaries.map(|(add, read)| (add, "--add-binary", read.needs_host_dir));
+    for (add, flag, needs_host_dir) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
         if staged_meta(dest, &add.dst).is_none() {
             continue;
         }
-        match sysroot_prefix_warning(dest, root, add, flag, needs_prefix) {
+        let keep = if needs_host_dir {
+            Some("pack accepts its `$ORIGIN` only at the path with the prefix")
+        } else {
+            let loadable = added.loadable.contains(&add.dst);
+            loadable.then_some("Another file in the image can load it from this path")
+        };
+        match sysroot_prefix_warning(dest, root, add, flag, keep) {
             // A deprecation, so on standard error like every other.
             Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
             line => warnings.extend(line),
@@ -1014,17 +1135,19 @@ fn stage_requested_files(
 }
 
 // The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
-// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
-// a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path with the prefix
-// (see `origin_fits`): there a DST with the prefix is right.
+// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so
+// only that one is a deprecation. `keep` says why a DST with the prefix is right: the `$ORIGIN` of a
+// program works only there (see `origin_fits`), or the loader can open the file there (see
+// `loadable_dsts`). `pack` cannot see each use, such as `dlopen`, so any other advice holds only if
+// nothing opens the file there.
 fn sysroot_prefix_warning(
     dest: &Path,
     root: &Path,
     add: &AddFile,
     flag: &str,
-    needs_prefix: bool,
+    keep: Option<&str>,
 ) -> Option<String> {
-    if needs_prefix && !add.bare {
+    if keep.is_some() && !add.bare {
         return None;
     }
     // Not a plain prefix test: a host link can spell the root another way.
@@ -1057,24 +1180,32 @@ fn sysroot_prefix_warning(
     };
     let lands = format!("{flag} {shown} lands in the image at {at}{prefix}.");
     let default = "This default for a SRC with no DST is deprecated";
+    let unused = "If nothing in the image opens it at this path,";
     // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
     let use_another = format!(
-        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
-         or leave the entry out"
+        "The image already holds {place}, the path inside the --sysroot root. {unused} set another \
+         DST or leave the entry out"
     );
-    Some(match (add.bare, taken) {
-        (true, _) if needs_prefix => format!(
-            "{lands} {default}, and 3.0 will drop the prefix. pack accepts its `$ORIGIN` only at \
-             the path with the prefix, so set DST to {shown} now"
-        ),
-        (true, true) => format!("{lands} {default}. {use_another}"),
+    if let Some(why) = keep {
         // The place that 3.0 gives a link's source is open too (TASK-755).
-        (true, false) if below.is_none() => format!("{lands} {default}. Set DST to {place} now"),
-        (true, false) => format!(
-            "{lands} {default}, and 3.0 will put the file at {place}. Set DST to {place} now"
-        ),
+        let moves = if below.is_some() {
+            ", and 3.0 will drop the prefix"
+        } else {
+            ""
+        };
+        return Some(format!(
+            "{lands} {default}{moves}. {why}, so set DST to {shown} now"
+        ));
+    }
+    let set_place = format!("{unused} set DST to {place}");
+    Some(match (add.bare, taken) {
+        (true, true) => format!("{lands} {default}. {use_another}"),
+        (true, false) if below.is_none() => format!("{lands} {default}. {set_place} now"),
+        (true, false) => {
+            format!("{lands} {default}, and 3.0 will put the file at {place}. {set_place} now")
+        }
         (false, true) => format!("{lands} {use_another}"),
-        (false, false) => format!("{lands} Set DST to {place}"),
+        (false, false) => format!("{lands} {set_place}"),
     })
 }
 
@@ -1201,47 +1332,6 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
     anyhow::anyhow!("{err:#}. Remove {asked} from --packages to pack without the records")
 }
 
-/// Refuse a `--no-build` output directory that is not new or empty, before anything is staged.
-/// Staging merges into what is there, so a file from an earlier pack would stay in the tree.
-/// A symlink is followed, as 1.x did, so a link to an empty directory packs. A path that
-/// exists but is not a directory is refused too. An absent directory is created here, so
-/// the pack owns it before any file is staged.
-fn check_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = display::printable(out_dir);
-    let meta = match std::fs::metadata(out_dir) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return claim_output_dir(out_dir),
-        Err(e) => bail!("cannot inspect the output directory {shown}: {e}"),
-    };
-    if !meta.is_dir() {
-        bail!("the output path {shown} exists and is not a directory. Choose another path");
-    }
-    let mut entries = out_dir
-        .read_dir()
-        .map_err(|e| anyhow::anyhow!("cannot read the output directory {shown}: {e}"))?;
-    if entries.next().is_some() {
-        bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
-    }
-    Ok(())
-}
-
-/// Create the absent output directory. `create_dir` on the last name fails when something
-/// made it after the check, or when it is a dangling link, so neither slips a used tree in.
-fn claim_output_dir(out_dir: &Path) -> Result<()> {
-    let shown = display::printable(out_dir);
-    if let Some(parent) = out_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| anyhow::anyhow!("cannot create the parent of {shown}: {e}"))?;
-    }
-    match std::fs::create_dir(out_dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            bail!("the output path {shown} already exists. Choose another directory")
-        }
-        Err(e) => bail!("cannot create the output directory {shown}: {e}"),
-    }
-}
-
 /// Stage `binary`'s rootfs into `out_dir` and stop — no image is built (`-n -o`).
 ///
 /// # Errors
@@ -1252,36 +1342,83 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 }
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
-    check_output_dir(out_dir)?;
+    let output = Output::open(out_dir)?;
+    let started = Instant::now();
+    let staged = crate::tempdir::private_tempdir(".tmp").map_err(anyhow::Error::from);
+    let staged = staged.and_then(|work| {
+        let dest = work.path().join("rootfs");
+        let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
+            // Nothing is in the output directory yet, and the private one goes away here.
+            Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
+            common => common.map_err(|e| output.named(e, &dest)),
+        };
+        // Not after a failure: a gate that refused the tree gets no second run.
+        if common.is_ok() {
+            output.room_for_copy(&dest)?;
+        }
+        let copying = Instant::now();
+        // A failed pack leaves what it staged, so the user can look at it.
+        let filled = if dest.exists() {
+            output.fill(&dest)
+        } else {
+            Ok(())
+        };
+        if let Ok(common) = &mut common {
+            common.clock.timings.stage_ms += millis(copying);
+        }
+        Ok(common.and_then(|common| filled.map(|()| common)))
+    });
+    let mut common = match staged {
+        Ok(common) => common?,
+        Err(why) => {
+            let tools = opts.sbom.is_some() || opts.scan.is_some() || opts.packages.image;
+            let warning = output.in_place_warning(&why, tools);
+            crate::stderr::line(format_args!("warning: {warning}"));
+            let lost = millis(started);
+            let mut common = stage_rootfs(binary, None, out_dir, opts)?;
+            common.clock.timings.stage_ms += lost;
+            common
+        }
+    };
+    common.clock.started = started;
+    let staged_dir = out_dir.display().to_string();
+    Ok((Delivered::Rootfs { staged_dir }, common))
+}
+
+// `output` is the directory that the tree at `dest` goes to, unless `dest` is that directory.
+fn stage_rootfs(
+    binary: &Path,
+    output: Option<&Output>,
+    dest: &Path,
+    opts: &PackOptions,
+) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
         mut warnings,
-        origin_needs,
+        token_needs,
         interpreter,
         libc,
         bundled,
         added,
         mut clock,
         ..
-    } = build_rootfs(binary, out_dir, opts, false)?;
+    } = build_rootfs(binary, dest, opts, false)?;
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
         owners, sbom, scan, ..
     } = finish_staging(
-        out_dir,
+        &tree,
+        output,
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
-    warnings.extend(origin_warnings(&origin_needs, out_dir));
-    let delivered = Delivered::Rootfs {
-        staged_dir: tree.root.display().to_string(),
-    };
-    let common = Common {
+    let unopened = token_warnings(&token_needs, dest, None);
+    warnings.extend(unopened.into_iter().map(|(warning, _)| warning));
+    Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
         libc,
@@ -1291,8 +1428,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         scan,
         packages: report_packages(opts.packages, owners),
         clock,
-    };
-    Ok((delivered, common))
+    })
 }
 
 // The shared prep for every image sink: resolve → stage → runtime extras → SBOM →
@@ -1305,7 +1441,7 @@ struct StagedImage {
     tag: String,
     size: SizeReport,
     warnings: Vec<String>,
-    /// `StagedRootfs::will_not_start` and the `origin_warnings`, for the smoke-run.
+    /// `StagedRootfs::will_not_start` and the `token_warnings` for every CPU, for the smoke-run.
     will_not_start: Vec<String>,
     sbom: Option<String>,
     scan: Option<ScanSummary>,
@@ -1358,7 +1494,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         mut warnings,
         mut will_not_start,
         relative_needs,
-        origin_needs,
+        token_needs,
         interpreter,
         libc,
         bundled,
@@ -1373,19 +1509,25 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         sbom,
         scan,
     } = finish_staging(
-        &dest,
+        &tree,
+        None,
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
-    let unopened = origin_warnings(&origin_needs, &dest);
-    warnings.extend(unopened.iter().cloned());
-    will_not_start.extend(unopened);
+    warnings.extend(loader_warning(interpreter.as_deref(), &dest, workdir));
+    let unopened = token_warnings(&token_needs, &dest, workdir);
+    for (warning, everywhere) in unopened {
+        // The smoke-run's CPU may be one on which the file starts.
+        if everywhere {
+            will_not_start.push(warning.clone());
+        }
+        warnings.push(warning);
+    }
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -1536,7 +1678,7 @@ fn smoke_verdict(
         ));
     }
     // The pack already warned that the binary, an added binary or a staged library needs a
-    // version or an `$ORIGIN/` path the image lacks. The loader refuses that in the binary and
+    // version or a library path that the image lacks. The loader refuses that in the binary and
     // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
@@ -2284,14 +2426,22 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_warning_shows_once_a_path_that_add_file_takes() {
+    fn a_token_warning_shows_once_a_path_that_add_file_takes() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("app/bin")).unwrap();
-        let need = |at: &str| {
-            let name = "$ORIGIN/x\n.so".to_string();
-            (PathBuf::from("/app/bin/a\n"), name, vec![at.into()])
+        let named = |name: &str, paths: &[&str], shown| TokenNeed {
+            from: PathBuf::from("/app/bin/a\n"),
+            name: name.to_string(),
+            paths: paths.iter().map(PathBuf::from).collect(),
+            shown,
         };
-        let warn = |needs: &[OriginNeed]| origin_warnings(needs, tmp.path());
+        let need = |at: &str| named("$ORIGIN/x\n.so", &[at], 1);
+        let marked = |needs: &[TokenNeed]| token_warnings(needs, tmp.path(), None);
+        let warn = |needs: &[TokenNeed]| -> Vec<_> {
+            let (warnings, everywhere): (Vec<_>, Vec<_>) = marked(needs).into_iter().unzip();
+            assert!(everywhere.iter().all(|e| *e), "{warnings:?}");
+            warnings
+        };
         let twice = [need("/app/bin/../x\n.so"), need("/app/bin/../x\n.so")];
         assert_eq!(
             warn(&twice),
@@ -2299,11 +2449,27 @@ mod tests {
                 r#"/app/bin/a\n needs `$ORIGIN/x\n.so`, which the loader opens as "/app/x\n.so", and the image has no such file, so it will not start. Add the library with --add-file SRC:DST, where DST is that path"#
             ]
         );
-        // No directory to climb out of, so the path stays as it is.
+        // No directory to climb out of, so the path stays as it is, and the image needs that too.
         let gap = warn(&[need("/gap/../x.so")]);
         assert!(gap[0].contains(r#"opens as "/gap/../x.so""#), "{gap:?}");
+        let dst = "DST is the path that this leads to, and the image also needs each folder before a `..`";
+        assert!(gap[0].ends_with(dst), "{gap:?}");
         std::fs::write(tmp.path().join("app/x\n.so"), "").unwrap();
         assert_eq!(warn(&twice), Vec::<String>::new());
+
+        // One of several paths of an `$ORIGIN` name is enough. The CPU picks one of the others, so
+        // each must be there, and a missing one is no fault on every CPU.
+        let paths = ["/app/x\n.so", "/app/y.so", "/app/z.so"];
+        assert_eq!(warn(&[named("$ORIGIN/y.so", &paths, 1)]), [] as [&str; 0]);
+        let warnings = marked(&[named("$PLATFORM/y.so", &paths, 3)]);
+        assert_eq!(
+            warnings,
+            [(
+                r#"/app/bin/a\n needs `$PLATFORM/y.so`, which the loader opens as "/app/y.so" or "/app/z.so" on some CPUs, and the image has no such file, so it will not start there. Add the library with --add-file SRC:DST, where DST is that path"#
+                    .to_string(),
+                false
+            )]
+        );
     }
 
     #[test]
@@ -2334,23 +2500,40 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let with_slash = PathBuf::from(format!("{}/", link.display()));
         for out in [&link, &with_slash] {
-            check_output_dir(out).unwrap();
+            Output::open(out).unwrap();
         }
         std::fs::write(real.join("old"), b"x").unwrap();
         for out in [&link, &with_slash] {
-            let err = check_output_dir(out).unwrap_err().to_string();
+            let err = Output::open(out).err().unwrap().to_string();
             assert!(err.contains("is not empty"), "{}: {err}", out.display());
         }
+    }
+
+    // Before the work of the pack, not after it.
+    #[test]
+    fn an_unwritable_output_dir_is_refused_first() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return crate::test_support::skip_required("root ignores directory permissions");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = format!("{:#}", Output::open(tmp.path()).err().unwrap());
+        assert!(
+            err.contains("cannot write to the output directory"),
+            "{err}"
+        );
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]
     fn an_absent_output_dir_is_created_and_one_that_appears_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("a/b/rootfs");
-        check_output_dir(&out).unwrap();
+        Output::open(&out).unwrap();
         assert!(out.is_dir(), "the check claims an absent directory");
         // What a racing writer leaves between the lookup and the claim.
-        let err = claim_output_dir(&out).unwrap_err().to_string();
+        let err = output::claim(&out).unwrap_err().to_string();
         assert!(err.contains("Choose another directory"), "{err}");
     }
 
@@ -2361,7 +2544,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("John's\nout");
         std::fs::write(&out, b"x").unwrap();
-        let err = check_output_dir(&out).unwrap_err().to_string();
+        let err = Output::open(&out).err().unwrap().to_string();
         assert!(err.contains("John\\'s\\nout"), "{err}");
         assert!(!err.contains('\n'), "{err}");
     }
@@ -3213,13 +3396,18 @@ mod tests {
             fds.flatten()
                 .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
         }
+        // The descriptors are those of every test thread, so the hook needs this test's own path.
+        thread_local! {
+            static TOOL: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+        }
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let tmp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(tmp.path()).unwrap();
+        TOOL.with(|tool| *tool.borrow_mut() = base.join("tool"));
         AFTER_COPY.with(|hook| {
             hook.set(Some(|dest| {
                 assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
-                assert!(!is_open(&dest.with_file_name("tool")), "still open");
+                assert!(!TOOL.with(|tool| is_open(&tool.borrow())), "still open");
                 std::fs::write(dest.join("checked"), "").unwrap();
             }));
         });

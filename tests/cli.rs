@@ -1324,7 +1324,7 @@ fn scan_fail_on_refuses_a_finding_at_or_above_the_threshold() {
         &[
             (
                 "grype",
-                r#"echo "$1" >> "$ASKED"
+                r#"echo "$1 $(ls "${1#dir:}/etc/passwd")" >> "$ASKED"
 echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
             ),
             ("syft", FAKE_SYFT),
@@ -1376,13 +1376,18 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     let asked = std::fs::read_to_string(&log).unwrap();
     let asked: Vec<&str> = asked.lines().collect();
     assert_eq!(asked.len(), 2, "{asked:?}");
-    assert!(asked[0].starts_with("dir:"), "{asked:?}");
+    // It read the staged tree in the private folder, which nobody who can write to the output
+    // directory can change (TASK-396).
+    for asked in asked {
+        let (tree, passwd) = asked.split_once(' ').unwrap();
+        let tree = tree.strip_prefix("dir:").unwrap();
+        assert_eq!(passwd, format!("{tree}/etc/passwd"));
+        assert!(
+            !std::path::Path::new(tree).starts_with(tmp.path()),
+            "{asked}"
+        );
+    }
     assert!(sbom.exists(), "--sbom still writes the SBOM");
-    assert_eq!(
-        asked[1],
-        asked[0].replace("/high", "/critical"),
-        "{asked:?}"
-    );
 }
 
 #[test]
@@ -4251,6 +4256,456 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
+// TASK-396: syft reads the private folder that the pack stages in, and the SBOM still has the name
+// of the output directory and of the files in it.
+#[test]
+fn the_sbom_of_a_rootfs_names_the_output_directory() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"echo "$*" >> "$ASKED"
+echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
+    let tools = fake_tools(tmp.path(), &[("syft", syft)]);
+    let extra = ["--sbom", "--packages", "none"];
+    let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
+    let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
+    let named = format!("--source-name {}\n", tmp.path().join("out").display());
+    assert!(asked.ends_with(&named), "{asked}{said}");
+    let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
+    assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+
+    // A pipe gets the same names.
+    let pipe = tmp.path().join("piped.sbom.json");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let reader = std::thread::spawn(move || std::fs::read_to_string(pipe).unwrap());
+    pack_with_fakes(tmp.path(), &tools, "piped", &extra);
+    let out = std::fs::canonicalize(tmp.path().join("piped")).unwrap();
+    assert_eq!(
+        reader.join().unwrap(),
+        format!("{}/usr/bin/id\n", out.display())
+    );
+}
+
+// TASK-396: an SBOM that the user puts in the rootfs, by any spelling, lands beside the staged files.
+#[test]
+fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    for spelling in [
+        "out/etc",
+        "dir/etc",
+        "home/out/etc",
+        "$PWD/out/etc",
+        "real/../out/usr/../etc",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+        std::fs::create_dir(tmp.path().join("out")).unwrap();
+        std::fs::create_dir(tmp.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("out", tmp.path().join("dir")).unwrap();
+        std::os::unix::fs::symlink(".", tmp.path().join("home")).unwrap();
+        let home = tmp.path().join("home").display().to_string();
+        let sbom = format!("{}/sbom.json", spelling.replace("$PWD", &home));
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .current_dir(tmp.path())
+            .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
+            .args(["--sbom", "--sbom-file", &sbom])
+            .arg(bin)
+            .env("PATH", &tools)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{spelling}: {said}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(&format!("sbom: {sbom}")), "{said}");
+        for file in ["passwd", "sbom.json"] {
+            let file = tmp.path().join("out/etc").join(file);
+            assert!(file.is_file(), "{spelling}: {}", file.display());
+        }
+    }
+}
+
+// It keeps the mode that syft gives its file from the umask, as when syft wrote in DIR itself.
+#[test]
+fn an_sbom_in_the_rootfs_has_its_mode_from_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+    let out = Command::new("sh")
+        .current_dir(tmp.path())
+        .args(["-c", r#"umask 077; exec "$@""#, "sh"])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
+        .args(["--sbom", "--sbom-file", "out/etc/sbom.json", bin])
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sbom = std::fs::metadata(tmp.path().join("out/etc/sbom.json")).unwrap();
+    assert_eq!(sbom.permissions().mode() & 0o777, 0o600);
+}
+
+// decision-150: with no usable temporary directory, the pack stages in the output directory, as
+// through 2.6.5, and warns.
+#[test]
+fn an_unusable_tmpdir_stages_in_the_output_directory_with_a_warning() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // root writes through any mode, so the directory below would not stop it.
+    if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+        skip_required("root ignores directory permissions");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let chmod = |dir: &std::path::Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(base, 0o700);
+    let syft = format!("echo \"$*\" >> \"$ASKED\"\n{FAKE_SYFT}");
+    let tools = fake_tools(base, &[("syft", &syft)]);
+    let pack = |name: &str, mode: u32, tmpdir: &str| {
+        let out = base.join(name);
+        std::fs::create_dir(&out).unwrap();
+        chmod(&out, mode);
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--strip", "--packages", "none", "-o"])
+            .arg(&out)
+            .args(["--sbom", "--sbom-file"])
+            .arg(base.join(format!("{name}.json")))
+            .arg(bin)
+            .env("PATH", &tools)
+            .env("TMPDIR", base.join(tmpdir))
+            .env("ASKED", base.join(format!("{name}.asked")))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{name}: {said}");
+        let asked = std::fs::read_to_string(base.join(format!("{name}.asked"))).unwrap();
+        let in_place = asked.starts_with(&format!("dir:{} ", out.display()));
+        let mut tree: Vec<_> = walkdir::WalkDir::new(&out)
+            .min_depth(1)
+            .into_iter()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                let mode = std::fs::symlink_metadata(entry.path()).unwrap().mode();
+                (
+                    entry.path().strip_prefix(&out).unwrap().to_path_buf(),
+                    mode,
+                    bytes,
+                )
+            })
+            .collect();
+        tree.sort();
+        (said, in_place, tree)
+    };
+    std::fs::create_dir(base.join("usable")).unwrap();
+    std::fs::create_dir(base.join("read-only")).unwrap();
+    chmod(&base.join("read-only"), 0o555);
+
+    let (said, in_place, want) = pack("copied", 0o755, "usable");
+    assert!(!in_place && !said.contains("TMPDIR"), "{said}");
+    for (name, mode, tmpdir, shared) in [
+        ("a", 0o755, "missing", false),
+        ("b", 0o755, "read-only", false),
+        ("c", 0o777, "missing", true),
+    ] {
+        let (said, in_place, tree) = pack(name, mode, tmpdir);
+        assert!(in_place, "{name}: {said}");
+        assert!(tree == want, "{name}: another tree");
+        let warning = format!("private directory in {}", base.join(tmpdir).display());
+        assert_eq!(said.matches(&warning).count(), 1, "{name}: {said}");
+        assert!(said.contains("Set TMPDIR to"), "{name}: {said}");
+        assert_eq!(
+            said.contains("deprecated, and 3.0 will refuse it"),
+            shared,
+            "{name}: {said}"
+        );
+    }
+}
+
+/// Run the shell line `script` in `dir`, where `small` is a tmpfs of `size` and `$TMPDIR`. The
+/// tmpfs is mounted in a namespace of its own, and goes with it. `$0` is scratchsmith and `$1` is
+/// `bin`. `None` when the host lets no user do that.
+fn with_small_tmpdir(
+    dir: &std::path::Path,
+    size: &str,
+    path: &std::ffi::OsStr,
+    script: &str,
+    bin: &str,
+) -> Option<Output> {
+    std::fs::create_dir_all(dir.join("small")).unwrap();
+    let mounted = |script: &str| {
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c"])
+            .arg(format!(
+                "mount -t tmpfs -o size={size} tmpfs small && {script}"
+            ))
+            .current_dir(dir)
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
+            .env("TMPDIR", dir.join("small"))
+            .env("PATH", path)
+            .output()
+    };
+    let can = mounted("true").is_ok_and(|out| out.status.success());
+    can.then(|| mounted(script).unwrap())
+}
+
+// decision-150: the same when the temporary directory has room for a part of the rootfs only.
+#[test]
+fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("big"), vec![1; 3 << 20]).unwrap();
+    let pack = r#""$0" pack -n -o out --packages none --add-file big:/opt/big "$1" && ls -A small"#;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(out) = with_small_tmpdir(tmp.path(), "2m", &path, pack, bin) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Set TMPDIR to"), "{said}");
+    assert_eq!(
+        std::fs::metadata(tmp.path().join("out/opt/big"))
+            .unwrap()
+            .len(),
+        3 << 20
+    );
+    // `ls` prints nothing after the report: the private tree is gone.
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(report.ends_with("staged to out\n"), "{report}");
+}
+
+// decision-150: strip, upx and ldconfig say only in words that they had no room, so the kernel
+// decides. syft, grype and rpmdb work in `$TMPDIR` too, so the pack asks before it runs them. It
+// never runs again after another failure, such as that of the scan gate: in the output directory
+// another user could hide a file from the second scan.
+#[test]
+fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let packed = |name: &str, size: &str, tools: &[(&str, &str)], flags: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = fake_tools(&dir, tools);
+        let pack = format!(r#""$0" pack -n -o {flags} "$1""#);
+        let out = with_small_tmpdir(&dir, size, &path, &pack, bin)?;
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        Some((out.status.code(), said, dir))
+    };
+    let Some((code, said, dir)) = packed("size", "64m", &[], "out --packages none") else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    assert_eq!(code, Some(0), "{said}");
+    // The tree fits, in blocks of 4 KiB, but not a second copy of its libc.
+    let files = walkdir::WalkDir::new(dir.join("out")).into_iter();
+    let files = files.map(|entry| entry.unwrap().metadata().unwrap());
+    let tree: u64 = files.map(|m| m.len().next_multiple_of(4096)).sum();
+    let tight = format!("{}", tree + (256 << 10));
+    let little = "(a tool failed and the directory has little room left)";
+
+    if Command::new("strip").arg("--version").output().is_ok() {
+        let (code, said, dir) = packed("real", &tight, &[], "out --packages none --strip").unwrap();
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains(little), "{said}");
+        assert!(dir.join("out").join(&bin[1..]).exists());
+    } else {
+        skip_required("no strip on this host");
+    }
+
+    // Each fake fails in the private directory only.
+    let fails = r#"echo "$*" >> calls
+case "$*" in */small/*) echo "no luck" >&2; exit 1;; esac
+"#;
+    let ldconfig = format!(
+        r#"{fails}for p in /usr/sbin/ldconfig /sbin/ldconfig; do [ -x $p ] && exec $p "$@"; done"#
+    );
+    let syft = format!("{fails}{FAKE_SYFT}");
+    for (tool, body, flags, why) in [
+        ("strip", fails, "--strip", little),
+        ("upx", fails, "--upx", little),
+        ("ldconfig", &*ldconfig, "", little),
+        (
+            "syft",
+            &*syft,
+            "--sbom --sbom-file sbom.json",
+            "(too little room for the tools that work there)",
+        ),
+    ] {
+        let fake = [(tool, body)];
+        let flags = format!("out --packages none {flags}");
+        let (code, said, _) = packed(&format!("{tool}-tight"), &tight, &fake, &flags).unwrap();
+        assert_eq!(code, Some(0), "{tool}: {said}");
+        assert!(said.contains(why), "{tool}: {said}");
+
+        // With room left, the failure is the tool's own.
+        let (code, said, dir) = packed(&format!("{tool}-roomy"), "64m", &fake, &flags).unwrap();
+        assert_eq!(code, Some(1), "{tool}: {said}");
+        assert!(said.contains("no luck"), "{tool}: {said}");
+        assert!(!said.contains("TMPDIR"), "{tool}: {said}");
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.lines().all(|c| c.contains("/small/")), "{calls}");
+    }
+    // An rpm database is made in `$TMPDIR`, with or without an SBOM.
+    if dpkg_host() {
+        let (code, said, _) = packed("image", &tight, &[], "out --packages image").unwrap();
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("too little room for the tools"), "{said}");
+    }
+
+    // The scan gate refuses the tree, and the private directory is full by then.
+    let grype = r#"echo "$1" >> calls
+cat /dev/zero > "$TMPDIR/full" 2> /dev/null
+echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
+    let gate = "out --packages none --scan --scan-fail-on high";
+    let (code, said, dir) = packed("gate", "64m", &[("grype", grype)], gate).unwrap();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("vulnerability scan failed"), "{said}");
+    assert!(!said.contains("TMPDIR"), "{said}");
+    let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+
+    // One file system with room for the tree once.
+    let one = "small/out --packages none";
+    let (code, said, _) = packed("one", &tight, &[], one).unwrap();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("cannot copy the rootfs into small/out"),
+        "{said}"
+    );
+
+    // Each hint names enough room.
+    let twice = (
+        "room for twice the rootfs, with the rootfs at its size before --strip or --upx",
+        2 * tree,
+    );
+    let five = (
+        "room for five times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx",
+        5 * tree + (16 << 20),
+    );
+    let half = tree / 2;
+    let other = "out --packages none";
+    let sbom = "--packages none --sbom --sbom-file sbom.json";
+    let syft = [("syft", FAKE_SYFT)];
+    for (name, size, flags, (hint, room), followed) in [
+        ("full", half, other, twice, other),
+        (
+            "strip",
+            tree,
+            "out --packages none --strip",
+            twice,
+            "out --packages none --strip",
+        ),
+        ("copy", tree, one, twice, one),
+        ("copy-other", tree, one, twice, other),
+        (
+            "tools",
+            4 * tree,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("out {sbom}"),
+        ),
+        (
+            "full-tools",
+            half,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("out {sbom}"),
+        ),
+        (
+            "copy-tools",
+            half,
+            &*format!("out {sbom}"),
+            five,
+            &*format!("small/out {sbom}"),
+        ),
+    ] {
+        let size = (size + (256 << 10)).to_string();
+        let (code, said, _) = packed(&format!("{name}-warned"), &size, &syft, flags).unwrap();
+        assert_eq!(code, Some(0), "{name}: {said}");
+        assert!(said.contains(hint), "{name}: {said}");
+        let room = room.to_string();
+        let (code, said, _) = packed(&format!("{name}-followed"), &room, &syft, followed).unwrap();
+        assert_eq!((code, &*said), (Some(0), ""), "{name}");
+    }
+}
+
+// The report counts a stage that was given up, and the copy into the output directory.
+#[test]
+fn the_timings_count_a_stage_that_ran_out_of_room() {
+    let Some((bin, _)) = common::glibc_fixture() else {
+        skip_required("no dynamic glibc id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // `$1` is the option, and the last argument is in the private directory at first.
+    let upx = r#"case "$2" in */small/*) sleep 0.5; cat /dev/zero > "$TMPDIR/full"; exit 1;; esac"#;
+    let path = fake_tools(tmp.path(), &[("upx", upx)]);
+    let pack = r#""$0" pack -n -o out --packages none --upx --format json "$1""#;
+    let Some(out) = with_small_tmpdir(tmp.path(), "64m", &path, pack, bin) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("little room left"), "{said}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for field in ["stage_ms", "total_ms"] {
+        let ms = report["timings"][field].as_u64().unwrap();
+        assert!(ms >= 500, "{field}: {ms}");
+    }
+}
+
+// TASK-396: no scan and no SBOM saw such a file.
+#[test]
+fn a_file_that_something_else_puts_in_the_output_directory_fails_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = format!("{FAKE_SYFT}\ntouch out/theirs");
+    let tools = fake_tools(tmp.path(), &[("syft", &syft)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "-n", "-o", "out", "--packages", "none", "--sbom"])
+        .args(["--sbom-file", "sbom.json", bin])
+        .current_dir(tmp.path())
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("something else changed out/theirs"), "{said}");
+    assert!(tmp.path().join("out").join(&bin[1..]).exists());
+}
+
 // TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
 // and are gone after the pack, also when one of the two fails.
 #[test]
@@ -5178,7 +5633,7 @@ fn an_added_file_on_a_record_path_wins_over_the_default_records() {
 
 #[test]
 fn a_write_error_while_staging_the_default_records_fails_the_pack() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
@@ -5192,15 +5647,15 @@ fn a_write_error_while_staging_the_default_records_fails_the_pack() {
         skip_required("root ignores directory permissions");
         return;
     }
-    // The output dir must be new, so the record directory that takes no new file is made
-    // mid-pack: a dpkg-query wrapper creates it read-only during the owner lookup, after the
-    // tree is staged and before the records are.
+    // The record directory that takes no new file is made mid-pack, in the private folder that
+    // the pack stages in, under $TMPDIR: a dpkg-query wrapper creates it read-only during the
+    // owner lookup, after the tree is staged and before the records are.
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|d| d.join("dpkg-query"))
         .find(|p| p.is_file())
         .unwrap();
     let wrapper = format!(
-        r#"for a; do [ "$a" = -S ] && mkdir -p "$OUT/var/lib/dpkg/status.d" && chmod 555 "$OUT/var/lib/dpkg/status.d"; done
+        r#"for a; do [ "$a" = -S ] && d=$(echo "$TMPDIR"/.tmp*/rootfs)/var/lib/dpkg/status.d && mkdir -p "$d" && chmod 555 "$d" && stat -c %a "$d" > "$TMPDIR/mode"; done
 exec '{}' "$@""#,
         real.display()
     );
@@ -5210,6 +5665,8 @@ exec '{}' "$@""#,
         &[("syft", FAKE_RECORD_READER), ("dpkg-query", &wrapper)],
     );
     let status_d = tmp.path().join("out/var/lib/dpkg/status.d");
+    let private = tmp.path().join("temp");
+    std::fs::create_dir(&private).unwrap();
 
     // A broken output tree is not a record the default can skip: the pack fails.
     let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -5220,7 +5677,7 @@ exec '{}' "$@""#,
         .arg(bin)
         .env("PATH", &tools)
         .env("ASKED", tmp.path().join("out.asked"))
-        .env("OUT", tmp.path().join("out"))
+        .env("TMPDIR", &private)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -5230,9 +5687,13 @@ exec '{}' "$@""#,
         "{stderr}"
     );
     assert_eq!(
-        std::fs::metadata(&status_d).unwrap().permissions().mode() & 0o777,
-        0o555,
+        std::fs::read_to_string(private.join("mode")).unwrap(),
+        "555\n",
         "the wrapper must have made the record directory read-only"
+    );
+    assert!(
+        status_d.is_dir(),
+        "the partial tree is in the output directory"
     );
 }
 
