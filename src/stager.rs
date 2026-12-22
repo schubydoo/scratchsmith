@@ -56,8 +56,8 @@ pub struct RuntimeResult {
     /// Best-effort notes for the pack report, such as a dynamically linked tini.
     pub warnings: Vec<String>,
     /// The host files that were copied in, as `(host path, image path)`, for the package
-    /// lookup. The CA bundle is not here: it is generated on the host, so no package owns
-    /// its path.
+    /// lookup. The CA bundle is not here: on Debian it is generated and no package owns it, so
+    /// `ca-certificates` is named for it by convention.
     pub copied: Vec<(PathBuf, PathBuf)>,
     /// Where the CA bundle was read: under `--sysroot`, or the host's.
     pub ca_source: Option<PathBuf>,
@@ -228,14 +228,17 @@ fn find_ca_bundle(
         return Ok((src, None));
     }
     let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
-    let Some(src) = on_host.into_iter().find(|src| src.exists()) else {
+    let Some(src) = on_host.into_iter().find(|src| src.is_file()) else {
         let [first, second, third] = CA_BUNDLE_SOURCES;
         let tried = if from.sysroot() {
             format!(", in --sysroot {} or on this host", printable(from.root))
         } else {
             String::new()
         };
-        bail!("--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}");
+        bail!(
+            "--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}. Install \
+             ca-certificates, or drop --ca-certs and use --add-file BUNDLE:{CA_BUNDLE}"
+        );
     };
     Ok((src, from.host_note("--ca-certs", "CA bundle")))
 }
@@ -1352,7 +1355,13 @@ fn stage_nss_modules(
 // was no ELF when the resolver read it. A second read is harmless there: no loader takes the file
 // that ships, whatever the path holds now.
 fn resolved_info(resolution: &Resolution, path: &Path) -> Result<crate::resolver::ElfInfo> {
-    match resolution.objects.get(path) {
+    let object = resolution.objects.get(path);
+    debug_assert!(
+        object.is_some() || !resolution.elf_types.contains_key(path),
+        "the resolver kept no record of {}, an ELF it read",
+        path.display()
+    );
+    match object {
         Some(object) => Ok(object.info.clone()),
         None => crate::resolver::read_elf_info_in(resolution.root(), path),
     }
@@ -3446,10 +3455,22 @@ mod tests {
         let dest = base.join("dest");
         let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
         assert_eq!(report.warnings, [] as [String; 0]);
-        for name in modules {
+        for name in &modules {
             let staged = under(&dest, &res.image_path(&libc.with_file_name(name)));
             assert!(staged.is_file(), "{name}");
         }
+
+        // Modules swapped too fit the libc at the path, but not the one that ships: refused.
+        for name in &modules {
+            fs::write(libc.with_file_name(name), tiny_so(foreign_machine())).unwrap();
+        }
+        let dest = base.join("swapped");
+        let err = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("another ELF class or machine than libc"),
+            "{err}"
+        );
     }
 
     // TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
@@ -3474,16 +3495,27 @@ mod tests {
             find_ca_bundle(from, &host, &mut |_: &Path| {})
         };
 
+        // A folder at the first path is no bundle, on the host or in the root.
+        for dir in [&host, &root] {
+            fs::create_dir_all(under(dir, Path::new(images[0]))).unwrap();
+        }
         let on_host = format!("{:#}", find(Path::new("/")).unwrap_err());
         let in_root = format!("{:#}", find(&root).unwrap_err());
         for image in images {
             assert!(on_host.contains(image), "{on_host}");
             assert!(in_root.contains(image), "{in_root}");
         }
+        let fix = format!("--add-file BUNDLE:{}", images[0]);
+        assert!(on_host.contains(&fix), "{on_host}");
         assert!(!on_host.contains("--sysroot"), "{on_host}");
         assert!(in_root.contains(&root.display().to_string()), "{in_root}");
 
-        // From the last to the first, so each new file must win over those already there.
+        // From the last to the first, so each new file must win over those already there. The
+        // folder at the first path stays until its file comes, and is passed over.
+        let make_file = |at: &Path, bytes: &[u8]| {
+            let _ = fs::remove_dir(at);
+            make_file(at, bytes)
+        };
         for image in images.iter().rev() {
             let bundle = make_file(&under(&host, Path::new(image)), b"host");
             assert_eq!(find(Path::new("/")).unwrap(), (bundle.clone(), None));
@@ -4779,7 +4811,7 @@ mod tests {
 
     // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
     // no file, folder or link outside the output folder, also when links staged earlier are on
-    // the way. The names are pseudo-random with a fixed seed, so a failure repeats.
+    // the way, and each link it makes is relative and ends inside. The names are pseudo-random with a fixed seed, so a failure repeats.
     #[test]
     fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
         const PARTS: [&str; 14] = [
@@ -4809,6 +4841,7 @@ mod tests {
         let (dest, host) = (deep.join("dest"), deep.join("host"));
         fs::create_dir_all(&host).unwrap();
         let before = outside_of(&dest, &base);
+        let planted = ["usr/bin/up", "usr/bin/abs"].map(|link| dest.join(link));
 
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut below = |n: usize| {
@@ -4821,8 +4854,8 @@ mod tests {
         for case in 0..500 {
             // Links an earlier stage can leave: one that climbs, and one with a host path.
             fs::create_dir_all(dest.join("usr/bin")).unwrap();
-            std::os::unix::fs::symlink("../../..", dest.join("usr/bin/up")).unwrap();
-            std::os::unix::fs::symlink(&host, dest.join("usr/bin/abs")).unwrap();
+            std::os::unix::fs::symlink("../../..", &planted[0]).unwrap();
+            std::os::unix::fs::symlink(&host, &planted[1]).unwrap();
 
             let names: Vec<String> = (0..3)
                 .map(|_| {
@@ -4848,9 +4881,22 @@ mod tests {
                 before,
                 "case {case}: {names:?} left the output folder"
             );
-            let links = crate::walk(&dest).into_iter().flatten();
-            let links = links.filter(walkdir::DirEntry::path_is_symlink).count();
-            linked += usize::from(staged.is_ok() && links > 2);
+            let links: Vec<PathBuf> = crate::walk(&dest)
+                .into_iter()
+                .map(|e| e.unwrap().into_path())
+                .filter(|path| path.is_symlink() && !planted.contains(path))
+                .collect();
+            for link in &links {
+                let value = fs::read_link(link).unwrap();
+                let inside = fs::canonicalize(link).is_ok_and(|real| real.starts_with(&dest));
+                assert!(
+                    value.is_relative() && inside,
+                    "case {case}: {names:?} staged {} -> {}",
+                    link.display(),
+                    value.display()
+                );
+            }
+            linked += usize::from(staged.is_ok() && !links.is_empty());
             fs::remove_dir_all(&dest).unwrap();
         }
         // The names do reach the walk: many cases stage a link of their own.
@@ -5484,10 +5530,13 @@ mod tests {
         let err = strip_all(&program, &paths, usize::MAX).unwrap_err();
 
         let err = format!("{err:#}");
-        let want = format!("running {program} (the environment is too large to start it");
-        assert!(err.starts_with(&want), "{err}");
-        assert!(err.contains("os error 7"), "{err}");
-        assert!(!err.contains("install"), "{err}");
+        let rest = err
+            .strip_prefix(&format!("running {program} ("))
+            .expect(&err);
+        let (why, cause) = rest.split_once("): ").expect(&err);
+        assert!(why.contains("the environment is too large"), "{why}");
+        assert!(!why.contains("install"), "{why}");
+        assert!(cause.contains("os error 7"), "{cause}");
         assert_eq!(calls(&log), [] as [String; 0]);
     }
 

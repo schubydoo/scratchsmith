@@ -102,9 +102,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       the root. The `--deny` and `--require` check, the `--add-binary` libc check and the glibc
       version check also use what the resolver read of each library. The glibc version check uses
       its read of the loader too. That check and the libc check use the one read of the binary and
-      of each `--add-binary` file. The NSS checks take libc's class and machine, and the cache step
-      takes the loader's machine, from the resolver's read too. So a file swapped in at one of these paths does not change what
-      they judge.
+      of each `--add-binary` file. The NSS checks take libc's class and machine from the resolver's
+      read too, and the cache step takes the loader's machine from it. So a file swapped in at one
+      of these paths does not change what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       checks every ELF in the tree. It refuses one whose soname has a `..` part. It also refuses
