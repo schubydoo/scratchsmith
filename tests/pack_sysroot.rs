@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
+use common::differential::{chroot_available, in_rootfs, text};
 use common::{
     cc, cc_available, fake_tools, glibc_fixture, skip_optional, skip_required, small_fixture,
 };
@@ -677,6 +678,123 @@ fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
             program,
             "{target}"
         );
+    }
+}
+
+// Build `lib` with the DT_SONAME `soname`, and `prog`, which needs it and exits with its 7.
+fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = |name: &str, code: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, code).unwrap();
+        path.display().to_string()
+    };
+    let f = source("f.c", "int f(void){return 7;}");
+    let main = source("main.c", "int f(void);int main(void){return f();}");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+    let (lib, prog) = (lib.to_str().unwrap(), prog.to_str().unwrap());
+    let soname = format!("-Wl,-soname,{soname}");
+    cc(&["-shared", "-fPIC", &soname, "-o", lib, &f]);
+    cc(&["-o", prog, &main, lib, search_path]);
+}
+
+// TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
+// `--add-binary` program under the root runs at its place without the root's prefix. Not with a
+// `$ORIGIN` inside an entry, which the resolver reads as the host directory: there the libraries
+// stage for the place with the prefix. No library is named `lib*`, or ld.so.cache would find it.
+#[test]
+fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
+    let host_dir = |name: &str| root.join("opt").join(name);
+    let mid = format!("x{}/lib", host_dir("mid").display());
+    // The program, its DT_SONAME for the library, where the library is in the root, the flag and
+    // the value of the search path, and whether the program runs at its image place.
+    let cases = [
+        (
+            "runpath",
+            "f.so",
+            "opt/runpath/lib",
+            "--enable-new-dtags",
+            "$ORIGIN/lib",
+            true,
+        ),
+        (
+            "rpath",
+            "f.so",
+            "opt/lib",
+            "--disable-new-dtags",
+            "/none:${ORIGIN}/../lib",
+            true,
+        ),
+        (
+            "needed",
+            "$ORIGIN/f.so",
+            "opt/needed",
+            "--enable-new-dtags",
+            "/none",
+            true,
+        ),
+        (
+            "mid",
+            "f.so",
+            &mid,
+            "--enable-new-dtags",
+            "/x/$ORIGIN/lib",
+            false,
+        ),
+    ];
+    for (name, soname, lib_dir, tags, rpath, at_image) in cases {
+        let lib = root.join(lib_dir).join("f.so");
+        let prog = host_dir(name).join("prog");
+        link_with(&prog, &lib, soname, &format!("-Wl,{tags},-rpath,{rpath}"));
+        let out = base.join("out");
+        let pack = |src: &Path, dst: &Path| {
+            let _ = std::fs::remove_dir_all(&out);
+            let opts = PackOptions {
+                sysroot: Root::new(root.clone()),
+                add_binaries: vec![AddFile {
+                    src: src.to_path_buf(),
+                    dst: dst.to_path_buf(),
+                }],
+                ..Default::default()
+            };
+            scratchsmith::pack::stage_only(Path::new(bin), &out, &opts).map(|_| ())
+        };
+        let runs = |at: &Path| {
+            std::fs::create_dir_all(out.join("proc")).unwrap();
+            let ran = in_rootfs(&out, at).output().expect("run unshare");
+            assert_eq!(ran.status.code(), Some(7), "{name}: {}", text(&ran));
+        };
+        let image = Path::new("/").join(prog.strip_prefix(&root).unwrap());
+        // The DST that a refusal names.
+        let place = if at_image { &image } else { &prog };
+        for src in [&prog, &base.join("alias/opt").join(name).join("prog")] {
+            pack(src, place).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            runs(place);
+            let elsewhere = Path::new("/usr/local/bin/prog");
+            let refused = [Some(elsewhere), (!at_image).then_some(&*image)];
+            for dst in refused.into_iter().flatten() {
+                let err = format!("{:#}", pack(src, dst).expect_err(name));
+                let hint = format!("`--add-binary {}:{}`", src.display(), place.display());
+                assert!(err.contains(&hint), "{name}: {err}");
+            }
+        }
+        // The place with the prefix stays accepted, also where the program does not start.
+        pack(&prog, &prog).unwrap_or_else(|e| panic!("{name}: {e:#}"));
     }
 }
 

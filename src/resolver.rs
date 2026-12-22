@@ -4468,6 +4468,30 @@ fn at_origin(name: &str, origin_dir: &Path) -> Option<PathBuf> {
     (!names_token(rest)).then(|| origin_dir.join(rest.trim_start_matches('/')))
 }
 
+/// Whether `text` holds `$ORIGIN` or `${ORIGIN}`, also with a name glued to it.
+pub(crate) fn names_origin(text: &str) -> bool {
+    text.contains("$ORIGIN") || text.contains("${ORIGIN}")
+}
+
+/// Whether each `$ORIGIN` of `info` starts its RPATH or RUNPATH entry, or its needed name. Under a
+/// `--sysroot` root, the walk expands such a one as a chroot of the root does (`entry_dir_as`,
+/// `at_origin`), and any other one to the host directory.
+pub(crate) fn origin_only_leads(info: &ElfInfo) -> bool {
+    let leads = |entry: &str| {
+        entry
+            .strip_prefix("${ORIGIN}")
+            .or_else(|| entry.strip_prefix("$ORIGIN"))
+            .is_some_and(|rest| !names_origin(rest))
+    };
+    search_entries(&info.rpaths)
+        .chain(search_entries(&info.runpaths))
+        .all(|entry| !names_origin(entry) || leads(entry))
+        && info
+            .needed
+            .iter()
+            .all(|name| !names_origin(name) || at_origin(name, Path::new("/")).is_some())
+}
+
 // Whether glibc's loader finds a token to expand in `name`. As in glibc 2.28 and later, an
 // unbraced token counts only when no letter, digit or `_` follows.
 fn names_token(name: &str) -> bool {
@@ -6172,6 +6196,43 @@ pub(crate) mod tests {
         let res = resolve(root, &[], &["$ORIGIN/libx.so"]);
         assert!(res.edges[0].as_written);
         assert!(res.opened_elsewhere().next().is_none());
+    }
+
+    // TASK-724. The walk expands only these as a chroot of the root does.
+    #[test]
+    fn an_origin_that_does_not_start_its_entry_or_name_is_told_apart() {
+        for (path, leads) in [
+            ("/lib", true),
+            ("$ORIGIN", true),
+            ("/a:${ORIGIN}/../lib:$ORIGIN/b", true),
+            ("/x/$ORIGIN/lib", false),
+            ("$ORIGIN/lib:/x/${ORIGIN}/lib", false),
+            ("$ORIGIN/x/$ORIGIN", false),
+        ] {
+            assert_eq!(
+                origin_only_leads(&elf(&[], &[path], &[], None)),
+                leads,
+                "{path}"
+            );
+            assert_eq!(
+                origin_only_leads(&elf(&[], &[], &[path], None)),
+                leads,
+                "{path}"
+            );
+        }
+        for (name, leads) in [
+            ("libx.so", true),
+            ("$ORIGIN/libx.so", true),
+            ("/x/$ORIGIN/libx.so", false),
+            ("$ORIGIN/$ORIGIN/libx.so", false),
+            ("$ORIGIN-x/libx.so", false),
+        ] {
+            assert_eq!(
+                origin_only_leads(&elf(&[name], &[], &[], None)),
+                leads,
+                "{name}"
+            );
+        }
     }
 
     #[test]
