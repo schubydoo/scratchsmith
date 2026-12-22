@@ -1198,11 +1198,12 @@ through Go's own resolver.
   is there (it does not check a compiler that `CC` names). A program that links no cgo code
   comes out static even with `--cgo`.
 - **Code you trust.** Without `--cgo-confine`, the C code that cgo compiles can copy any file you
-  can read into the image. That includes registry credentials, SSH keys and cloud keys, and
-  nothing in the report, the lint or the SBOM shows it. So use `--cgo` only for a module whose
-  code and dependencies you would run as you, or run the pack in an account or container that
-  holds no secrets. There, write the image with `--oci-archive` and push it from where your
-  registry login lives. A build with cgo off compiles no C code.
+  can read into the program, for example with the assembler's `.incbin`, and so into the image.
+  That includes registry credentials, SSH keys and cloud keys, and nothing in the report, the
+  lint or the SBOM shows it. So use `--cgo` only for a module whose code and dependencies you
+  would run as you, or run the pack in an account or container that holds no secrets. There,
+  write the image with `--oci-archive` and push it from where your registry login lives. A build
+  with cgo off compiles no C code.
 - **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
     - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
       the Go root, the module cache, Go's checksum database files and its own temporary
@@ -1215,6 +1216,7 @@ through Go's own resolver.
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
     conda, fails the build.
+
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
@@ -1226,6 +1228,7 @@ through Go's own resolver.
       such as Docker's
 
     The packed program is not confined.
+
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.

@@ -84,7 +84,9 @@ purpose. Report any of these for `--cgo`:
 
 Without `--cgo-confine`, that C code can copy any file you can read into the image, and nothing in
 the report, the lint or the SBOM shows it. So use `--cgo` only for a module whose code and
-dependencies you would run as you, or build in an account or container that holds no secrets.
+dependencies you would run as you, or build in an account or container that holds no secrets. Your
+registry login is such a secret, so write the image with `--oci-archive` there and push it from
+elsewhere.
 
 A configuration file with a `[hooks]` table runs its commands on this host, as you, before and
 after the pack. Treat a `--config` file like a script: pass only a file you trust, and in CI

@@ -176,7 +176,8 @@ C code can copy any file you can read into the image. So set the key only for co
 [Usage](usage.md#build-with-cgo)).
 
 A source on the command line replaces the whole `[fetch]` table. So pass `--cgo`, and
-`--cgo-confine` if you use it. With only `--cgo`, the build is not confined.
+`--cgo-confine` if you use it. With only `--cgo`, the build is not confined, and the pack warns if
+the table sets `cgo-confine`.
 
 `packages` works as follows:
 
