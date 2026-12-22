@@ -87,8 +87,8 @@ does not turn the gate off. The gate lives in `src/test_support.rs`, which the u
 
 The `--sbom` test is a special case. It runs with `syft` and without it. With `syft` present,
 the test asserts success. With `syft` absent, it asserts a clean "missing syft must fail"
-error. On your own machine the suite is green either way. The `--packages` tests need `syft`
-for the SBOM, so in CI a missing `syft` fails them.
+error. On your own machine the suite is green either way. The `--packages` tests that write a real
+SBOM need `syft`, so in CI a missing `syft` fails them.
 
 `tests/differential.rs` uses the real glibc loader as the reference. It compiles random library
 layouts with `cc`, packs each one, and runs the packed rootfs in a chroot. If `pack` exits 0, the

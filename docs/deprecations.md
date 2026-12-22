@@ -32,8 +32,7 @@ open.
 ## Deprecated input shapes
 
 A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
-standard error, and exits with the same code as before. The next major version refuses it, or
-changes its result as the table says.
+standard error, and exits with the same code as before. The table says what 3.0 does instead.
 
 Version 2.0.0 removed the 1.x deprecations, and the list [Removed in 2.0.0](#removed-in-200)
 names each one. This table shows the input shapes that are deprecated now.
@@ -135,12 +134,13 @@ scratchsmith warns, and 3.0 fails the pack.
 `pack` warns that a file will not start when the image lacks one of these:
 
 - a glibc or libstdc++ version that the file needs
-- the file that the loader opens for a library needed as `$ORIGIN/<name>`
+- the file that the loader opens for a library needed as `$ORIGIN/<name>`, if `pack` found that
+  library in a directory that is itself named `$ORIGIN`
 
-If that file is the binary, or a library it loads, the pack
-[already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
-refuses to start it. The program may never load or run an `--add-binary` file, an `--include`
-library, or a library that only one of those loads, so the smoke run only warns until 3.0.
+If the smoke run starts that file, or loads it at the start, the pack
+[already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
+Otherwise, a smoke run that passes only warns until 3.0. That can be an `--add-binary` file, an
+`--include` library, or the binary itself when `--entrypoint` starts another program.
 
 </details>
 
@@ -213,10 +213,8 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 Some input was the attack itself, and one flag pair made a gate pass what it never checked.
 COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 That rule covers only input that no working image (for the flag pair, no working gate) depends on.
-This section lists each case.
-
-Each case says what the old versions did, and what scratchsmith does now. The cases are in six
-groups, by what you gave to scratchsmith:
+Each case below says what the old versions did, and what scratchsmith does now. The cases are in
+seven groups, by what you gave to scratchsmith:
 
 | Group | Commands | The cases are about |
 |---|---|---|
@@ -226,6 +224,7 @@ groups, by what you gave to scratchsmith:
 | [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
+| [A scratchsmith release](#a-scratchsmith-release) | The GitHub Action, `install.sh` | The signature on `checksums.txt` |
 
 To find a case by its version, open the list below.
 
@@ -325,6 +324,7 @@ release is under each of them, with the part that changed.
 - Through 2.6.5:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the check of the NSS modules
+    - [A `checksums.txt` signed from another branch than `main`](#checksums-signed-from-another-branch)
 
 </details>
 
@@ -347,8 +347,7 @@ FIFO waited forever for a writer, or read a writer's stream with no end. Now `pa
 refuse such a library before they open it, and exit `1`. No library is a FIFO, so no working
 image depends on one.
 
-`pack` also stages the NSS modules, the plugins that glibc loads by name to look up users and
-hosts. glibc loads them from libc's directory
+`pack` also stages the NSS modules from libc's directory
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2`, as `--nss` selects). Through 2.5.0,
 `pack` copied whatever sat at those names. Now a module that is not a regular file refuses the
 pack in the same way.
@@ -522,7 +521,7 @@ writer that sets the modification time back, and a write through a shared memory
 update has not landed yet.
 
 The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
-the library version check read each library again by its path. A swap after the walk made them
+the glibc version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
 library version check also its read of the loader. So a pack whose check passed on a swapped file
 now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
@@ -602,9 +601,8 @@ the kernel does, so a link such as `lib -> libc.so.6/` now fails, as with `opena
 The stager: as in 2.6.0, the stager copies the file that the resolver's read held open. Past 256
 held files, or fewer under a low `ulimit -n`, it opens the path again inside the root, and it
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
-inside it too: the NSS modules, the locale files, the loader's check of its machine and each
-`--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that `--symlinks`
-keeps.
+inside it too: the NSS modules, the locale files and each `--add-file` source. Since 2.6.2, so does
+the read of an `--add-file` link that `--symlinks` keeps.
 
 Who can do this: a swap in the root before one of these reads needs someone else who can write the
 root while `pack` runs, so no working pack depends on it.
@@ -1261,6 +1259,22 @@ Now `unpack` refuses these, and exits `1`:
 - setuid, setgid and restricted directory paths and hard link names over 64 MiB in all
 
 A layer whose entries alone pass the first limit is refused before it changes anything.
+
+</details>
+
+### A scratchsmith release
+
+<details markdown="1" id="checksums-signed-from-another-branch">
+<summary markdown="block">
+
+#### A `checksums.txt` signed from another branch than `main`
+
+</summary>
+
+Through 2.6.5, the GitHub Action and `install.sh` (where cosign is installed) accepted a
+`checksums.txt` that the release workflow signed on any branch. Now they refuse one that was not
+signed on `main`. Every release so far was signed there, so no working install depends on another
+branch.
 
 </details>
 

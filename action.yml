@@ -118,7 +118,8 @@ inputs:
     description: >-
       Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line. A
       relative path starts at the directory of the binary's real file. A relative path with a
-      directory in it needs scratchsmith v2.6.5 or later.
+      directory in it needs scratchsmith v2.6.5 or later, and one that starts with `$ORIGIN/` needs
+      v2.7.0 or later.
     required: false
     default: ""
   sysroot:
