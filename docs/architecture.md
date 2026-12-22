@@ -23,9 +23,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
     - A needed name that starts with `$ORIGIN/`, such as `$ORIGIN/libx.so`, is a path from the
       directory of the object that needs it, as in `ld.so`. Scratchsmith tries every name as
       written first, which `ld.so` does not. It then expands only a `$ORIGIN/` at the start. A name
-      with any other token that is not found as written is missing, with a hint. If a name with any
-      token is found as written and the image lacks the file that `ld.so` opens, `pack` warns.
-      `graph` warns for each such name.
+      with any other token that is not found as written is missing, with a hint. If a name with a
+      token is found as written, `graph` warns, and `pack` too if the image lacks the file that
+      `ld.so` opens.
     - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
       of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
       every copy is of another arch, or the binary names the file by path, that file still stages.
@@ -50,8 +50,8 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
           `ld.so` reads it against the working directory.
         - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands
           the token, and `ld.so` keeps the name literal.
-        - Under `--sysroot`, an absolute entry with `$ORIGIN` in it, read with the host's name of the
-          directory. `ld.so` uses the name in the image, and Scratchsmith tries that one first.
+        - Under `--sysroot DIR`, an entry such as `/x/$ORIGIN/lib`, read with the `DIR` prefix.
+          Scratchsmith tries it without the prefix first, as `ld.so` does.
     - A library can be found only through such an entry. If `ldconfig` caches it under the
       needed name, by the rule above, it loads at run time from the `ld.so.cache` of the image.
       `pack` prints one note on stderr for the entry. The note names any library that the cache

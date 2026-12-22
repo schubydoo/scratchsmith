@@ -133,9 +133,8 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-To run the program with `chroot`, create `proc` in the directory and mount `/proc` there first, as a
-container runtime does. Without it, the loader does not know the program's own directory, so it can
-miss a library that the program finds through `$ORIGIN`.
+Before you run the program with `chroot`, make a `proc` directory in the rootfs and mount `/proc` on
+it. Without it, the loader can miss a library that the program finds through `$ORIGIN`.
 
 ### Write an OCI archive
 
@@ -947,8 +946,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code when they cannot run the image. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version that it needs, or a library that it needs by a
-  name with a token such as `$ORIGIN`. The program started, but that object will not.
+  start, because the image lacks a library version, or a library needed by a name with a token
+  such as `$ORIGIN`. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1270,9 +1269,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. An absolute entry with `$ORIGIN` in
-  it, such as `/x/$ORIGIN/lib`, is read the same way first, and then with the host's name of that
-  directory. A library found only the second way gets a note.
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. An entry such as
+  `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix. A library found only
+  the second way gets a note.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
@@ -1492,7 +1491,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
-| `warnings` | A line for each library that the graph shows, but that the loader looks for in another place, because its name holds a token such as `$ORIGIN` |
+| `warnings` | A line for each library that the loader opens at another path than the graph shows |
 
 Each node has these fields:
 
