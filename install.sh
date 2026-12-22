@@ -174,7 +174,7 @@ elif ! download "${base}/checksums.txt.sigstore.json" "${tmp}/checksums.txt.sigs
   warn "could not fetch the cosign signature bundle (checksums.txt.sigstore.json) — INSECURE_ALLOW_MISSING_SIGNATURE=1 is set, so verified the SHA-256 only."
 elif ( cd "$tmp" && cosign verify-blob checksums.txt \
         --bundle checksums.txt.sigstore.json \
-        --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@" \
+        --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 ); then
   ok "cosign signature verified"
 else

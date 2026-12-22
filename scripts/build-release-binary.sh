@@ -30,8 +30,11 @@ if [[ -z "${CARGO_ZIGBUILD_ZIG_COMMAND:-}" ]]; then
   }
   unset CARGO_ZIGBUILD_ZIG_COMMAND_ARGS
 fi
-# -s: keep symlinks, since a zig shim can depend on the name it is called by.
-CARGO_ZIGBUILD_ZIG_COMMAND="$(realpath -m -s "$CARGO_ZIGBUILD_ZIG_COMMAND")"
+# No realpath: a zig shim can depend on the name it is called by, and `realpath -s` resolves
+# `link/..` as text, which names another file when link is a symlink.
+if [[ "$CARGO_ZIGBUILD_ZIG_COMMAND" != /* ]]; then
+  CARGO_ZIGBUILD_ZIG_COMMAND="$PWD/$CARGO_ZIGBUILD_ZIG_COMMAND"
+fi
 if [[ -d "$CARGO_ZIGBUILD_ZIG_COMMAND" || ! -x "$CARGO_ZIGBUILD_ZIG_COMMAND" ]]; then
   echo "::error::CARGO_ZIGBUILD_ZIG_COMMAND=${CARGO_ZIGBUILD_ZIG_COMMAND} is not an executable file" >&2
   exit 1
