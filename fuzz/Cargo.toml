@@ -104,6 +104,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "go_build_info"
+path = "fuzz_targets/go_build_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "workflow_commands"
 path = "fuzz_targets/workflow_commands.rs"
 test = false

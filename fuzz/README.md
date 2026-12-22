@@ -31,6 +31,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a pack writes when the image's loader is for another architecture than the host: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
 | `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
+| `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each path, version and hash is one whole field of the text, with no tab or newline in it. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
 
@@ -72,6 +73,8 @@ in CI, and they are not committed:
   rows, and two status stanzas.
 - `source_spec`: a module root at a tag, a `/v2` package at a pre-release, and a
   pseudo-version.
+- `go_build_info`: the output for a tagged module with a hash and dependencies, and for a
+  program built from a checkout.
 - `bearer_realm`: a registry's Bearer challenge, a Basic challenge before a Bearer one in one
   line, and `forms.txt`, with a key in capitals, spaces around `=` and an escaped quote.
 
@@ -112,6 +115,7 @@ cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
 cargo +nightly fuzz run source_spec -- -max_total_time=60
+cargo +nightly fuzz run go_build_info -- -max_total_time=60
 cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 ```

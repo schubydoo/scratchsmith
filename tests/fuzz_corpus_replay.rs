@@ -106,3 +106,11 @@ fn replay_source_spec() {
         let _ = scratchsmith::fetch::parse_source_spec(&String::from_utf8_lossy(&b));
     }
 }
+
+#[test]
+#[ignore = "coverage audit; needs a grown fuzz/corpus"]
+fn replay_go_build_info() {
+    for b in corpus("go_build_info") {
+        let _ = scratchsmith::fetch::parse_build_info(&String::from_utf8_lossy(&b));
+    }
+}
