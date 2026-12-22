@@ -604,6 +604,28 @@ fn an_elf_past_the_copy_limits_is_not_called_damaged() {
 }
 
 #[test]
+fn a_weak_version_need_is_left_out() {
+    let id = fs::read("/usr/bin/id").ok();
+    let mut bytes = required!(id, "no /usr/bin/id to build the ELF from");
+    let elf = goblin::elf::Elf::parse(&bytes).unwrap();
+    let verneed = goblin::elf::section_header::SHT_GNU_VERNEED;
+    let at = elf
+        .section_headers
+        .iter()
+        .find(|h| h.sh_type == verneed)
+        .filter(|_| elf.is_64 && elf.little_endian)
+        .map(|h| usize::try_from(h.sh_offset).unwrap());
+    let why = "/usr/bin/id is not a 64-bit little-endian ELF with version needs";
+    let at = required!(at, why);
+    drop(elf);
+    let before = symbol_versions(&bytes).unwrap().needed;
+    // The first need's vn_aux is at 8, and vna_flags at 4 in the entry that it points to.
+    let aux = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap());
+    bytes[at + usize::try_from(aux).unwrap() + 4] |= 2; // VER_FLG_WEAK
+    assert_eq!(symbol_versions(&bytes).unwrap().needed, before[1..]);
+}
+
+#[test]
 fn symbol_versions_stops_at_the_copy_budget() {
     // TASK-368 (F72): every version-need entry can point at one shared chain of aux
     // entries, so pairs grow with needs x aux, and each pair copied the file name again.
