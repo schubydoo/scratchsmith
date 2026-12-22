@@ -1555,18 +1555,33 @@ Both arguments must be directories. A file argument, such as an OCI archive, is 
 empty tree and prints a deprecation warning. 3.0 refuses it. To compare two archives, `unpack`
 each one first.
 
-An unpacked tree has no setuid or setgid bits, because `unpack` clears them, so `diff` on two
-unpacked trees does not show a file that became setuid. Compare the `stripped_setid` lists of
-the two unpacks for that:
+An unpacked tree has no setuid or setgid bits, because `unpack` clears them, and its files belong
+to the user who ran `unpack`. So `diff` on two unpacked trees shows neither a file that became setuid
+nor a setuid file that got another owner. Compare the `privileged_paths` lists of the two unpacks for
+that:
 
 ```sh
 scratchsmith unpack --format json old.tar old > old.json
 scratchsmith unpack --format json new.tar new > new.json
-diff <(jq -r '.stripped_setid[]' old.json) <(jq -r '.stripped_setid[]' new.json)
+diff <(jq -ac '.privileged_paths[]' old.json) <(jq -ac '.privileged_paths[]' new.json)
 ```
 
-The lists hold only paths. So a file that changes from setgid to setuid, or a setuid file that gets
-another owner, does not show.
+`diff` exits `1` when a line differs. Here `ping` became setuid, `wall` went from setgid to setuid,
+and `tool` was setuid already but now belongs to root:
+
+```text
+0a1
+> {"path":"/usr/bin/ping","mode":"4755","uid":0,"gid":0}
+2,3c3,4
+< {"path":"/usr/bin/tool","mode":"4755","uid":1000,"gid":1000}
+< {"path":"/usr/bin/wall","mode":"2755","uid":0,"gid":5}
+---
+> {"path":"/usr/bin/tool","mode":"4755","uid":0,"gid":0}
+> {"path":"/usr/bin/wall","mode":"4755","uid":0,"gid":5}
+```
+
+This does not compare file capabilities, which can also give a program root's rights. `unpack` does
+not report them.
 
 A file name that is not valid UTF-8 is escaped whole, in both the text and the JSON output:
 its invalid bytes become `\xNN`, and a backslash, a quote or a control character in it is
@@ -1688,11 +1703,11 @@ the error also names how Docker reads each one, such as `"linux/arm/v7", "linux/
 
 `unpack` clears the setuid and setgid bits on every file and directory it writes. An untrusted
 image cannot then plant a setuid program owned by the user who unpacks it. `unpack` prints one
-warning line on standard error for each path in the final image that had one of those bits.
-The `stripped_setid` field of `--format json` lists the same paths. A hard link entry sets the
-mode of the file it shares with its target, as Docker does. So a setuid link to a plain file is
-listed under both names, and a plain link to a setuid file makes the file plain, so neither name
-is listed.
+warning line on standard error for each path in the final image that had one of those bits, with
+the mode and the owner that the image gives it. The `stripped_setid` and `privileged_paths` fields
+of `--format json` list the same paths. A hard link entry sets the mode and owner of the file it
+shares with its target, as Docker does. So a setuid link to a plain file is listed under both
+names, and a plain link to a setuid file makes the file plain, so neither name is listed.
 
 [What `unpack` refuses in a layer or an archive](#what-unpack-refuses-in-a-layer-or-an-archive)
 lists malformed and ambiguous content that `unpack` refuses. Each of these refusals exits `1` and
@@ -1819,6 +1834,7 @@ Combine `unpack` with `diff` to compare two images: unpack both, then run
 | `layers` | How many layers were applied |
 | `files` | How many files and symlinks were written |
 | `stripped_setid` | The paths in the final image that had a setuid or setgid bit, which `unpack` cleared |
+| `privileged_paths` | The same files and directories, each with its `path`, `mode` (such as `"4755"`), `uid` and `gid` in the image. An owner is `null` when `unpack` cannot tell it from the entry. Treat `null` as root |
 
 </details>
 

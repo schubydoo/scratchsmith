@@ -1,6 +1,7 @@
 //! Apply one layer to the target directory: its whiteouts, then its entries, with the setuid,
 //! setgid and mode records that `unpack` keeps across layers.
 
+use super::headers::go_owner;
 use super::limits::{escape_tar_err, shown, MAX_IMAGE_ENTRIES, MAX_RECORD_BYTES, SHOWN_MAX};
 use super::scan::{
     clean_marker_path, entry_rel, hard_link_rel, is_marker, read_paths_two_ways, scan_layer,
@@ -18,13 +19,34 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+// The mode and owner that the image gives a setuid or setgid path, before `unpack` clears the bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SetId {
+    pub(super) mode: u32,
+    // `None` where `go_owner` cannot tell.
+    pub(super) uid: Option<u32>,
+    pub(super) gid: Option<u32>,
+}
+
+impl SetId {
+    // What the entry gives its path, or `None` without a setuid or setgid bit.
+    fn of<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<Option<Self>> {
+        let mode = e.header().mode().unwrap_or(0) & 0o7777;
+        if mode & 0o6000 == 0 {
+            return Ok(None);
+        }
+        let (uid, gid) = go_owner(e)?;
+        Ok(Some(Self { mode, uid, gid }))
+    }
+}
+
 // What extraction remembers across layers, keyed by image path.
 #[derive(Default)]
 pub(super) struct Applied {
-    // The paths whose setuid or setgid bit this extraction cleared, as the final image has
-    // them: a later layer that rewrites a path without the bit, or a whiteout that deletes
-    // it, takes it off again.
-    pub(super) setid: std::collections::BTreeSet<PathBuf>,
+    // The paths whose setuid or setgid bit this extraction cleared, with the mode and owner the
+    // final image gives them: a later layer that rewrites a path without the bit, or a whiteout
+    // that deletes it, takes it off again.
+    pub(super) setid: std::collections::BTreeMap<PathBuf, SetId>,
     // Directory modes without owner rwx, held back until the last layer so that a user who is
     // not root can still write into the directory. The setuid and setgid bits are masked.
     pub(super) dir_modes: std::collections::BTreeMap<PathBuf, u32>,
@@ -33,12 +55,12 @@ pub(super) struct Applied {
     // The path bytes ever added to the two records above and to `linked_names`, against
     // MAX_RECORD_BYTES.
     recorded: u64,
-    // Hard links (TASK-375). Docker sets a link entry's mode on the file that the link and its
-    // target share, so whether that file is setuid or setgid is the last such entry's word,
-    // for every name of it. `linked_names` holds each target and link name, and `linked`
+    // Hard links (TASK-375). Docker sets a link entry's mode and owner on the file that the link
+    // and its target share, so whether that file is setuid or setgid is the last such entry's
+    // word, for every name of it. `linked_names` holds each target and link name, and `linked`
     // the setuid or setgid state that the last entry gave each file, by its identity.
     linked_names: std::collections::BTreeSet<PathBuf>,
-    linked: HashMap<DirId, bool>,
+    linked: HashMap<DirId, Option<SetId>>,
 }
 
 impl Applied {
@@ -60,11 +82,13 @@ impl Applied {
         Ok(())
     }
 
-    // Record whether `image` is setuid or setgid.
-    fn mark_setid(&mut self, image: &Path, setid: bool) -> Result<()> {
-        if !setid {
+    // Record the setuid or setgid state of `image`.
+    fn mark_setid(&mut self, image: &Path, setid: Option<SetId>) -> Result<()> {
+        let Some(setid) = setid else {
             self.setid.remove(image);
-        } else if self.setid.insert(image.to_path_buf()) {
+            return Ok(());
+        };
+        if self.setid.insert(image.to_path_buf(), setid).is_none() {
             self.record(image)?;
         }
         Ok(())
@@ -109,6 +133,7 @@ fn forget_under(applied: &mut Applied, path: &Path, keep_self: bool) {
     let gone: Vec<PathBuf> = applied
         .setid
         .range(path.to_path_buf()..)
+        .map(|(p, _)| p)
         .take_while(under)
         .filter(gone_too)
         .cloned()
@@ -263,11 +288,11 @@ impl Extraction<'_> {
             applied,
         )?;
         // The mask clears the bits on disk; remember where, so the report can say so.
-        let setid = e.header().mode().is_ok_and(|m| m & 0o6000 != 0);
+        let setid = SetId::of(e)?;
         applied.mark_setid(&image, setid)?;
         if kind.is_hard_link() {
             let target = hard_link_in_root(root, e, path, at)?;
-            link_mode(e, at, &target, applied)?;
+            link_mode(e, at, &target, setid, applied)?;
         } else {
             // tar writes through the parent the walk opened, as /proc/self/fd/N/<name>, so the
             // kernel starts from that directory. The path stays short however deep the entry is
@@ -413,6 +438,7 @@ fn link_mode<R: Read>(
     e: &mut tar::Entry<'_, R>,
     at: Place<'_>,
     target: &Path,
+    setid: Option<SetId>,
     applied: &mut Applied,
 ) -> Result<()> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -441,9 +467,7 @@ fn link_mode<R: Read>(
             applied.record(path)?;
         }
     }
-    applied
-        .linked
-        .insert(DirId::of(&stat), stored & 0o6000 != 0);
+    applied.linked.insert(DirId::of(&stat), setid);
     Ok(())
 }
 

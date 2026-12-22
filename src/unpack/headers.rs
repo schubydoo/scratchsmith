@@ -151,6 +151,34 @@ fn go_numeric(field: &[u8]) -> Option<i64> {
         .map(u64::cast_signed)
 }
 
+// The owner (uid, gid) that Docker gives the entry's file. A PAX record wins over the header field,
+// the last one if it is repeated, where tar takes the first. `None` where this cannot tell: Go
+// fails, the ID is -1, or the last record is empty, so that Go keeps the header's value, which tar
+// may have overwritten.
+pub(super) fn go_owner<R: Read>(e: &mut tar::Entry<'_, R>) -> Result<(Option<u32>, Option<u32>)> {
+    let old = e.header().as_old();
+    let (mut uid, mut gid) = (go_numeric(&old.uid), go_numeric(&old.gid));
+    if let Some(exts) = e.pax_extensions().map_err(escape_tar_err)? {
+        for ext in exts.flatten() {
+            let id = match ext.key_bytes() {
+                b"uid" => &mut uid,
+                b"gid" => &mut gid,
+                _ => continue,
+            };
+            *id = ext.value().ok().and_then(|v| v.parse().ok());
+        }
+    }
+    Ok((uid.and_then(chowned_id), gid.and_then(chowned_id)))
+}
+
+// The ID that a file has after a runtime passes `id` to lchown, which keeps the low 32 bits. All of
+// them set (-1) leaves the owner as it was, so `None`.
+fn chowned_id(id: i64) -> Option<u32> {
+    u32::try_from(id & 0xffff_ffff)
+        .ok()
+        .filter(|&low| low != u32::MAX)
+}
+
 // PAX records and GNU long names that tar and Go resolve differently (TASK-314): tar takes the
 // first of a repeated `path`, `linkpath` or `size`, Go the last; tar uses an empty value, Go keeps
 // the header's; tar skips a `size` that does not parse, Go fails. An empty GNU long name or link

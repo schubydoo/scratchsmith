@@ -209,7 +209,7 @@ fn fill(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
 // A path for the report, which holds text. A UTF-8 name is kept as it is. A non-UTF-8 name is
 // escaped whole, its invalid bytes as `\xNN`, so two names that differ only in those bytes
 // still read differently.
-fn report_path(path: &OsStr) -> String {
+pub(crate) fn report_path(path: &OsStr) -> String {
     let bytes = path.as_bytes();
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();

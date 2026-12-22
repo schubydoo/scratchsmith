@@ -29,7 +29,7 @@ use self::layer::{apply_layer, restore_dir_modes, settle_links, Applied};
 use self::limits::{gib, shown, Source, MAX_LAYERS, MAX_TOTAL_BYTES, SHOWN_MAX};
 use crate::display::printable;
 use crate::platform::Platform;
-use crate::report::UnpackReport;
+use crate::report::{PrivilegedPath, UnpackReport};
 use anyhow::{bail, Context, Result};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -125,8 +125,18 @@ fn run_within(
         files,
         stripped_setid: applied
             .setid
-            .iter()
+            .keys()
             .map(|p: &PathBuf| p.display().to_string())
+            .collect(),
+        privileged_paths: applied
+            .setid
+            .iter()
+            .map(|(path, setid)| PrivilegedPath {
+                path: crate::diff::report_path(path.as_os_str()),
+                mode: format!("{:04o}", setid.mode),
+                uid: setid.uid,
+                gid: setid.gid,
+            })
             .collect(),
         warnings,
     })

@@ -16,7 +16,7 @@ pub use self::index::{IndexManifest, IndexReport};
 pub use self::lint::LintReport;
 pub use self::pack::{PackReport, Timings};
 pub use self::size::{human_size, parse_size};
-pub use self::unpack::UnpackReport;
+pub use self::unpack::{PrivilegedPath, UnpackReport};
 pub use self::verify::VerifyReport;
 
 use serde::Serialize;

@@ -12,11 +12,28 @@ fn unpack_report_schema_is_stable() {
         layers: 2,
         files: 17,
         stripped_setid: vec!["/usr/bin/su".into()],
+        privileged_paths: vec![PrivilegedPath {
+            path: "/usr/bin/su".into(),
+            mode: "4755".into(),
+            uid: Some(0),
+            gid: None,
+        }],
         warnings: vec!["not in the JSON".into()],
     };
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(
         sorted_keys(&json),
-        ["dir", "files", "layers", "source", "stripped_setid"]
+        [
+            "dir",
+            "files",
+            "layers",
+            "privileged_paths",
+            "source",
+            "stripped_setid"
+        ]
+    );
+    assert_eq!(
+        json["privileged_paths"],
+        serde_json::json!([{ "path": "/usr/bin/su", "mode": "4755", "uid": 0, "gid": null }])
     );
 }

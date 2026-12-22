@@ -1,7 +1,8 @@
 use super::*;
+use crate::report::{PrivilegedPath, UnpackReport};
 use crate::unpack::fixtures::{
-    archive_of_layers, assert_escaped, raw_name, tar_entries, tar_of, tar_of_raw_names, tar_raw,
-    tar_with_modes, EVIL, TAR,
+    archive_of_layers, assert_escaped, file, pax, raw_name, tar_entries, tar_of, tar_of_raw_names,
+    tar_raw, tar_with_modes, EVIL, TAR,
 };
 use crate::unpack::run;
 use std::io::Cursor;
@@ -59,7 +60,7 @@ fn apply_layer_strips_setuid_and_setgid() {
 
 #[test]
 fn the_report_names_each_cleared_bit_as_the_final_image_has_it() {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
@@ -78,8 +79,8 @@ fn the_report_names_each_cleared_bit_as_the_final_image_has_it() {
         &mut applied,
     )
     .unwrap();
-    let names = |s: &BTreeSet<PathBuf>| {
-        s.iter()
+    let names = |s: &BTreeMap<PathBuf, SetId>| {
+        s.keys()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>()
     };
@@ -137,7 +138,7 @@ fn an_opaque_whiteout_drops_the_records_below_a_recorded_directory() {
     .unwrap();
     let names: Vec<_> = applied
         .setid
-        .iter()
+        .keys()
         .map(|p| p.display().to_string())
         .collect();
     assert_eq!(names, ["/var/mail"]);
@@ -180,7 +181,7 @@ fn a_whiteout_that_deletes_nothing_keeps_the_setid_record() {
     .unwrap();
     let names: Vec<_> = applied
         .setid
-        .iter()
+        .keys()
         .map(|p| p.display().to_string())
         .collect();
     assert_eq!(names, ["/bin/ping", "/etc/su"]);
@@ -843,6 +844,141 @@ fn a_hard_link_entry_sets_the_mode_of_the_file_it_shares() {
     assert_eq!(mode_of(&dest.join("suid")), 0o644);
 }
 
+fn privileged(path: &str, mode: &str, uid: u32, gid: u32) -> PrivilegedPath {
+    PrivilegedPath {
+        path: path.into(),
+        mode: mode.into(),
+        uid: Some(uid),
+        gid: Some(gid),
+    }
+}
+
+// A header-only or empty entry of a raw layer, with the owner that `tar_entries` cannot set.
+fn owned(name: &str, mode: u32, uid: u64, gid: u64) -> (tar::Header, Vec<u8>) {
+    let (mut h, body) = file(name, b"");
+    h.set_mode(mode);
+    h.set_uid(uid);
+    h.set_gid(gid);
+    (h, body)
+}
+
+fn report_of(layers: Vec<Vec<(tar::Header, Vec<u8>)>>) -> UnpackReport {
+    let tmp = tempfile::tempdir().unwrap();
+    let layers: Vec<_> = layers.into_iter().map(tar_raw).collect();
+    let layers: Vec<_> = layers.iter().map(|l| (TAR, l.as_slice())).collect();
+    let archive = archive_of_layers(tmp.path(), &layers);
+    run(&archive, &tmp.path().join("out")).unwrap()
+}
+
+#[test]
+fn the_report_gives_the_mode_and_owner_that_the_final_image_has() {
+    // TASK-392. The last layer that writes a path has the last word on its mode and owner.
+    let mut dir = owned("var/mail", 0o2775, 0, 8);
+    dir.0.set_entry_type(tar::EntryType::Directory);
+    let report = report_of(vec![
+        vec![
+            owned("a", 0o755, 0, 0),
+            owned("b", 0o2755, 0, 0),
+            owned("c", 0o4755, 1000, 1000),
+            owned("d", 0o4755, 0, 0),
+            dir,
+        ],
+        vec![
+            owned("a", 0o4755, 7, 8),
+            owned("b", 0o4755, 0, 0),
+            owned("c", 0o4755, 0, 1000),
+            owned("d", 0o755, 0, 0),
+        ],
+    ]);
+    assert_eq!(
+        report.privileged_paths,
+        [
+            privileged("/a", "4755", 7, 8),
+            privileged("/b", "4755", 0, 0),
+            privileged("/c", "4755", 0, 1000),
+            privileged("/var/mail", "2775", 0, 8),
+        ]
+    );
+    assert_eq!(report.stripped_setid, ["/a", "/b", "/c", "/var/mail"]);
+}
+
+#[test]
+fn a_hard_link_entry_gives_its_owner_to_every_name_of_the_file() {
+    // TASK-392. Docker chowns through the link too, so the last entry's owner counts.
+    let mut link = owned("link", 0o6755, 0, 5);
+    link.0.set_entry_type(tar::EntryType::Link);
+    link.0.set_link_name("tool").unwrap();
+    let report = report_of(vec![vec![owned("tool", 0o4755, 1000, 1000), link]]);
+    assert_eq!(
+        report.privileged_paths,
+        [
+            privileged("/link", "6755", 0, 5),
+            privileged("/tool", "6755", 0, 5),
+        ]
+    );
+}
+
+#[test]
+fn the_reported_owner_is_the_one_a_runtime_reads() {
+    // TASK-392. tar takes the first of a repeated record, Go the last, so the first alone would
+    // let an image hide that it gives the file to root. An ID past 32 bits can be root too.
+    // Docker 29 gives these owners, and refuses `bad`.
+    let mut blank = owned("blank", 0o4755, 1000, 1000);
+    blank.0.as_old_mut().uid = *b"        ";
+    let mut bad = owned("bad", 0o4755, 1000, 1000);
+    bad.0.as_old_mut().uid = *b"12x\0\0\0\0\0";
+    let report = report_of(vec![vec![
+        blank,
+        bad,
+        pax(&[("uid", "1000"), ("uid", "0"), ("gid", "4000000000")]),
+        owned("twice", 0o4755, 1000, 1000),
+        pax(&[("uid", "-1")]),
+        owned("under", 0o4755, 1000, 1000),
+        pax(&[("uid", "4294967296")]),
+        owned("wide", 0o4755, 1000, 1000),
+        pax(&[("uid", "")]),
+        owned("void", 0o4755, 1000, 1000),
+    ]]);
+    let unread = |path| PrivilegedPath {
+        uid: None,
+        ..privileged(path, "4755", 0, 1000)
+    };
+    assert_eq!(
+        report.privileged_paths,
+        [
+            unread("/bad"),
+            privileged("/blank", "4755", 0, 1000),
+            privileged("/twice", "4755", 0, 4_000_000_000),
+            unread("/under"),
+            unread("/void"),
+            privileged("/wide", "4755", 0, 1000),
+        ]
+    );
+    assert_eq!(
+        report.privileged_paths[0].warning(),
+        "cleared the setuid/setgid bit on \"/bad\" (mode 4755, owner unknown:1000)"
+    );
+}
+
+#[test]
+fn privileged_names_that_differ_only_in_non_utf8_bytes_stay_apart() {
+    let named = |name: &[u8]| {
+        let (mut h, body) = raw_name(name, b"");
+        h.set_mode(0o4755);
+        h.set_uid(0);
+        h.set_gid(0);
+        (h, body)
+    };
+    let report = report_of(vec![vec![named(b"a\xfe"), named(b"a\xff")]]);
+    assert_eq!(
+        report.privileged_paths,
+        [
+            privileged("/a\\xfe", "4755", 0, 0),
+            privileged("/a\\xff", "4755", 0, 0),
+        ]
+    );
+}
+
 #[test]
 fn a_name_replaced_after_a_hard_link_keeps_its_own_mode() {
     // TASK-375. A later layer that writes over the target makes it another file: the link
@@ -1064,7 +1200,7 @@ fn an_entry_drops_the_link_record_of_its_inode_number() {
     std::fs::create_dir(&dir).unwrap();
     let id = DirId::of(&rustix::fs::stat(&dir).unwrap());
     let mut applied = Applied::default();
-    applied.linked.insert(id, true);
+    applied.linked.insert(id, None);
     let layer = tar_with_modes(&[("d/", tar::EntryType::Directory, 0o755)]);
     apply_layer(Cursor::new(&layer), tmp.path(), &mut applied).unwrap();
     assert!(applied.linked.is_empty());

@@ -1622,6 +1622,98 @@ fn unpack_round_trips_an_oci_archive() {
     assert_eq!(report["stripped_setid"], serde_json::json!([]));
 }
 
+// An OCI archive of one layer, from (path, mode, uid, gid).
+fn archive_of_owned(files: &[(&str, u32, u64, u64)]) -> Vec<u8> {
+    let blob = |ar: &mut tar::Builder<Vec<u8>>, name: &str, owner: (u32, u64, u64), body: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(owner.0);
+        header.set_uid(owner.1);
+        header.set_gid(owner.2);
+        ar.append_data(&mut header, name, body).unwrap();
+    };
+    let mut layer = tar::Builder::new(Vec::new());
+    for &(name, mode, uid, gid) in files {
+        blob(&mut layer, name, (mode, uid, gid), b"x");
+    }
+    let layer = layer.into_inner().unwrap();
+    let manifest = serde_json::to_vec(&serde_json::json!({ "layers": [{
+        "mediaType": "application/vnd.oci.image.layer.v1.tar",
+        "digest": format!("sha256:{}", sha256_hex(&layer)),
+    }]}))
+    .unwrap();
+    let index = serde_json::to_vec(&serde_json::json!({ "manifests": [
+        { "digest": format!("sha256:{}", sha256_hex(&manifest)) },
+    ]}))
+    .unwrap();
+    let mut archive = tar::Builder::new(Vec::new());
+    let plain = (0o644, 0, 0);
+    blob(&mut archive, "index.json", plain, &index);
+    for body in [&manifest, &layer] {
+        let name = format!("blobs/sha256/{}", sha256_hex(body));
+        blob(&mut archive, &name, plain, body);
+    }
+    archive.into_inner().unwrap()
+}
+
+#[test]
+fn the_documented_comparison_shows_each_setuid_change() {
+    // TASK-392. Runs the commands of docs/usage.md and compares the output with its example.
+    if Command::new("jq").arg("--version").output().is_err() {
+        return skip_required("no jq");
+    }
+    let docs = include_str!("../docs/usage.md");
+    let (before, after) = docs.split_once("'.privileged_paths[]' old.json").unwrap();
+    let start = before.rfind("```sh\n").unwrap() + "```sh\n".len();
+    let len = docs[start..].find("```").unwrap();
+    let recipe = &docs[start..start + len];
+    let example = after.split_once("```text\n").unwrap().1;
+    let example = example.split_once("```").unwrap().0;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let old = archive_of_owned(&[
+        ("usr/bin/ping", 0o755, 0, 0),
+        ("usr/bin/su", 0o4755, 0, 0),
+        ("usr/bin/tool", 0o4755, 1000, 1000),
+        ("usr/bin/wall", 0o2755, 0, 5),
+    ]);
+    let new = archive_of_owned(&[
+        ("usr/bin/ping", 0o4755, 0, 0),
+        ("usr/bin/su", 0o4755, 0, 0),
+        ("usr/bin/tool", 0o4755, 0, 0),
+        ("usr/bin/wall", 0o4755, 0, 5),
+    ]);
+    std::fs::write(tmp.path().join("old.tar"), old).unwrap();
+    std::fs::write(tmp.path().join("new.tar"), new).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let path = format!(
+        "{}:{}",
+        bin.parent().unwrap().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let shell = |script: &str| {
+        Command::new("bash")
+            .args(["-c", script])
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let out = shell(recipe);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), example, "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "warning: cleared the setuid/setgid bit on \"/usr/bin/tool\" (mode 4755, owner 0:0)"
+        ),
+        "{stderr}"
+    );
+    // The trees alone do not show it.
+    let trees = shell("scratchsmith diff --exit-code old new");
+    assert_eq!(trees.status.code(), Some(0));
+}
+
 #[test]
 fn unpack_warns_on_stderr_when_the_index_lists_several_manifests() {
     // TASK-240. The warning goes to stderr, so `--format json` on stdout stays as it was.
