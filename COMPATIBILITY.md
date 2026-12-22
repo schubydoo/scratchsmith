@@ -35,7 +35,9 @@ A breaking change to any of these requires a new **major** version. This page is
   of them are required, their defaults and accepted values, and the names of the outputs and what
   each one holds. The rules for a flag hold for an input. The CLI contract covers what you put in
   `args`. `version` keeps its form (a tag or `latest`), but which releases the action accepts
-  follows the security exception below. The `report` output follows the rule for `--format json`.
+  follows the security exception below. The action passes a new CLI flag by default only to a
+  release that has it, so an older `version` still works. The `report` output follows the rule for
+  `--format json`.
 - **Exit codes**:
     - `0` on success.
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
