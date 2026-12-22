@@ -354,6 +354,64 @@ jobs:
           dir="$(mktemp -d)"
           VERSION=2.5.0 BIN_DIR="$dir" bash install.sh
           [ "$("$dir/scratchsmith" --version)" = "scratchsmith 2.5.0" ]
+      # With cosign present, a signature bundle that is missing or does not verify must stop the
+      # install (TASK-702). Stand-ins for curl and cosign serve a made-up release, so the bundle
+      # can be left out or spoiled, and no case needs the network.
+      - name: Stop on a missing or bad signature bundle
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          export RELEASE="$work/release"
+          name=scratchsmith-v9.9.9-linux-amd64
+          mkdir -p "$RELEASE/$name" "$work/tools"
+          printf '#!/bin/sh\necho scratchsmith 9.9.9\n' > "$RELEASE/$name/scratchsmith"
+          chmod +x "$RELEASE/$name/scratchsmith"
+          tar -C "$RELEASE" -czf "$RELEASE/$name.tar.gz" "$name"
+          (cd "$RELEASE" && sha256sum "$name.tar.gz" > checksums.txt)
+          bundle="$RELEASE/checksums.txt.sigstore.json"
+          # Like `curl -f`, it exits 22 for a file that the release does not have.
+          cat > "$work/tools/curl" <<'EOF'
+          #!/bin/sh
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift ;;
+              https://*) url="$1" ;;
+            esac
+            shift
+          done
+          cp "$RELEASE/${url##*/}" "$out" 2>/dev/null || exit 22
+          EOF
+          # Accepts only a bundle that reads `good`.
+          cat > "$work/tools/cosign" <<'EOF'
+          #!/bin/sh
+          [ "$1 $2 $3" = "verify-blob checksums.txt --bundle" ] && [ "$(cat "$4")" = good ]
+          EOF
+          chmod +x "$work/tools/curl" "$work/tools/cosign"
+          # check <case> <installs|stops> <text the output must hold> [VAR=value]
+          check() {
+            local got=installs out
+            rm -rf "${work:?}/bin"
+            out="$(env VERSION=9.9.9 BIN_DIR="$work/bin" PATH="$work/tools:$PATH" "${@:4}" \
+              bash install.sh 2>&1)" || got=stops
+            if [ "$got" = stops ] && [ -e "$work/bin/scratchsmith" ]; then
+              got="stops, but only after the install"
+            fi
+            if [ "$got" != "$2" ] || ! grep -qF -- "$3" <<<"$out"; then
+              echo "::error::install.sh with $1: got '$got', want '$2' and the text '$3'"
+              echo "$out"
+              exit 1
+            fi
+            echo "ok: with $1 install.sh $got"
+          }
+          opt_out=INSECURE_ALLOW_MISSING_SIGNATURE=1
+          echo good > "$bundle"
+          check "a good bundle" installs "cosign signature verified"
+          echo bad > "$bundle"
+          check "a bad bundle" stops "cosign signature verification FAILED"
+          check "a bad bundle and the opt-out" stops "cosign signature verification FAILED" "$opt_out"
+          rm "$bundle"
+          check "no bundle" stops "refusing to install an unverified binary"
+          check "no bundle and the opt-out" installs "$opt_out is set, so verified the SHA-256 only" "$opt_out"
 
   completions:
     # Generate the shell completion scripts and prove each one sources cleanly
