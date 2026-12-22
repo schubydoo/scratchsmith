@@ -668,6 +668,8 @@ pub struct RawOutput(Raw);
 
 enum Raw {
     Exact(Exact),
+    // Another path to a real stream that a runner may read: no check until v3.0 (TASK-662).
+    Unchecked(Exact),
     Checked(Checked<std::fs::File>),
 }
 
@@ -789,8 +791,9 @@ impl Late {
 /// A real stream that is a regular file or the null device gets the bytes as they are. Any other
 /// stream, such as the runner's log, gets them through [`Checked`] (decision-126). A filter that
 /// does not drain gets a warning, and the write fails only if it writes to the stream while the
-/// bytes go out. Any other file, another path to the real stream included (TASK-662), is written
-/// as it is.
+/// bytes go out. A file from [`stdout_file`] gets the same wait, as its offset is the stream's. Any
+/// other file is written as it is, another path to the real stream included, for which
+/// [`RawOutput::unchecked`] tells (TASK-662).
 ///
 /// # Errors
 ///
@@ -800,18 +803,48 @@ pub fn raw_output(file: std::fs::File) -> std::io::Result<RawOutput> {
     raw_output_within(file, DRAIN_WAIT)
 }
 
+/// The real standard output while scratchsmith's output is routed, when it is a regular file that
+/// `>` opened. The path to such a file opens it again, at an offset of its own, and the report that
+/// follows then overwrites the bytes. A file opened for append (`>>`) has no such problem, so it is
+/// left out: opened again, it is truncated and holds the bytes and then the report, as in 2.6.x.
+pub(crate) fn stdout_file() -> Option<OwnedFd> {
+    let streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
+    let real = &streams[0].as_ref()?.original;
+    plain_file(real.as_fd())
+        .then(|| real.try_clone().ok())
+        .flatten()
+}
+
+// A regular file, open for writing and not for append.
+fn plain_file(fd: std::os::fd::BorrowedFd) -> bool {
+    use rustix::fs::{fcntl_getfl, fstat, FileType, OFlags};
+    fstat(fd).is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
+        && fcntl_getfl(fd).is_ok_and(|flags| !flags.contains(OFlags::APPEND))
+        && crate::stdout::writable(fd)
+}
+
 fn raw_output_within(file: std::fs::File, wait: Duration) -> std::io::Result<RawOutput> {
     let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
     let fds = [stdout.as_fd(), stderr.as_fd()];
     let mut found = None;
+    let mut unchecked = false;
     for (i, (slot, fd)) in streams.iter().zip(fds).enumerate() {
-        if slot.is_some() && same_file(file.as_fd(), fd)? {
+        let Some(route) = slot else { continue };
+        let real = std::fs::File::from(route.original.try_clone()?);
+        let on_real = same_file(file.as_fd(), real.as_fd())?;
+        if same_file(file.as_fd(), fd)? || (i == 0 && on_real && plain_file(real.as_fd())) {
             found = Some(i);
         }
+        unchecked |= on_real && !exact_stream(&real)?;
     }
     let Some((i, route)) = found.and_then(|i| Some((i, streams.get(i)?.as_ref()?))) else {
-        return Ok(RawOutput(Raw::Exact(Exact::new(file, Late::default()))));
+        let exact = Exact::new(file, Late::default());
+        return Ok(RawOutput(if unchecked {
+            Raw::Unchecked(exact)
+        } else {
+            Raw::Exact(exact)
+        }));
     };
     let to = std::fs::File::from(route.original.try_clone()?);
     if null_device(&rustix::fs::fstat(&to)?) {
@@ -935,20 +968,27 @@ fn same_file(a: std::os::fd::BorrowedFd, b: std::os::fd::BorrowedFd) -> std::io:
 impl Write for RawOutput {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut self.0 {
-            Raw::Exact(exact) => exact.write(buf),
+            Raw::Exact(exact) | Raw::Unchecked(exact) => exact.write(buf),
             Raw::Checked(checked) => checked.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match &mut self.0 {
-            Raw::Exact(exact) => exact.flush(),
+            Raw::Exact(exact) | Raw::Unchecked(exact) => exact.flush(),
             Raw::Checked(checked) => checked.flush(),
         }
     }
 }
 
 impl RawOutput {
+    /// Whether the bytes go to the real standard output or standard error by a path that skips the
+    /// check, where a runner may read them.
+    #[must_use]
+    pub fn unchecked(&self) -> bool {
+        matches!(self.0, Raw::Unchecked(_))
+    }
+
     /// Write the bytes still held for the check.
     ///
     /// # Errors
@@ -957,7 +997,7 @@ impl RawOutput {
     /// when an earlier write failed.
     pub fn finish(mut self) -> std::io::Result<()> {
         match &mut self.0 {
-            Raw::Exact(exact) => exact.finish(),
+            Raw::Exact(exact) | Raw::Unchecked(exact) => exact.finish(),
             Raw::Checked(checked) => checked.finish(),
         }
     }
@@ -2006,7 +2046,11 @@ mod tests {
             "shared" | "apart" => "/dev/stdout",
             _ => "/dev/stderr",
         };
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let file = if case == "other" {
+            super::stdout_file().unwrap().into()
+        } else {
+            std::fs::File::options().write(true).open(path).unwrap()
+        };
         let mut out = super::raw_output_within(file, wait).unwrap();
         out.write_all(b"ab").unwrap();
         holder.write_all(b"late\n").unwrap();
@@ -2029,10 +2073,10 @@ mod tests {
     #[test]
     fn text_of_a_process_left_on_the_archives_stream_fails_it() {
         // TASK-663, TASK-666: `raw_output` watches each filter that writes to the archive's own
-        // stream and did not drain: that stream's, a hook's, and with `2>&1` the other one's.
-        // Text on another stream, or in the null device, breaks no archive.
+        // stream and did not drain: that stream's, a hook's, and with `2>&1` the other one's. That
+        // holds for another path to standard output's file too (TASK-662). Text on another stream, or in the null device, breaks no archive.
         let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
-        for case in ["stderr", "pipe", "hook", "shared", "apart", "null"] {
+        for case in ["stderr", "pipe", "hook", "shared", "other", "apart", "null"] {
             let null = || {
                 let null = std::fs::File::options().write(true).open("/dev/null");
                 null.unwrap()
@@ -2046,7 +2090,7 @@ mod tests {
                 (file.try_clone().unwrap(), file)
             };
             let (stdout, stderr) = match case {
-                "shared" => (to.try_clone().unwrap(), to),
+                "shared" | "other" => (to.try_clone().unwrap(), to),
                 "apart" => (tempfile::tempfile().unwrap(), to),
                 "null" => (null(), null()),
                 _ => (null(), to),

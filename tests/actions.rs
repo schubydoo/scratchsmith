@@ -336,6 +336,43 @@ fn an_oci_archive_with_a_command_on_a_piped_stream_fails_the_pack() {
 }
 
 #[test]
+fn an_oci_archive_on_another_path_to_a_stream_is_unchecked_and_warns() {
+    // TASK-662: 3.0 checks it as it does `/dev/stdout`. Until then it goes out as in 2.6.x, a
+    // command included, and the warning comes after it, as the stream can be standard error.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), true);
+    assert!(archive.windows(3).any(|w| w == b"##["));
+    for (i, redirect) in ["3>&1", "3>&2"].into_iter().enumerate() {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "exec \"$0\" pack --label \"note=##[error]x\" --oci-archive /dev/fd/3 \"$1\" {redirect}"
+            ))
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .arg(fixture)
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{redirect}");
+        let after = stream_of(i, &out).strip_prefix(archive.as_slice());
+        let after = after.unwrap_or_else(|| panic!("{redirect}: the archive differs"));
+        let stderr = if i == 0 { &out.stderr[..] } else { after };
+        let stderr = String::from_utf8_lossy(stderr);
+        let start = "warning: in GitHub Actions, --oci-archive /dev/fd/3 leads to standard output";
+        assert!(stderr.starts_with(start), "{redirect}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{redirect}: {stderr}");
+    }
+    // No runner reads the null device, though it is standard output here.
+    let streams = [std::process::Stdio::null(), std::process::Stdio::piped()];
+    let out = pack_archive(tmp.path(), "/dev/null", true, streams);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
 fn an_oci_archive_on_a_stream_sent_to_the_null_device_is_not_refused() {
     // No runner reads the null device as a log, so the archive goes there as it is.
     if small_fixture().is_none() {

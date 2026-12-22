@@ -46,6 +46,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
 | [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
+| [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 
 Each row has a section below that explains the problem with the input.
 
@@ -149,6 +150,21 @@ refused (see
 [`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)). For a
 Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
 Drop `--upx` for such a program now.
+
+</details>
+
+<details markdown="1" id="oci-archive-other-path">
+<summary markdown="block">
+
+### An `--oci-archive` path such as `/dev/fd/3` in GitHub Actions: the archive skips the check
+
+</summary>
+
+In GitHub Actions, scratchsmith checks an archive that it writes to `/dev/stdout` or `/dev/stderr`
+(see [An archive on a stream in GitHub Actions](usage.md#an-archive-on-a-stream-in-github-actions)).
+After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the stream is the
+runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
+the pack writes the archive as before, and then prints the warning.
 
 </details>
 

@@ -194,9 +194,14 @@ still fails, with exit 1.
 In GitHub Actions, scratchsmith sends its text output through a filter that changes workflow
 commands (see [In CI](#in-ci)). An archive at a path that opens the filter's own pipe does not go
 through that filter, because a change breaks the archive. Such paths are `/dev/stdout`,
-`/dev/stderr` and `/dev/fd/1`. Another path to the real stream, such as `/dev/fd/3` after `3>&1`, is
-written as it is, as in 2.6.4. So with `--oci-archive /dev/fd/3 > image.tar 3>&1` in GitHub Actions,
-the report still overwrites the first bytes of the archive.
+`/dev/stderr` and `/dev/fd/1`.
+
+Another path can lead to the real stream too, such as `/dev/fd/3` after `3>&1`. An archive there
+skips the check and the wait below. When the stream is not a file or `/dev/null`, this is deprecated
+(see [Deprecations](deprecations.md#oci-archive-other-path)), and the pack prints a warning on
+standard error after the archive. When standard output goes to a file, as with
+`--oci-archive /dev/fd/3 > image.tar 3>&1`, the archive goes out as at `/dev/stdout`. Up to 2.6.5,
+the report overwrote its first bytes. With `>>`, such a path still empties the file first.
 
 When the step sends standard output or standard error to a file, as with `> image.tar`, or to
 `/dev/null`, it gets the exact archive. When the stream goes anywhere else, such as a pipe,

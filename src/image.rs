@@ -89,10 +89,13 @@ pub fn load_into_engine(
 // holds a warning before the archive, which the truncation drops. With `> f 2>&1`, `/dev/stderr`
 // is standard output's file too, so a warning stays before the archive.
 // And only when the stream is open for writing: a copy of `1< file` cannot take the archive.
+// In GitHub Actions, standard output is the output filter's pipe, so the file is the real one
+// behind it (TASK-662).
 fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::FileType;
     use std::os::fd::AsFd;
     let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+    let real_stdout = crate::actions::stdout_file();
     let streams = [
         (
             stdout.as_fd(),
@@ -100,7 +103,10 @@ fn open_stream(out: &Path) -> std::io::Result<std::fs::File> {
         ),
         (stderr.as_fd(), &[FileType::Socket]),
     ];
-    for (fd, kinds) in streams {
+    let behind_the_filter = real_stdout
+        .iter()
+        .map(|fd| (fd.as_fd(), &[FileType::RegularFile][..]));
+    for (fd, kinds) in streams.into_iter().chain(behind_the_filter) {
         if let (Ok(target), Ok(s)) = (rustix::fs::stat(out), rustix::fs::fstat(fd)) {
             if kinds.contains(&FileType::from_raw_mode(s.st_mode))
                 && (s.st_dev, s.st_ino) == (target.st_dev, target.st_ino)
@@ -200,7 +206,13 @@ pub fn write_oci_archive(
             .map_err(anyhow::Error::from)
             .and_then(|mut file| {
                 write(&mut file)?;
-                Ok(file.finish()?)
+                let unchecked = file.unchecked();
+                file.finish()?;
+                // After the archive, as the stream can be standard error itself.
+                if unchecked {
+                    crate::stderr::line(format_args!("{}", unchecked_path(out)));
+                }
+                Ok(())
             })
             .with_context(|| format!("writing the OCI archive {}", printable(out)));
     }
@@ -237,6 +249,17 @@ pub fn write_oci_archive(
     tmp.persist(out)
         .with_context(|| format!("moving the OCI archive into place at {}", printable(out)))?;
     Ok(())
+}
+
+// The deprecation line for an archive that GitHub Actions' runner may read and that no check saw.
+// 3.0 checks it as it does one at `/dev/stdout` (TASK-662, decision-126).
+fn unchecked_path(out: &Path) -> String {
+    format!(
+        "warning: in GitHub Actions, --oci-archive {} leads to standard output or standard error \
+         and skips the check for workflow commands. This is deprecated, and 3.0 will check the \
+         archive as it does at /dev/stdout. Name a file path for --oci-archive",
+        printable(out)
+    )
 }
 
 // The name `docker load` gives an image on the containerd store: `app` becomes
