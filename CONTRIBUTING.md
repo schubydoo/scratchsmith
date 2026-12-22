@@ -127,8 +127,8 @@ A change that breaks one of these is wrong, even with every test green:
   built deterministically.
 - **Do not overstate.** Docs must not claim a capability the code does not have.
 - **Do not break the contract silently.** The CLI flags and positionals, `scratchsmith.toml`
-  keys, `--format json` fields, the `[hooks]` environment variables, and exit codes are
-  SemVer-stable within a major version. Change them
+  keys, `--format json` fields, the `[hooks]` environment variables, the GitHub Action's inputs
+  and outputs, and exit codes are SemVer-stable within a major version. Change them
   additively in a minor. A removal, rename, or default change is a **major** change, and it
   first goes through the deprecation cycle (keep it working, warn on stderr). Two narrow
   exceptions need no deprecation cycle in a minor or patch. The security exception refuses input
@@ -194,6 +194,8 @@ A change that breaks one of these is wrong, even with every test green:
    cycle, in a major, and a security-exception refusal land with a re-baseline in the same PR: copy
    `tests/scratchsmith.usage.kdl` over `tests/scratchsmith.released.usage.kdl`. The job then
    prints a warning that the released spec changed, and the maintainer reviews it.
+   The job also compares the inputs and outputs of `action.yml` with `tests/action.released.yml`,
+   under the same rules. There, a re-baseline copies `action.yml` over the released file.
    After a usage version bump, regenerate `tests/scratchsmith.usage.kdl` with
    `BLESS=1 cargo test --test usage_spec`. Then regenerate the released spec from the last tag.
    Export the tag to a temporary worktree. Copy the current `Cargo.toml`, `Cargo.lock`,
