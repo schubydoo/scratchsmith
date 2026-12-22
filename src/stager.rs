@@ -826,7 +826,7 @@ fn stage_locales_with_host(
         let image = Path::new(LOCALE_ROOT).join(name);
         if is_staged(dest, &image) {
             // A name given twice is refused in `cli::validate_pack_request`, so this is something
-            // else in the tree: an --add-file, or a reused --no-build output dir. Not usage.
+            // else in the tree, such as an --add-file. Not usage.
             bail!(
                 "--locale: {shown} is already in the image; --locale will not replace what is \
                  staged there"

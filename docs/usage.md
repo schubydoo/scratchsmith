@@ -133,10 +133,13 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages the rootfs in a [private folder](#temporary-directories) and then copies it into
-the output directory. The pack fails if something else makes or replaces an entry that the copy
-needs. Another user who can write to the directory can still change an entry once it is copied, so
-use a directory that only you can write to.
+Scratchsmith stages in a [private folder](#temporary-directories) first. The pack fails if something
+else changes a file or directory in the output directory that it is copying. Another user who can
+write there can still change the tree afterwards, so use a directory that only you can write to.
+
+If it cannot make the private folder, or a copy into it runs out of room, the pack warns and stages in
+the output directory itself. This is [deprecated](deprecations.md#output-staged-in-place) when
+another user can change that directory.
 
 ### Write an OCI archive
 
@@ -1956,7 +1959,7 @@ and it drops the reports after the first failed write.
 
 - `--push`, and a `push` key from the configuration file unless `--oci-archive` replaces it. A
   registry is not the place for an image from every save.
-- `--no-build`. That sink stages into one directory, and a second pack into the same directory
+- `--no-build`. That sink writes into one directory, and a second pack into the same directory
   is an error, because the directory is no longer empty.
 - `--format json`. Each pack prints a text report.
 - A program built from a source, with `pack go` or the `[fetch]` table. It has no file on the
@@ -2561,7 +2564,7 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 ### Temporary directories
 
-`pack` stages the image, the archive it hands the engine, the rpm database for `--packages`, and a
-`pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
-and 0600 for the archive), whatever your umask. A `--no-build` rootfs is staged there too, so there
-must be room for all of it. A pack that is killed can leave its directory behind.
+`pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
+for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
+can open (mode 0700, and 0600 for the archive), whatever your umask. A pack that is killed can leave
+its directory behind, and an empty `--output` directory.

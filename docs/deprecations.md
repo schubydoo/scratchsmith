@@ -48,6 +48,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
+| [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory with room for the rootfs |
 
 Each row has a section below that explains the problem with the input.
 
@@ -193,6 +194,20 @@ After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the 
 runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
 the pack writes the archive as before, and then prints the warning on standard error. After `3>&2`,
 that is the same stream, so it holds the archive and then the warning.
+
+</details>
+
+<details markdown="1" id="output-staged-in-place">
+<summary markdown="block">
+
+### An `--output` directory that another user can change: the pack may stage in it
+
+</summary>
+
+`pack --no-build` stages in a private folder in `$TMPDIR` (or `/tmp`). When it cannot make that folder,
+or a copy into it runs out of room, it stages in the output directory, as through 2.6.5. Then another
+user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it away.
 
 </details>
 
@@ -735,13 +750,11 @@ the dependable choice is a file path for `--oci-archive`.
 
 </summary>
 
-Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. It used an entry that something
-else put there during the pack, and could exit `0`. So another user who could write to `DIR` could
-lead a write out of it, or swap the tree that `--scan-fail-on` reads.
-
-Now the pack copies the finished tree into `DIR`. When something else made or replaced an entry that
-the copy needs, the pack names it and exits `1`. `DIR` must be empty at the start, so no working pack
-depends on such an entry.
+Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
+to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
+copies the finished tree into `DIR`. It exits `1` when something else made or replaced an entry that it
+copies, or put a file in a directory that it made. `DIR` starts empty, so no working pack depends on
+that. The [fallback](#output-staged-in-place) still stages in `DIR`.
 
 </details>
 

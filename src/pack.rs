@@ -892,7 +892,7 @@ struct Finished {
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
 // reached only one would silently apply to one sink and not the other.
 //
-// `output` is the `--no-build` directory that the tree goes to.
+// `output` is the `--no-build` directory that the tree is copied to.
 fn finish_staging(
     tree: &StagedTree,
     output: Option<&Output>,
@@ -1125,23 +1125,40 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let output = Output::open(out_dir)?;
-    let work = crate::tempdir::private_tempdir(".tmp")
-        .context("creating a directory to stage the rootfs in")?;
-    let dest = work.path().join("rootfs");
-    let common = stage_rootfs(binary, &output, &dest, opts);
-    // A failed pack leaves what it staged, so the user can look at it.
-    let filled = if dest.exists() {
-        output.fill(&dest)
-    } else {
-        Ok(())
+    let staged = crate::tempdir::private_tempdir(".tmp").map_err(anyhow::Error::from);
+    let staged = staged.and_then(|work| {
+        let dest = work.path().join("rootfs");
+        let common = match stage_rootfs(binary, Some(&output), &dest, opts) {
+            // Nothing is in the output directory yet, and the private one goes away here.
+            Err(e) if output::is_out_of_room(&e) => return Err(e),
+            common => common.map_err(|e| output.named(e, &dest)),
+        };
+        // A failed pack leaves what it staged, so the user can look at it.
+        let filled = if dest.exists() {
+            output.fill(&dest)
+        } else {
+            Ok(())
+        };
+        Ok(common.and_then(|common| filled.map(|()| common)))
+    });
+    let common = match staged {
+        Ok(common) => common?,
+        Err(why) => {
+            crate::stderr::line(format_args!("warning: {}", output.in_place_warning(&why)));
+            stage_rootfs(binary, None, out_dir, opts)?
+        }
     };
-    let common = common.map_err(|e| output.named(e, &dest))?;
-    filled?;
     let staged_dir = out_dir.display().to_string();
     Ok((Delivered::Rootfs { staged_dir }, common))
 }
 
-fn stage_rootfs(binary: &Path, output: &Output, dest: &Path, opts: &PackOptions) -> Result<Common> {
+// `output` is the directory that the tree at `dest` goes to, unless `dest` is that directory.
+fn stage_rootfs(
+    binary: &Path,
+    output: Option<&Output>,
+    dest: &Path,
+    opts: &PackOptions,
+) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
@@ -1159,7 +1176,7 @@ fn stage_rootfs(binary: &Path, output: &Output, dest: &Path, opts: &PackOptions)
         owners, sbom, scan, ..
     } = finish_staging(
         &tree,
-        Some(output),
+        output,
         opts,
         &mut warnings,
         &mut clock.timings,
@@ -2191,6 +2208,23 @@ mod tests {
             let err = Output::open(out).err().unwrap().to_string();
             assert!(err.contains("is not empty"), "{}: {err}", out.display());
         }
+    }
+
+    // Before the work of the pack, not after it.
+    #[test]
+    fn an_unwritable_output_dir_is_refused_first() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return crate::test_support::skip_required("root ignores directory permissions");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = format!("{:#}", Output::open(tmp.path()).err().unwrap());
+        assert!(
+            err.contains("cannot write to the output directory"),
+            "{err}"
+        );
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]

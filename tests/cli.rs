@@ -4204,6 +4204,157 @@ fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
     }
 }
 
+// It keeps the mode that syft gives its file from the umask, as when syft wrote in DIR itself.
+#[test]
+fn an_sbom_in_the_rootfs_has_its_mode_from_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+    let out = Command::new("sh")
+        .current_dir(tmp.path())
+        .args(["-c", r#"umask 077; exec "$@""#, "sh"])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
+        .args(["--sbom", "--sbom-file", "out/etc/sbom.json", bin])
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sbom = std::fs::metadata(tmp.path().join("out/etc/sbom.json")).unwrap();
+    assert_eq!(sbom.permissions().mode() & 0o777, 0o600);
+}
+
+// decision-150: with no usable temporary directory, the pack stages in the output directory, as
+// through 2.6.5, and warns.
+#[test]
+fn an_unusable_tmpdir_stages_in_the_output_directory_with_a_warning() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    // root writes through any mode, so the directory below would not stop it.
+    if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+        skip_required("root ignores directory permissions");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let chmod = |dir: &std::path::Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(base, 0o700);
+    let syft = format!("echo \"$*\" >> \"$ASKED\"\n{FAKE_SYFT}");
+    let tools = fake_tools(base, &[("syft", &syft)]);
+    let pack = |name: &str, mode: u32, tmpdir: &str| {
+        let out = base.join(name);
+        std::fs::create_dir(&out).unwrap();
+        chmod(&out, mode);
+        let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--no-build", "--strip", "--packages", "none", "-o"])
+            .arg(&out)
+            .args(["--sbom", "--sbom-file"])
+            .arg(base.join(format!("{name}.json")))
+            .arg(bin)
+            .env("PATH", &tools)
+            .env("TMPDIR", base.join(tmpdir))
+            .env("ASKED", base.join(format!("{name}.asked")))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{name}: {said}");
+        let asked = std::fs::read_to_string(base.join(format!("{name}.asked"))).unwrap();
+        let in_place = asked.starts_with(&format!("dir:{} ", out.display()));
+        let mut tree: Vec<_> = walkdir::WalkDir::new(&out)
+            .min_depth(1)
+            .into_iter()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                let mode = std::fs::symlink_metadata(entry.path()).unwrap().mode();
+                (
+                    entry.path().strip_prefix(&out).unwrap().to_path_buf(),
+                    mode,
+                    bytes,
+                )
+            })
+            .collect();
+        tree.sort();
+        (said, in_place, tree)
+    };
+    std::fs::create_dir(base.join("usable")).unwrap();
+    std::fs::create_dir(base.join("read-only")).unwrap();
+    chmod(&base.join("read-only"), 0o555);
+
+    let (said, in_place, want) = pack("copied", 0o755, "usable");
+    assert!(!in_place && !said.contains("TMPDIR"), "{said}");
+    for (name, mode, tmpdir, shared) in [
+        ("a", 0o755, "missing", false),
+        ("b", 0o755, "read-only", false),
+        ("c", 0o777, "missing", true),
+    ] {
+        let (said, in_place, tree) = pack(name, mode, tmpdir);
+        assert!(in_place, "{name}: {said}");
+        assert!(tree == want, "{name}: another tree");
+        let warning = format!("private directory in {}", base.join(tmpdir).display());
+        assert_eq!(said.matches(&warning).count(), 1, "{name}: {said}");
+        assert!(said.contains("Set TMPDIR to"), "{name}: {said}");
+        assert_eq!(
+            said.contains("deprecated, and 3.0 will refuse it"),
+            shared,
+            "{name}: {said}"
+        );
+    }
+}
+
+// decision-150: the same when the temporary directory has room for a part of the rootfs only.
+#[test]
+fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("small")).unwrap();
+    std::fs::write(tmp.path().join("big"), vec![1; 3 << 20]).unwrap();
+    // The tmpfs is mounted in a namespace of its own, and goes with it.
+    let mounted = |script: &str| {
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c"])
+            .arg(format!("mount -t tmpfs -o size=2m tmpfs small && {script}"))
+            .current_dir(tmp.path())
+            .args([env!("CARGO_BIN_EXE_scratchsmith"), bin])
+            .env("TMPDIR", tmp.path().join("small"))
+            .output()
+    };
+    if !mounted("true").is_ok_and(|out| out.status.success()) {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    }
+    let pack = r#""$0" pack -n -o out --packages none --add-file big:/opt/big "$1" && ls -A small"#;
+    let out = mounted(pack).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Set TMPDIR to"), "{said}");
+    assert_eq!(
+        std::fs::metadata(tmp.path().join("out/opt/big"))
+            .unwrap()
+            .len(),
+        3 << 20
+    );
+    // `ls` prints nothing after the report: the private tree is gone.
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(report.ends_with("staged to out\n"), "{report}");
+}
+
 // TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
 // and are gone after the pack, also when one of the two fails.
 #[test]

@@ -7,7 +7,7 @@ use super::SbomRequest;
 use crate::display::printable;
 use crate::{stager, supplychain};
 use anyhow::{bail, Context, Result};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
@@ -52,16 +52,21 @@ impl<'a> Output<'a> {
             ),
             Err(e) => anyhow::anyhow!("cannot inspect the output directory {shown}: {e}"),
         })?;
-        if !names_in(&dir).map_err(unread)?.is_empty() {
+        if !is_empty(&dir).map_err(unread)? {
             bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
         }
+        // The copy comes last, so an unwritable directory would fail the pack only after its work.
+        let writable = Access::WRITE_OK | Access::EXEC_OK;
+        rustix::fs::accessat(&dir, c".", writable, AtFlags::EACCESS)
+            .map_err(std::io::Error::from)
+            .with_context(|| format!("cannot write to the output directory {shown}"))?;
         Ok(Self { path, dir })
     }
 
     /// Copy the staged tree at `rootfs` into the directory. An entry that is there already is an
     /// error, after the rest is copied.
     pub(super) fn fill(&self, rootfs: &Path) -> Result<()> {
-        let mut copy = Copy {
+        let mut copy = TreeCopy {
             out: self,
             clash: None,
             linked: HashMap::new(),
@@ -79,23 +84,70 @@ impl<'a> Output<'a> {
 
     /// `err` with a file of `rootfs` named in the output directory, where the partial tree goes.
     pub(super) fn named(&self, err: anyhow::Error, rootfs: &Path) -> anyhow::Error {
-        let said = format!("{err:#}");
-        // From an error of our own or a tool's text.
-        let full = ["No space left on device", "Disk quota exceeded"];
-        let staged = rootfs.to_string_lossy();
-        if said.contains(&*staged) && full.iter().any(|text| said.contains(text)) {
-            let temp = std::env::temp_dir();
-            return err.context(format!(
-                "cannot stage the rootfs, which needs room in {} (set TMPDIR to use another \
-                 directory)",
-                printable(&temp)
-            ));
-        }
-        let named = said.replace(&*staged, &printable(self.path));
-        if crate::error::is_usage(&err) || named == said {
+        if crate::error::is_usage(&err) {
             return err;
         }
-        anyhow::anyhow!(named)
+        let (staged, shown) = (rootfs.to_string_lossy(), printable(self.path));
+        let mut causes = err
+            .chain()
+            .map(|e| e.to_string().replace(&*staged, &shown))
+            .rev();
+        let root = anyhow::Error::msg(causes.next().unwrap_or_default());
+        causes.fold(root, anyhow::Error::context)
+    }
+
+    /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
+    pub(super) fn in_place_warning(&self, why: &anyhow::Error) -> String {
+        let temp = printable(&std::env::temp_dir());
+        let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
+        let why = io.map_or_else(
+            || "no room".into(),
+            |e: &std::io::Error| e.kind().to_string(),
+        );
+        let shown = printable(self.path);
+        let warning = format!(
+            "cannot stage the rootfs in a private directory in {temp} ({why}), so the pack stages \
+             it in {shown} itself. Set TMPDIR to a writable directory with room for the rootfs"
+        );
+        if !self.is_shared() {
+            return warning;
+        }
+        format!(
+            "{warning}. Another user may be able to change {shown} during the pack, so this is \
+             deprecated, and 3.0 will refuse it"
+        )
+    }
+
+    // Whether another user can change an entry in the directory, or put another directory in its
+    // place. When this cannot tell, it says so too.
+    fn is_shared(&self) -> bool {
+        const DEFAULT_ACL: &CStr = c"system.posix_acl_default";
+        // Entries of 8 bytes after a header of 4, each with a tag and the permissions. The owner is
+        // tag 1. Tag 16 is the mask, which gives nothing by itself.
+        let gives_write = |entry: &[u8; 4]| ![1, 16].contains(&entry[0]) && entry[2] & 2 != 0;
+        let mut acl = [0; 1024];
+        let inherited = match rustix::fs::fgetxattr(&self.dir, DEFAULT_ACL, &mut acl[..]) {
+            Ok(len) => acl[..len]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .any(gives_write),
+            Err(e) => ![Errno::NODATA, Errno::NOTSUP].contains(&e),
+        };
+        let me = rustix::process::geteuid().as_raw();
+        let Ok(real) = std::fs::canonicalize(self.path) else {
+            return true;
+        };
+        // On the way to it, root is trusted, and a sticky bit keeps others from a rename.
+        let others_write = |(up, dir): (usize, &Path)| {
+            std::fs::metadata(dir).map_or(true, |m| {
+                let sticky = up > 0 && m.mode() & 0o1000 != 0;
+                (m.uid() != me && (up == 0 || m.uid() != 0)) || (m.mode() & 0o022 != 0 && !sticky)
+            })
+        };
+        inherited || real.ancestors().enumerate().any(others_write)
     }
 
     /// The image path of `file` when it lies in the output directory by any spelling, else `None`.
@@ -144,18 +196,23 @@ impl<'a> Output<'a> {
             req.path.clone()
         };
         supplychain::generate_sbom(rootfs, req.format, &file, source)?;
-        let writing = || format!("writing the SBOM {}", printable(&req.path));
+        let writing = || SbomFile(printable(&req.path));
         let sbom = std::fs::read_to_string(&file).with_context(writing)?;
-        let sbom = self.named_in_sbom(sbom, rootfs);
-        match image_path {
-            Some(image) => stager::write_into(rootfs, &image, sbom.as_bytes()),
-            None => std::fs::write(&req.path, sbom).with_context(writing),
-        }
+        let sbom = self.named_in_sbom(sbom, rootfs)?;
+        let Some(image) = image_path else {
+            return std::fs::write(&req.path, sbom).with_context(writing);
+        };
+        stager::write_into(rootfs, &image, sbom.as_bytes())?;
+        // syft made its file with the umask.
+        let mode = std::fs::metadata(&file)?.permissions();
+        let staged = stager::staged_path(rootfs, &image, false)?;
+        std::fs::set_permissions(&staged, mode)
+            .with_context(|| format!("writing {}", printable(&staged)))
     }
 
     // `sbom` with the file paths in the output directory. The id of its subject, which syft makes
     // from the path of the private folder, becomes one that each run gives again.
-    fn named_in_sbom(&self, sbom: String, rootfs: &Path) -> String {
+    fn named_in_sbom(&self, sbom: String, rootfs: &Path) -> Result<String> {
         use sha2::Digest;
         // The text inside a JSON string.
         let quoted = |path: &Path| {
@@ -169,16 +226,44 @@ impl<'a> Output<'a> {
         ) {
             said = said.replace(&quoted(&from), &quoted(&to));
         }
-        let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
-        match json["metadata"]["component"]["bom-ref"].as_str() {
-            Some(id) if !id.is_empty() => {
-                let name = self.path.as_os_str().as_bytes();
-                let stable = crate::image::hex(sha2::Sha256::digest(name));
-                said.replace(&format!("\"{id}\""), &format!("\"{}\"", &stable[..16]))
-            }
-            _ => said,
+        let private = rootfs.parent().and_then(Path::file_name);
+        if private.is_some_and(|name| said.contains(&*name.to_string_lossy())) {
+            bail!(
+                "the SBOM names the private directory of this pack, {}",
+                printable(rootfs)
+            );
         }
+        let json: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+        if let Some(id) = json["metadata"]["component"]["bom-ref"].as_str() {
+            let name = self.path.as_os_str().as_bytes();
+            let stable = crate::image::hex(sha2::Sha256::digest(name));
+            for key in ["\"bom-ref\":", "\"bom-ref\": ", "\"ref\":", "\"ref\": "] {
+                let to = format!("{key}\"{}\"", &stable[..16]);
+                said = said.replace(&format!("{key}\"{id}\""), &to);
+            }
+        }
+        Ok(said)
     }
+}
+
+// The context of a failed write to the user's SBOM file, which is not in the private directory.
+#[derive(Debug)]
+struct SbomFile(String);
+
+impl std::fmt::Display for SbomFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "writing the SBOM {}", self.0)
+    }
+}
+
+/// Whether `err`, from a stage in a private directory, says that the directory is out of room.
+pub(super) fn is_out_of_room(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    err.downcast_ref::<SbomFile>().is_none()
+        && err
+            .chain()
+            .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
+            .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
 }
 
 /// Create the absent output directory. `create_dir` on the last name fails when something
@@ -198,7 +283,7 @@ pub(super) fn claim(out_dir: &Path) -> Result<()> {
     }
 }
 
-struct Copy<'a> {
+struct TreeCopy<'a> {
     out: &'a Output<'a>,
     /// The first path that something else made or replaced.
     clash: Option<PathBuf>,
@@ -206,35 +291,37 @@ struct Copy<'a> {
     linked: HashMap<FileId, (PathBuf, FileId)>,
 }
 
-impl Copy<'_> {
+impl TreeCopy<'_> {
     // Each directory is opened again when its turn comes, so a deep tree holds few descriptors.
     fn tree(&mut self, rootfs: &Path) -> Result<()> {
         let writing = |at: &Path| format!("writing {}", printable(&self.out.path.join(at)));
-        let root = file_id(&rustix::fs::fstat(&self.out.dir)?);
+        let io = std::io::Error::from;
+        let root = rustix::fs::fstat(&self.out.dir).map_err(io);
+        let root = file_id(&root.with_context(|| writing(Path::new("")))?);
         let mut todo = vec![(PathBuf::new(), root, Mode::empty())];
         while let Some((at, id, mode)) = todo.pop() {
             let staged = rootfs.join(&at);
+            let reading = || format!("reading {}", printable(&staged));
             let from = open_dir(rustix::fs::CWD, &staged, OFlags::NOFOLLOW)
-                .map_err(std::io::Error::from)
-                .with_context(|| format!("reading {}", printable(&staged)))?;
-            #[cfg(test)]
-            if let Some(run) = tests::BEFORE_FILL.with(std::cell::Cell::get) {
-                run(&at);
-            }
-            // `None` when a link or another directory took its place since it was made.
-            let to = self.reopen(&at).ok();
-            let to = to.filter(|to| rustix::fs::fstat(to).is_ok_and(|stat| file_id(&stat) == id));
+                .map_err(io)
+                .with_context(reading)?;
+            let names = names_in(&from).map_err(io).with_context(reading)?;
+            // A new directory holds nothing. In one that does, something else changed it, or put
+            // another directory in its place before the copy knew the id.
+            let to = match self.reopen(&at, id) {
+                Ok(Some(to)) if at.parent().is_none() => Some(to),
+                Ok(Some(to)) => is_empty(&to)
+                    .map(|empty| empty.then_some(to))
+                    .map_err(io)
+                    .with_context(|| writing(&at))?,
+                Ok(None) => None,
+                Err(e) => return Err(io(e)).with_context(|| writing(&at)),
+            };
             let Some(to) = to else {
                 self.clash.get_or_insert(at);
                 continue;
             };
-            // It can also take its place before the copy knows the id. One that is empty does no
-            // harm, and one that holds something is not from this pack.
-            if at.parent().is_some() && !names_in(&to)?.is_empty() {
-                self.clash.get_or_insert(at);
-                continue;
-            }
-            for name in names_in(&from)? {
+            for name in names {
                 let at = at.join(OsStr::from_bytes(name.to_bytes()));
                 match self.entry(&from, &to, &name, &at) {
                     Ok(made) => todo.extend(made.map(|(id, mode)| (at, id, mode))),
@@ -247,20 +334,24 @@ impl Copy<'_> {
             // `--tmp` sets the mode of /tmp itself.
             if mode.contains(Mode::SVTX) {
                 rustix::fs::fchmod(&to, mode)
-                    .map_err(std::io::Error::from)
+                    .map_err(io)
                     .with_context(|| writing(&at))?;
             }
         }
         Ok(())
     }
 
-    // The directory at `at` in the output directory, through no link.
-    fn reopen(&self, at: &Path) -> std::io::Result<OwnedFd> {
+    // The directory at `at` in the output directory, through no link. `None` when something else
+    // took its place since the copy made it.
+    fn reopen(&self, at: &Path, id: FileId) -> rustix::io::Result<Option<OwnedFd>> {
         let mut dir = open_dir(&self.out.dir, c".", OFlags::empty())?;
         for part in at {
-            dir = open_dir(&dir, part, OFlags::NOFOLLOW)?;
+            dir = match open_dir(&dir, part, OFlags::NOFOLLOW) {
+                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
+                opened => opened?,
+            };
         }
-        Ok(dir)
+        Ok((file_id(&rustix::fs::fstat(&dir)?) == id).then_some(dir))
     }
 
     // Copy one entry. A directory is only made, and its id comes back with the staged mode. A new
@@ -273,6 +364,10 @@ impl Copy<'_> {
         name: &CStr,
         at: &Path,
     ) -> std::io::Result<Option<(FileId, Mode)>> {
+        #[cfg(test)]
+        if let Some(run) = tests::BEFORE_ENTRY.with(std::cell::Cell::get) {
+            run(at);
+        }
         let stat = rustix::fs::statat(from, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let mode = Mode::from_raw_mode(stat.st_mode);
         match FileType::from_raw_mode(stat.st_mode) {
@@ -285,7 +380,7 @@ impl Copy<'_> {
                 let value = rustix::fs::readlinkat(from, name, Vec::new())?;
                 rustix::fs::symlinkat(&value, to, name)?;
             }
-            _ => {
+            FileType::RegularFile => {
                 if stat.st_nlink > 1 && self.link(file_id(&stat), to, name)? {
                     return Ok(None);
                 }
@@ -301,6 +396,12 @@ impl Copy<'_> {
                     let id = file_id(&rustix::fs::fstat(&new)?);
                     self.linked.insert(file_id(&stat), (at.to_path_buf(), id));
                 }
+            }
+            // The stager makes none, and the open of a FIFO would block.
+            _ => {
+                return Err(std::io::Error::other(
+                    "it is not a file, a directory or a link",
+                ))
             }
         }
         Ok(None)
@@ -350,13 +451,22 @@ fn open_dir(
     rustix::fs::openat(at, name, flags, Mode::empty())
 }
 
+fn is_empty(dir: &OwnedFd) -> rustix::io::Result<bool> {
+    for entry in rustix::fs::Dir::read_from(dir)? {
+        if ![c".", c".."].contains(&entry?.file_name()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 // The names in `dir`, sorted.
 fn names_in(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
-        let name = entry?.file_name().to_owned();
-        if ![&b"."[..], b".."].contains(&name.to_bytes()) {
-            names.push(name);
+        let entry = entry?;
+        if ![c".", c".."].contains(&entry.file_name()) {
+            names.push(entry.file_name().to_owned());
         }
     }
     names.sort();
@@ -378,8 +488,8 @@ mod tests {
     thread_local! {
         /// The directory that holds `out` and `victim`, for a hook.
         static BASE: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
-        /// Runs with the path of each directory in the tree before it is filled.
-        pub(super) static BEFORE_FILL: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        /// Runs with the path of each entry in the tree before it is copied.
+        pub(super) static BEFORE_ENTRY: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -416,7 +526,7 @@ mod tests {
         }
     }
 
-    // What the pack does not make itself: a second name of one file, an empty directory and a
+    // What a default pack does not make: a second name of one file, an empty directory and a
     // dangling link.
     #[test]
     fn the_copy_keeps_links_and_empty_directories() {
@@ -444,26 +554,96 @@ mod tests {
         let output = Output::open(tmp.path()).unwrap();
         let sbom = |id: &str| {
             let json = format!(
-                r#"{{"metadata":{{"component":{{"bom-ref":"{id}"}}}},"dependencies":[{{"ref":"{id}"}}]}}"#
+                r#"{{"metadata":{{"component":{{"bom-ref":"{id}"}}}},"dependencies":[{{"ref":"{id}"}}],"version":"{id}"}}"#
             );
-            output.named_in_sbom(json, Path::new("/tmp/.x/rootfs"))
+            output
+                .named_in_sbom(json, Path::new("/tmp/.x/rootfs"))
+                .unwrap()
         };
-        assert_eq!(sbom("0a1b"), sbom("2c3d"));
-        assert!(!sbom("0a1b").contains("0a1b"), "{}", sbom("0a1b"));
-        assert_eq!(output.named_in_sbom("SPDX".into(), Path::new("/x")), "SPDX");
+        assert_eq!(sbom("0a1b"), sbom("2c3d").replace("2c3d", "0a1b"));
+        // The same text in another field stays.
+        assert_eq!(sbom("0a1b").matches("0a1b").count(), 1, "{}", sbom("0a1b"));
+        // Only a path that names the private folder in another way is left after the change.
+        let left = output.named_in_sbom("x/.x/rootfs/y".into(), Path::new("/tmp/.x/rootfs"));
+        let left = left.unwrap_err().to_string();
+        assert!(left.contains("private directory"), "{left}");
     }
 
     #[test]
-    fn a_full_temporary_directory_is_named_with_the_way_out() {
+    fn only_a_full_private_directory_is_out_of_room() {
+        let err = |kind| anyhow::Error::from(std::io::Error::from(kind));
+        for full in [Errno::NOSPC, Errno::DQUOT] {
+            assert!(is_out_of_room(
+                &err(full).context("writing /tmp/.x/rootfs/etc")
+            ));
+            let sbom = err(full).context(SbomFile("/elsewhere/sbom.json".into()));
+            assert!(!is_out_of_room(&sbom.context("more")));
+        }
+        assert!(!is_out_of_room(&err(Errno::ACCESS)));
+        // Words alone do not say so.
+        assert!(!is_out_of_room(&anyhow::anyhow!("No space left on device")));
+    }
+
+    #[test]
+    fn a_message_names_the_output_directory_and_keeps_each_cause() {
         let tmp = tempfile::tempdir().unwrap();
         let output = Output::open(tmp.path()).unwrap();
-        let full = |at: &str| {
-            let err = std::io::Error::from(Errno::NOSPC);
-            let err = anyhow::Error::from(err).context(format!("writing {at}"));
-            format!("{:#}", output.named(err, Path::new("/tmp/.x/rootfs")))
+        let err = anyhow::anyhow!("reading /tmp/.x/rootfs/a").context("writing /tmp/.x/rootfs/b");
+        let err = output.named(err, Path::new("/tmp/.x/rootfs"));
+        let out = tmp.path().display();
+        let causes: Vec<_> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(
+            causes,
+            [format!("writing {out}/b"), format!("reading {out}/a")]
+        );
+    }
+
+    // decision-150: who can change the output directory decides if staging in it is deprecated.
+    #[test]
+    fn an_output_directory_that_others_can_change_is_shared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = |out: &Path| Output::open(out).unwrap().is_shared();
+        let chmod = |at: &Path, mode| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
         };
-        assert!(full("/tmp/.x/rootfs/etc").contains("set TMPDIR"));
-        assert!(!full("/elsewhere/sbom.json").contains("set TMPDIR"));
+        let (up, out) = (tmp.path().join("up"), tmp.path().join("up/out"));
+        std::fs::create_dir_all(&out).unwrap();
+        chmod(tmp.path(), 0o700);
+        for (up_mode, mode, want) in [
+            (0o755, 0o755, false),
+            (0o755, 0o775, true),
+            (0o755, 0o757, true),
+            // The sticky bit of the directory itself does not keep a new entry out.
+            (0o755, 0o1777, true),
+            // Another user can move it away, unless the parent is sticky.
+            (0o777, 0o755, true),
+            (0o1777, 0o755, false),
+        ] {
+            chmod(&up, up_mode);
+            chmod(&out, mode);
+            assert_eq!(shared(&out), want, "{up_mode:o} {mode:o}");
+        }
+        // Entries of a default ACL: the owner, user 1002, the group, the mask and the others.
+        chmod(&out, 0o755);
+        for (named, want) in [(5u8, false), (7, true)] {
+            let mut acl = vec![2, 0, 0, 0];
+            for (tag, perm, id) in [
+                (1, 7, -1),
+                (2, named, 1002),
+                (4, 5, -1),
+                (16, 7, -1),
+                (32, 5, -1i32),
+            ] {
+                acl.extend([tag, 0, perm, 0]);
+                acl.extend(id.to_le_bytes());
+            }
+            let flags = rustix::fs::XattrFlags::empty();
+            match rustix::fs::setxattr(&out, "system.posix_acl_default", &acl, flags) {
+                Err(Errno::NOTSUP) => return crate::test_support::skip_optional("no ACLs here"),
+                set => set.unwrap(),
+            }
+            assert_eq!(shared(&out), want, "{named}");
+        }
     }
 
     // Each path of the tree with its mode and its link target or bytes.
@@ -508,33 +688,24 @@ mod tests {
         pack(id, &PackOptions::default(), Sink::Rootfs(out.to_path_buf()))
     }
 
-    // TASK-396. A user who can write to the output directory moves each entry away during the
-    // pack, and puts a link to another directory there.
+    // TASK-396. Before the copy there is nothing in the output directory for another user to swap.
     #[test]
-    fn entries_swapped_during_the_pack_do_not_change_the_tree() {
-        fn swap_all(_: &Path) {
-            let base = BASE.with(|base| base.borrow().clone());
-            for name in names(&base.join("out")) {
-                let at = base.join("out").join(&name);
-                std::fs::rename(&at, base.join(&name)).unwrap();
-                symlink(base.join("victim"), &at).unwrap();
-            }
+    fn the_output_directory_stays_empty_until_the_tree_is_finished() {
+        fn is_empty(staged: &Path) {
+            assert!(staged.join("etc/passwd").is_file(), "not staged yet");
+            let out = BASE.with(|base| base.borrow().join("out"));
+            assert_eq!(names(&out), [""; 0]);
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
-        let (_quiet, undisturbed, _) = base();
-        pack_into(id, &undisturbed).unwrap();
-        let (_tmp, out, victim) = base();
-        AFTER_COPY.with(|hook| hook.set(Some(swap_all)));
+        let (_tmp, out, _) = base();
+        AFTER_COPY.with(|hook| hook.set(Some(is_empty)));
         let result = pack_into(id, &out);
         AFTER_COPY.with(|hook| hook.set(None));
         assert_eq!(result.unwrap().staged_dir, Some(out.display().to_string()));
-        let all = listing(&out);
-        assert!(all.iter().any(|(path, ..)| path == Path::new("etc/passwd")));
-        assert!(all == listing(&undisturbed), "{:?}", names(&out));
-        assert!(names(&victim).is_empty(), "{:?}", names(&victim));
+        assert!(out.join("etc/passwd").is_file());
     }
 
-    // TASK-396. The same user puts a link in the empty directory before the first file is staged.
+    // TASK-396. Such a user puts a link in the empty directory before the first file is staged.
     #[test]
     fn a_link_planted_during_the_pack_is_refused_and_not_followed() {
         fn plant(_: &Path) {
@@ -557,45 +728,128 @@ mod tests {
         assert!(names(&victim).is_empty(), "{:?}", names(&victim));
     }
 
-    // The other user replaces a directory that the copy made, before its files are there.
+    // Another user replaces or fills a directory that the copy made, before its files are there.
     #[test]
-    fn a_directory_replaced_during_the_copy_is_not_filled() {
-        fn replace_etc(at: &Path, put: fn(&Path, &Path)) {
-            if at == Path::new("etc") {
+    fn a_directory_changed_during_the_copy_is_not_filled() {
+        // `usr` is the last entry of the root, so `etc` is there and still empty.
+        fn at_usr(at: &Path, change: fn(&Path, &Path)) {
+            if at == Path::new("usr") {
                 let base = BASE.with(|base| base.borrow().clone());
-                let etc = base.join("out/etc");
-                std::fs::rename(&etc, base.join("old")).unwrap();
-                put(&base.join("victim"), &etc);
+                change(&base.join("out/etc"), &base);
             }
         }
         fn link(at: &Path) {
-            replace_etc(at, |victim, etc| symlink(victim, etc).unwrap());
+            at_usr(at, |etc, base| {
+                std::fs::rename(etc, base.join("old")).unwrap();
+                symlink(base.join("victim"), etc).unwrap();
+            });
+        }
+        // The same directory, but through a link.
+        fn moved(at: &Path) {
+            at_usr(at, |etc, base| {
+                std::fs::rename(etc, base.join("old")).unwrap();
+                symlink(base.join("old"), etc).unwrap();
+            });
         }
         fn folder(at: &Path) {
-            replace_etc(at, |victim, etc| std::fs::rename(victim, etc).unwrap());
+            at_usr(at, |etc, base| {
+                std::fs::rename(etc, base.join("old")).unwrap();
+                std::fs::rename(base.join("victim"), etc).unwrap();
+            });
         }
-        // As a full folder that came before the copy knew the id.
-        fn fill(at: &Path) {
-            if at == Path::new("etc") {
-                let etc = BASE.with(|base| base.borrow().join("out/etc"));
-                std::fs::write(etc.join("theirs"), "").unwrap();
-            }
+        fn gone(at: &Path) {
+            at_usr(at, |etc, _| std::fs::remove_dir(etc).unwrap());
+        }
+        fn filled(at: &Path) {
+            at_usr(at, |etc, _| std::fs::write(etc.join("theirs"), "").unwrap());
         }
         let id = required!(glibc_id(), NO_GLIBC_ID);
         for (change, etc) in [
             (link as fn(&Path), &[][..]),
+            (moved, &[]),
             (folder, &[]),
-            (fill, &["theirs"]),
+            (gone, &[]),
+            (filled, &["theirs"]),
         ] {
             let (_tmp, out, _) = base();
-            BEFORE_FILL.with(|hook| hook.set(Some(change)));
+            BEFORE_ENTRY.with(|hook| hook.set(Some(change)));
             let result = pack_into(id, &out);
-            BEFORE_FILL.with(|hook| hook.set(None));
-            assert_eq!(names(&out.join("etc")), etc, "it was filled");
-            let err = format!("{:#}", result.expect_err("a replaced directory"));
+            BEFORE_ENTRY.with(|hook| hook.set(None));
+            if out.join("etc").exists() {
+                assert_eq!(names(&out.join("etc")), etc, "it was filled");
+            }
+            let err = format!("{:#}", result.expect_err("a changed directory"));
             assert!(err.contains("something else changed"), "{err}");
             assert!(out.join("usr/bin/id").is_file(), "the rest is not there");
         }
+    }
+
+    // A link at the name of a file, planted just before the copy opens it.
+    #[test]
+    fn a_link_at_the_name_of_a_file_is_not_written_through() {
+        fn plant(at: &Path) {
+            if at == Path::new("top") || at == Path::new("sub/file") {
+                let base = BASE.with(|base| base.borrow().clone());
+                let target = base.join("victim").join(at.file_name().unwrap());
+                symlink(target, base.join("out").join(at)).unwrap();
+            }
+        }
+        let (tmp, out, victim) = base();
+        let staged = tmp.path().join("staged");
+        std::fs::create_dir_all(staged.join("sub")).unwrap();
+        for file in ["top", "sub/file"] {
+            std::fs::write(staged.join(file), "ours").unwrap();
+        }
+        BEFORE_ENTRY.with(|hook| hook.set(Some(plant)));
+        let result = Output::open(&out).unwrap().fill(&staged);
+        BEFORE_ENTRY.with(|hook| hook.set(None));
+        assert!(names(&victim).is_empty(), "{:?}", names(&victim));
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("out/top while"), "{err}");
+        assert!(out.join("sub/file").is_symlink());
+    }
+
+    // A hard link goes only to the file that the copy made, not to one that took its place.
+    #[test]
+    fn a_second_name_is_not_linked_to_a_file_of_another_user() {
+        fn replace(at: &Path) {
+            if at == Path::new("two") {
+                let base = BASE.with(|base| base.borrow().clone());
+                std::fs::rename(base.join("out/one"), base.join("old")).unwrap();
+                std::fs::write(base.join("out/one"), "theirs").unwrap();
+            }
+        }
+        let (tmp, out, _) = base();
+        let staged = tmp.path().join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(staged.join("one"), "ours").unwrap();
+        std::fs::hard_link(staged.join("one"), staged.join("two")).unwrap();
+        BEFORE_ENTRY.with(|hook| hook.set(Some(replace)));
+        let result = Output::open(&out).unwrap().fill(&staged);
+        BEFORE_ENTRY.with(|hook| hook.set(None));
+        result.unwrap();
+        assert_eq!(std::fs::read(out.join("two")).unwrap(), b"ours");
+    }
+
+    #[test]
+    fn a_fifo_in_the_tree_is_an_error_and_no_wait() {
+        let (tmp, out, _) = base();
+        let staged = tmp.path().join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let mode = Mode::RUSR | Mode::WUSR;
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            staged.join("pipe"),
+            FileType::Fifo,
+            mode,
+            0,
+        )
+        .unwrap();
+        let err = Output::open(&out).unwrap().fill(&staged).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("out/pipe: it is not"),
+            "{err:#}"
+        );
     }
 
     // The tree inherits from the output directory as if it was staged there.
