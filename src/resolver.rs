@@ -618,6 +618,7 @@ pub struct ResolvedInterp {
 /// `--deny`/`--require` check, and by the error for unresolved names
 /// (`Resolution::missing_for_display`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)] // each is its own fact about the edge
 pub struct DepEdge {
     /// The real path of the object that declared the dependency (the binary or a library).
     pub from: PathBuf,
@@ -641,6 +642,9 @@ pub struct DepEdge {
     /// Whether `to` is a file found at the name as written, which glibc's loader does not open,
     /// because `opened` or `expanded` is another one.
     pub as_written: bool,
+    /// Whether `from` is an `--add-binary` file that keeps the directory of its host path in the
+    /// image, a `--sysroot` prefix included. The loader then expands `$ORIGIN` to that path.
+    pub keeps_host_dir: bool,
 }
 
 impl DepEdge {
@@ -984,7 +988,14 @@ impl Resolution {
                 return (e, paths, e.expanded.len());
             }
             let paths = e.origin_paths().into_iter().flatten();
-            (e, paths.map(|at| self.image_path(&at)).collect(), 1)
+            let in_image = |at: PathBuf| {
+                if e.keeps_host_dir {
+                    at
+                } else {
+                    self.image_path(&at)
+                }
+            };
+            (e, paths.map(in_image).collect(), 1)
         })
     }
 
@@ -2801,8 +2812,13 @@ impl<'a> GlibcWalk<'a> {
         // Record the edge before the visited check, so a diamond or a repeat keeps its
         // edge even though the target is staged only once.
         let opened = at_origin(soname, &object.origin_dir);
+        let keeps_host_dir = self.keeps_host_dir && object.obj_path == self.root_path;
         let expanded = if opened.is_none() && names_token(soname) {
-            let origin_dir = self.resolution.image_path(&object.origin_dir);
+            let origin_dir = if keeps_host_dir {
+                object.origin_dir.clone()
+            } else {
+                self.resolution.image_path(&object.origin_dir)
+            };
             expanded_names(soname, &origin_dir, root_info, &self.libs[0])
         } else {
             Vec::new()
@@ -2818,6 +2834,7 @@ impl<'a> GlibcWalk<'a> {
                 .map_or(!expanded.is_empty(), |at| at != found),
             opened,
             expanded,
+            keeps_host_dir,
         });
         if !self.visited.insert(real.clone()) {
             return false;

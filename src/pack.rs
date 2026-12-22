@@ -355,7 +355,11 @@ fn token_needs(resolution: &resolver::Resolution) -> Vec<TokenNeed> {
     let needs = resolution.opened_elsewhere();
     needs
         .map(|(e, paths, shown)| TokenNeed {
-            from: resolution.image_path(&e.from),
+            from: if e.keeps_host_dir {
+                e.from.clone()
+            } else {
+                resolution.image_path(&e.from)
+            },
             name: e.soname.clone(),
             paths,
             shown,

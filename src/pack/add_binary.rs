@@ -272,8 +272,8 @@ fn origin_fits(
     if dir != place.parent() && dir != real.parent() {
         bail!(
             "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. Stage it there, as \
-             `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
+             the program's own directory in the image. This check takes \
+             `--add-binary {shown}:{}`",
             display::printable(place)
         );
     }
