@@ -137,8 +137,8 @@ scratchsmith warns, and 3.0 fails the pack.
 - the file that the loader opens for a library needed as `$ORIGIN/<name>`, if `pack` found that
   library in a directory that is itself named `$ORIGIN`
 
-If the smoke run starts that file, or loads it at the start, the pack
-[already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
+If that file is the program that the smoke run starts, or a library that it loads at the start, the
+pack [already fails](#smoke-run-whose-loader-refused-a-library-version), because the loader refuses it.
 Otherwise, a smoke run that passes only warns until 3.0. That can be an `--add-binary` file, an
 `--include` library, or the binary itself when `--entrypoint` starts another program.
 
@@ -214,7 +214,7 @@ Some input was the attack itself, and one flag pair made a gate pass what it nev
 COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 That rule covers only input that no working image (for the flag pair, no working gate) depends on.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
-seven groups, by what you gave to scratchsmith:
+seven groups, by what the case is about:
 
 | Group | Commands | The cases are about |
 |---|---|---|
@@ -521,8 +521,8 @@ writer that sets the modification time back, and a write through a shared memory
 update has not landed yet.
 
 The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary` libc check and
-the glibc version check read each library again by its path. A swap after the walk made them
-judge a file that did not ship. Now they use what the resolver read of each library, and the
+the library version check (glibc only) read each library again by its path. A swap after the walk
+made them judge a file that did not ship. Now they use what the resolver read of each library, and the
 library version check also its read of the loader. So a pack whose check passed on a swapped file
 now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
 again too. With libc and the modules all swapped for files of another architecture, `pack` staged

@@ -394,8 +394,8 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
 it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
 there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
-`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at the first path, so a program
-that looks only at a RHEL path, such as Rocky's `curl`, needs
+`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at the Debian path, so a
+program that looks only at a RHEL path, such as Rocky's `curl`, needs
 `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
 
 `--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
@@ -2270,7 +2270,8 @@ The other fields of the pack report:
 - `warnings`: a list of warning lines, empty when there are none. Paths in them are escaped, as
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
-  or change the terminal. The warnings of a `--smoke` run go only to standard error.
+  or change the terminal. Some warnings go only to standard error,
+  such as those of a `--smoke` run and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,

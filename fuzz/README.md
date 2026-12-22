@@ -49,8 +49,8 @@ refusal of a library that is not an ELF. The target's own loader, `/lib64/ld-fuz
 no facts unless `interp_core` gives it some. So `place_interp` alone makes the PT_INTERP read
 fail before the walk starts. Its line-break assertions exercise the search-path entry in the
 `$PLATFORM` error, and the `DT_NEEDED` and `--include` names in the hints and in the
-missing-library text, with the paths built from them. They do not exercise the name of a real file, because every file name that the target
-creates is a safe one.
+missing-library text, with the paths built from them. They do not exercise the name of a real
+file, because every file name that the target creates is a safe one.
 
 With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1`, so the same graph runs
 the musl walk instead. `musl_path_file` writes the bytes of musl's search path file, and the
