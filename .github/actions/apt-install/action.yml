@@ -1,0 +1,36 @@
+name: Install apt packages
+description: >-
+  Install apt packages on a GitHub-hosted Ubuntu runner. When the download is too slow, stop it
+  and try again from Ubuntu's own mirror.
+
+# The runner asks azure.archive.ubuntu.com first, and that mirror can fall to about 20 kB/s for
+# minutes. apt changes to the next mirror only after an error or 15 s with no data at all, so a
+# slow download ran for up to 18 minutes and the job hit its time limit (TASK-752). The time limit
+# covers only the download: stopping dpkg halfway could leave a broken package.
+
+inputs:
+  packages:
+    description: The package names, separated by spaces.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        read -ra packages <<<"$PACKAGES"
+        # A normal download takes about 10 s.
+        fetch() {
+          sudo timeout --kill-after=10 "$1" sh -c '
+            apt-get update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
+            exec apt-get install -y --no-install-recommends --download-only "$@"' sh "${packages[@]}"
+        }
+        if ! fetch 120; then
+          echo "::warning::the apt download failed or took over 120 s, trying again without the Azure mirror"
+          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          fetch 300
+        fi
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
