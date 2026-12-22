@@ -99,10 +99,10 @@ fn report(binary: &Path, resolution: Resolution) -> DepGraphReport {
     }
 }
 
-// A warning for each needed name found as written whose `$` token the loader expands. It does not
-// open the file that the graph shows.
+// The arch warnings, in the words of `pack`. Then a warning for each needed name found as written
+// whose `$` token the loader expands: it does not open the file that the graph shows.
 fn warnings(resolution: &Resolution) -> Vec<String> {
-    let mut warnings = Vec::new();
+    let mut warnings = resolution.arch_warnings.clone();
     for (edge, paths, named) in resolution.opened_elsewhere() {
         let paths: Vec<_> = paths[..named].iter().map(|p| p.to_string_lossy()).collect();
         let verb = if resolver::is_bare(&paths[0]) {
