@@ -4938,6 +4938,29 @@ fn a_failed_tool_gets_a_second_run_and_a_gate_does_not() {
     }
 }
 
+// Such a write comes after the rest of the pack, which a failure must not leave out.
+#[test]
+fn a_failed_write_of_the_sbom_to_a_device_leaves_a_finished_tree() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = format!("{LOGGED}touch out/own\n{FAKE_SYFT}");
+    let flags = r#"--tmp --sbom --sbom-file /dev/full "$1""#;
+    let (code, said, calls) = pack_logged(tmp.path(), &[("syft", &syft)], flags, bin);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("error: writing the SBOM /dev/full: "),
+        "{said}"
+    );
+    assert!(said.contains("did not stage out/own"), "{said}");
+    assert_eq!(calls, "syft private", "{said}");
+    let mode = std::fs::metadata(tmp.path().join("out/tmp")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o7777, 0o1777);
+}
+
 // What a pipe got cannot be taken back.
 #[test]
 fn a_pipe_gets_only_the_sbom_of_the_second_run() {
