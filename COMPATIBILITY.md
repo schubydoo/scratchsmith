@@ -57,8 +57,8 @@ A breaking change to any of these requires a new **major** version. This page is
           fails.
         - clap's own text (`--help`, `--version` and a parse error) is not covered and keeps its own
           exit code.
-        - Outside GitHub Actions, standard output open only for reading (`1< file`): from 2.6.5, such
-          a run exits `1` with `error: writing stdout failed:`. That covers
+        - Outside GitHub Actions, from 2.6.5, a run with standard output open only for reading
+          (`1< file`) exits `1` with `error: writing stdout failed:`. That covers
           `pack --oci-archive /dev/stdout 1< file` too. It still writes the whole archive to the
           file, but its report is lost, so it exits `1`. A closed standard output
           (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
@@ -175,8 +175,8 @@ wrong-exit-`0` rule.
 | **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, change what an Action output holds, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
-Neither the fix of a wrong exit `0` nor the security exception allows a removal, a rename or a changed
-default.
+Neither the fix of a wrong exit `0` nor the security exception allows the removal or rename of a flag,
+config key, JSON field, or Action input or output, or a changed default.
 
 ### The fix of a wrong exit `0`
 
@@ -192,7 +192,7 @@ fail is a major change. The rule does not cover input that scratchsmith accepted
 That is tightened validation and a major change, or the security exception. It does not cover a
 change between two non-zero codes. A crash, such as an abort by SIGABRT, is not an exit code that
 the contract promises. So making a crash exit `1` needs no exception, and it is not a use of this
-rule. Each use needs a fix changeset that names the old and the new code, and a History entry
+rule. Each use needs a `patch` changeset that names the old and the new code, and a History entry
 under the exit codes.
 
 ## The deprecation cycle
