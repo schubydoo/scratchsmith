@@ -55,6 +55,7 @@ comment:
 # appears, and its folder when it is split. No `statuses` = visibility only, no extra checks.
 # The map covers every file under src/ EXCEPT the ones in `ignore:` above, which
 # Codecov drops at ingest — a component path for an ignored file matches nothing.
+# scripts/check_codecov_components.py (in the ci.yml `lint` job) fails on a file with no component.
 component_management:
   individual_components:
     - component_id: resolver
