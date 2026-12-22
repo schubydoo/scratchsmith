@@ -2,10 +2,10 @@
 """Compare lists in the docs with the code.
 
 Two comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, and the limits
-table of docs/usage.md with ``src/unpack/limits.rs``. The rest only prints notes, as does a list
-that the script cannot read: the helpers in the ``src/proc.rs`` entry of AGENTS.md, and the tools
-in the skip reasons of the tests that CONTRIBUTING.md does not name.
-Exit codes: ``0`` no difference in the first two; ``1`` a difference, and each one is printed.
+table of docs/usage.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
+script cannot read, the helpers that the ``src/proc.rs`` entry of AGENTS.md gives for smoke, doctor
+and rpm, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not name.
+Exit codes: ``0`` no difference found in the first two; ``1`` a difference, and each one is printed.
 """
 
 from __future__ import annotations
@@ -31,7 +31,12 @@ LIMITS = {
     "`index.json`, `manifest.json`": "MAX_JSON_BYTES",
 }
 UNITS = {"bytes": 0, "KiB": 10, "MiB": 20, "GiB": 30}
-AMOUNT = r"\b\d+ (?:bytes|[KMG]iB)"
+AMOUNT = r"\d+ (?:bytes|[KMG]iB)"
+# "500", "2 GiB plus 2 MiB (2050 MiB)", or the row on a pipe. Another form is not compared.
+CELL = re.compile(
+    rf"(\d+)|(?:the size of the archive file or )?({AMOUNT}(?: plus {AMOUNT})*)"
+    rf"(?: \(({AMOUNT})\))?(?: for an archive read from a pipe)?"
+)
 
 
 def read(path: str) -> str:
@@ -40,21 +45,19 @@ def read(path: str) -> str:
 
 
 def note(text: str) -> None:
+    # One line, so that a quoted text cannot start a workflow command.
+    text = " ".join(text.split())
     print(("::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTE ") + text)
 
 
 def section(path: str, heading: str) -> str:
-    """Return the text under a ``##`` heading, with a note when there is none."""
-    _, _, text = read(path).partition(f"\n## {heading}\n")
-    if not text:
-        note(f"{path} has no section {heading!r}: update scripts/check_doc_lists.py")
-    return text.partition("\n## ")[0]
+    return read(path).partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
 
 
 def module_map() -> list[str]:
     text = section("AGENTS.md", "Architecture map")
     if not text:
-        return []
+        return ["AGENTS.md has no section 'Architecture map'"]
     named = set(re.findall(r"`src/(\w+)\.rs`", text))
     for group in re.findall(r"`src/\{([\w,]+)\}\.rs`", text):
         named.update(group.split(","))
@@ -68,6 +71,10 @@ def module_map() -> list[str]:
     ]
 
 
+def size(text: str) -> int:
+    return sum(int(n) << UNITS[unit] for n, unit in re.findall(r"(\d+) (\w+)", text))
+
+
 def limits() -> list[str]:
     code = re.sub(r"//.*", "", read("src/unpack/limits.rs"))
     values: dict[str, int] = {}
@@ -78,18 +85,20 @@ def limits() -> list[str]:
                 values[name] = eval(value, {"__builtins__": {}}, values)
             except (ArithmeticError, NameError, SyntaxError, TypeError, ValueError):
                 pass
-    rows = re.findall(r"^\| (.+?) \| (.+?) \|$", read("docs/usage.md"), re.M)
+    first = f"| {next(iter(LIMITS))} |"
+    table = next((text for text in read("docs/usage.md").split("\n\n") if first in text), "")
+    rows = re.findall(r"^\| (.+?) \| (.+?) \|$", table, re.M)[1:]  # without the header
     found = []
+    for text, _ in rows:
+        if not text.startswith(tuple(LIMITS)):
+            note(f'scripts/check_doc_lists.py does not compare the limit "{text}" of docs/usage.md')
     for label, name in LIMITS.items():
         cells = [cell.replace(",", "") for text, cell in rows if text.startswith(label)]
-        # "2 GiB plus 2 MiB (2050 MiB)" gives one amount twice, and each must be right.
-        amounts = [
-            sum(int(n) << UNITS[unit] for n, unit in re.findall(r"(\d+) (\w+)", text))
-            for text in re.findall(rf"{AMOUNT}(?: plus {AMOUNT})*", "".join(cells))
-        ]
-        if len(cells) == 1 and cells[0].isdecimal():
-            amounts = [int(cells[0])]
-        if name not in values or len(cells) != 1 or not amounts:
+        cell = CELL.fullmatch(cells[0]) if len(cells) == 1 else None
+        # An amount that the cell gives twice must be right in both forms.
+        texts = filter(None, cell.groups() if cell else ())
+        amounts = [int(text) if text.isdecimal() else size(text) for text in texts]
+        if name not in values or not amounts:
             note(f"cannot compare {name} with docs/usage.md: update scripts/check_doc_lists.py")
         elif set(amounts) != {values[name]}:
             found.append(f'docs/usage.md gives "{cells[0]}" for {name}, which is {values[name]}')
@@ -99,6 +108,9 @@ def limits() -> list[str]:
 def proc_helpers() -> None:
     lines = read("AGENTS.md").splitlines()
     entry = next((line for line in lines if "`src/proc.rs` runs" in line), "")
+    if not entry:
+        note("AGENTS.md has no src/proc.rs entry: update scripts/check_doc_lists.py")
+        return
     known = set(re.findall(r"`(\w+)`", entry))
     for module in PROC_USERS:
         # The sentence on the module, from its "use" on.
@@ -113,7 +125,11 @@ def proc_helpers() -> None:
 
 
 def skips() -> None:
-    spans = re.findall(r"`([^`\n]+)`", section("CONTRIBUTING.md", "Development setup"))
+    setup = section("CONTRIBUTING.md", "Development setup")
+    if not setup:
+        note("CONTRIBUTING.md has no 'Development setup': update scripts/check_doc_lists.py")
+        return
+    spans = re.findall(r"`([^`\n]+)`", setup)
     listed = {word.partition(".so")[0] for word in re.findall(r"[\w.+-]+", " ".join(spans))}
     call = r'\b(?:skip_required|skip_optional|required!|optional!)\([^;]*?"([^"]* [^"]*)"\s*,?\s*\)'
     needs = r"\b(?:no|needs)(?: versioned)?(?: host)? ([a-z][\w+-]+)(?=$|,| or | to )"
@@ -134,7 +150,7 @@ def main() -> int:
         print(f"FAIL {fault}")
     if faults:
         return 1
-    print("OK   the architecture map and the limits table agree with the code")
+    print("OK   no difference found in the architecture map and the limits table")
     return 0
 
 

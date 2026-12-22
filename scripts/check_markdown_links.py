@@ -25,14 +25,16 @@ SITE = "https://schubydoo.github.io/scratchsmith/"
 ITEM = re.compile(r"[ >]*(?:[-*+]|\d+[.)]) ")
 FENCE = re.compile(r"[ >]*(?:(?:[-*+]|\d+[.)]) +)*(`{3,}(?!.*`)|~{3,})")
 CODE = re.compile(r"(?<!`)(`+)(?!`)((?:(?!\n\s*\n).)+?)(?<!`)\1(?!`)", re.S)
-COMMENT = re.compile(r"<!--.*?-->", re.S)
+# The first of the two that starts wins: "<!--" in code is text, and so is a backtick in a comment.
+CODE_OR_COMMENT = re.compile(rf"{CODE.pattern}|<!--.*?-->", re.S)
 HEADING = re.compile(
     r"^[ >]*(?:[-*+] +|\d+\. +)?#{1,6} +(.*?)(?: +#+)? *$"
     r"|^ {0,3}([^\s#>|-][^\n]*)\n {0,3}(?:=+|--+) *$",  # underlined
     re.M,
 )
 LINK = re.compile(
-    r"""\]\(\s*<?([^)\s>]+)>?(?:\s+["'(][^\n]*?["')])?\s*\)"""  # [text](target "title")
+    # [text](target "title"), and the target can hold (parentheses).
+    r"""\]\(\s*<?((?:[^()\s>]|\([^()\s]*\))+)>?(?:\s+["'(][^\n]*?["')])?\s*\)"""
     r"""|^ {0,3}\[[^\]^][^\]]*\]:[ ]+<?([^\s>]+)>?(?:[ ]+["'(].*)?[ ]*$"""  # [name]: target
     r"""|\b(?:href|src)=["']([^"']+)["']"""  # HTML
     # A bare address, without the punctuation after it.
@@ -70,7 +72,7 @@ def without_code(text: str) -> str:
         else:
             after_blank = True
         lines.append(line)
-    return COMMENT.sub(blank, "\n".join(lines))
+    return CODE_OR_COMMENT.sub(lambda m: m[0] if m[1] else blank(m), "\n".join(lines))
 
 
 def slugs(text: str) -> tuple[set[str], set[str]]:
@@ -171,7 +173,8 @@ def main() -> int:
     if not names:
         faults.append("no tracked Markdown files")
     for fault in faults:
-        print(f"FAIL {fault}")
+        # One line, so that a link with %0A cannot start a workflow command.
+        print("FAIL " + " ".join(fault.split()))
     if faults:
         return 1
     print(f"OK   the links and anchors of {len(names)} Markdown files lead somewhere")

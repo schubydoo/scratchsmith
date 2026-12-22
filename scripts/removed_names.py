@@ -4,7 +4,8 @@
 Usage: removed_names.py [BASE [HEAD]]   (default: origin/main HEAD; the diff is BASE...HEAD)
 
 It reads the definitions of functions, types, constants and modules in Rust and Python files, and
-searches the tracked files of HEAD. It only prints, and a place that it prints can be right.
+searches the tracked files of HEAD, except CHANGELOG.md, Cargo.lock and the released specs. It only
+prints, and a place that it prints can be right.
 Exit codes: ``0`` it ran; ``2`` git failed or the arguments are wrong.
 """
 

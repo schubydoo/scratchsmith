@@ -188,10 +188,10 @@ A change that breaks one of these is wrong, even with every test green:
    architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links in the
    Markdown files that lead to a file or heading of this repository, and
    `scripts/check_changesets.py` checks the changesets. Where a script cannot be sure, it only
-   warns.
+   warns. Any other fault fails the `lint` job.
    Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
-   name what your branch removed, and `scripts/prose_words.py` counts the net words of prose that
-   it adds.
+   name a Rust or Python function, type, constant or module that your branch removed, and
+   `scripts/prose_words.py` counts the net words of prose that it adds.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.
