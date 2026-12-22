@@ -512,19 +512,21 @@ fn go_install(
 
 // The settings a build ignores, each with a warning. `GOOS`, `GOARCH` and `GOFLAGS` are read
 // from `go env`, so a go env file counts too. `CGO_ENABLED` is read from the environment:
-// `go env` reports 1 whenever a C compiler exists.
+// `go env` reports 1 whenever a C compiler exists. The JSON report holds each warning as it is
+// here, so the values are escaped here.
 fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     if !env.goos.is_empty() && env.goos != "linux" {
         warnings.push(format!(
             "GOOS={} is ignored: pack go builds for Linux",
-            env.goos
+            escape_if_line_breaking(&env.goos)
         ));
     }
     if !env.goarch.is_empty() && env.goarch != env.gohostarch {
         warnings.push(format!(
             "GOARCH={} is ignored: pack go builds for this host's architecture, {}",
-            env.goarch, env.gohostarch
+            escape_if_line_breaking(&env.goarch),
+            escape_if_line_breaking(&env.gohostarch)
         ));
     }
     match var("CGO_ENABLED").as_deref() {
@@ -542,12 +544,13 @@ fn ignored_settings(env: &GoEnv, var: impl Fn(&str) -> Option<String>, cgo: bool
     if !env.goflags.trim().is_empty() {
         warnings.push(format!(
             "GOFLAGS={} is ignored: pack go sets GOFLAGS={GO_FLAGS}",
-            env.goflags.trim()
+            escape_if_line_breaking(env.goflags.trim())
         ));
     }
     if let Some(toolchain) = var("GOTOOLCHAIN").filter(|t| !t.is_empty() && t != "local") {
         warnings.push(format!(
-            "GOTOOLCHAIN={toolchain} is ignored: pack go uses the local Go toolchain only"
+            "GOTOOLCHAIN={} is ignored: pack go uses the local Go toolchain only",
+            escape_if_line_breaking(&toolchain)
         ));
     }
     warnings
@@ -1198,6 +1201,24 @@ func main() {
         );
         let on = |key: &str| (key == "CGO_ENABLED").then(|| "1".to_string());
         assert_eq!(ignored_settings(&quiet, on, true), [] as [String; 0]);
+        // TASK-740: a control or bidi character in any of the values is escaped.
+        let hostile = GoEnv {
+            gohostarch: "h\n".into(),
+            goos: "a\u{1b}[2J".into(),
+            goarch: "b\u{202e}".into(),
+            goflags: "-tags=c\rd".into(),
+            ..GoEnv::default()
+        };
+        let var = |key: &str| (key == "GOTOOLCHAIN").then(|| "e\nf".to_string());
+        assert_eq!(
+            ignored_settings(&hostile, var, false),
+            [
+                "GOOS=a\\u{1b}[2J is ignored: pack go builds for Linux",
+                "GOARCH=b\\u{202e} is ignored: pack go builds for this host's architecture, h\\n",
+                "GOFLAGS=-tags=c\\rd is ignored: pack go sets GOFLAGS=-trimpath -mod=readonly",
+                "GOTOOLCHAIN=e\\nf is ignored: pack go uses the local Go toolchain only",
+            ]
+        );
     }
 
     // The child half of `go_install_is_stopped_at_its_limit`, which sets the fake `go`'s PATH.
