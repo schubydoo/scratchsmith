@@ -36,7 +36,13 @@ pub(super) fn add_binary_libs(
             resolver::locate(root, &add.src).with_context(|| format!("--add-binary {shown}"))?;
         #[cfg(test)]
         super::tests::run_hook(&super::tests::AFTER_LOCATE, &real);
-        let (start, _) = resolver::read_start(root, &real).map_err(|e| {
+        // What a message calls it, as for the packed binary.
+        let called = if sysroot.root().is_host() {
+            &add.src
+        } else {
+            &real
+        };
+        let (start, _) = resolver::read_start(root, &real, called).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(root, &real) {
@@ -431,7 +437,7 @@ mod tests {
         std::fs::copy(id, root.join("app/tool")).unwrap();
         std::fs::create_dir_all(base.join("host")).unwrap();
         std::fs::write(base.join("host/tool"), b"HOST SECRET").unwrap();
-        let (main, _) = resolver::read_start(Path::new("/"), id).unwrap();
+        let (main, _) = resolver::read_start(Path::new("/"), id, id).unwrap();
         let added = [AddFile {
             src: root.join("app/tool"),
             dst: PathBuf::from("/tool"),

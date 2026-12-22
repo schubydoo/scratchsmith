@@ -660,9 +660,11 @@ pub struct Resolution {
     /// and what `pack` read of the packed binary and of an `--add-binary` file: held open, so the
     /// stager copies those very bytes and never opens the path again (TASK-405), or, past
     /// [`MAX_PINS`], the SHA-256 of the bytes read, which the staged copy must match (TASK-410).
+    /// A library added to a musl image has no entry of its own: only its [`StartFile`] holds it.
     pub pins: Pins,
     /// What the resolver read from each library and the loader that is an ELF, by real path, and
-    /// what `pack` read from the packed binary and from an `--add-binary` file.
+    /// what `pack` read from the packed binary and from an `--add-binary` file, except a library
+    /// added to a musl image, as in `pins`.
     /// `pack`'s checks take a library's names, libc and symbol versions from here and never
     /// read the path again, so a file swapped in after the walk cannot change them (TASK-455).
     pub objects: std::collections::BTreeMap<PathBuf, Object>,
@@ -705,12 +707,13 @@ pub(crate) struct StartFile {
 }
 
 /// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with
-/// the open confined to `root`. Anything but a regular file is refused unread. Returns the bytes
-/// too, for a check that needs them, as a [`StartFile`] does not hold them.
-pub(crate) fn read_start(root: &Path, path: &Path) -> Result<(StartFile, Vec<u8>)> {
-    let (bytes, held) = read_bounded_open(root, path, true, DEVICE_READ_CAP)?;
-    let held = held.with_context(|| format!("{} is not a regular file", printable(path)))?;
-    let (info, versions) = user_elf_of(path, &bytes, true)?;
+/// the open confined to `root`. Anything but a regular file is refused unread, and an error calls
+/// the file `shown`. Returns the bytes too, for a check that needs them, as a [`StartFile`] does
+/// not hold them.
+pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(StartFile, Vec<u8>)> {
+    let (bytes, held) = read_bounded_as(root, path, shown, true, DEVICE_READ_CAP)?;
+    let held = held.with_context(|| format!("{} is not a regular file", printable(shown)))?;
+    let (info, versions) = user_elf_of(shown, &bytes, true)?;
     let start = StartFile {
         path: path.to_path_buf(),
         object: Object { info, versions },
@@ -1281,13 +1284,18 @@ fn pin_cap() -> usize {
     // the rest of the pack. That holds up to 49: stdio, 12 in the output filters under GitHub
     // Actions, the `--sysroot` root, and a walk of the image tree (32) with the file it reads.
     const REST: u64 = 64;
+    // Asked once: scratchsmith never changes its own limit.
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     #[cfg(test)]
     if let Some(cap) = PIN_CAP.with(std::cell::Cell::get) {
         return cap;
     }
-    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
-    limit.map_or(MAX_PINS, |n| {
-        usize::try_from((n / 2).min(n.saturating_sub(REST))).map_or(MAX_PINS, |n| n.min(MAX_PINS))
+    *CAP.get_or_init(|| {
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+        limit.map_or(MAX_PINS, |n| {
+            let cap = (n / 2).min(n.saturating_sub(REST));
+            usize::try_from(cap).map_or(MAX_PINS, |n| n.min(MAX_PINS))
+        })
     })
 }
 
@@ -1337,9 +1345,20 @@ fn read_bounded_open(
     regular_only: bool,
     device_cap: u64,
 ) -> Result<(Vec<u8>, Option<Held>)> {
+    read_bounded_as(root, path, path, regular_only, device_cap)
+}
+
+// `read_bounded_open`, with errors that call the file `shown`.
+fn read_bounded_as(
+    root: &Path,
+    path: &Path,
+    shown: &Path,
+    regular_only: bool,
+    device_cap: u64,
+) -> Result<(Vec<u8>, Option<Held>)> {
     use std::io::Read;
 
-    let reading = || format!("reading {}", printable(path));
+    let reading = || format!("reading {}", printable(shown));
     // A blocking open otherwise, as before: a FIFO's open waits for a writer that starts late.
     let file = open_in(root, path, regular_only).with_context(reading)?;
     let meta = file.metadata().with_context(reading)?;
@@ -1362,7 +1381,7 @@ fn read_bounded_open(
             bail!(
                 "{} yields more than {cap} bytes, more than its own length, so it is not \
                  read as an ELF",
-                printable(path)
+                printable(shown)
             );
         }
         // The mtime from before the read, so a write during it shows too.
@@ -1377,7 +1396,7 @@ fn read_bounded_open(
         bail!(
             "{} is a device or a FIFO that yields more than {device_cap} bytes, so it is \
              not read as an ELF",
-            printable(path)
+            printable(shown)
         );
     }
     Ok((bytes, None))
@@ -5695,6 +5714,38 @@ pub(crate) mod tests {
         );
     }
 
+    // TASK-694. Only an absolute --include is looked for at a second path. A relative one is read
+    // from the binary's directory alone, also when the working directory is inside the root.
+    #[test]
+    fn a_relative_include_shows_one_read_from_a_working_directory_in_the_root() {
+        const ROOT: &str = "SCRATCHSMITH_RELATIVE_INCLUDE_ROOT";
+        let Some(root) = std::env::var_os(ROOT) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = canonical(tmp.path());
+            touch(&root.join("app/exe"));
+            crate::test_support::rerun(
+                "resolver::tests::a_relative_include_shows_one_read_from_a_working_directory_in_the_root",
+                [(ROOT, root)],
+            )
+            .unwrap();
+            return;
+        };
+        let root = PathBuf::from(root);
+        std::env::set_current_dir(&root).unwrap();
+        let exe = root.join("app/exe");
+        let infos = HashMap::from([(exe.clone(), elf(&[], &[], &[], None))]);
+        let include = ["lib/x.so".to_owned()];
+        let res = resolve_with(&exe, &Sysroot::new(&root), &include, &MapSource { infos }).unwrap();
+        let sr = root.to_str().unwrap();
+        assert_eq!(
+            res.missing_for_display(),
+            format!(
+                "\"lib/x.so\" (read as \"/app/lib/x.so\" in the --sysroot root \"{sr}\", from the \
+                 directory of \"{sr}/app/exe\")"
+            )
+        );
+    }
+
     // TASK-674: an --include path that spells the root by a host link, as `--sysroot` can, is
     // read in the root. A link in the root still leads to no host file.
     #[test]
@@ -6529,14 +6580,15 @@ pub(crate) mod tests {
             fs::copy(&exe, host.join("exe")).unwrap();
             fs::create_dir_all(root.join("in")).unwrap();
             fs::copy(&exe, root.join("in/exe")).unwrap();
+            let read = |path: &Path| read_start(&root, path, path);
             let (start, bytes) =
-                read_start(&root, &root.join("in/exe")).unwrap_or_else(|e| panic!("{how}: {e:#}"));
+                read(&root.join("in/exe")).unwrap_or_else(|e| panic!("{how}: {e:#}"));
             assert_eq!(start.path, root.join("in/exe"));
             assert_eq!(start.object.info, parse_elf_info(&bytes).unwrap());
             assert_eq!(start.object.versions, symbol_versions(&bytes).unwrap());
-            let err = read_start(&root, &root.join("d/exe")).unwrap_err();
+            let err = read(&root.join("d/exe")).unwrap_err();
             assert_not_found(&err);
-            let err = read_start(&root, &root.join("in")).unwrap_err();
+            let err = read(&root.join("in")).unwrap_err();
             assert!(
                 err.to_string().ends_with("in is not a regular file"),
                 "{err:#}"
@@ -6550,7 +6602,7 @@ pub(crate) mod tests {
     fn an_include_of_the_start_file_takes_the_one_read_of_it() {
         let exe = canonical(&std::env::current_exe().unwrap());
         let name = format!("./{}", exe.file_name().unwrap().to_str().unwrap());
-        let (start, _) = read_start(Path::new("/"), &exe).unwrap();
+        let (start, _) = read_start(Path::new("/"), &exe, &exe).unwrap();
         let reads = |includes: &[String]| {
             PIN_CAP.with(|c| c.set(Some(0)));
             DIGESTS.with(|n| n.set(0));
@@ -6577,7 +6629,7 @@ pub(crate) mod tests {
         let needs_app = elf_with_entries(1, 1, app.to_str().unwrap()); // DT_NEEDED
         fs::write(&tool, needs_app).unwrap();
         let walk = |path: &Path| {
-            let (start, _) = read_start(Path::new("/"), path).unwrap();
+            let (start, _) = read_start(Path::new("/"), path, path).unwrap();
             resolve_start(&start, &Sysroot::new("/"), &[]).unwrap()
         };
         let mut res = walk(&app);

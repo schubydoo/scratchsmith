@@ -227,7 +227,7 @@ fn build_rootfs(
     let root = opts.sysroot.path();
     #[cfg(test)]
     tests::run_hook(&tests::AFTER_LOCATE, &real);
-    let (start, bytes) = resolver::read_start(root, &real)?;
+    let (start, bytes) = resolver::read_start(root, &real, binary)?;
     #[cfg(test)]
     tests::run_hook(&tests::AFTER_READ, &real);
     let info = &start.object.info;
@@ -856,7 +856,7 @@ fn finish_staging(
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
-    added: &[StartFile],
+    added: Vec<StartFile>,
     machine: Option<u16>,
 ) -> Result<Finished> {
     let staging = Instant::now();
@@ -865,11 +865,15 @@ fn finish_staging(
         root: &db_root,
         machine,
     };
-    let (extras, said) = stage_requested_files(dest, opts, added, from)?;
+    let (extras, said) = stage_requested_files(dest, opts, &added, from)?;
     warnings.extend(said);
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    let bundled = owned_files(dest, opts, &extras, added, bundled);
+    let bundled = owned_files(dest, opts, &extras, &added, bundled);
+    // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
+    drop(added);
+    #[cfg(test)]
+    tests::run_hook(&tests::AFTER_COPY, dest);
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
@@ -1138,7 +1142,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         &mut warnings,
         &mut clock.timings,
         bundled,
-        &added,
+        added,
         tree.machine,
     )?;
     let delivered = Delivered::Rootfs {
@@ -1240,7 +1244,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         &mut warnings,
         &mut clock.timings,
         bundled,
-        &added,
+        added,
         tree.machine,
     )?;
     let workdir = opts.image.workdir.as_deref();
@@ -1676,6 +1680,9 @@ mod tests {
         pub(super) static AFTER_LOCATE: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
         pub(super) static AFTER_READ: std::cell::Cell<Option<fn(&Path)>> =
+            const { std::cell::Cell::new(None) };
+        // Runs once, on the staging directory, after the added files are copied.
+        pub(super) static AFTER_COPY: std::cell::Cell<Option<fn(&Path)>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -2947,6 +2954,33 @@ mod tests {
             let staged = std::fs::read(out.join(image.strip_prefix("/").unwrap())).unwrap();
             assert!(staged == original, "{image:?}");
         }
+    }
+
+    // TASK-694. An --add-binary file is held open from its read to its copy, and no longer.
+    #[test]
+    fn an_added_file_is_closed_once_it_is_copied() {
+        fn is_open(path: &Path) -> bool {
+            let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+            fds.flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+        }
+        let id = required!(glibc_id(), NO_GLIBC_ID);
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        AFTER_COPY.with(|hook| {
+            hook.set(Some(|dest| {
+                assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
+                assert!(!is_open(&dest.with_file_name("tool")), "still open");
+                std::fs::write(dest.join("checked"), "").unwrap();
+            }));
+        });
+        let (result, out) =
+            packed_with_change_after_read(id, &base, PackOptions::default(), |path| {
+                assert!(is_open(path), "{path:?} is not held after its read");
+            });
+        AFTER_COPY.with(|hook| hook.set(None));
+        result.unwrap();
+        assert!(out.join("checked").is_file(), "the hook did not run");
     }
 
     // TASK-614. As above for an added library in a musl image, whose walk also takes the program.

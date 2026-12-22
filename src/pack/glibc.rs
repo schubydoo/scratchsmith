@@ -247,7 +247,7 @@ pub(super) mod tests {
 
     // The versions of the one read a pack makes of `path`.
     fn versions_of(path: &Path) -> resolver::SymbolVersions {
-        let (read, _) = resolver::read_start(Path::new("/"), path).unwrap();
+        let (read, _) = resolver::read_start(Path::new("/"), path, path).unwrap();
         read.object.versions
     }
 }
