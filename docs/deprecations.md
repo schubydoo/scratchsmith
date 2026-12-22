@@ -17,17 +17,21 @@ This page has four lists, one for each kind of change:
   now.
 - [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): a minor or patch
   release can refuse input that is the attack itself, or a flag pair whose gate passes what it
-  never checked. When a command fails after an upgrade to a minor or patch release, look here.
+  never checked. When a command fails, or gives another result, after an upgrade to a minor or
+  patch release, look here first. Such a release can also turn a wrong exit `0` into exit `1`. The
+  exit code history in
+  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#what-is-a-stable-contract-frozen-within-a-major-version)
+  lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
   ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
-  result, after the upgrade from 1.x, look here.
+  result, after the upgrade from 1.x, look here first, and then in the list above.
 
-Each case is a section that is closed at first. Select its title to open it. The tables stay
+Most cases have a section that is closed at first. Select its title to open it. The tables stay
 open.
 
 ## Deprecated input shapes
 
-A deprecated input shape still works. Scratchsmith accepts it, prints one warning line to
+A deprecated input shape still works. Scratchsmith accepts it, prints a warning to
 standard error, and exits with the same code as before. The next major version refuses it.
 
 Version 2.0.0 removed the 1.x deprecations, and the list [Removed in 2.0.0](#removed-in-200)
@@ -43,13 +47,12 @@ names each one. This table shows the input shapes that are deprecated now.
 | [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
-Each row has a section below. The title of the section says what the input does today, and the
-text gives the reason for the change.
+Each row has a section below that explains the problem with the input.
 
 <details markdown="1" id="push-digest">
 <summary markdown="block">
 
-### A digest in the push reference: a registry stores a manifest only under its own digest
+### A digest in the `--push` reference: the push fails unless it is the image's own digest
 
 </summary>
 
@@ -78,7 +81,7 @@ and compare those.
 <details markdown="1" id="index-sign-tag-source">
 <summary markdown="block">
 
-### An `index --sign` source named by a tag: the tag can name an image that someone swapped in
+### An `index --sign` source named by a tag: the signature may vouch for a swapped image
 
 </summary>
 
@@ -93,7 +96,7 @@ compare it with the one your `pack --push` reported.
 <details markdown="1" id="user-empty-uid">
 <summary markdown="block">
 
-### An empty uid in `--user`: the image runs as root
+### An empty uid in `--user`: the image runs as root, or does not start
 
 </summary>
 
@@ -120,12 +123,13 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 <details markdown="1" id="smoke-version-gap">
 <summary markdown="block">
 
-### A `--smoke` run after a library version warning: the program may never run the file with the gap
+### A `--smoke` run after a library version warning: the pack only warns
 
 </summary>
 
-A pack whose binary or a library it loads lacks a library version already fails `--smoke`,
-because the loader refuses to start it. An `--add-binary` file, or a library that only such a
+A pack whose binary or a library it loads lacks a library version
+[already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
+refuses to start it. An `--add-binary` file, or a library that only such a
 file loads, is one the program may never run, so a version gap there warns until 3.0.
 
 </details>
@@ -133,7 +137,7 @@ file loads, is one the program may never run, so a version gap there warns until
 <details markdown="1" id="upx-with-sbom-or-scan">
 <summary markdown="block">
 
-### `--upx` with `--sbom` or `--scan`: the SBOM and scan may miss what the program was built from
+### `--upx` with `--sbom` or `--scan`: the SBOM and the scan may miss modules or crates
 
 </summary>
 
@@ -142,7 +146,9 @@ program, and they may not find what it was built from inside it: a Go program's 
 the crate list that `cargo auditable` writes into a Rust program. The SBOM can then leave those
 out, and the scan never counts their vulnerabilities. For a Go program the gate pair is already
 refused (see
-[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)).
+[`--upx` with `--scan-fail-on` on a Go program](#upx-with-scan-fail-on-on-a-go-program)). For a
+Rust program built with `cargo auditable`, the gate still runs until 3.0, and it may miss crates.
+Drop `--upx` for such a program now.
 
 </details>
 
@@ -162,18 +168,18 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 Some input was the attack itself, and one flag pair made a gate pass what it never checked.
 COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-It covers only input that no working image (for the flag pair, no working gate) depends on. This
-section lists each case.
+That rule covers only input that no working image (for the flag pair, no working gate) depends on.
+This section lists each case.
 
 Each case says what the old versions did, and what scratchsmith does now. The cases are in six
 groups, by what you gave to scratchsmith:
 
 | Group | Commands | The cases are about |
 |---|---|---|
-| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library name or at an NSS module name, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
-| [A sysroot](#a-sysroot) | `pack`, `graph` | A path or a package database under `--sysroot` that leads out of the root |
+| [The binary, its libraries and the NSS modules](#the-binary-its-libraries-and-the-nss-modules) | `pack`, `graph`, `lint` | The file at a library, loader or NSS module name, a FIFO named with `--include`, the names in an ELF, a soname, a file that changes while `pack` runs, an executable stack |
+| [A sysroot](#a-sysroot) | `pack`, `graph` | A path under `--sysroot` that leads out of the root, and for `pack` a package database that does so or cannot be listed |
 | [Other flags of `pack`](#other-flags-of-pack) | `pack` | `--smoke`, `--upx` with `--scan-fail-on`, and `--oci-archive` to a stream in GitHub Actions |
-| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm that gets an identity token or a password |
+| [A registry login](#a-registry-login) | `pack --push`, `index`, `verify` | The realm (the token server of a registry) that gets an identity token or a password |
 | [The archive that `unpack` reads](#the-archive-that-unpack-reads) | `unpack` | `index.json`, `manifest.json`, two images for one platform, JSON keys, size limits, an archive that changes |
 | [The layers that `unpack` applies](#the-layers-that-unpack-applies) | `unpack` | Compression, tar entries, PAX records, whiteouts, limits on size and count |
 
@@ -187,8 +193,9 @@ To find a case by its version, open the list below.
 </summary>
 
 Each case names the last version with the old behavior, as in "Through 2.5.0". The release after
-that version has the new behavior. A case that changed in more than one release is under each of
-them, with the part that changed.
+that version has the new behavior. If you skip releases, read each entry from the version that you
+leave up to the last one before the version that you install. A case that changed in more than one
+release is under each of them, with the part that changed.
 
 - Through 1.7.2:
     - [A library or an NSS module that is not a regular file](#a-library-or-an-nss-module-that-is-not-a-regular-file):
@@ -236,10 +243,10 @@ them, with the part that changed.
     - [An OCI archive whose `manifest.json` names another image](#an-oci-archive-whose-manifestjson-names-another-image)
     - [Image JSON with a key in another case, or a key given twice](#image-json-with-a-key-in-another-case-or-a-key-given-twice)
     - [An archive entry or a piped archive with no size limit](#an-archive-entry-or-a-piped-archive-with-no-size-limit):
-      the 1 MiB limit
+      the 1 MiB limit, and what counts toward the limit of a pipe
     - [A layer whose bytes are compressed another way than its media type says](#a-layer-whose-bytes-are-compressed-another-way-than-its-media-type-says)
     - [A malformed, repeated or empty PAX record in a layer](#a-malformed-repeated-or-empty-pax-record-in-a-layer):
-      a repeated or empty record
+      a repeated or empty record, or a wrong `size`
     - [A layer entry that a container runtime reads another way](#a-layer-entry-that-a-container-runtime-reads-another-way)
     - [A whiteout or entry that runtimes place differently](#a-whiteout-or-entry-that-runtimes-place-differently)
     - [An image whose layers decompress past 16 GiB in all, or a manifest of more than 500 layers](#an-image-whose-layers-decompress-past-16-gib-in-all):
@@ -269,15 +276,17 @@ them, with the part that changed.
 - Through 2.6.4:
     - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
       the binary and each `--add-binary` file
-    - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions)
+    - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions):
+      from 2.6.0 only
 
 </details>
 
 ### The binary, its libraries and the NSS modules
 
 These cases are about the files that scratchsmith reads for a binary: the binary itself, each
-library that an ELF lists as needed (a `DT_NEEDED` entry), the loader, and the NSS modules that
-`pack` stages.
+library that an ELF lists as needed (a `DT_NEEDED` entry), the loader, each file that you name with
+`--include` or `--add-binary`, and the NSS modules that `pack` stages. NSS modules are the plugins
+that glibc loads by name to look up users and hosts.
 
 <details markdown="1">
 <summary markdown="block">
@@ -546,8 +555,10 @@ held files, or fewer under a low `ulimit -n`, it opens the path again inside the
 refuses a copy whose SHA-256 differs from the read. The stager's other reads under the root stay
 inside it too: the NSS modules, the locale files, the loader's check of its machine and each
 `--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that `--symlinks`
-keeps. Each of these swaps needs someone else who can write the root while `pack` runs, so no
-working pack depends on them.
+keeps.
+
+Who can do this: a swap in the root before one of these reads needs someone else who can write the
+root while `pack` runs, so no working pack depends on it.
 
 A kept link with no swap: through 2.6.1, scratchsmith also read a kept link through the host
 with no swap. This was the case for a kept link under a directory in the root that links to a
@@ -585,8 +596,8 @@ readable, or pack with `--packages none`.
 
 ### Other flags of `pack`
 
-These cases are about three flags of `pack`: `--smoke`, `--upx` with `--scan-fail-on`, and
-`--oci-archive` to a stream.
+These cases are about `--smoke`, about `--upx` with `--scan-fail-on`, and about `--oci-archive` to a
+stream.
 
 <details markdown="1" id="smoke-run-whose-loader-refused-a-library-version">
 <summary markdown="block">
@@ -671,7 +682,8 @@ path for `--oci-archive`.
 
 ### A registry login
 
-These cases are about where `--push`, `index` and `verify` send a login from the Docker config.
+These cases are about where `--push`, `index` and `verify` send a login from the Docker config. A
+realm is the token server that a registry names for logins.
 
 <details markdown="1">
 <summary markdown="block">
@@ -959,7 +971,7 @@ once, as before.
 ### The layers that `unpack` applies
 
 These cases are about the layers of the image: their compression, their tar entries, their
-whiteouts, and how much they hold.
+whiteouts (entries that delete a file from the layers below), and how much they hold.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1210,16 +1222,14 @@ default.
 
 The list also shows five changes in 2.0.0 with no warning first:
 
-- an exit code
-- an output directory that cannot be listed
+- the [exit code of a refused command line](#a-command-line-refused-after-the-parse-exits-2)
+- an [output directory that cannot be listed](#an-output-directory-that-cannot-be-listed)
 - an `--include` file that is not a regular file
 - a program or a library at a package record path
 - a `DT_NEEDED` library (a library that an ELF lists as needed) in a directory whose name holds `:`
 
 Four of the five have "Not warned" in the column "Warned since". The `--include` file is in the
-row of the library that cannot be parsed. The rows start with the command line and
-`scratchsmith.toml`. The output directory comes next, then the binary and its libraries, and then
-the package records.
+row of the library that cannot be parsed.
 
 | Input | Warned since | Now | Write this instead |
 |---|---|---|---|
