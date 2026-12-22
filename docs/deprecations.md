@@ -48,7 +48,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
-| [A program with a relative loader path](#relative-loader-path), in `pack` and `graph` | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
+| [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 
 Each row has a section below that explains the problem with the input.
 
@@ -205,8 +205,7 @@ that is the same stream, so it holds the archive and then the warning.
 </summary>
 
 The kernel reads such a path (`PT_INTERP`) from the working directory, and scratchsmith from the
-current directory. So the program can pack in one directory and fail in another. `pack` also warns
-when `--workdir` keeps the program from starting.
+current directory. `pack` also warns when `--workdir` keeps the program from starting.
 
 </details>
 

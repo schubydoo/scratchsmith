@@ -134,7 +134,7 @@ to stage, for example on `--deny`, leaves the partial tree in the directory, so 
 staged. Remove the directory before you run the pack again.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
-loader can miss a library that it finds through `$ORIGIN`.
+loader can miss a library found through `$ORIGIN`.
 
 ### Write an OCI archive
 
@@ -501,12 +501,10 @@ A static ELF, or a shared library, names no interpreter, so the interpreter chec
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the program's directory in the image. So the pack fails when a
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
-to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
-`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix, and an entry such as `/x/$ORIGIN/lib` is read only with it. The pack accepts only the
-path with the prefix if a library loads only from there, or if a needed name with `$ORIGIN` does not
-start with `$ORIGIN/` or has another token.
+that it accepts. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+`--add-binary DIR/opt/tool:/opt/tool`. For a few programs it is the path with the prefix, which a
+bare `SRC` gives too. There, a program can fail to start, or its pack can fail with
+`unresolved dependencies`, because its libraries belong at paths without the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -947,8 +945,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code when they cannot run the image. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version, or a library that it needs by a name with a `$`
-  token. The program started, but that object will not.
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a `$` token. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1467,8 +1465,7 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
-lines come last.
+tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -1492,7 +1489,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
-| `warnings` | A line for each library that the loader opens at another path than the graph shows |
+| `warnings` | For a glibc program, a line for each library needed by a name with a `$` token and found at the name as written |
 
 Each node has these fields:
 
@@ -2219,14 +2216,13 @@ object searches. See [Inspect the dependency graph](#inspect-the-dependency-grap
 scratchsmith graph --verbose ./app
 ```
 
-If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
-`graph` also gives the path that scratchsmith read. That path starts at the directory of the file
-that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. Only a [relative loader path](deprecations.md#relative-loader-path) is read
-from the current directory. If a glibc library needs a name that starts with `$ORIGIN/`, the path
-starts at the directory where the loader finds that library, which can hold only a link to it. For
-a library path in a `--sysroot` root, absolute names included, the error gives the path as that
-root sees it, and names the root.
+If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
+`pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory. For an
+`--include`, that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`,
+the path starts at the directory where the loader finds that library, which can hold only a link to
+it. For a library path in a `--sysroot` root, absolute names included, the error gives the path as
+that root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working

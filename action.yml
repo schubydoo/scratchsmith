@@ -92,7 +92,7 @@ inputs:
       for another loader, or a program or library that uses the other libc fails the pack, and so
       does one that uses `$ORIGIN` with a `DST` outside its real directory. With a `sysroot`,
       scratchsmith v2.7.0 and later takes that directory without the root's prefix for most
-      programs. The error names the right `DST`.
+      programs.
       A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith v2.1.0 or
       later.
     required: false

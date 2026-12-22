@@ -51,7 +51,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
         - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands
           the token, and `ld.so` keeps the name literal.
         - Under `--sysroot DIR`, `/x/$ORIGIN/lib` read with the `DIR` prefix, after the reading of
-          `ld.so`.
+          `ld.so`. An added program
+          [at the path with the prefix](usage.md#add-a-program-with-its-libraries) gets only this
+          reading, which is that of `ld.so` there.
     - A library can be found only through such an entry. If `ldconfig` caches it under the
       needed name, by the rule above, it loads at run time from the `ld.so.cache` of the image.
       `pack` prints one note on stderr for the entry. The note names any library that the cache

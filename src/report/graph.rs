@@ -40,7 +40,8 @@ pub struct DepGraphReport {
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
-    /// The libraries that are in the graph, but that the loader looks for in another place.
+    /// For a glibc program, a line for each library needed by a name with a `$` token and found at
+    /// the name as written.
     pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]
