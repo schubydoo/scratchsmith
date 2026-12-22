@@ -170,11 +170,12 @@ go after what the file held, and a file that held text is then not a tar. For a 
 only the archive, for example to compare its checksum, name that file as the destination.
 
 Outside GitHub Actions, up to 2.6.4, scratchsmith opened such a path again at its start. So the
-report overwrote the first bytes of the archive, and `>>` emptied the file first. With `--watch`,
-each round adds its archive and its report to the file, and a tar reader reads only the first
-archive. A standard output that is open only for reading (`1< file`) cannot take the archive, so
-scratchsmith still opens that path again. The file then holds the archive, but the report is lost
-and the pack exits 1.
+report overwrote the first bytes of the archive, and `>>` emptied the file first.
+
+Also outside GitHub Actions, each round of `--watch` adds its archive and its report to the file, and
+a tar reader reads only the first archive. A standard output there that is open only for reading
+(`1< file`) cannot take the archive, so scratchsmith still opens that path again. The file then holds
+the archive, but the report is lost and the pack exits 1.
 
 Standard output or standard error can also be a socket, which no program can open by its path. An
 archive at `/dev/stdout` or `/dev/stderr` then goes through the stream itself. Up to 2.6.4, outside
@@ -1317,7 +1318,7 @@ name what to install:
 A static x86_64 or aarch64 binary takes its own architecture (`amd64` or `arm64`) on any host. To
 `--strip` a static binary of the other architecture, install `aarch64-linux-gnu-strip` or
 `x86_64-linux-gnu-strip`, or `llvm-strip`. Without one, the pack fails with exit `1`, or with exit
-`2` if you also pass `--sysroot`.
+`2` if you also pass a `--sysroot` other than `/`.
 
 To make a root of another architecture from a distro image, see
 [A root from a distro image](#a-root-from-a-distro-image).
@@ -1620,11 +1621,10 @@ So two images that differ only by an alias both match, and `unpack` refuses the 
 image matches, `unpack` exits `1` and names the platforms the archive holds. When more than one
 image matches, `unpack` exits `1` too. Beside a name that Docker reads another way, the error
 shows that reading, such as `"linux/armhf/v6" (read as "linux/arm/v7")`. It shows the flag's
-reading the same way,
-such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a variant, an image's
-default variant counts as a reading, such as `"linux/arm" (read as "linux/arm/v7")`. When more
-than one image matches and their variants differ, the error also names how Docker reads each one,
-such as `"linux/arm/v7", "linux/arm/v6"`.
+reading the same way, such as `linux/armhf/v6 (read as "linux/arm/v7")`. When the flag names a
+variant, an image's default variant counts as a reading, such as
+`"linux/arm" (read as "linux/arm/v7")`. When more than one image matches and their variants differ,
+the error also names how Docker reads each one, such as `"linux/arm/v7", "linux/arm/v6"`.
 
 </details>
 
