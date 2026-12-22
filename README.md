@@ -65,7 +65,7 @@ You get a non-root image without a hand-written multi-stage build. Add `--sbom` 
 - Stage: it copies the loader and the libraries, and recreates the soname symlinks. It adds minimal `passwd` and `group` files. For glibc, it also stages the NSS modules and a working `nsswitch.conf`.
 - Assemble: it builds a non-root image with reproducible layers.
 
-`pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. [Architecture](docs/architecture.md) has the details.
+`pack go` adds a fetch step in front: it builds a Go package at an exact version with your Go toolchain, cgo off, then packs the result. `pack github` downloads a file of a GitHub release, checks it against the SHA-256 you give, and packs the program in it. [Architecture](docs/architecture.md) has the details.
 
 ## Usage
 

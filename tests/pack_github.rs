@@ -97,10 +97,16 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let pinned = format!("{github}{file}sha256 = \"{HASH}\"\n");
     let go = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
     let connects = "connecting to api.github.com";
-    let cases: [(String, &[&str], i32, &str); 12] = [
+    let cases: [(String, &[&str], i32, &str); 13] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
+        (
+            github.into(),
+            &[],
+            2,
+            "Pass --asset <NAME>, or set `asset` in [fetch]",
+        ),
         (
             pinned.clone(),
             &["--sha256", "00"],
@@ -157,6 +163,8 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("--asset <NAME>"), "{}", stderr(&out));
+    // So a key set there would not help.
+    assert!(!stderr(&out).contains("[fetch]"), "{}", stderr(&out));
     // Also a `cgo-confine` key. No cgo build runs here, so there is nothing to warn about.
     std::fs::write(&config, format!("{go}cgo = true\ncgo-confine = true\n")).unwrap();
     let out = scratchsmith()

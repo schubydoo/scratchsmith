@@ -1294,18 +1294,32 @@ version. `latest` exits `2`, because it names no exact release. `--watch`, and a
 lists a command, are refused in the same way.
 
 Set `GITHUB_TOKEN` for a private repository or a higher rate limit. It goes only to `api.github.com`.
+If `GITHUB_SERVER_URL` or `GITHUB_API_URL` names another server, as on a GitHub Enterprise runner,
+scratchsmith does not use the token and prints a warning.
 The limits are 500 MB for the file, 2 GB unpacked and 30 minutes for the download.
 
 The [`[fetch]` table](configuration.md) can name the same file. A release has a file and a hash for
-each architecture, so give each architecture a profile:
+each architecture, so give each architecture a [profile](configuration.md#profiles). A profile's
+`[fetch]` table replaces the base one whole, so each has every key:
 
 ```toml
-[fetch]
+[profile.amd64.fetch]
 ecosystem = "github"
 source = "cli/cli@v2.80.0"
 asset = "gh_2.80.0_linux_amd64.tar.gz"
 asset-member = "gh_2.80.0_linux_amd64/bin/gh"
 sha256 = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b"
+
+[profile.arm64.fetch]
+ecosystem = "github"
+source = "cli/cli@v2.80.0"
+asset = "gh_2.80.0_linux_arm64.tar.gz"
+asset-member = "gh_2.80.0_linux_arm64/bin/gh"
+sha256 = "785a746a7b42baaf42f7d792c9ca1732451a28b78112a1a3b38884156cdeb8a2"
+```
+
+```sh
+scratchsmith pack --config scratchsmith.toml --profile arm64
 ```
 
 ### Pack against a sysroot
@@ -2711,6 +2725,9 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 `pack` puts these files in directories under `$TMPDIR` (or `/tmp`): the staged image, the archive it
 hands the engine, the rpm database for `--packages`, and the program of `pack go` or `pack github`.
 Only your user can open them (mode 0700, and 0600 for the archive), whatever your umask.
+
+`pack github` also keeps the release file there, up to 500 MB, until it has taken the program out.
+That file has no name, so it is gone when scratchsmith ends, however it ends.
 
 If a signal ends scratchsmith, the directory of the program can stay behind: `scratchsmith-go-*` or
 `scratchsmith-github-*`. The second holds up to 2 GB. You can remove it.

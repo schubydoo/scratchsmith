@@ -1,7 +1,7 @@
 #![no_main]
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::fetch::github::extract_member;
+use scratchsmith::fetch::github::{extract_member, NamedIn};
 
 // Fuzz the pick of one program out of a release's tar behind `pack github`. The headers are built
 // with their checksums, so the fuzzer reaches the checks on the paths, the entry types and the
@@ -123,7 +123,7 @@ fuzz_target!(|input: Input| {
         .as_ref()
         .map(|path| String::from_utf8_lossy(&path.bytes()).into_owned());
     let mut out = Vec::new();
-    match extract_member(&tar[..], wanted.as_deref(), &mut out) {
+    match extract_member(&tar[..], wanted.as_deref(), NamedIn::Config, &mut out) {
         Ok(member) => {
             // One plain file name, so it lands directly in /usr/local/bin.
             assert!(

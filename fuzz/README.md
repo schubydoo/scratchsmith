@@ -19,10 +19,10 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 
 | Target | Entry point | What it reaches |
 |---|---|---|
-| `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames`, `ldcache::climbing_soname`, `ldcache::climbing_soname_read` | ELF header and dynamic-section parse (goblin), and the byte-level DT_SONAME check that runs before the host's `ldconfig`. Asserts that the musl loader and arch refusals hold no character that breaks a line, and that the names it copies stay within their limits. It also compares the one-pass check with the plain read of every name, for an input of up to 64 KiB. The check must refuse a name if, and only if, the plain read finds one with a `..` part. The name it refuses is one of those. A block read finds the same name as a whole read: its first 256 bytes and its length. Only the block read refuses a file with more than 65536 `DT_SONAME` entries to check. |
-| `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the library version warning, and the `GLIBC_x.y` parse. Asserts that the names it copies stay within their limit. |
+| `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames`, `ldcache::climbing_soname`, `ldcache::climbing_soname_read`, `has_go_build_info`, `symbol_versions` | ELF header and dynamic-section parse (goblin), and the byte-level DT_SONAME check that runs before the host's `ldconfig`. Also the search for Go build info and the symbol-version read. Asserts that the musl loader and arch refusals hold no character that breaks a line, and that the names it copies stay within their limits. It also compares the one-pass check with the plain read of every name, for an input of up to 64 KiB. The check must refuse a name if, and only if, the plain read finds one with a `..` part. The name it refuses is one of those. A block read finds the same name as a whole read: its first 256 bytes and its length. Only the block read refuses a file with more than 65536 `DT_SONAME` entries to check. |
+| `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the library version warning, and the `GLIBC_x.y` parse. Asserts that the number of names it copies stays within its limit. |
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
-| `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Some `DT_NEEDED` and `--include` names start with `$ORIGIN`. Asserts that no hint, no `$PLATFORM` error and no text that names the missing libraries (`Resolution::missing_for_display`) holds a character that breaks a line. Structured input. |
+| `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Some `DT_NEEDED` and `--include` names start with `$ORIGIN`. Asserts that no hint, no `$PLATFORM` error and no text that names the missing libraries (`Resolution::missing_for_display`) holds a character that breaks a line, and that no link in the root resolves outside it. With `musl` set, the same graph runs the musl walk (see below). Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks, the compression sniff, and the guard that follows tar's reading to bound its meta entries and count every byte read. |
 | `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick among the images of the index and of a nested index. The platform comes from the descriptor or from the image config. The pick skips an absent image of another platform. It fails on no match, on several matches, and on an absent image that matches or names no platform. Asserts that a pick applies the one image that matches, and fails when none or several do. For the first image, any error passes, and after a success it compares only the number of files. Which platform names mean the same comes from scratchsmith's own table (`Platform::matches`), so a wrong alias there goes unseen. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
@@ -32,9 +32,9 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a pack writes when the image's loader is for another architecture than the host: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
 | `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked`, `proc::quote_output` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. It also quotes the input as a child tool's output in an error. No line of the quote can pass for scratchsmith's own. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
-| `github_spec` | `fetch::github::parse_release_spec`, `release_url`, `Request::new` | What the user names for `pack github`: the source spec with the API address made from it, the release file, the program in it and the hash. Asserts that the address stays on the API's host, and that the tag is one path segment that reads back as given. An accepted request names one plain file for `/usr/local/bin` and holds 64 hex digits, and no refusal holds a character that breaks a line. |
-| `github_release` | `fetch::github::parse_release`, `Release::asset` | The reader of the GitHub API's release JSON, and the pick of a file by name. Asserts that no error holds a character that breaks a line. |
-| `github_archive` | `fetch::github::extract_member` | The pick of one program out of a release's tar: paths, entry types, PAX records and cut-off archives. Asserts that the program's name is one plain file name, and that its bytes are those of the one regular file at that path. Structured input. |
+| `github_spec` | `fetch::github::parse_release_spec`, `release_url`, `Request::new` | What the user names for `pack github`: the source spec with the API address made from it, the release file, the program in it and the hash. Asserts that the address stays on the API's host, and that the tag is one path segment that reads back as given. An accepted request holds 64 hex digits. The program it names, if it names one, is one plain file for `/usr/local/bin`. An archive with no member given names none: `github_archive` covers that pick. No refusal holds a character that breaks a line. |
+| `github_release` | `fetch::github::parse_release`, `Release::asset` | The reader of the GitHub API's release JSON, and the pick of a file by name. Asserts that the pick has the name asked for, and that no error holds a character that breaks a line. |
+| `github_archive` | `fetch::github::extract_member` | The pick of one program out of a release's tar: paths, entry types, PAX records and cut-off archives. Asserts that the program's name is one plain file name, that its path is the one asked for, if any, and that no error holds a character that breaks a line. For an input with no PAX record, no sparse or raw entry type and at most 1024 bytes cut off, it also asserts that the program's bytes are those of the one regular file at that path. Structured input. |
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
@@ -78,7 +78,7 @@ carries a character that breaks a line.
 
 A target whose entry point parses a concrete format starts from a seed corpus. The
 `Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`, `walk_in_root`,
-`stage_files`) synthesize their own structure, so they take no seed.
+`stage_files`, `github_archive`) synthesize their own structure, so they take no seed.
 `.clusterfuzzlite/build.sh` generates the seeds in CI, and they are not committed:
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
@@ -92,6 +92,9 @@ A target whose entry point parses a concrete format starts from a seed corpus. T
   rows, and two status stanzas.
 - `source_spec`: a module root at a tag, a `/v2` package at a pre-release, and a
   pseudo-version.
+- `github_spec`: a file that is the program itself, an archive with a member and a hash, and a
+  tag with a slash.
+- `github_release`: a release with the file that the target asks for, and one without it.
 - `go_build_info`: the output for a tagged module with a hash and dependencies, and for a
   program built from a checkout.
 - `bearer_realm`: a registry's Bearer challenge, a Basic challenge before a Bearer one in one
@@ -135,6 +138,8 @@ cargo +nightly fuzz run rpm_headers -- -max_total_time=60
 cargo +nightly fuzz run rpm_rows -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
 cargo +nightly fuzz run source_spec -- -max_total_time=60
+cargo +nightly fuzz run github_spec -- -max_total_time=60
+cargo +nightly fuzz run github_release -- -max_total_time=60
 cargo +nightly fuzz run go_build_info -- -max_total_time=60
 cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored
@@ -142,10 +147,10 @@ cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 
 `tests/fuzz_corpus_replay.rs` replays the byte-in corpora from `fuzz/corpus/`. It is
 `#[ignore]`d, so a normal `cargo test` and CI skip it. The `resolve_graph`, `unpack_structured`,
-`ld_cache`, `walk_in_root` and `stage_files` targets take structured input, so the local replay
-skips them.
+`ld_cache`, `walk_in_root`, `stage_files` and `github_archive` targets take structured input, so
+the local replay skips them.
 The local replay also skips `workflow_commands` and `bearer_realm`, which have no replay test
-yet. The weekly report covers all seven, because it replays every target's stored corpus.
+yet. The weekly report covers all of these, because it replays every target's stored corpus.
 
 ## Checking it compiles
 

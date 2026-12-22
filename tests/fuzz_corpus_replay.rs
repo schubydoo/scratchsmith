@@ -17,6 +17,7 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use scratchsmith::fetch::github::{NamedIn, Options, Request};
 use std::fs;
 use std::path::Path;
 
@@ -127,16 +128,19 @@ fn replay_go_build_info() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_github_spec() {
     for b in corpus("github_spec") {
-        // The split of the target, without its asserts.
+        // The split and the defaults of the target, without its asserts.
         let text = String::from_utf8_lossy(&b);
         let mut parts = text.split('\0');
         let spec = parts.next().unwrap_or_default();
-        let options = scratchsmith::fetch::github::Options {
-            asset: parts.next().map(Into::into),
-            member: parts.next().filter(|m| !m.is_empty()).map(Into::into),
-            sha256: Some("0".repeat(64)),
+        let asset = parts.next().unwrap_or("tool");
+        let member = parts.next().filter(|member| !member.is_empty());
+        let sha256 = parts.next().filter(|hash| !hash.is_empty());
+        let options = Options {
+            asset: Some(asset.into()),
+            member: member.map(Into::into),
+            sha256: Some(sha256.map_or_else(|| "0".repeat(64), Into::into)),
         };
-        let _ = scratchsmith::fetch::github::Request::new(spec, options);
+        let _ = Request::new(spec, options, NamedIn::Config);
     }
 }
 

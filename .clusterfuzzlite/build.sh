@@ -48,8 +48,8 @@ done
 
 # Seed corpora, one per format. Only a target whose entry point parses a concrete format gains
 # from a seed; the Arbitrary-driven targets (resolve_graph, unpack_structured, ld_cache,
-# walk_in_root, stage_files) synthesise their own structure, so a raw seed is noise — leave them
-# unseeded.
+# walk_in_root, stage_files, github_archive) synthesise their own structure, so a raw seed is
+# noise — leave them unseeded.
 # Generated here from the image, never committed. Consumed as OSS-Fuzz/ClusterFuzzLite `<target>_seed_corpus.zip`.
 
 # ELF seeds for the two goblin parsers: a real dynamic exec plus link-variant ELFs, so mutation
@@ -155,6 +155,19 @@ printf 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository
 printf 'Basic realm="registry", Bearer realm="https://auth.example/token",service="example"' > "$auth_seed/basic-bearer.txt"
 printf 'Bearer REALM = tok, realm="a\\"b",Service = "s"' > "$auth_seed/forms.txt" # key case, spaces, escape
 
+# Text seeds for github_spec: NULs split the source, the release file, the program in it and the
+# hash. A file that is the program itself, an archive with every part, and a tag with a slash.
+github_spec_seed="$(mktemp -d)"
+printf 'owner/repo@v1.2.3\000tool-linux-amd64' > "$github_spec_seed/raw.bin"
+printf 'owner/repo@v1.2.3\000tool.tar.gz\000./tool-1.2.3/bin/tool\000sha256:%s' "$zero" > "$github_spec_seed/archive.bin"
+printf 'owner/repo@tool/v1.2.3\000tool.tgz' > "$github_spec_seed/slash-tag.bin"
+
+# JSON seeds for github_release: a release with the file `tool` that the target asks for, and one
+# with other files, which reaches the error that lists them.
+release_seed="$(mktemp -d)"
+printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"tool","size":1}]}' > "$release_seed/tool.json"
+printf '{"tag_name":"v1.2.3","assets":[{"id":7,"name":"a.tar.gz","size":1,"digest":"sha256:%s"},{"id":8,"name":"b.txt","size":2,"digest":null}]}' "$zero" > "$release_seed/others.json"
+
 # Map each target to its seed set (empty = no seed), zip, and stage in $OUT.
 seed_dir_for() {
   case "$1" in
@@ -167,6 +180,8 @@ seed_dir_for() {
   source_spec) printf '%s' "$spec_seed" ;;
   go_build_info) printf '%s' "$go_seed" ;;
   bearer_realm) printf '%s' "$auth_seed" ;;
+  github_spec) printf '%s' "$github_spec_seed" ;;
+  github_release) printf '%s' "$release_seed" ;;
   *) printf '' ;;
   esac
 }
@@ -178,4 +193,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed" "$github_spec_seed" "$release_seed"

@@ -56,7 +56,7 @@ fn request(asset: &str, member: Option<&str>, sha256: String) -> Request {
         member: member.map(Into::into),
         sha256: Some(sha256),
     };
-    Request::new("o/r@v1.0.0", options).unwrap()
+    Request::new("o/r@v1.0.0", options, NamedIn::CommandLine).unwrap()
 }
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -217,7 +217,16 @@ fn a_request_needs_a_file_and_its_hash() {
             member: member.map(Into::into),
             sha256: sha256.map(Into::into),
         };
-        Request::new("o/r@v1", options)
+        let request = Request::new("o/r@v1", options.clone(), NamedIn::CommandLine);
+        // Only a source in the config makes its keys count, so only then does an error name one.
+        match (&request, Request::new("o/r@v1", options, NamedIn::Config)) {
+            (Err(cli), Err(config)) => {
+                assert!(!cli.contains("[fetch]"), "{cli}");
+                assert!(config.contains("` in [fetch]"), "{config}");
+            }
+            (cli, config) => assert!(cli.is_ok() && config.is_ok()),
+        }
+        request
     };
     let good = new(Some("t.tar.gz"), Some("./bin/t"), Some(&hash)).unwrap();
     assert_eq!(good.sha256, "ab".repeat(32));
@@ -379,6 +388,16 @@ fn the_program_in_an_archive_is_fetched_by_its_path_or_alone() {
             && err.ends_with("Its executable files: \"./bin/tool\""),
         "{err}"
     );
+    assert!(!err.contains("[fetch]"), "{err}");
+    let in_config = Request {
+        named_in: NamedIn::Config,
+        ..request("t.tar.gz", None, sha256(&many))
+    };
+    let err = fake.refusal(&in_config);
+    assert!(
+        err.contains("--asset-member <PATH>, or set `asset-member` in [fetch]. Its exec"),
+        "{err}"
+    );
     let err = fake.refusal(&request("t.tar.gz", Some("tool"), sha256(&many)));
     assert!(
         err.contains("it has no file \"tool\". Its executable files:"),
@@ -403,7 +422,7 @@ fn an_archive_entry_that_is_not_one_plain_file_is_refused() {
     let file = EntryType::Regular;
     let extract = |tar: &[u8], wanted: Option<&str>| {
         let mut out = Vec::new();
-        let member = extract_member(tar, wanted, &mut out)?;
+        let member = extract_member(tar, wanted, NamedIn::CommandLine, &mut out)?;
         assert_eq!(out, PROGRAM);
         anyhow::Ok(member)
     };
@@ -571,6 +590,32 @@ fn a_missing_release_file_or_repository_is_told_apart_from_a_rate_limit() {
     }
 }
 
+// It never gets the token, so its refusal must not blame one, or ask for one.
+#[test]
+fn a_refusal_of_the_file_server_does_not_blame_the_token() {
+    let tool = request("tool", None, sha256(PROGRAM));
+    for token in [None, Some("t0ken")] {
+        for (status, says) in [
+            (401, "(401 Unauthorized)"),
+            (404, "(404 Not Found)"),
+            (429, "(429 Too Many Requests). Try again later"),
+        ] {
+            let fake = Fake::new();
+            fake.release(&serde_json::json!({
+                "tag_name": "v1.0.0",
+                "assets": [{ "id": 7, "name": "tool", "size": 1 }],
+            }));
+            fake.redirect(&format!("{}{STORED}", fake.files.uri()));
+            fake.stored(ResponseTemplate::new(status));
+            let var = |key: &str| token.filter(|_| key == "GITHUB_TOKEN").map(Into::into);
+            let err = refused(fetch_from(&fake.server(), &tool, var));
+            assert!(err.ends_with(says), "{err}");
+            assert!(err.contains("the release file \"tool\""), "{err}");
+            assert!(!err.contains("GITHUB_TOKEN"), "{err}");
+        }
+    }
+}
+
 #[test]
 fn a_download_is_sent_on_only_once_and_only_to_the_hosts_of_github() {
     for (url, ok) in [
@@ -649,6 +694,11 @@ fn a_download_stops_at_its_limits() {
     );
     // The size in the JSON was enough to refuse it.
     assert_eq!(sent(&fake.api).len(), 1);
+    let err = limited(|s| s.release_max = 20);
+    assert_eq!(
+        err,
+        "GitHub's description of the release is larger than the limit of 20 B"
+    );
     let err = limited(|s| s.unpacked_max = 1000);
     assert!(
         err.contains("it unpacks to more than the limit of 1.0 KB"),
@@ -669,6 +719,18 @@ fn a_download_stops_at_its_limits() {
     let err = refused(fetch_from(&server, &request, |_| None));
     assert!(err.contains("is larger than the limit of 20 B"), "{err}");
 
+    // An error's answer is read up to a limit, and its message is left out past that.
+    for (pad, says) in [
+        (0, "(403 Forbidden): \"no\""),
+        (64 << 10, "(403 Forbidden)"),
+    ] {
+        let fake = Fake::new();
+        let body = serde_json::json!({ "message": "no", "pad": "x".repeat(pad) });
+        fake.on_api(RELEASE, ResponseTemplate::new(403).set_body_json(body));
+        let err = fake.refusal(&request);
+        assert!(err.ends_with(says), "{err}");
+    }
+
     let slow = Fake::new();
     slow.on_api(
         RELEASE,
@@ -685,8 +747,9 @@ fn a_download_stops_at_its_limits() {
 
     let real = Server::github();
     assert_eq!(real.api.as_str(), "https://api.github.com/");
-    let shown = [real.asset_max, real.unpacked_max].map(crate::report::human_size);
-    assert_eq!(shown, ["500.0 MB", "2.0 GB"]);
+    let shown =
+        [real.release_max, real.asset_max, real.unpacked_max].map(crate::report::human_size);
+    assert_eq!(shown, ["16.0 MB", "500.0 MB", "2.0 GB"]);
     assert_eq!(real.limit, Duration::from_mins(30));
 }
 

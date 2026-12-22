@@ -22,8 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a server may go quiet while it answers.
 const READ_TIMEOUT: Duration = Duration::from_mins(1);
 
-/// The most a release's JSON may hold. A release with 683 files takes 1.2 MB.
-const RELEASE_MAX: u64 = 16_000_000;
+/// The most of an error's body that is read for its message.
+const ANSWER_MAX: u64 = 64 << 10;
 
 /// The most file names one error lists.
 const LISTED: usize = 30;
@@ -136,10 +136,37 @@ impl Options {
     }
 }
 
+/// Where the source is named. A source on the command line replaces the whole `[fetch]` table, so
+/// an error names the table's keys only when the source is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedIn {
+    CommandLine,
+    Config,
+}
+
+impl NamedIn {
+    // The rest of a sentence that names a flag to pass.
+    fn or_set(self, key: &str) -> String {
+        match self {
+            Self::CommandLine => String::new(),
+            Self::Config => format!(", or set `{key}` in [fetch]"),
+        }
+    }
+
+    // A flag with a bad value, which the config's key can hold too.
+    fn flag(self, flag: &str, key: &str) -> String {
+        match self {
+            Self::CommandLine => flag.to_string(),
+            Self::Config => format!("{flag} (or `{key}` in [fetch])"),
+        }
+    }
+}
+
 /// A checked request for one release file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     spec: ReleaseSpec,
+    named_in: NamedIn,
     asset: String,
     member: Option<String>,
     /// 64 lower-case hex digits.
@@ -152,50 +179,62 @@ impl Request {
     /// # Errors
     ///
     /// The error is the message to show, when the spec or an option is missing or not valid.
-    pub fn new(spec: &str, options: Options) -> std::result::Result<Self, String> {
+    pub fn new(
+        spec: &str,
+        options: Options,
+        named_in: NamedIn,
+    ) -> std::result::Result<Self, String> {
         let spec = parse_release_spec(spec)?;
-        let asset = options.asset.ok_or(
-            "a GitHub source needs the name of the release file. Pass --asset <NAME>, or set \
-             `asset` in [fetch]",
-        )?;
-        let sha256 = options.sha256.ok_or(
-            "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>, or set \
-             `sha256` in [fetch]. GitHub shows the hash beside the file on the release page",
-        )?;
+        let asset = options.asset.ok_or_else(|| {
+            format!(
+                "a GitHub source needs the name of the release file. Pass --asset <NAME>{}",
+                named_in.or_set("asset")
+            )
+        })?;
+        let sha256 = options.sha256.ok_or_else(|| {
+            format!(
+                "a GitHub source needs the SHA-256 of the release file. Pass --sha256 <HEX>{}. \
+                 GitHub shows the hash beside the file on the release page",
+                named_in.or_set("sha256")
+            )
+        })?;
         // GitHub shows a hash as `sha256:<hex>`, and so does the report.
         let hex = sha256.strip_prefix("sha256:").unwrap_or(&sha256);
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!(
-                "--sha256 (or `sha256` in [fetch]) takes 64 hex digits, with or without \
-                 `sha256:` in front, not {}",
+                "{} takes 64 hex digits, with or without `sha256:` in front, not {}",
+                named_in.flag("--sha256", "sha256"),
                 quoted(&sha256)
             ));
         }
+        let member_flag = named_in.flag("--asset-member", "asset-member");
         if is_archive(&asset) {
             if let Some(member) = &options.member {
                 let name = member_key(member.as_bytes()).and_then(|key| program_name(&key));
                 if name.is_none() {
                     return Err(format!(
-                        "--asset-member (or `asset-member` in [fetch]) takes the path of the \
-                         program in the archive, such as bin/tool, not {}",
+                        "{member_flag} takes the path of the program in the archive, such as \
+                         bin/tool, not {}",
                         quoted(member)
                     ));
                 }
             }
         } else if options.member.is_some() {
             return Err(format!(
-                "--asset-member (or `asset-member` in [fetch]) names a file in a .tar.gz or .tgz \
-                 archive, and the release file {} is neither",
+                "{member_flag} names a file in a .tar.gz or .tgz archive, and the release file \
+                 {} is neither",
                 quoted(&asset)
             ));
         } else if !is_safe_name(&asset) {
             return Err(format!(
-                "--asset (or `asset` in [fetch]) takes the plain name of a release file, not {}",
+                "{} takes the plain name of a release file, not {}",
+                named_in.flag("--asset", "asset"),
                 quoted(&asset)
             ));
         }
         Ok(Self {
             spec,
+            named_in,
             asset,
             member: options.member,
             sha256: hex.to_ascii_lowercase(),
@@ -297,6 +336,9 @@ struct Server {
     api: Url,
     /// Whether the API may send the download on to this address.
     may_follow: fn(&Url) -> bool,
+    /// The most a release's JSON may hold. The 683 files of the release 20250918 of
+    /// astral-sh/python-build-standalone take 1.2 MB.
+    release_max: u64,
     /// The most a release file may hold.
     asset_max: u64,
     /// The most an archive may unpack to.
@@ -310,6 +352,7 @@ impl Server {
         Self {
             api: Url::parse("https://api.github.com").expect("a constant address"),
             may_follow: is_asset_host,
+            release_max: 16_000_000,
             asset_max: 500_000_000,
             unpacked_max: 2_000_000_000,
             limit: Duration::from_mins(30),
@@ -511,9 +554,13 @@ async fn download(
         );
     }
     let what = format!("the release {}", spec.spec);
-    let json = accepted(json, &what, token.is_some()).await?;
+    let api = Asked::Api {
+        with_token: token.is_some(),
+    };
+    let json = accepted(json, &what, api).await?;
     let mut body = Vec::new();
-    save(json, &mut body, RELEASE_MAX, "GitHub's description of it").await?;
+    let what = "GitHub's description of the release";
+    save(json, &mut body, server.release_max, what).await?;
     let release = parse_release(&body)?;
     if release.tag_name != spec.tag {
         bail!(
@@ -534,6 +581,7 @@ async fn download(
         .push(&asset.id.to_string());
     let binary = "application/octet-stream";
     let mut response = get(client, url.clone(), binary, token).await?;
+    let mut asked = api;
     if response.status().is_redirection() {
         let to = response
             .headers()
@@ -551,11 +599,12 @@ async fn download(
         }
         // The address carries its own signature, and the token is for the API only.
         response = get(client, to, binary, None).await?;
+        asked = Asked::Files;
         if response.status().is_redirection() {
             bail!("the server of {what} sent it on again, which scratchsmith does not follow");
         }
     }
-    let response = accepted(response, &what, token.is_some()).await?;
+    let response = accepted(response, &what, asked).await?;
     let mut hashed = Hashed {
         out,
         hash: sha2::Sha256::new(),
@@ -633,9 +682,20 @@ struct Answer {
     message: String,
 }
 
+// The server that answered.
+#[derive(Clone, Copy)]
+enum Asked {
+    Api {
+        with_token: bool,
+    },
+    /// The host that the API sends a download on to. It never gets the token, so no error of it is
+    /// about one.
+    Files,
+}
+
 // The response when it is a success. Otherwise an error that tells a rate limit and a refused
 // token from a missing release.
-async fn accepted(response: Response, what: &str, with_token: bool) -> Result<Response> {
+async fn accepted(response: Response, what: &str, asked: Asked) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -645,36 +705,39 @@ async fn accepted(response: Response, what: &str, with_token: bool) -> Result<Re
             || "Try again later".to_string(),
             |minutes| format!("Try again in {minutes} min"),
         );
-        let hint = if with_token {
-            ""
-        } else {
-            ", or set GITHUB_TOKEN, which raises the limit"
+        let hint = match asked {
+            Asked::Api { with_token: false } => ", or set GITHUB_TOKEN, which raises the limit",
+            _ => "",
         };
         bail!("GitHub's rate limit stopped the request for {what} ({status}). {wait}{hint}");
     }
-    match status {
-        StatusCode::NOT_FOUND if with_token => bail!(
+    match (status, asked) {
+        (StatusCode::NOT_FOUND, Asked::Api { with_token: true }) => bail!(
             "GitHub has no {what} that this GITHUB_TOKEN can read ({status})",
             what = what.trim_start_matches("the ")
         ),
-        StatusCode::NOT_FOUND => bail!(
+        (StatusCode::NOT_FOUND, Asked::Api { with_token: false }) => bail!(
             "GitHub has no public {what} ({status}). For a private repository, set GITHUB_TOKEN",
             what = what.trim_start_matches("the ")
         ),
-        StatusCode::UNAUTHORIZED if with_token => {
+        (StatusCode::UNAUTHORIZED, Asked::Api { with_token: true }) => {
             bail!("GitHub refused the GITHUB_TOKEN ({status}). Set a valid one, or unset it")
         }
         _ => {}
     }
     let mut body = Vec::new();
-    let read = save(response, &mut body, 64 << 10, "the answer").await;
+    let read = save(response, &mut body, ANSWER_MAX, "the answer").await;
     let said = read
         .ok()
         .and_then(|()| serde_json::from_slice::<Answer>(&body).ok())
         .map_or_else(String::new, |answer| {
             format!(": {}", shown(&answer.message))
         });
-    bail!("GitHub refused the request for {what} ({status}){said}")
+    let who = match asked {
+        Asked::Api { .. } => "GitHub",
+        Asked::Files => "GitHub's file server",
+    };
+    bail!("{who} refused the request for {what} ({status}){said}")
 }
 
 fn is_rate_limit(status: StatusCode, headers: &HeaderMap) -> bool {
@@ -714,10 +777,12 @@ fn take_program(
             left: server.unpacked_max,
             max: server.unpacked_max,
         };
-        let member = extract_member(tar, request.member.as_deref(), &mut out)
+        let wanted = request.member.as_deref();
+        let member = extract_member(tar, wanted, request.named_in, &mut out)
             .with_context(|| format!("reading the archive {}", quoted(&request.asset)))?;
         (member.name, Some(member.path))
     } else {
+        // Written twice, because nothing with a name may exist before the hash comparison.
         std::io::copy(&mut file, &mut out).context("copying the download")?;
         (request.asset.clone(), None)
     };
@@ -779,6 +844,7 @@ pub struct Member {
 pub fn extract_member(
     tar: impl Read,
     wanted: Option<&str>,
+    named_in: NamedIn,
     out: &mut impl Write,
 ) -> Result<Member> {
     let escape = crate::unpack::escape_tar_err;
@@ -828,8 +894,8 @@ pub fn extract_member(
     };
     if key.is_none() && more_than_one {
         bail!(
-            "it holds more than one file. Name the program with --asset-member <PATH>, or \
-             `asset-member` in [fetch]. {list}"
+            "it holds more than one file. Name the program with --asset-member <PATH>{}. {list}",
+            named_in.or_set("asset-member")
         );
     }
     found.with_context(|| match wanted {

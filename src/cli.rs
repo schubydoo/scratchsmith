@@ -2,6 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::{escape_if_line_breaking, printable};
+use crate::fetch::github::{NamedIn, Request};
 use crate::fetch::{Cgo, Ecosystem};
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
@@ -15,7 +16,7 @@ pub use crate::error::{is_usage, usage, UsageError};
 enum Target {
     Path(PathBuf),
     Fetch(crate::fetch::SourceSpec, Cgo),
-    Github(crate::fetch::github::Request),
+    Github(Request),
 }
 
 // The flags that belong to one ecosystem: the cgo flags to `go`, the others to `github`.
@@ -151,7 +152,7 @@ fn pack_target(
                     Ok(Target::Fetch(spec, cgo))
                 }
                 Ecosystem::Github => {
-                    let request = crate::fetch::github::Request::new(&spec, flags.github);
+                    let request = Request::new(&spec, flags.github, NamedIn::CommandLine);
                     Ok(Target::Github(request.map_err(UsageError)?))
                 }
             }
@@ -230,7 +231,7 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
                 )));
             }
             let options = flags.github.or(keys);
-            let request = crate::fetch::github::Request::new(&fetch.source, options)
+            let request = Request::new(&fetch.source, options, NamedIn::Config)
                 .map_err(|e| UsageError(format!("`[fetch]` in {at}: {e}")))?;
             Ok(Target::Github(request))
         }

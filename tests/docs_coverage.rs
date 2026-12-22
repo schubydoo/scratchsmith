@@ -151,7 +151,7 @@ fn every_documented_pack_go_command_parses() {
 fn every_documented_pack_github_command_parses() {
     use clap::Parser;
     use scratchsmith::cli::{Cli, Command};
-    use scratchsmith::fetch::github::{Options, Request};
+    use scratchsmith::fetch::github::{NamedIn, Options, Request};
     let docs = user_docs().replace("\\\n", " ");
     let mut found = 0;
     for line in docs
@@ -169,7 +169,8 @@ fn every_documented_pack_github_command_parses() {
             member: pack.asset_member,
             sha256: pack.sha256,
         };
-        Request::new(&pack.source.unwrap(), options).unwrap_or_else(|e| panic!("{line}: {e}"));
+        Request::new(&pack.source.unwrap(), options, NamedIn::CommandLine)
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
     }
     assert!(found >= 1, "the docs lost their pack github demo");
 }

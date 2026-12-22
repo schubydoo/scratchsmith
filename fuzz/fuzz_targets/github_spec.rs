@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use scratchsmith::fetch::github::{parse_release_spec, release_url, Options, Request};
+use scratchsmith::fetch::github::{parse_release_spec, release_url, NamedIn, Options, Request};
 
 const HASH: &str = "e0afffbf36548194aed8a1bdaf474314857a808b1b1cfa38743e2f4ed6a35b0b";
 
@@ -24,7 +24,8 @@ fuzz_target!(|data: &[u8]| {
         member: member.map(Into::into),
         sha256: Some(sha256.to_string()),
     };
-    match Request::new(spec, options) {
+    // The longer messages, which name the keys of `[fetch]` too.
+    match Request::new(spec, options, NamedIn::Config) {
         Ok(_) => {
             assert!(parse_release_spec(spec).is_ok(), "{spec:?}");
             let hex = sha256.strip_prefix("sha256:").unwrap_or(sha256);
