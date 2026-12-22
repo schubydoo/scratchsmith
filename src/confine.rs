@@ -1,6 +1,7 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
-//! TCP. For `pack go --cgo-confine`, whose C compiler runs on code from other people's modules.
-//! `libc` has the numbers of the three system calls but no wrappers for them.
+//! plain TCP connection. Landlock has no rule for Multipath TCP, UDP or Unix sockets. For
+//! `pack go --cgo-confine`, whose C compiler runs on code from other people's modules. `libc`
+//! has the numbers of these system calls but no wrappers for them.
 
 use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
@@ -48,7 +49,7 @@ const HANDLED: u64 = WRITE | FS_MAKE_CHAR | FS_MAKE_SOCK | FS_MAKE_FIFO | FS_MAK
 const ON_A_FILE: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 
 // The first Landlock version with every right above: TCP came last, in Linux 6.7.
-const NEEDED_VERSION: i64 = 4;
+const NEEDED_VERSION: libc::c_long = 4;
 
 #[repr(C)]
 struct RulesetAttr {
@@ -80,7 +81,7 @@ pub(crate) fn check() -> Result<()> {
     })
 }
 
-fn check_version(version: std::io::Result<i64>) -> Result<()> {
+fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
     let found = match version {
         Ok(version) if version >= NEEDED_VERSION => return Ok(()),
         Ok(version) => format!("this kernel has version {version}"),
@@ -94,8 +95,8 @@ fn check_version(version: std::io::Result<i64>) -> Result<()> {
 }
 
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
-/// can read `read`, and read and write `write`. It can use no TCP. A path that does not exist
-/// gets no rule.
+/// can read `read`, and read and write `write`. It can open no plain TCP connection, and gets no
+/// open file but its standard streams. A path that does not exist gets no rule.
 pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
@@ -118,12 +119,21 @@ pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) ->
         add_rule(&ruleset, path, access)
             .with_context(|| format!("allowing {}", crate::display::printable(path)))?;
     }
-    // SAFETY: the closure runs in the child between fork and exec, and makes only two system
+    // SAFETY: the closure runs in the child between fork and exec, and makes only three system
     // calls, which allocate nothing and take no lock.
     unsafe {
         command.pre_exec(move || {
             // Landlock asks for this from a process without CAP_SYS_ADMIN.
             checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
+            // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
+            // closes all but the standard streams. Those can be a pipe too, but stdin is the
+            // null device, and the other two carry only the build log.
+            checked(libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ))?;
             checked(libc::syscall(
                 libc::SYS_landlock_restrict_self,
                 ruleset.as_raw_fd(),
@@ -163,7 +173,7 @@ fn add_rule(ruleset: &OwnedFd, path: &Path, access: u64) -> Result<()> {
     Ok(())
 }
 
-fn checked(returned: i64) -> std::io::Result<i64> {
+fn checked(returned: libc::c_long) -> std::io::Result<libc::c_long> {
     if returned < 0 {
         return Err(std::io::Error::last_os_error());
     }

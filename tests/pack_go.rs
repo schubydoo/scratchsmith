@@ -5,6 +5,9 @@
 // display escaping.
 #![allow(clippy::disallowed_methods)]
 
+use std::io::Write as _;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -797,12 +800,12 @@ fn can_confine() -> bool {
 // `pack go <package>@v1.0.0 --cgo` with `extra`, from the proxy in `tmp`, with a module cache and
 // a build cache in `tmp` that the packs of one test share. Returns the output and the program.
 fn pack_cgo(tmp: &Path, package: &str, extra: &[&str], out_dir: &str) -> (Output, PathBuf) {
-    let path = std::env::var_os("PATH").unwrap();
-    pack_cgo_with_path(&path, tmp, package, extra, out_dir)
+    pack_cgo_with(|_| {}, tmp, package, extra, out_dir)
 }
 
-fn pack_cgo_with_path(
-    path: &std::ffi::OsStr,
+// `pack_cgo`, with a last change to the command.
+fn pack_cgo_with(
+    change: impl FnOnce(&mut Command),
     tmp: &Path,
     package: &str,
     extra: &[&str],
@@ -810,20 +813,19 @@ fn pack_cgo_with_path(
 ) -> (Output, PathBuf) {
     let out_dir = tmp.join(out_dir);
     let modcache = tmp.join("modcache");
-    let out = scratchsmith()
-        .args(["pack", "go", &format!("{package}@v1.0.0"), "--cgo"])
+    let mut pack = scratchsmith();
+    pack.args(["pack", "go", &format!("{package}@v1.0.0"), "--cgo"])
         .args(extra)
         .args(["--packages", "none", "-n", "-o"])
         .arg(&out_dir)
-        .env("PATH", path)
         // Settings of the go env file, which `go env -w` writes, must reach the build.
         .env("GOENV", tmp.join("goenv"))
         .env("GOSUMDB", "off")
         .env("GOMODCACHE", &modcache)
         .env("GOCACHE", tmp.join("gocache"))
-        .env_remove("CGO_CFLAGS")
-        .output()
-        .unwrap();
+        .env_remove("CGO_CFLAGS");
+    change(&mut pack);
+    let out = pack.output().unwrap();
     // Go keeps its module cache read-only; clear it so the temporary directory can go.
     let _ = Command::new("go")
         .args(["clean", "-modcache"])
@@ -886,6 +888,54 @@ fn a_confined_cgo_build_cannot_copy_a_file_into_the_program() {
     }
 }
 
+// TASK-391. Landlock lets a process read a pipe that it inherits, such as that of
+// `3< <(print-a-token)`, through /proc/self/fd.
+#[test]
+fn a_confined_cgo_build_cannot_read_an_inherited_pipe() {
+    const SECRET: &str = "a-fake-piped-token-for-this-test";
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = tmp.path().join("proxy");
+    let goenv = format!("GOPROXY=file://{}\n", proxy.display());
+    std::fs::write(tmp.path().join("goenv"), goenv).unwrap();
+    let module = "example.com/pipe";
+    let main = "package main\n\n// const char *text(void);\nimport \"C\"\n\n\
+                func main() { println(C.GoString(C.text())) }\n";
+    let pack = |extra: &[&str], out_dir: &str| {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        writeln!(writer, "\"{SECRET}\"").unwrap();
+        drop(writer);
+        let fd = pipe.as_raw_fd();
+        let c =
+            format!("const char *text(void) {{ return\n#include \"/proc/self/fd/{fd}\"\n; }}\n");
+        let files = [("main.go", main), ("text.c", &c)];
+        publish(&proxy, module, "v1.0.0", "1.21", &files);
+        std::fs::write(proxy.join(module).join("@v/list"), "v1.0.0\n").unwrap();
+        let inherit = |pack: &mut Command| {
+            // SAFETY: the closure makes one system call, which clears close-on-exec in the child.
+            unsafe {
+                pack.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                });
+            }
+        };
+        pack_cgo_with(inherit, tmp.path(), module, extra, out_dir)
+    };
+    let (out, program) = pack(&[], "free");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ran = Command::new(&program).output().unwrap();
+    assert!(stderr(&ran).contains(SECRET), "the attack does not work");
+
+    let (out, program) = pack(&["--cgo-confine"], "confined");
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("With --cgo-confine"), "{said}");
+    assert!(!program.exists());
+}
+
 // TASK-391. The confined build runs in two steps. The first, `go install -n`, must download all
 // that the second needs, since the second can read no proxy. It gets every Go setting.
 #[test]
@@ -930,9 +980,11 @@ fn a_confined_build_runs_the_go_behind_a_script_on_the_path() {
         }
     }
     let package = "example.com/hello/hellocgo";
-    let args = ["--cgo-confine"];
+    let on_path = |pack: &mut Command| {
+        pack.env("PATH", &path);
+    };
     let (out, program) =
-        pack_cgo_with_path(path.as_os_str(), tmp.path(), package, &args, "confined");
+        pack_cgo_with(on_path, tmp.path(), package, &["--cgo-confine"], "confined");
     assert!(out.status.success(), "{}", stderr(&out));
     let ran = Command::new(&program).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
