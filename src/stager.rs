@@ -4765,6 +4765,98 @@ mod tests {
         }
     }
 
+    // Everything under `base` but `dest`, with a link's value.
+    fn outside_of(dest: &Path, base: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
+        let mut found: Vec<_> = crate::walk(base)
+            .into_iter()
+            .filter_entry(|e| e.path() != dest)
+            .map(|e| e.unwrap().into_path())
+            .map(|path| (path.clone(), fs::read_link(&path).ok()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
+    // no file, folder or link outside the output folder, also when links staged earlier are on
+    // the way. The names are pseudo-random with a fixed seed, so a failure repeats.
+    #[test]
+    fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
+        const PARTS: [&str; 14] = [
+            "..",
+            "..",
+            "..",
+            ".",
+            "",
+            "usr",
+            "bin",
+            "lib",
+            "up",
+            "abs",
+            "new",
+            "libx.so.1",
+            "libx.so.1.0",
+            "a\n\u{1b}[2J",
+        ];
+        const MAX_PARTS: usize = 8;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        let binary = make_file(&root.join("usr/bin/app"), b"binary");
+        let real = make_file(&root.join("usr/lib/libx.so.1.0"), b"LIB");
+        // Deeper than a name can climb, so an escape still lands in `base`, where it shows.
+        let deep = base.join("d/".repeat(3 * MAX_PARTS));
+        let (dest, host) = (deep.join("dest"), deep.join("host"));
+        fs::create_dir_all(&host).unwrap();
+        let before = outside_of(&dest, &base);
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % n as u64).unwrap()
+        };
+        let mut linked = 0;
+        for case in 0..500 {
+            // Links an earlier stage can leave: one that climbs, and one with a host path.
+            fs::create_dir_all(dest.join("usr/bin")).unwrap();
+            std::os::unix::fs::symlink("../../..", dest.join("usr/bin/up")).unwrap();
+            std::os::unix::fs::symlink(&host, dest.join("usr/bin/abs")).unwrap();
+
+            let names: Vec<String> = (0..3)
+                .map(|_| {
+                    let parts: Vec<&str> = (0..=below(MAX_PARTS))
+                        .map(|_| PARTS[below(PARTS.len())])
+                        .collect();
+                    parts.join("/")
+                })
+                .collect();
+            let edges = names.iter().map(|name| crate::resolver::DepEdge {
+                beside_file: below(2) == 0,
+                ..edge([&binary, &real][below(2)], name, &real)
+            });
+            let res = Resolution {
+                sysroot: crate::resolver::Root::new(root.clone()),
+                edges: edges.collect(),
+                ..with_lib(&names[0], &real)
+            };
+            // A refused name is fine. Only where the files went counts.
+            let staged = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll);
+            assert_eq!(
+                outside_of(&dest, &base),
+                before,
+                "case {case}: {names:?} left the output folder"
+            );
+            let links = crate::walk(&dest).into_iter().flatten();
+            let links = links.filter(walkdir::DirEntry::path_is_symlink).count();
+            linked += usize::from(staged.is_ok() && links > 2);
+            fs::remove_dir_all(&dest).unwrap();
+        }
+        // The names do reach the walk: many cases stage a link of their own.
+        assert!(linked > 100, "only {linked} cases made a link");
+    }
+
     // The soname link at `image_link` carries a relative value that, read inside the image,
     // names the staged copy of `real`, so the loader opens the library and not the link.
     fn assert_links_to_real(dest: &Path, image_link: &Path, real: &Path) {
