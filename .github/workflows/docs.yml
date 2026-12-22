@@ -21,8 +21,10 @@ name: Docs
 # --require-hashes, so every transitive package is verified (Scorecard
 # Pinned-Dependencies). Bump via docs/requirements.in + recompile (Renovate).
 #
-# MANUAL ONE-TIME STEP: set the repo's GitHub Pages source to the `gh-pages`
-# branch (Settings → Pages) after the first deploy creates it.
+# The `pages` job deploys the gh-pages tree to GitHub Pages. MANUAL ONE-TIME STEPS:
+#   - Settings → Pages → Source: "GitHub Actions". While it is "Deploy from a branch"
+#     (gh-pages, /), GitHub publishes each push to gh-pages itself and `pages` is skipped.
+#   - Settings → Environments → github-pages: allow the branch `main` and the tags `v*`.
 
 on:
   push:
@@ -96,6 +98,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # mike commits/pushes the built site to gh-pages
+      pages: read # read the Pages source
+    outputs:
+      pages: ${{ steps.pages.outputs.deploy }}
+      sha: ${{ steps.pages.outputs.sha }}
+      artifact: ${{ steps.pages.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,3 +211,91 @@ jobs:
           fi
           git -C "$pages" commit -m "Update the redirects and llms.txt from latest"
           git -C "$pages" push origin HEAD:gh-pages
+      - name: Choose what the pages job deploys
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only this one source skips the deploy. On any other answer, a failed call included,
+          # the pages job runs, so a real problem shows there.
+          source="$(gh api "repos/$GITHUB_REPOSITORY/pages" \
+            --jq '"\(.build_type) \(.source.branch) \(.source.path)"')" || true
+          deploy=true
+          if [ "$source" = "legacy gh-pages /" ]; then
+            deploy=false
+            echo "::notice::The Pages source is the gh-pages branch, so GitHub publishes this push itself."
+          fi
+          {
+            echo "deploy=$deploy"
+            echo "sha=$(git -C "$RUNNER_TEMP/gh-pages" rev-parse HEAD)"
+            # deploy-pages fails on two artifacts of one name, and a re-run uploads a second one.
+            echo "artifact=github-pages-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: steps.pages.outputs.deploy == 'true'
+        with:
+          name: ${{ steps.pages.outputs.artifact }}
+          path: ${{ runner.temp }}/gh-pages
+
+  # Its own job, because deploy-pages often misses an artifact that the same job has just
+  # uploaded (actions/deploy-pages issue 451).
+  pages:
+    name: deploy (Pages)
+    needs: deploy
+    if: needs.deploy.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25 # two attempts of at most 10 minutes each, and the pause
+    permissions:
+      pages: write # create the Pages deployment
+      id-token: write # prove to Pages which ref deploys
+    environment:
+      name: github-pages
+      url: ${{ steps.retry.outputs.page_url || steps.first.outputs.page_url }}
+    steps:
+      # The concurrency group orders the runs, but a later re-run of this job alone would
+      # deploy its old artifact over a newer site.
+      - name: Refuse a tree that is not the tip of gh-pages
+        env:
+          SHA: ${{ needs.deploy.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tip="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/gh-pages | cut -f1)"
+          if [ "$tip" != "$SHA" ]; then
+            echo "::error::gh-pages is at '$tip', but this run uploaded '$SHA'. Start a new Docs run on main."
+            exit 1
+          fi
+      # The App has its own API limit. The repo's GITHUB_TOKEN limit is shared by all runs.
+      - name: Mint scratchsmith-ci App token
+        id: app-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SCRATCHSMITH_CI_CLIENT_ID }}
+          private-key: ${{ secrets.SCRATCHSMITH_CI_APP_PRIVATE_KEY }}
+          permission-pages: write
+      - name: Deploy
+        id: first
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          artifact_name: ${{ needs.deploy.outputs.artifact }}
+      - name: Wait before the retry
+        if: steps.first.outcome == 'failure'
+        run: sleep 60
+      - name: Deploy again with GITHUB_TOKEN
+        id: retry
+        if: steps.first.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.deploy.outputs.artifact }}
+      - name: Record which token deployed
+        if: ${{ !cancelled() }}
+        env:
+          MINT: ${{ steps.app-token.outcome }}
+          FIRST: ${{ steps.first.outcome }}
+          RETRY: ${{ steps.retry.outcome }}
+        run: |
+          echo "App token mint: $MINT. First deploy (App token if minted): $FIRST. Retry (GITHUB_TOKEN): $RETRY." \
+            >> "$GITHUB_STEP_SUMMARY"
