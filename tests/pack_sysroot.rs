@@ -700,10 +700,10 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
 }
 
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
-// `--add-binary` program under the root runs at its place without the root's prefix. Not with a
-// `$ORIGIN` inside an entry, which the resolver reads as the host directory: there the libraries
-// stage for the place with the prefix. No library is named `lib*`, or ld.so.cache would find it.
-// There is no musl case, because `--sysroot` refuses a musl binary.
+// `--add-binary` program under the root runs at its place without the root's prefix. Not with an
+// entry that has `$ORIGIN` only after its start, which the resolver reads as the host directory:
+// there the libraries stage for the place with the prefix. No library is named `lib*`, or
+// ld.so.cache would find it. There is no musl case, because `--sysroot` refuses a musl binary.
 #[test]
 fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     let Some((bin, _)) = glibc_fixture() else {

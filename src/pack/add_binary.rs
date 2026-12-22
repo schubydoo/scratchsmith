@@ -215,8 +215,8 @@ fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
 // ld.so expands `$ORIGIN` against the directory the program sits in inside the image. So an ELF
 // that searches through `$ORIGIN` must land in the directory whose libraries the resolver staged,
 // or they are not the ones ld.so looks for at run time. That is `image`, the file's place in the
-// image without a `--sysroot` prefix, when each entry with `$ORIGIN` starts with it. Its real host directory
-// passes too, as in 2.6.5, and it is the right one for any other `$ORIGIN`.
+// image without a `--sysroot` prefix, when each entry with `$ORIGIN` starts with it. Its real host
+// directory passes too, as in 2.6.5, and it is the right one for any other `$ORIGIN`.
 fn origin_fits(
     info: &resolver::ElfInfo,
     add: &AddFile,

@@ -4478,9 +4478,9 @@ fn leads_with_origin(entry: &str) -> bool {
 }
 
 /// Whether each RPATH or RUNPATH entry of `info` that holds `$ORIGIN` starts with it, and each
-/// needed name holds it only at its start. Under a `--sysroot` root, the walk expands `$ORIGIN` in
-/// such an entry or name as a chroot of the root does (`entry_dir_as`, `at_origin`), and in any
-/// other one to the host directory.
+/// needed name that holds it starts with `$ORIGIN/` and has no other token. Under a `--sysroot`
+/// root, the walk expands those as a chroot of the root does (`entry_dir_as`, `at_origin`). It
+/// expands any other entry to the host directory, and leaves any other name as written.
 pub(crate) fn origin_leads(info: &ElfInfo) -> bool {
     search_entries(&info.rpaths)
         .chain(search_entries(&info.runpaths))
