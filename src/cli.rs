@@ -38,15 +38,6 @@ impl CgoFlags {
             )),
         }
     }
-
-    // The flag that asks for a build, for the refusal of a file to pack.
-    fn given(self) -> Option<&'static str> {
-        match self {
-            Self { cgo: true, .. } => Some("--cgo"),
-            Self { confine: true, .. } => Some("--cgo-confine"),
-            _ => None,
-        }
-    }
 }
 
 // Pick the pack target. A path on the command line wins over the config, and so does a source;
@@ -88,7 +79,16 @@ fn pack_target(
                 )));
             };
             let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-            Ok(Target::Fetch(spec, flags.build()?))
+            let cgo = flags.build()?;
+            if cgo == Cgo::On && file_fetch.is_some_and(|fetch| fetch.cgo_confine) {
+                crate::stderr::line(format_args!(
+                    "warning: `cgo-confine = true` in {} does not apply, because a source on the \
+                     command line replaces the whole [fetch] table. This cgo build is not \
+                     confined. Add --cgo-confine to confine it",
+                    at()
+                ));
+            }
+            Ok(Target::Fetch(spec, cgo))
         }
         (Some(path), None) => {
             refuse_cgo_for_a_file(flags, &path)?;
@@ -136,12 +136,23 @@ fn pack_target(
 }
 
 fn refuse_cgo_for_a_file(flags: CgoFlags, path: &Path) -> Result<()> {
-    let Some(flag) = flags.given() else {
-        return Ok(());
+    let (given, does, build) = match (flags.cgo, flags.confine) {
+        (false, false) => return Ok(()),
+        (true, false) => ("--cgo", "builds a Go program with cgo on", "--cgo"),
+        (false, true) => (
+            "--cgo-confine",
+            "confines the cgo build of a Go program",
+            "--cgo --cgo-confine",
+        ),
+        (true, true) => (
+            "--cgo --cgo-confine",
+            "builds a Go program with cgo on",
+            "--cgo --cgo-confine",
+        ),
     };
     bail!(UsageError(format!(
-        "{flag} builds a Go program with cgo on, and \"{}\" is a file to pack, not a source. \
-         Drop {flag}, or build from the module: pack go <package>@<version> --cgo",
+        "{given} {does}, and \"{}\" is a file to pack, not a source. Drop {given}, or build \
+         from the module: pack go <package>@<version> {build}",
         printable(path)
     )))
 }
@@ -390,8 +401,8 @@ pub struct PackArgs {
     #[arg(long)]
     pub cgo: bool,
     /// Confine the --cgo build with Landlock: it reads only the system's folders such as /usr,
-    /// the Go root and the module cache, writes only its temporary directory, and uses no TCP.
-    /// Needs Linux 6.7 or later, and fails without it.
+    /// the Go root and the module cache, writes only its temporary directory, and opens no plain
+    /// TCP connection. Needs Linux 6.7 or later, and fails without it.
     #[arg(long)]
     pub cgo_confine: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.

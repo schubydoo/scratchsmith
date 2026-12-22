@@ -1111,7 +1111,7 @@ fn the_confinement_needs_cgo_from_either_place() {
             "",
             &["./app", "--cgo-confine"],
             2,
-            "--cgo-confine builds a Go program",
+            "pack go <package>@<version> --cgo --cgo-confine",
         ),
     ] {
         let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"";
@@ -1124,6 +1124,36 @@ fn the_confinement_needs_cgo_from_either_place() {
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?}: {}", stderr(&out));
         assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+    }
+}
+
+// A source on the command line replaces the whole `[fetch]` table, so a `cgo-confine` there is
+// dropped. That must not be silent.
+#[test]
+fn a_dropped_cgo_confine_key_gets_a_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("c.toml");
+    let fetch = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\ncgo = true\n";
+    for (key, flags, warns) in [
+        ("cgo-confine = true", &["--cgo"][..], true),
+        ("cgo-confine = true", &["--cgo", "--cgo-confine"], false),
+        // With cgo off, no C code is compiled.
+        ("cgo-confine = true", &[], false),
+        ("", &["--cgo"], false),
+    ] {
+        std::fs::write(&config, format!("{fetch}{key}\n")).unwrap();
+        let out = scratchsmith()
+            .args(["pack", "go", "a.com/b@v1.0.0", "--config"])
+            .arg(&config)
+            .args(flags)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{key} {flags:?}: {said}");
+        assert!(said.contains("go not found"), "{key} {flags:?}: {said}");
+        let warned = said.contains("warning: `cgo-confine = true` in ");
+        assert_eq!(warned, warns, "{key} {flags:?}: {said}");
     }
 }
 
