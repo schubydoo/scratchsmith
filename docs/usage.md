@@ -373,7 +373,8 @@ These rules apply to the paths in the warning:
 - A path that is not UTF-8 cannot be an entrypoint, so the warning says to give the link a UTF-8
   path first.
 
-A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning.
+A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. Nor
+does a link to the same name in another directory. 3.0 does not change either one.
 
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the

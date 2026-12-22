@@ -158,7 +158,7 @@ report). A warning on stdout corrupts a JSON parse or a downstream pipe. Warning
 stderr, which never breaks a consumer.
 
 **Defaults are special:** a default value cannot be cleanly "deprecated". **A changed default
-is always a major change.** We do not try to warn our way around it.
+is always a major change.** A notice can come first, but the change still waits for the next major.
 
 **Security exceptions:** some input is the attack itself, such as an ELF that names a host
 secret as a library to copy into the image. A minor/patch can refuse that input without a
