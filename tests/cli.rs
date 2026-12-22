@@ -1376,13 +1376,8 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#,
     let asked = std::fs::read_to_string(&log).unwrap();
     let asked: Vec<&str> = asked.lines().collect();
     assert_eq!(asked.len(), 2, "{asked:?}");
-    assert!(asked[0].starts_with("dir:"), "{asked:?}");
+    assert!(asked.iter().all(|a| a.starts_with("dir:")), "{asked:?}");
     assert!(sbom.exists(), "--sbom still writes the SBOM");
-    assert_eq!(
-        asked[1],
-        asked[0].replace("/high", "/critical"),
-        "{asked:?}"
-    );
 }
 
 #[test]
@@ -4122,6 +4117,53 @@ fn the_packages_default_records_the_report_and_feeds_sbom_and_scan() {
     assert_eq!(asked, "syft bare\n");
 }
 
+// TASK-396: syft reads the private folder that the pack stages in, and the SBOM still has the name
+// of the output directory and of the files in it.
+#[test]
+fn the_sbom_of_a_rootfs_names_the_output_directory() {
+    if small_fixture().is_none() {
+        skip_required("no id binary to pack");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let syft = r#"echo "$*" >> "$ASKED"
+echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
+    let tools = fake_tools(tmp.path(), &[("syft", syft)]);
+    let extra = ["--sbom", "--packages", "none"];
+    let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
+    let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
+    let named = format!("--source-name {}\n", tmp.path().join("out").display());
+    assert!(asked.ends_with(&named), "{asked}{said}");
+    let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
+    assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
+}
+
+// TASK-396: an SBOM that the user puts in the rootfs lands beside the staged files.
+#[test]
+fn an_sbom_can_go_into_a_directory_of_the_rootfs() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = fake_tools(tmp.path(), &[("syft", FAKE_SYFT)]);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .current_dir(tmp.path())
+        .args(["pack", "--no-build", "-o", "out", "--packages", "none"])
+        .args(["--sbom", "--sbom-file", "out/etc/sbom.json"])
+        .arg(bin)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("sbom: out/etc/sbom.json"), "{said}");
+    for file in ["passwd", "sbom.json"] {
+        assert!(tmp.path().join("out/etc").join(file).is_file(), "{file}");
+    }
+}
+
 // TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,
 // and are gone after the pack, also when one of the two fails.
 #[test]
@@ -4993,15 +5035,15 @@ fn a_write_error_while_staging_the_default_records_fails_the_pack() {
         skip_required("root ignores directory permissions");
         return;
     }
-    // The output dir must be new, so the record directory that takes no new file is made
-    // mid-pack: a dpkg-query wrapper creates it read-only during the owner lookup, after the
-    // tree is staged and before the records are.
+    // The record directory that takes no new file is made mid-pack, in the private folder that
+    // the pack stages in: a dpkg-query wrapper creates it read-only during the owner lookup,
+    // after the tree is staged and before the records are.
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|d| d.join("dpkg-query"))
         .find(|p| p.is_file())
         .unwrap();
     let wrapper = format!(
-        r#"for a; do [ "$a" = -S ] && mkdir -p "$OUT/var/lib/dpkg/status.d" && chmod 555 "$OUT/var/lib/dpkg/status.d"; done
+        r#"for a; do [ "$a" = -S ] && d=$(echo "$OUT"/.scratchsmith-*/rootfs)/var/lib/dpkg/status.d && mkdir -p "$d" && chmod 555 "$d"; done
 exec '{}' "$@""#,
         real.display()
     );

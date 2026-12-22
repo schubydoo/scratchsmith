@@ -50,7 +50,7 @@ impl SbomFormat {
 
 /// Generate an SBOM of the staged rootfs with syft, written to `out`. A missing syft
 /// is a clear error, never a silent skip. `source` names the SBOM's subject, `(name,
-/// version)`, for a fetched program; without it syft names the staging directory.
+/// version)`; without it syft names the staging directory.
 ///
 /// # Errors
 ///
@@ -59,7 +59,7 @@ pub fn generate_sbom(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
-    source: Option<(&str, &str)>,
+    source: Option<(&str, Option<&str>)>,
 ) -> Result<()> {
     run_tool(
         Tool::Syft,
@@ -72,7 +72,7 @@ fn syft_args(
     rootfs: &Path,
     format: SbomFormat,
     out: &Path,
-    source: Option<(&str, &str)>,
+    source: Option<(&str, Option<&str>)>,
 ) -> Vec<OsString> {
     let mut args = vec![
         prefixed("dir:", rootfs),
@@ -80,7 +80,10 @@ fn syft_args(
         prefixed(&format!("{}=", format.syft_name()), out),
     ];
     if let Some((name, version)) = source {
-        args.extend(["--source-name", name, "--source-version", version].map(OsString::from));
+        args.extend(["--source-name", name].map(OsString::from));
+        if let Some(version) = version {
+            args.extend(["--source-version", version].map(OsString::from));
+        }
     }
     args
 }
@@ -545,7 +548,7 @@ mod tests {
             Path::new("/r"),
             SbomFormat::CyclonedxJson,
             Path::new("/o"),
-            Some(("github.com/o/r", "v1.2.3")),
+            Some(("github.com/o/r", Some("v1.2.3"))),
         );
         assert_eq!(
             args,
@@ -560,6 +563,18 @@ mod tests {
             ]
             .map(OsString::from)
         );
+    }
+
+    #[test]
+    fn a_subject_without_a_version_sets_only_the_name() {
+        let format = SbomFormat::CyclonedxJson;
+        let args = syft_args(
+            Path::new("/r"),
+            format,
+            Path::new("/o"),
+            Some(("out", None)),
+        );
+        assert_eq!(args[3..], ["--source-name", "out"].map(OsString::from));
     }
 
     #[test]

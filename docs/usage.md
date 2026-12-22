@@ -133,6 +133,12 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
+Scratchsmith stages the rootfs in a private folder, `.scratchsmith-*`, inside the output directory. At
+the end, it moves the finished entries out of that folder. A pack that is killed leaves the folder
+behind. Another user who can write to the output directory cannot change the rootfs during the
+pack, or lead a write out of the directory. They can make the pack fail, and they can move or replace
+the entries after it. So use a directory that only you can write to.
+
 ### Write an OCI archive
 
 Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -2558,4 +2564,5 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 
 `pack` stages the image, the archive it hands the engine, the rpm database for `--packages`, and a
 `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user can open (mode 0700,
-and 0600 for the archive), whatever your umask.
+and 0600 for the archive), whatever your umask. A `--no-build` rootfs
+[stages in its output directory](#stage-a-rootfs-directory-and-build-no-image).

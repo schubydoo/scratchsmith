@@ -4,6 +4,7 @@
 mod add_binary;
 mod glibc;
 mod locales;
+mod output;
 mod package_lookup;
 mod tag;
 mod target;
@@ -34,11 +35,21 @@ fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
+    output: Option<&Path>,
 ) -> Result<Option<PathBuf>> {
     match sbom {
         Some(req) => {
-            let named = source.map(|s| (s.report.name.as_str(), s.report.version.as_str()));
-            supplychain::generate_sbom(rootfs, req.format, &req.path, named)?;
+            // A rootfs has the name that syft gives its directory, not the private folder's.
+            let out_dir = output.map(Path::to_string_lossy);
+            let named = source
+                .map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())))
+                .or(out_dir.as_deref().map(|dir| (dir, None)));
+            let inside = output.and_then(|dir| output::staged_at(&req.path, dir, rootfs));
+            let file = inside.as_ref().unwrap_or(&req.path);
+            supplychain::generate_sbom(rootfs, req.format, file, named)?;
+            if output.is_some() {
+                output::name_in_sbom(file, rootfs)?;
+            }
             Ok(Some(req.path.clone()))
         }
         None => Ok(None),
@@ -888,15 +899,18 @@ struct Finished {
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
 // reached only one would silently apply to one sink and not the other.
+//
+// `output` is the `--no-build` directory that the tree goes to.
 fn finish_staging(
-    dest: &Path,
+    tree: &StagedTree,
+    output: Option<&Path>,
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
     added: Vec<StartFile>,
-    machine: Option<u16>,
 ) -> Result<Finished> {
+    let (dest, machine) = (tree.root.as_path(), tree.machine);
     let staging = Instant::now();
     let db_root = database_root(opts)?;
     let from = stager::ExtrasFrom {
@@ -952,7 +966,7 @@ fn finish_staging(
         }
         _ => None,
     };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref()))?;
+    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
     let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
@@ -1112,24 +1126,28 @@ fn records_refused(err: anyhow::Error, asked: &str) -> anyhow::Error {
 /// Staging merges into what is there, so a file from an earlier pack would stay in the tree.
 /// A symlink is followed, as 1.x did, so a link to an empty directory packs. A path that
 /// exists but is not a directory is refused too. An absent directory is created here, so
-/// the pack owns it before any file is staged.
-fn check_output_dir(out_dir: &Path) -> Result<()> {
+/// the pack owns it before any file is staged. Returns the directory that it found empty, open,
+/// so a path swapped later leads nowhere else.
+fn check_output_dir(out_dir: &Path) -> Result<std::fs::File> {
     let shown = display::printable(out_dir);
-    let meta = match std::fs::metadata(out_dir) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return claim_output_dir(out_dir),
+    match std::fs::metadata(out_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            bail!("the output path {shown} exists and is not a directory. Choose another path")
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => claim_output_dir(out_dir)?,
         Err(e) => bail!("cannot inspect the output directory {shown}: {e}"),
-    };
-    if !meta.is_dir() {
-        bail!("the output path {shown} exists and is not a directory. Choose another path");
     }
-    let mut entries = out_dir
-        .read_dir()
-        .map_err(|e| anyhow::anyhow!("cannot read the output directory {shown}: {e}"))?;
-    if entries.next().is_some() {
-        bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
+    let unread = |e| anyhow::anyhow!("cannot read the output directory {shown}: {e}");
+    let dir = std::fs::File::open(out_dir).map_err(unread)?;
+    let entries = rustix::fs::Dir::read_from(&dir).map_err(|e| unread(e.into()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| unread(e.into()))?;
+        if ![&b"."[..], b".."].contains(&entry.file_name().to_bytes()) {
+            bail!("the output directory {shown} is not empty. Empty or remove it, or choose another directory");
+        }
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// Create the absent output directory. `create_dir` on the last name fails when something
@@ -1159,7 +1177,17 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 }
 
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
-    check_output_dir(out_dir)?;
+    let stage = output::PrivateStage::new(out_dir, check_output_dir(out_dir)?)?;
+    let common = stage_rootfs(binary, out_dir, &stage.dest, opts).map_err(|e| stage.named(e));
+    // A failed pack leaves what it staged, so the user can look at it.
+    let delivered = stage.deliver();
+    let common = common?;
+    delivered?;
+    let staged_dir = out_dir.display().to_string();
+    Ok((Delivered::Rootfs { staged_dir }, common))
+}
+
+fn stage_rootfs(binary: &Path, out_dir: &Path, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
@@ -1171,24 +1199,21 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         added,
         mut clock,
         ..
-    } = build_rootfs(binary, out_dir, opts, false)?;
+    } = build_rootfs(binary, dest, opts, false)?;
     // `extras` is unused here: no image is built, so there is no config to wrap with tini.
     let Finished {
         owners, sbom, scan, ..
     } = finish_staging(
-        out_dir,
+        &tree,
+        Some(out_dir),
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
-    warnings.extend(origin_warnings(&origin_needs, out_dir));
-    let delivered = Delivered::Rootfs {
-        staged_dir: tree.root.display().to_string(),
-    };
-    let common = Common {
+    warnings.extend(origin_warnings(&origin_needs, dest));
+    Ok(Common {
         entrypoint: tree.entrypoint.display().to_string(),
         interpreter,
         libc,
@@ -1198,8 +1223,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         scan,
         packages: report_packages(opts.packages, owners),
         clock,
-    };
-    Ok((delivered, common))
+    })
 }
 
 // The shared prep for every image sink: resolve → stage → runtime extras → SBOM →
@@ -1280,13 +1304,13 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         sbom,
         scan,
     } = finish_staging(
-        &dest,
+        &tree,
+        None,
         opts,
         &mut warnings,
         &mut clock.timings,
         bundled,
         added,
-        tree.machine,
     )?;
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
@@ -3090,7 +3114,10 @@ mod tests {
         AFTER_COPY.with(|hook| {
             hook.set(Some(|dest| {
                 assert!(dest.join("usr/local/bin/tool").is_file(), "not copied yet");
-                assert!(!is_open(&dest.with_file_name("tool")), "still open");
+                // `dest` is in the private folder in `out`, beside `tool`.
+                let real = std::fs::canonicalize(dest).unwrap();
+                let tool = real.ancestors().nth(3).unwrap().join("tool");
+                assert!(tool.is_file() && !is_open(&tool), "still open");
                 std::fs::write(dest.join("checked"), "").unwrap();
             }));
         });
