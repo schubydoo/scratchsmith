@@ -20,6 +20,11 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       `DT_SONAME`. That name then resolves to that object with no search, as `ld.so` does. A library found
       through a symlink expands `$ORIGIN` to the directory that holds the symlink, as `ld.so`
       does, and stages from its real file.
+    - A needed name that starts with `$ORIGIN/`, such as `$ORIGIN/libx.so`, is a path from the
+      directory of the object that needs it, as in `ld.so`. Scratchsmith tries every name as
+      written first, which `ld.so` does not. It then expands only a `$ORIGIN/` at the start. A name
+      with any other token that is not found as written is missing, with a hint. If a `$ORIGIN/`
+      name is found as written and the image lacks the expanded path, `pack` warns.
     - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
       of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
       every copy is of another arch, or the binary names the file by path, that file still stages.
@@ -144,7 +149,8 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 4. **RPATH and RUNPATH are one value.** RUNPATH wins when both are set, and either one is
    inherited by every dependency below it.
 5. **Only `$ORIGIN` expands.** A search path that holds any other `$` token, such as `$LIB`,
-   is dropped whole for that object, and `pack` prints a note.
+   is dropped whole for that object, and `pack` prints a note. In a needed name no token expands,
+   `$ORIGIN` included.
 6. **The system path** comes from `<prefix>/etc/ld-musl-<arch>.path` in the host root (for `graph`, the `--sysroot` root), split on
    `:` and on newlines. The prefix is the `PT_INTERP` path less its last two parts. With no such
    file, it is `/lib:/usr/local/lib:/usr/lib`. When a library came from a directory outside

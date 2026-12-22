@@ -1009,6 +1009,41 @@ fn pack_of_a_missing_binary_fails_cleanly() {
     assert!(stderr.contains("scratchsmith-xyz"), "got: {stderr}");
 }
 
+// TASK-694. An error about the binary, or about an --add-binary file, calls it what you typed,
+// not its real path.
+#[test]
+fn pack_names_a_bad_binary_as_typed() {
+    let Some(good) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("notes.txt"), "no ELF").unwrap();
+    std::fs::write(tmp.path().join("cut"), b"\x7fELF").unwrap();
+    std::fs::create_dir(tmp.path().join("dir")).unwrap();
+    for (typed, want) in [
+        ("./notes.txt", "parsing ./notes.txt as ELF"),
+        ("./cut", "./cut starts like an ELF and cannot be parsed"),
+        ("./dir", "./dir is not a regular file"),
+    ] {
+        let added = format!("{typed}:/x");
+        for args in [&[typed][..], &[good, "--add-binary", &added]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "-n", "-o", "rootfs"])
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(want), "{args:?}: {stderr}");
+            let real = tmp.path().canonicalize().unwrap();
+            assert!(!stderr.contains(real.to_str().unwrap()), "{stderr}");
+            let _ = std::fs::remove_dir_all(tmp.path().join("rootfs"));
+        }
+    }
+}
+
 #[test]
 fn lint_reports_hardening_for_a_real_binary() {
     let Some(bin) = small_fixture() else {

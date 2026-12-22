@@ -493,9 +493,10 @@ One image has one loader. The pack fails when the added file:
 
 A static ELF, or a shared library, names no interpreter, so the interpreter check passes.
 
-`$ORIGIN` in an added file's RPATH or RUNPATH names its real directory on the host, and the
-loader reads it from the program's directory in the image. So the pack fails when a program that
-uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST` to use.
+`$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
+host, and the loader reads it from the program's directory in the image. So the pack fails when a
+program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
+to use.
 
 <details markdown="1">
 <summary markdown="block">
@@ -514,8 +515,8 @@ this order:
 - musl's system path
 
 `--smoke` starts only the entrypoint, so it does not load an added library. If the pack warned
-that the library needs a version the image lacks, the smoke run passes with a deprecation
-warning, and 3.0 fails it. To check the library, run the image on a path that loads it.
+that the library will not start, the smoke run passes with a deprecation warning, and 3.0 fails
+it. To check the library, run the image on a path that loads it.
 
 </details>
 
@@ -547,7 +548,8 @@ scratchsmith pack --include libplugin.so.1 ./app
   `--include /opt/app/plugins/libplugin.so.1` or `--include plugins/libplugin.so.1`.
 - A relative path is read from the directory of the binary's real file, not from the current
   directory. The image has the library at the same path. So a program that opens it by a relative
-  path also needs `--workdir` set to that directory.
+  path also needs `--workdir` set to that directory. For a glibc program, a path can also start
+  with `$ORIGIN/`, which here always names that directory. Put it in single quotes in a shell.
 - The libraries that the added library needs are staged too.
 - A musl program finds a library added by path only if it opens it by that path, or if the
   directory is on its search path.
@@ -926,8 +928,9 @@ another architecture runs under an emulator, as
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
 them. One exits with code 125, which the container engine uses when it cannot run the image,
 though a program may also exit 125 itself. The other follows a pack that already warned that the
-binary, an `--add-binary` file or a staged library needs a library version the image lacks: the
-program started, but that object will not. The warning quotes the engine's messages for a 125.
+binary, an `--add-binary` file or a staged library will not start, because the image lacks a
+library version or a `$ORIGIN/` path that it needs: the program started, but that object will
+not. The warning quotes the engine's messages for a 125.
 
 ### Check the hardening of a binary
 
@@ -2171,13 +2174,16 @@ scratchsmith graph --verbose ./app
 If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
 `graph` also gives the path that scratchsmith read. That path starts at the directory of the file
 that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. For a library path in a `--sysroot` root, absolute names included, the
-error gives the path as that root sees it, and names the root.
+that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
+starts at the directory where the loader finds that library, which can hold only a link to it. For
+a library path in a `--sysroot` root, absolute names included, the error gives the path as that
+root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working
-directory, set the `--workdir` that the warning names. Otherwise, the program probably opens that
-library with `dlopen`. See [Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
+directory, set the `--workdir` that the warning names. If it warned that a file will not start, do
+what that warning says. Otherwise, the program probably opens that library with `dlopen`. See
+[Add a library loaded with dlopen](#add-a-library-loaded-with-dlopen).
 
 **You want to know at pack time whether the image starts.** Add `--smoke`. It runs the image once,
 and the pack fails if the binary cannot start. See
