@@ -1908,8 +1908,12 @@ fn start_registry(name: &str) -> Option<(DockerCleanup, u16)> {
     let publish = "127.0.0.1::5000";
     // Before `docker run`: a run that fails after it made the container leaves it.
     let cleanup = DockerCleanup::container(name);
+    // A killed test run runs no guard, so the registry ends by itself and `--rm` removes it with
+    // its volume. The limit is far above what a test needs.
     let up = Command::new("docker")
-        .args(["run", "-d", "--name", name, "-p", publish, REGISTRY])
+        .args(["run", "-d", "--rm", "--name", name, "-p", publish])
+        .args(["--entrypoint", "timeout", REGISTRY, "600"])
+        .args(["/entrypoint.sh", "/etc/docker/registry/config.yml"])
         .output()
         .unwrap();
     if !up.status.success() {
@@ -2427,7 +2431,8 @@ const DEBIAN: &str =
 
 // TASK-286: the recipe in docs/usage.md ("A root from a distro image") against a real distro
 // image. tests/pack_sysroot.rs has it without the network. This one needs skopeo and the
-// network, so it runs weekly in distro-image.yml, or by hand with
+// network, so it runs in distro-image.yml (weekly, and on a PR that changes this file), or by
+// hand with
 // `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 #[test]
 #[ignore = "pulls a distro image with skopeo"]

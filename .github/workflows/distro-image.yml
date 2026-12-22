@@ -2,10 +2,16 @@
 # tests/pack.rs a_root_from_a_distro_image_packs_its_own_program copies debian:bookworm-slim
 # with skopeo, unpacks it and packs its own `id` against that root. The test is #[ignore]d in
 # ci.yml because it needs the network and skopeo, so this is the only place it runs.
-# NOT a required check.
+# A PR that changes tests/pack.rs runs it too, because the image digest is pinned there. NOT a
+# required check, but Renovate merges a digest update itself and waits for every check of the PR.
 name: Distro image recipe
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "tests/pack.rs"
+      - ".github/workflows/distro-image.yml"
   schedule:
     - cron: "41 4 * * 1" # weekly, Monday 04:41 UTC
   workflow_dispatch:
@@ -15,12 +21,13 @@ permissions: {}
 jobs:
   recipe:
     name: distro image recipe
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
-      group: ${{ github.workflow }}
+      group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,4 +44,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends skopeo
           skopeo --version
       - name: Run the recipe test
-        run: cargo test --test pack -- --ignored --exact a_root_from_a_distro_image_packs_its_own_program
+        # A filter that matches no test exits 0, so a renamed test must fail here.
+        shell: bash
+        run: |
+          cargo test --test pack -- --ignored --exact a_root_from_a_distro_image_packs_its_own_program | tee "$RUNNER_TEMP/recipe.log"
+          grep -q '1 passed' "$RUNNER_TEMP/recipe.log"
