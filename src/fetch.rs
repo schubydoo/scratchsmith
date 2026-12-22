@@ -618,7 +618,7 @@ fn sumdb_checks(env: &GoEnv, module: &str) -> bool {
 // leading path elements of `target`, as many as the glob has.
 fn match_prefix_patterns(globs: &str, target: &str) -> bool {
     for glob in globs.split(',') {
-        let glob = glob.trim().trim_end_matches('/');
+        let glob = glob.strip_suffix('/').unwrap_or(glob);
         if glob.is_empty() {
             continue;
         }
@@ -898,8 +898,17 @@ mod tests {
             "git.corp.example/x/y"
         ));
         assert!(match_prefix_patterns(
+            "a.com/x,github.com/*",
+            "github.com/o/r"
+        ));
+        // As Go does, a space is part of its glob, and only one slash at the end is dropped.
+        assert!(!match_prefix_patterns(
             "a.com/x, github.com/*",
             "github.com/o/r"
+        ));
+        assert!(!match_prefix_patterns(
+            "github.com/corp//",
+            "github.com/corp/r"
         ));
         assert!(match_prefix_patterns(
             "github.com/c?rp/",
@@ -1064,11 +1073,9 @@ func main() {
         let mut same = [0, 0];
         for (glob, row) in globs.iter().zip(&rows) {
             assert_eq!(row.len(), targets.len());
-            // Three things this reads more widely than Go, so that a module which skipped the
-            // database is never reported as checked: a class or an escape, a space around a
-            // glob, and a second slash at its end.
-            let wider =
-                glob.contains(['[', '\\', ' ']) || glob.split(',').any(|g| g.ends_with("//"));
+            // A class or an escape is read more widely than in Go, so that a module which
+            // skipped the database is never reported as checked.
+            let wider = glob.contains(['[', '\\']);
             for (target, answer) in targets.iter().zip(row) {
                 let (go, go_glob) = (answer & 1 != 0, answer & 2 != 0);
                 let ours = match_prefix_patterns(glob, target);
@@ -1078,7 +1085,7 @@ func main() {
                 );
                 same[usize::from(go)] += usize::from(!wider);
                 // `glob_match` never sees a class or an escape.
-                if !glob.contains(['[', '\\']) {
+                if !wider {
                     assert_eq!(glob_match(glob, target), go_glob, "{glob:?} on {target:?}");
                 }
             }
