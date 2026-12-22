@@ -31,7 +31,7 @@ MSRV = (".github/workflows/ci.yml", "msrv")
 SETUP = "actions-rust-lang/setup-rust-toolchain"
 # This one installs the newest stable unless its input says `manual`.
 SEMVER = "obi1kenobi/cargo-semver-checks-action"
-OTHER_ACTION = re.compile(r"rust-toolchain@|setup-rust|actions-rs/toolchain@")
+OTHER_ACTION = re.compile(r"rust-toolchain@|setup-rust|actions-rs/toolchain@", re.I)
 RUST_IMAGE = re.compile(r"(?:^|/)rust(?:lang/rust)?(?::|@sha256:|$)")
 COMMAND = re.compile(
     r"\b(?:cargo|rustc|rustdoc)\s+\+\S"
@@ -54,7 +54,7 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
         nonlocal setups
         if step is None:
             return
-        action = step.get("uses", "").partition("@")[0]
+        action = step.get("uses", "").partition("@")[0].lower()  # GitHub ignores the case
         rules = []
         if action == SETUP:
             setups += 1
@@ -70,7 +70,7 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
         line = re.sub(r"(^|\s)#.*$", "", raw)
         if not line.strip():
             continue
-        mentions += f"{SETUP}@" in line
+        mentions += f"{SETUP}@" in line.lower()
         indent = len(line) - len(line.lstrip())
         match = KEY.match(line)
         # A deeper line belongs to the text of a `run:` or a `description:`, not to a new key.
@@ -88,7 +88,7 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
                 section = key
                 if key == "uses":
                     step["uses"] = value
-                    if OTHER_ACTION.search(value) and not value.startswith(f"{SETUP}@"):
+                    if OTHER_ACTION.search(value) and not value.lower().startswith(f"{SETUP}@"):
                         errors.append(f"{name}:{number}: use {SETUP}, not {value}")
             elif step and section == "with" and key in ("toolchain", "rust-toolchain"):
                 step[key] = value
@@ -100,8 +100,9 @@ def check(name: str, text: str, want) -> tuple[list[str], int]:
     end_step()
     if mentions != setups:
         errors.append(
-            f"{name}: {SETUP} is on {mentions} line(s), but the check could read {setups} setup "
-            "step(s): write each one as a block-style step with a plain `uses:` line"
+            f"{name}: {SETUP}@ is on {mentions} line(s), but the check could read {setups} setup "
+            "step(s): write each one as a block-style step with a plain `uses:` line, and do not "
+            "name the action with its `@` in a `run:` or `name:` line"
         )
     return errors, setups
 
