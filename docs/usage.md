@@ -1143,12 +1143,12 @@ program an image for static programs cannot run, and the one scratchsmith is bui
 `--cgo` builds it with cgo on. The pack then stages the loader and the libraries it needs, and
 on a glibc host the NSS modules, as for any dynamic binary.
 
-For example, `outyet`, a small web server from the Go project's examples, looks up
-`go.googlesource.com` and asks it over TLS whether a Go version is out:
+Try it on a glibc host with `outyet`, a small web server from the Go project's examples. It looks
+up `go.googlesource.com` and asks it over TLS whether a Go version is out:
 
 ```sh
 scratchsmith pack go golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b --cgo --ca-certs
-docker run --rm -p 8080:8080 -e GODEBUG=netdns=cgo+2 scratchsmith/outyet:packed -http :8080
+docker run --rm -p 127.0.0.1:8080:8080 -e GODEBUG=netdns=cgo+2 scratchsmith/outyet:packed -http :8080
 ```
 
 The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
@@ -1175,9 +1175,8 @@ go package net: GODEBUG setting forcing use of the cgo resolver
 go package net: hostLookupOrder(go.googlesource.com) = cgo
 ```
 
-`http://localhost:8080` then answers `YES!`. If you pack it with `--nss files`, the lookup fails
-with `no such host`. Without `--cgo`, the program still answers, but through Go's own resolver:
-the binary has no other, and Go prints that it ignores the setting.
+`http://localhost:8080` then answers `YES!`. Without `--cgo`, the program still answers, but
+through Go's own resolver.
 
 - **A C compiler.** cgo runs the C compiler that Go uses, `gcc` unless `CC` names another, on
   every part of the build that uses cgo: the standard library's `net` and `os/user` packages,
