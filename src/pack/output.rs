@@ -115,8 +115,8 @@ impl<'a> Output<'a> {
     }
 
     /// Why the pack stages in the output directory itself, as through 2.6.5 (decision-150).
-    /// `tools` says whether it asks for `room_for_tools`. A user who follows the hint gets no
-    /// warning in the next run.
+    /// `tools` says whether it asks for `room_for_tools`. The room in the hint is enough for each check
+    /// of the next run.
     pub(super) fn in_place_warning(&self, why: &anyhow::Error, tools: bool) -> String {
         let temp = printable(&std::env::temp_dir());
         let shown = printable(self.path);
@@ -131,16 +131,16 @@ impl<'a> Output<'a> {
         };
         // The second tree is the copy on the same file system, or what strip or upx writes.
         let need = if tools {
-            "five times the rootfs and 16 MiB"
+            "five times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx"
         } else {
-            "twice the rootfs"
+            "twice the rootfs, with the rootfs at its size before --strip or --upx"
         };
         let warning = if let Some(NoRoom::Copy) = why.downcast_ref() {
             format!(
                 "cannot copy the rootfs into {shown} beside the private directory in {temp} \
-                 ({reason}), so the pack stages it in {shown} itself. Free room in {shown}, or, if \
-                 both are on one file system, set TMPDIR to a writable directory on another one \
-                 with room for {need}"
+                 ({reason}), so the pack stages it in {shown} itself. Free room on the file \
+                 system of {shown}, or, if both are on one file system, set TMPDIR to a writable \
+                 directory on another one with room for {need}"
             )
         } else {
             format!(

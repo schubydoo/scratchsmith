@@ -4603,9 +4603,12 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     );
 
     // Each hint names enough room.
-    let twice = ("room for twice the rootfs", 2 * tree);
+    let twice = (
+        "room for twice the rootfs, with the rootfs at its size before --strip or --upx",
+        2 * tree,
+    );
     let five = (
-        "room for five times the rootfs and 16 MiB",
+        "room for five times the rootfs and 16 MiB, with the rootfs at its size before --strip or --upx",
         5 * tree + (16 << 20),
     );
     let half = tree / 2;
