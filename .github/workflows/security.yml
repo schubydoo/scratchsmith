@@ -197,7 +197,7 @@ jobs:
     needs: arbitre
     if: ${{ !cancelled() && needs.arbitre.outputs.sarif == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # an upload and up to 150 s of polling; 10-minute floor, as in ci.yml
+    timeout-minutes: 10 # up to three uploads and 150 s of polling; 10-minute floor, as in ci.yml
     permissions:
       contents: read
     steps:

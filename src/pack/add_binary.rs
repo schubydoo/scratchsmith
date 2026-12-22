@@ -360,6 +360,7 @@ mod tests {
         let add = |dst: &Path| AddFile {
             src: src.clone(),
             dst: dst.to_path_buf(),
+            bare: false,
         };
         let plain = glibc_program();
         let moved = add(Path::new("/usr/local/bin/tool"));
@@ -509,6 +510,7 @@ mod tests {
         let added = [AddFile {
             src: root.join("app/tool"),
             dst: PathBuf::from("/tool"),
+            bare: false,
         }];
         let mut resolution = resolver::Resolution::default();
         let result = swapped_after_locate(root.join("app"), base.join("host"), || {

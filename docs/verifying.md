@@ -62,6 +62,18 @@ The toolbox images are signed by the same workflow, under the same identity. For
 `refs/tags/v<ver>`, with the bare version and no `-toolbox`. For `:toolbox` and `:X.Y-toolbox`,
 use the `vX.Y.Z` pattern above. Like `:latest`, they move only for a `vX.Y.Z` release.
 
+### Check that a file belongs to the release
+
+GitHub signs the list of files of each release. To compare a downloaded file with that list, run
+this command, which needs `gh` 2.83.0 or newer, signed in:
+
+```sh
+gh release verify-asset v<ver> scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith
+```
+
+It shows that the file is in the release, not who built it. So run it in addition to
+`gh attestation verify`, not in its place.
+
 ### Verifying from the bundle
 
 To check the provenance against the `scratchsmith.intoto.jsonl` that ships in the release, instead
