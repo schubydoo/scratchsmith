@@ -451,7 +451,9 @@ jobs:
     name: shell completions
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~1 min; 10-minute floor
+    # The slowest of 60 green runs took 38 s without its apt install, which can take about 7 min
+    # (see the test job). The rest is room for a build without the cache.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -461,9 +463,9 @@ jobs:
           toolchain: 1.100.1
           rustflags: ""
       - name: Install zsh and fish
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update || echo "::warning::apt-get update failed, installing from the lists it did fetch"
-          sudo apt-get install -y --no-install-recommends zsh fish
+        uses: $/.github/actions/apt-install
+        with:
+          packages: zsh fish
       # Debug build: completion output is byte-identical to release, and this
       # job is on the required-checks critical path — reuse the warm rust-cache
       # instead of the slow LTO release profile.
