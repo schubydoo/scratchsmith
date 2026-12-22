@@ -159,7 +159,7 @@ jobs:
               sleep 3
             done
             if [ -z "$pr" ]; then
-              echo "::error::override prepared but no open release PR was found to pin; a later push could downgrade it. Re-dispatch or add the release-pinned label by hand."
+              echo "::error::override prepared but no open release PR was found to pin; a later push could downgrade it. Re-dispatch with the same override_version, or add the release-pinned label by hand."
               exit 1
             fi
             if ! gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label release-pinned; then
