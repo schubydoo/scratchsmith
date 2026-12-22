@@ -818,8 +818,8 @@ fn moves_to(place: &str) -> String {
 
 fn taken(place: &str) -> String {
     format!(
-        "The image already holds {place}, the path without the prefix, so set another DST or \
-         leave the entry out"
+        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
+         or leave the entry out"
     )
 }
 
@@ -962,7 +962,7 @@ fn a_sysroot_source_with_no_dst_is_announced_on_stderr() {
     assert_eq!(got, (none(), none()));
 }
 
-// TASK-690: 3.0 moves a source that a host link leads into the root too, but its path today does
+// TASK-690: a source that a host link leads into the root gets the notice too, but its path does
 // not hold the root's prefix. And a DST at the CA link's place works, because the link yields.
 #[test]
 fn a_sysroot_source_through_a_host_link_is_announced_with_no_prefix() {
@@ -974,13 +974,18 @@ fn a_sysroot_source_through_a_host_link_is_announced_with_no_prefix() {
     let root = prefix_root(bin, &base);
     std::os::unix::fs::symlink(format!("{root}/opt"), base.join("app")).unwrap();
     std::os::unix::fs::symlink(format!("{root}/opt/conf"), base.join("link.conf")).unwrap();
-    for src in ["app/conf", "link.conf"] {
+    std::os::unix::fs::symlink(format!("{root}/etc"), base.join("etc2")).unwrap();
+    let set = |place: &str| format!("Set DST to {place} now");
+    for (src, advice) in [
+        ("app/conf", set("/opt/conf")),
+        ("link.conf", set("/opt/conf")),
+        ("etc2/passwd", taken("/etc/passwd")),
+    ] {
         let src = base.join(src).display().to_string();
         let (told, reported) = prefix_lines((bin, &base), &root, "", &["--add-file", &src]);
         let lands = format!("warning: --add-file {src} lands in the image at its full host path.");
-        let rest = moves_to("/opt/conf");
         let default = "This default for a SRC with no DST is deprecated";
-        assert_eq!(told, [format!("{lands} {default}{rest}")]);
+        assert_eq!(told, [format!("{lands} {default}. {advice}")]);
         assert!(reported.is_empty(), "{reported:?}");
         assert!(in_tree(&base, &src), "{src}");
     }

@@ -1012,8 +1012,8 @@ fn stage_requested_files(
     Ok((extras, warnings))
 }
 
-// The warning for a source under the `--sysroot` root whose place in the image holds the root's
-// prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
+// The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
+// holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
 // a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path with the prefix
 // (see `origin_fits`): there a DST with the prefix is right.
 fn sysroot_prefix_warning(
@@ -1028,10 +1028,11 @@ fn sysroot_prefix_warning(
     }
     // Not a plain prefix test: a host link can spell the root another way.
     let src = resolver::under_root(root, &add.src)?;
+    let below = under_prefix(root, &add.dst);
     let rel = if add.bare {
         src.strip_prefix(root).ok()?
     } else {
-        under_prefix(root, &add.dst)?
+        below?
     };
     let place = Path::new("/").join(rel);
     // A host link into the root can make the two the same path.
@@ -1046,8 +1047,9 @@ fn sysroot_prefix_warning(
     } else {
         display::printable(&add.dst)
     };
-    // A bare SRC can lead into the root through a host link, and then its path has no prefix.
-    let prefix = if under_prefix(root, &add.dst).is_some() {
+    // A host link to a path inside the root can lead a bare SRC there, and then its path has no
+    // prefix.
+    let prefix = if below.is_some() {
         ", --sysroot prefix included"
     } else {
         ""
@@ -1056,8 +1058,8 @@ fn sysroot_prefix_warning(
     let default = "This default for a SRC with no DST is deprecated";
     // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
     let use_another = format!(
-        "The image already holds {place}, the path without the prefix, so set another DST or \
-         leave the entry out"
+        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
+         or leave the entry out"
     );
     Some(match (add.bare, taken) {
         (true, _) if needs_prefix => format!(
@@ -1065,6 +1067,8 @@ fn sysroot_prefix_warning(
              the path with the prefix, so set DST to {shown} now"
         ),
         (true, true) => format!("{lands} {default}. {use_another}"),
+        // The place that 3.0 gives a link's source is open too (TASK-755).
+        (true, false) if below.is_none() => format!("{lands} {default}. Set DST to {place} now"),
         (true, false) => format!(
             "{lands} {default}, and 3.0 will put the file at {place}. Set DST to {place} now"
         ),
