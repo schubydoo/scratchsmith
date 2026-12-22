@@ -1,0 +1,95 @@
+# Weekly native arm64 run on GitHub's ubuntu-24.04-arm runner: build the static arm64 binary with
+# the release recipe, pack a glibc program and a Go program with it, and run both images. On arm64
+# Alpine, `pack go --cgo` must be refused, since scratchsmith packs musl programs on x86_64 only.
+# Weekly, not on every PR: tests/cross_arch.rs already packs arm64 programs on each PR and runs
+# them under qemu, so this run adds only what a real arm64 host can show (its own loader, Go and
+# Docker), and a PR should not wait for one more runner. Dispatch it on a branch that changes
+# arm64 behavior.
+# NOT a required check.
+name: Native arm64
+
+on:
+  schedule:
+    - cron: "11 5 * * 2" # weekly, Tuesday 05:11 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  arm64:
+    name: pack on arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Static, so the same file runs on the runner and in Alpine.
+      - name: Build the static arm64 binary
+        id: build
+        uses: $/.github/actions/release-build
+        with:
+          target: aarch64-unknown-linux-musl
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      # The name in the output, not only the number, shows that NSS works in the image.
+      # The packed images exist only in this runner's engine, so they have no digest to pin to.
+      # arbitre ignore=unpinned-images
+      - name: Pack a glibc program and run the image
+        env:
+          BIN: ${{ steps.build.outputs.binary }}
+        run: |
+          set -euo pipefail
+          report=$("$BIN" pack --format json /usr/bin/id)
+          jq -e '.libc == "glibc" and .interpreter == "/lib/ld-linux-aarch64.so.1"' <<<"$report" >/dev/null \
+            || { echo "::error::not an arm64 glibc pack: $report"; exit 1; }
+          arch=$(docker image inspect --format '{{.Architecture}}' scratchsmith/id:packed)
+          [ "$arch" = arm64 ] || { echo "::error::the image is for $arch, not arm64"; exit 1; }
+          out=$(docker run --rm scratchsmith/id:packed)
+          echo "$out"
+          [[ $out == "uid=65532(nonroot) "* ]] || { echo "::error::unexpected output from id"; exit 1; }
+      # The example module of docs/usage.md.
+      # arbitre ignore=unpinned-images
+      - name: Pack a Go program with pack go and run the image
+        env:
+          BIN: ${{ steps.build.outputs.binary }}
+        run: |
+          set -euo pipefail
+          report=$("$BIN" pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b --format json)
+          jq -e '.interpreter == null and .source.ecosystem == "go"' <<<"$report" >/dev/null \
+            || { echo "::error::not a static Go pack: $report"; exit 1; }
+          arch=$(docker image inspect --format '{{.Architecture}}' scratchsmith/hello:packed)
+          [ "$arch" = arm64 ] || { echo "::error::the image is for $arch, not arm64"; exit 1; }
+          out=$(docker run --rm scratchsmith/hello:packed)
+          echo "$out"
+          [ "$out" = "Hello, world!" ] || { echo "::error::unexpected output from hello"; exit 1; }
+      # docs/usage.md ("Build with cgo"): refused before the build, with exit code 1. The text is
+      # check_go_host's in src/fetch.rs. Renovate moves the image pin in ci.yml, so read it there.
+      - name: pack go --cgo is refused on arm64 Alpine
+        env:
+          BIN: ${{ steps.build.outputs.binary }}
+        run: |
+          set -euo pipefail
+          alpine=$(sed -n 's/^ *ALPINE: \(alpine:[^ ]*@sha256:[0-9a-f]*\)$/\1/p' .github/workflows/ci.yml)
+          [ -n "$alpine" ] || { echo "::error::no ALPINE pin in ci.yml"; exit 1; }
+          code=0
+          docker run --rm -v "$PWD/$BIN:/opt/scratchsmith:ro" "$alpine" sh -euc '
+            apk add --no-cache go gcc musl-dev >/dev/null
+            exec /opt/scratchsmith pack go golang.org/x/example/hello@v0.0.0-20250915201037-7f05d217867b \
+              --cgo --oci-archive /tmp/hello.tar
+          ' 2>&1 | tee "$RUNNER_TEMP/cgo.log" || code=$?
+          [ "$code" = 1 ] || { echo "::error::pack go --cgo exited $code, not 1"; exit 1; }
+          want='on this arm64 host builds a musl program, and scratchsmith packs musl programs on x86_64 (amd64) only.'
+          grep -qF "$want" "$RUNNER_TEMP/cgo.log" || { echo "::error::the refusal does not say: $want"; exit 1; }
+          if grep -q '^building ' "$RUNNER_TEMP/cgo.log"; then
+            echo "::error::the refusal came after the build had started"
+            exit 1
+          fi

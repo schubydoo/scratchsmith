@@ -55,6 +55,10 @@ theme:
 plugins:
   - search
 
+# Writes llms.txt, the index of the docs for AI tools.
+hooks:
+  - scripts/llms_txt.py
+
 extra_css:
   - assets/extra.css
 
