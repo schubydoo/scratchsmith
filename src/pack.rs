@@ -985,7 +985,12 @@ fn stage_requested_files(
         root,
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
+    warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
+    warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
+    // After the locales, which can take the place that a warning names. Before the CA link, which
+    // yields to an added file.
     let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
+    debug_assert_eq!(opts.add_binaries.len(), added.len());
     let binaries = opts.add_binaries.iter().zip(added).map(|(add, read)| {
         let needs_prefix = !resolver::origin_leads(&read.object.info);
         (add, "--add-binary", needs_prefix)
@@ -995,7 +1000,7 @@ fn stage_requested_files(
         if staged_meta(dest, &add.dst).is_none() {
             continue;
         }
-        match sysroot_prefix_warning(root, add, flag, needs_prefix) {
+        match sysroot_prefix_warning(dest, root, add, flag, needs_prefix) {
             // A deprecation, so on standard error like every other.
             Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
             line => warnings.extend(line),
@@ -1004,47 +1009,70 @@ fn stage_requested_files(
     if opts.extras.ca_certs {
         stager::stage_ca_bundle_link(dest)?;
     }
-    warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
-    warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
     Ok((extras, warnings))
 }
 
-// The warning for a source under the `--sysroot` root that lands in the image at its host path,
-// prefix included (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only
-// that one is a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path
-// with the prefix (see `origin_fits`): there a DST that repeats SRC is right.
+// The warning for a source under the `--sysroot` root whose place in the image holds the root's
+// prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so only that one is
+// a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path with the prefix
+// (see `origin_fits`): there a DST with the prefix is right.
 fn sysroot_prefix_warning(
+    dest: &Path,
     root: &Path,
     add: &AddFile,
     flag: &str,
     needs_prefix: bool,
 ) -> Option<String> {
-    if add.dst != add.src || (needs_prefix && !add.bare) {
+    if needs_prefix && !add.bare {
         return None;
     }
     // Not a plain prefix test: a host link can spell the root another way.
     let src = resolver::under_root(root, &add.src)?;
-    let place = Path::new("/").join(src.strip_prefix(root).ok()?);
+    let rel = if add.bare {
+        src.strip_prefix(root).ok()?
+    } else {
+        under_prefix(root, &add.dst)?
+    };
+    let place = Path::new("/").join(rel);
     // A host link into the root can make the two the same path.
     if place == add.dst {
         return None;
     }
-    let shown = display::printable(&add.src);
+    let taken = staged_meta(dest, &place).is_some();
     let place = display::printable(&place);
-    let lands = format!(
-        "{flag} {shown} lands in the image at its full host path, --sysroot prefix included"
-    );
-    let default = "This default for a SRC with no DST is deprecated, and 3.0 will";
-    Some(if !add.bare {
-        format!("{lands}. Set DST to {place}")
-    } else if needs_prefix {
-        format!(
-            "{lands}. {default} drop the prefix. pack accepts its `$ORIGIN` only at the path with \
-             the prefix, so set DST to {shown} now"
-        )
+    let shown = display::printable(&add.src);
+    let at = if add.bare {
+        "its full host path".to_string()
     } else {
-        format!("{lands}. {default} put the file at {place}. Set DST to {place} now")
+        display::printable(&add.dst)
+    };
+    let lands = format!("{flag} {shown} lands in the image at {at}, --sysroot prefix included.");
+    let default = "This default for a SRC with no DST is deprecated";
+    // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
+    let use_another = format!(
+        "The image already holds {place}, the path without the prefix, so set another DST or \
+         leave the entry out"
+    );
+    Some(match (add.bare, taken) {
+        (true, _) if needs_prefix => format!(
+            "{lands} {default}, and 3.0 will drop the prefix. pack accepts its `$ORIGIN` only at \
+             the path with the prefix, so set DST to {shown} now"
+        ),
+        (true, true) => format!("{lands} {default}. {use_another}"),
+        (true, false) => format!(
+            "{lands} {default}, and 3.0 will put the file at {place}. Set DST to {place} now"
+        ),
+        (false, true) => format!("{lands} {use_another}"),
+        (false, false) => format!("{lands} Set DST to {place}"),
     })
+}
+
+// The part of `dst` below the `--sysroot` root, when `dst` starts with a path of the root itself.
+// Not `under_root`: a host link to a directory in the root, such as `/opt/app`, does not make the
+// image path `/opt/app/x` hold the prefix.
+fn under_prefix<'a>(root: &Path, dst: &'a Path) -> Option<&'a Path> {
+    let is_root = |at: &&Path| std::fs::canonicalize(at).is_ok_and(|real| real == root);
+    dst.strip_prefix(dst.ancestors().find(is_root)?).ok()
 }
 
 // What the tree holds at an image path. Read inside the image: a link this pack staged (an

@@ -75,20 +75,18 @@ inputs:
   add-file:
     description: >-
       Host files to copy into the image, one `SRC:DST` per line. A bare absolute `SRC` keeps its
-      own path, but in 3.0 one under `sysroot` loses the root's prefix. Regular files only, and a
-      missing source, a directory, or a `DST` already in the image fails the pack. A `symlinks` mode
-      that stages a link changes two of those rules, and only for a source that is itself a symlink.
-      A preserved link is staged as a link, so a link to a directory no longer fails. Under
-      `skip-unsafe`, an entry the pack cannot honor stages nothing and warns. A taken `DST` still
-      fails under every mode. The file lands owned by uid 0 at mode `0644`, or `0755` for an
-      executable source, so do not add a secret this way.
+      own path. Regular files only, and a missing source, a directory, or a `DST` already in the
+      image fails the pack. A `symlinks` mode that stages a link changes two of those rules, and
+      only for a source that is itself a symlink. A preserved link is staged as a link, so a link
+      to a directory no longer fails. Under `skip-unsafe`, an entry the pack cannot honor stages
+      nothing and warns. A taken `DST` still fails under every mode. The file lands owned by
+      uid 0 at mode `0644`, or `0755` for an executable source, so do not add a secret this way.
     required: false
     default: ""
   add-binary:
     description: >-
       Host ELF programs to copy into the image with the shared libraries they need, one
-      `SRC:DST` per line. A bare absolute `SRC` keeps its own path, but in 3.0 one under
-      `sysroot` loses the root's prefix. Each program's libraries
+      `SRC:DST` per line. A bare absolute `SRC` keeps its own path. Each program's libraries
       resolve by its own loader's rules, and an added shared library's by the rules of the packed
       binary's libc. A library both need is staged once. An ELF for another architecture, a program
       for another loader, or a program or library that uses the other libc fails the pack, and so
@@ -129,8 +127,9 @@ inputs:
       Read the libraries, the loader and the NSS modules under this root directory instead of
       the runner's `/`, for example a pinned glibc root, or an arm64 root such as
       `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way
-      round). A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith
-      v2.4.0 or later.
+      round). In 3.0, an `add-file` or `add-binary` source under it with no `DST` loses the root's
+      prefix in the image. A path may hold spaces, which the `args` input cannot pass. Needs
+      scratchsmith v2.4.0 or later.
     required: false
     default: ""
   nss:

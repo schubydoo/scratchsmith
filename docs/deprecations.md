@@ -210,7 +210,10 @@ program looks for it.
 
 One kind of program needs the path with the prefix, for
 [its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
-says. Any other file with such a `DST` gets a plain warning, and 3.0 does not move it.
+says. Any other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
+
+If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
+another `DST` or leave the entry out.
 
 </details>
 

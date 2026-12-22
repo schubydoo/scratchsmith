@@ -374,7 +374,7 @@ These rules apply to the paths in the warning:
   path first.
 
 A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. Nor
-does a link to the same name in another directory. 3.0 does not change either one.
+does a link to the same name in another directory.
 
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
@@ -1276,11 +1276,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   relative one is read from the directory of the binary's real file, which can be outside
   `DIR`.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
-  prefix in the image, and outside `DIR` it keeps its own path. An added file or program
-  keeps its host path too when it has no `DST`, but in 3.0 one under `DIR` loses the prefix. A link
-  at such a path under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts
-  again at `DIR`, and `..` stops there, so no host file ships. If `DIR` does not have the target of
-  such a link, `pack` or `graph` fails with exit `1`.
+  prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
+  paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
+  `DIR`, and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
+  link, `pack` or `graph` fails with exit `1`.
 - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
   directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
   hints and warnings about such copies follow links the same way. So a link under `DIR` that
