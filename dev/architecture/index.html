@@ -972,11 +972,10 @@ stable contract. A breaking change to any of them requires a new major version:<
   full rule, with its exceptions and history.</li>
 </ul>
 <p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
-exceptions in
-<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>.
-The security exception refuses input that is the attack itself, or a flag combination whose gate
-passes what it never checked, that no working image or gate depends on. The fix of a wrong exit
-<code>0</code> turns that exit <code>0</code> into exit <code>1</code>. Neither allows a removal, a rename or a changed default.</p>
+exceptions, the
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception">security exception</a>
+and the
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0">fix of a wrong exit <code>0</code></a>.</p>
 <p><strong>Not</strong> frozen (these can change in any release): human-readable text and warning wording, log
 output, the text reports (<code>--format text</code>) such as the <code>graph</code> tree, <code>doctor</code>'s exact phrasing, the Rust <strong>library API</strong>, and the exact bytes of the produced
 image. The crate's <code>pub</code> items exist for its own tests, not as a supported API. Layers stay

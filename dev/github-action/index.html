@@ -1042,7 +1042,7 @@ the <code>packages</code> input to <code>none</code>.</p>
 <tr>
 <td><code>sysroot</code></td>
 <td></td>
-<td>Read the libraries, the loader and the NSS modules under this root directory instead of the runner's <code>/</code>, for example a pinned glibc root, or an arm64 root such as <code>/usr/aarch64-linux-gnu</code> to pack an arm64 binary on an amd64 runner (or the other way round). A path may hold spaces, which <code>args</code> cannot pass. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
+<td>Read the libraries, the loader and the NSS modules under this root directory instead of the runner's <code>/</code>, for example a pinned glibc root, or an arm64 root such as <code>/usr/aarch64-linux-gnu</code> to pack an arm64 binary on an amd64 runner (or the other way round). In 3.0, an <code>add-file</code> or <code>add-binary</code> source under it with no <code>DST</code> <a href="../deprecations/#sysroot-source-no-dst">loses the root's prefix</a> in the image. A path may hold spaces, which <code>args</code> cannot pass. See <a href="../usage/#pack-against-a-sysroot">Usage</a>. Needs scratchsmith v2.4.0 or later.</td>
 </tr>
 <tr>
 <td><code>nss</code></td>
