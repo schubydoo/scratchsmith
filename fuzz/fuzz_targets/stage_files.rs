@@ -201,7 +201,7 @@ fn made_in(dir: &Path, found: &mut Made) -> std::io::Result<()> {
 }
 
 // Whether the host refused a write. Nothing in the target's own folder is closed to it, so such a
-// write went somewhere else.
+// write went somewhere else. Sees only `std::io::Error`, which every write of the stager gives.
 fn host_refused(err: &anyhow::Error) -> bool {
     use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
     let mut causes = err
@@ -236,11 +236,14 @@ fn plant(links: &[Link], dest: &Path, host: &Path) -> std::io::Result<Vec<PathBu
 fn no_name_at_host_root() {
     let at_root = in_host_root();
     // Left there, it would stop the next start. `before_the_first_run` saw that the host had none
-    // of these names, so each one is this target's.
+    // of these names. A folder that is not empty stays, because nothing recurses at `/`.
     for path in &at_root {
         let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
     }
-    assert!(at_root.is_empty(), "staging made {at_root:?} on the host");
+    assert!(
+        at_root.is_empty(),
+        "staging made {at_root:?} on the host; remove by hand what is still there"
+    );
 }
 
 fn links_end_inside(made: &Made, planted: &[PathBuf], dest: &Path) -> std::io::Result<()> {
