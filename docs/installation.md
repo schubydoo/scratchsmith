@@ -13,9 +13,12 @@ curl -fsSL https://raw.githubusercontent.com/schubydoo/scratchsmith/main/install
 ```
 
 Piping to `bash` runs [`install.sh`](https://github.com/schubydoo/scratchsmith/blob/main/install.sh).
-You can read it first. The script needs `tar`, `sha256sum`, and `curl` or `wget`. If it cannot write to the install
-directory, it uses `sudo`. It then runs `scratchsmith --version`. If the directory is not on
-your `PATH`, the script warns.
+You can read it first. The script needs `tar`, `sha256sum`, and `curl` or `wget`. If the install
+directory exists and you cannot write to it, the script uses `sudo`. It then runs
+`scratchsmith --version`. If the directory is not on your `PATH`, the script warns.
+
+If you set `BIN_DIR` to a directory that does not exist, the script makes it without `sudo`. If
+you have no permission to make it, make the directory yourself first.
 
 Without `VERSION`, it finds the latest release from the github.com release
 page, not the GitHub API. So the limit of the API on anonymous calls does not stop it on a shared

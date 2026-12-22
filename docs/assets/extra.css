@@ -1,0 +1,18 @@
+/* A heading as the title of a collapsible section (docs/deprecations.md): one compact line with
+   no pencil icon, and the text at the size of the page. */
+.md-typeset details:has(> summary > h3) {
+  font-size: inherit;
+}
+
+.md-typeset summary h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+[dir="ltr"] .md-typeset summary:has(> h3) {
+  padding-left: 0.6rem;
+}
+
+.md-typeset summary:has(> h3)::before {
+  display: none;
+}

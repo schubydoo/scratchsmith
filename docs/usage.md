@@ -1216,7 +1216,9 @@ Each node has these fields:
 | `needs` | The ids of the nodes it needs |
 | `missing` | Its own sonames that did not resolve |
 
-## See each decision with `--verbose`
+<a id="see-each-decision-with-verbose"></a>
+
+## See each decision with the verbose flag
 
 To see why a library was picked, or where a file was staged, add `--verbose`. It works before
 or after the subcommand:
@@ -1942,7 +1944,7 @@ library that the binary needs. `graph` prints the whole tree and marks each such
 `--include`. For a musl shared library, use the names in the pack's error instead, because `graph`
 reads that file by glibc's rules. With `--verbose`, `graph` also names the directories that each
 object searches. See [Inspect the dependency graph](#inspect-the-dependency-graph) and
-[See each decision with `--verbose`](#see-each-decision-with-verbose).
+[See each decision with the verbose flag](#see-each-decision-with-the-verbose-flag).
 
 ```sh
 scratchsmith graph --verbose ./app

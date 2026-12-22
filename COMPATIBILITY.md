@@ -224,7 +224,10 @@ change:
   standard output under Actions are pinned by `doctor_exits_1_on_a_full_stdout_under_actions`,
   `doctor_exits_1_under_actions_when_stdout_and_stderr_are_full` and
   `doctor_exits_1_on_a_closed_stdout_pipe_under_actions` in `tests/cli.rs`, and by
-  `a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2` in `src/actions.rs`.
+  `a_failed_stdout_write_exits_1_and_a_usage_error_keeps_2` in `src/actions.rs`. Outside Actions,
+  they are pinned by `doctor_exits_1_on_a_full_stdout`,
+  `doctor_exits_1_on_a_closed_stdout_pipe`, `completions_and_a_report_exit_1_on_a_full_stdout` and
+  `a_report_to_a_read_only_stdout_exits_1_and_to_a_closed_one_exits_0` in `tests/cli.rs`.
 - **Library API**: a non-blocking `cargo-semver-checks` CI job runs only on the release PR. It
   surfaces `pub`-API changes as a heads-up, and the maintainer's release preflight reads its
   log. It is not a gate, because the library is out of contract.
