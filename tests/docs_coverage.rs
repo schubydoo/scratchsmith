@@ -174,6 +174,7 @@ binary = "/usr/bin/tool"
 fetch.ecosystem = "go"
 fetch.source = "github.com/o/r@v1.0.0"
 fetch.cgo = true
+fetch.cgo-confine = true
 entrypoint = "/usr/bin/tool"
 cmd = ["--serve"]
 env = ["FOO=bar"]

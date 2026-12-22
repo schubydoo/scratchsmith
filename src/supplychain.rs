@@ -439,7 +439,29 @@ fn run_tool_within(
     limit: Duration,
 ) -> Result<Vec<u8>> {
     let mut command = Command::new(tool);
-    command.args(args).stdout(Stdio::piped());
+    command.args(args);
+    run_command_within(command, tool, hint, io, limit)
+}
+
+/// Run `command` with its output captured and quoted in the error on a failure. `tool` names it
+/// there. A run past `limit` is killed.
+pub(crate) fn run_captured(
+    command: Command,
+    tool: &str,
+    hint: &str,
+    limit: Duration,
+) -> Result<Vec<u8>> {
+    run_command_within(command, tool, hint, Io::Captured, limit)
+}
+
+fn run_command_within(
+    mut command: Command,
+    tool: &str,
+    hint: &str,
+    io: Io,
+    limit: Duration,
+) -> Result<Vec<u8>> {
+    command.stdout(Stdio::piped());
     match io {
         Io::Captured => command.stdin(Stdio::null()).stderr(Stdio::piped()),
         Io::Terminal => command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
