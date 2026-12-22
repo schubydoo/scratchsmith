@@ -136,11 +136,13 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. If
-something else puts an entry in the output directory before the copy, or changes a directory before
-the pack fills it, the pack fails. Another user who can write there can still change an entry once it
-is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
-two names is copied twice.
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. The
+pack fails if another user puts an entry in the output directory, or if anything else takes a name
+that the pack copies or changes a directory before the pack fills it. Another user who can write
+there can still change an entry once it is copied, so use a directory that only you can write to. An
+entry of your own, such as a cache of syft with `HOME` set to the output directory, stays there with
+a warning. The SBOM and the scan do not cover it. In a chroot with no `/proc`, a file with two names
+is copied twice.
 
 The pack warns and stages in the output directory itself if that is `$TMPDIR`, if it cannot make the
 private folder, or if one of these does not fit:
@@ -2404,7 +2406,7 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,

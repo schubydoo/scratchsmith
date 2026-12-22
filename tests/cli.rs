@@ -4514,6 +4514,7 @@ fn an_output_directory_that_is_the_tmpdir_is_staged_in_place() {
         assert_eq!(run.status.code(), Some(0), "{case}");
         assert!(said.contains("(it is the output directory)"), "{case}");
         assert!(said.contains("Set TMPDIR to another"), "{case}");
+        assert!(!said.contains("directory in  ("), "{case}");
         assert!(out.join(&bin[1..]).exists(), "{case}");
         let names = std::fs::read_dir(&out).unwrap().flatten();
         let mut hidden = names.filter(|e| e.file_name().as_encoded_bytes().starts_with(b"."));
@@ -4763,27 +4764,133 @@ fn the_timings_count_a_stage_that_ran_out_of_room() {
     }
 }
 
-// TASK-396: no scan and no SBOM saw such a file.
+/// Pack `bin` into `out` in `dir` with an SBOM and a scan. The fake syft runs `script` first.
+fn pack_while(dir: &std::path::Path, script: &str, bin: &str) -> Command {
+    let syft = format!("{script}\n{FAKE_SYFT}");
+    let grype = r#"if [ -n "$GRYPE_DB_CACHE_DIR" ]; then mkdir -p "$GRYPE_DB_CACHE_DIR/6"; fi
+echo '{"matches":[]}'"#;
+    let tools = fake_tools(dir, &[("syft", &syft), ("grype", grype)]);
+    let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    pack.args(["pack", "-n", "-o", "out", "--packages", "none", "--sbom"])
+        .args(["--sbom-file", "sbom.json", "--scan", bin])
+        .current_dir(dir)
+        .env("PATH", tools);
+    pack
+}
+
+// TASK-396: 2.6.5 left such a cache in the tree and exited 0. The staged tree is the same.
 #[test]
-fn a_file_that_something_else_puts_in_the_output_directory_fails_the_pack() {
+fn a_tool_cache_in_the_output_directory_stays_with_a_warning() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let cache = r#"cache=${XDG_CACHE_HOME:-$HOME/.cache}; mkdir -p "$cache"; echo c > "$cache/x""#;
+    for (name, script, var, value, there, shown) in [
+        ("home", cache, "HOME", "out", "out/.cache/x", "out/.cache,"),
+        (
+            "below",
+            cache,
+            "HOME",
+            "out/a/b",
+            "out/a/b/.cache/x",
+            "out/a,",
+        ),
+        ("xdg", cache, "XDG_CACHE_HOME", "out", "out/x", "out/x,"),
+        (
+            "db",
+            "",
+            "GRYPE_DB_CACHE_DIR",
+            "out/db",
+            "out/db/6",
+            "out/db,",
+        ),
+        ("file", "touch out/f", "A", "", "out/f", "out/f,"),
+        ("fifo", "mkfifo out/p", "A", "", "out/p", "out/p,"),
+        ("link", "ln -s /none out/l", "A", "", "out/l", "out/l,"),
+        (
+            "two",
+            "touch out/a out/b out/c",
+            "A",
+            "",
+            "out/c",
+            "out/a and 2 more,",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = pack_while(tmp.path(), script, bin);
+        let out = pack.env(var, tmp.path().join(value)).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        let warning = format!("warning: the pack did not stage {shown}");
+        assert!(said.starts_with(&warning), "{name}: {said}");
+        assert_eq!(said.lines().count(), 1, "{name}: {said}");
+        assert!(tmp.path().join(there).symlink_metadata().is_ok(), "{name}");
+        assert!(tmp.path().join("out").join(&bin[1..]).exists(), "{name}");
+    }
+}
+
+// TASK-396: a file at a name of the tree would change the packed program.
+#[test]
+fn an_entry_at_a_name_that_the_pack_copies_fails_the_pack() {
     let Some(bin) = small_fixture() else {
         skip_required("no id binary to pack");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
-    let syft = format!("{FAKE_SYFT}\ntouch out/theirs");
-    let tools = fake_tools(tmp.path(), &[("syft", &syft)]);
-    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
-        .args(["pack", "-n", "-o", "out", "--packages", "none", "--sbom"])
-        .args(["--sbom-file", "sbom.json", bin])
-        .current_dir(tmp.path())
-        .env("PATH", &tools)
-        .output()
-        .unwrap();
+    let mut pack = pack_while(tmp.path(), "mkdir out/etc; touch out/etc/x out/other", bin);
+    let out = pack.output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
-    assert!(said.contains("something else changed out/theirs"), "{said}");
+    assert!(said.contains("something else changed out/etc "), "{said}");
+    let etc = std::fs::read_dir(tmp.path().join("out/etc")).unwrap();
+    assert_eq!(etc.count(), 1, "the pack wrote into it");
     assert!(tmp.path().join("out").join(&bin[1..]).exists());
+}
+
+// TASK-396: no scan and no SBOM saw the entry of another user. A mount shows one without a second
+// account: `/usr` belongs to the root of the host.
+#[test]
+fn an_entry_of_another_user_in_the_output_directory_fails_the_pack() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let mapped = r#"exec unshare -rm -- "$0" "$@""#;
+    // Here the pack sees each user as 65534, and the outer namespace mounts for it.
+    let unmapped = r#"exec unshare -rm sh -c '
+        (for i in $(seq 99); do [ -e go ] && break; sleep 0.1; done
+        mount --bind /usr out/theirs; touch done) &
+        exec unshare -U -- "$0" "$@"' "$0" "$@""#;
+    let mounted = "touch go; for i in $(seq 99); do [ -e done ] && break; sleep 0.1; done";
+    for (name, wrap, script, code) in [
+        ("mapped", mapped, "mount --bind /usr out/theirs", 1),
+        ("mapped, own", mapped, "", 0),
+        ("unmapped", unmapped, mounted, 1),
+        ("unmapped, own", r#"exec unshare -U -- "$0" "$@""#, "", 0),
+    ] {
+        let mut can = Command::new("unshare");
+        can.args(["-rm", "unshare", "-U", "true"]);
+        if !can.status().is_ok_and(|status| status.success()) {
+            skip_required("no unprivileged user namespace for `unshare`");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = pack_while(tmp.path(), &format!("mkdir out/theirs; {script}"), bin);
+        let mut run = Command::new("sh");
+        run.args(["-c", wrap]).arg(pack.get_program());
+        run.args(pack.get_args()).current_dir(tmp.path());
+        run.envs(pack.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+        let want = if code == 0 {
+            "did not stage out/theirs,"
+        } else {
+            "something else changed out/theirs "
+        };
+        assert!(said.contains(want), "{name}: {said}");
+    }
 }
 
 // TASK-486: records that only the SBOM and the scan read stay in the tree until both are done,

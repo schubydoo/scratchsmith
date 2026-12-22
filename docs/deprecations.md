@@ -796,12 +796,22 @@ the dependable choice is a file path for `--oci-archive`.
 
 Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
 to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
-copies the finished tree into `DIR`. If `DIR` is not empty when the copy starts, or holds an entry
-that the pack is about to copy, it exits `1`. It does the same if a directory that it made is
-replaced, or holds something before its files are in it. `DIR` is empty when the pack starts, so no
-working pack depends on that. With `--sbom` and `HOME=DIR`, syft puts its cache in `DIR`. Through
-2.6.5 the cache stayed in the tree, and now the pack exits `1`: set `HOME` to another directory. A
-change to an entry after its copy is not noticed. The [fallback](#output-staged-in-place) still
+copies the finished tree into `DIR`. It exits `1` in these cases:
+
+- an entry of another user is in `DIR` after the copy
+- an entry is there already at a name that the pack copies
+- a directory that the pack made is replaced, or holds something before its files are in it
+
+`DIR` is empty when the pack starts, so no working pack depends on that, with one exception: a cache
+of syft or grype below such a name, as with `HOME=DIR/etc`. Set it to another directory.
+
+Any other entry of your own user stays in `DIR`, with a warning. The usual cause is a cache that syft
+or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
+cache setting points into `DIR`. The SBOM and the scan do not cover such an entry. Another user who
+can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
+the same warning. It changes nothing in the tree that the pack staged.
+
+A change to an entry after its copy is not noticed. The [fallback](#output-staged-in-place) still
 stages in `DIR`.
 
 </details>

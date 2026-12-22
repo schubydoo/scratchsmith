@@ -1346,7 +1346,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     let staged = output.private_dir().and_then(|work| {
         let dest = work.path().join("rootfs");
         let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
-            // Nothing is in the output directory yet, and the private one goes away here.
+            // The pack put nothing in the output directory yet, and the private one goes away here.
             Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
         };
@@ -1359,12 +1359,15 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         let filled = if dest.exists() {
             output.fill(&dest)
         } else {
-            Ok(())
+            Ok(None)
         };
+        if let Ok(Some(warning)) = &filled {
+            crate::stderr::line(format_args!("warning: {warning}"));
+        }
         if let Ok(common) = &mut common {
             common.clock.timings.stage_ms += millis(copying);
         }
-        Ok(common.and_then(|common| filled.map(|()| common)))
+        Ok(common.and_then(|common| filled.map(|_| common)))
     });
     let mut common = match staged {
         Ok(common) => common?,

@@ -85,31 +85,71 @@ impl<'a> Output<'a> {
         Ok(())
     }
 
-    /// Copy the staged tree at `rootfs` into the directory. An entry that is there already is an
-    /// error, after the rest is copied.
-    pub(super) fn fill(&self, rootfs: &Path) -> Result<()> {
+    /// Copy the staged tree at `rootfs` into the directory. An entry of another user, or one at a
+    /// name that the copy needs, is an error, after the rest is copied. Any other entry stays, and
+    /// comes back as a warning.
+    pub(super) fn fill(&self, rootfs: &Path) -> Result<Option<String>> {
         let mut copy = TreeCopy {
             out: self,
-            clash: self.first_entry()?,
+            clash: None,
+            owner: None,
             linked: HashMap::new(),
         };
         copy.tree(rootfs)?;
-        if let Some(clash) = copy.clash {
+        let (own, foreign) = self.unstaged(rootfs, copy.owner)?;
+        if let Some(clash) = copy.clash.or(foreign) {
             bail!(
                 "something else changed {} while the pack ran. Choose an output directory that \
                  nothing else writes to",
                 printable(&self.path.join(clash))
             );
         }
-        Ok(())
+        let Some(first) = own.first() else {
+            return Ok(None);
+        };
+        let more = match own.len() - 1 {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        Ok(Some(format!(
+            "the pack did not stage {}{more}, so the SBOM and the scan do not cover it. The \
+             likely cause is a cache of syft or grype, because HOME, XDG_CACHE_HOME or another \
+             cache setting points into {}. Set it to another directory",
+            printable(&self.path.join(first)),
+            printable(self.path)
+        )))
     }
 
-    // An entry that something else made in the directory since `open` found it empty.
-    fn first_entry(&self) -> Result<Option<PathBuf>> {
-        let names = names_in(&self.dir).map_err(std::io::Error::from);
-        let names = names.with_context(|| format!("reading {}", printable(self.path)))?;
-        let first = names.first().map(|name| OsStr::from_bytes(name.to_bytes()));
-        Ok(first.map(PathBuf::from))
+    // The entries in the directory that are not in `rootfs`: those of this user, such as the cache
+    // of a tool that the pack ran, and the first of another user. The copy goes by neither, so one
+    // that is swapped after this look changes only the message. `owner` is this user, as the file
+    // system shows it.
+    fn unstaged(
+        &self,
+        rootfs: &Path,
+        owner: Option<u32>,
+    ) -> Result<(Vec<PathBuf>, Option<PathBuf>)> {
+        let reading = |dir: &Path| format!("reading {}", printable(dir));
+        let io = std::io::Error::from;
+        let staged = open_dir(rustix::fs::CWD, rootfs, OFlags::NOFOLLOW).and_then(|d| names_in(&d));
+        let staged = staged.map_err(io).with_context(|| reading(rootfs))?;
+        let there = names_in(&self.dir).map_err(io);
+        let (mut own, mut foreign) = (Vec::new(), None);
+        for name in there.with_context(|| reading(self.path))? {
+            if staged.binary_search(&name).is_ok() {
+                continue;
+            }
+            let at = PathBuf::from(OsStr::from_bytes(name.to_bytes()));
+            match is_own(&self.dir, &name, owner) {
+                Ok(true) => own.push(at),
+                // Gone again.
+                Err(Errno::NOENT) => {}
+                Ok(false) | Err(_) => {
+                    foreign.get_or_insert(at);
+                }
+            }
+        }
+        Ok((own, foreign))
     }
 
     /// `err` with a file of `rootfs` named in the output directory, where the partial tree goes.
@@ -130,7 +170,12 @@ impl<'a> Output<'a> {
     /// `tools` says whether it asks for `room_for_tools`. The room in the hint is enough for each check
     /// of the next run.
     pub(super) fn in_place_warning(&self, why: &anyhow::Error, tools: bool) -> String {
-        let temp = printable(&std::env::temp_dir());
+        let mut temp = std::env::temp_dir();
+        // An empty `$TMPDIR` is the current directory.
+        if temp.as_os_str().is_empty() {
+            temp = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        }
+        let temp = printable(&temp);
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
         let reason = if is_tool_failure(why) {
@@ -459,6 +504,9 @@ struct TreeCopy<'a> {
     out: &'a Output<'a>,
     /// The first path that something else made or replaced.
     clash: Option<PathBuf>,
+    /// The owner of the files that the copy makes. A network file system can show another one than
+    /// the user of this process.
+    owner: Option<u32>,
     /// The first copy of each staged file that has more than one name, with its own id.
     linked: HashMap<FileId, (PathBuf, FileId)>,
 }
@@ -562,6 +610,9 @@ impl TreeCopy<'_> {
                 let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
                 let new = rustix::fs::openat(to, name, flags, Mode::RUSR | Mode::WUSR)?;
                 let mut new = File::from(new);
+                if self.owner.is_none() {
+                    self.owner = Some(rustix::fs::fstat(&new)?.st_uid);
+                }
                 std::io::copy(&mut &from, &mut new)?;
                 rustix::fs::fchmod(&new, mode)?;
                 if stat.st_nlink > 1 {
@@ -630,6 +681,21 @@ fn is_empty(dir: &OwnedFd) -> rustix::io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+// Whether the entry `name` of `dir` belongs to `owner`, this user. No link is followed.
+fn is_own(dir: &OwnedFd, name: &CStr, owner: Option<u32>) -> rustix::io::Result<bool> {
+    // In a user namespace, each user without a mapping shows as this one.
+    const UNMAPPED: u32 = 65534;
+    if Some(rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_uid) != owner {
+        return Ok(false);
+    }
+    if rustix::process::geteuid().as_raw() != UNMAPPED {
+        return Ok(true);
+    }
+    // The kernel compares the real owner before it grants NOATIME.
+    let flags = OFlags::NOATIME | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    Ok(rustix::fs::openat(dir, name, flags, Mode::empty()).is_ok())
 }
 
 // The names in `dir`, sorted.
@@ -765,6 +831,19 @@ mod tests {
         std::fs::write(tmp.path().join("file"), "x").unwrap();
         assert!(!is_out_of_room(&crate::error::tool_failed(said())));
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    // Over NFS or 9p, the files of root can show another owner.
+    #[test]
+    fn an_entry_is_judged_by_the_owner_of_the_copied_files() {
+        let (_tmp, out, _) = base();
+        symlink("/none", out.join("link")).unwrap();
+        let dir = open_dir(rustix::fs::CWD, &out, OFlags::empty()).unwrap();
+        let me = rustix::process::geteuid().as_raw();
+        assert_eq!(is_own(&dir, c"link", Some(me)), Ok(true));
+        assert_eq!(is_own(&dir, c"link", Some(me + 1)), Ok(false));
+        assert_eq!(is_own(&dir, c"link", None), Ok(false));
+        assert_eq!(is_own(&dir, c"gone", Some(me)), Err(Errno::NOENT));
     }
 
     #[test]

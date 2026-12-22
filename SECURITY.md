@@ -63,7 +63,8 @@ Report security-relevant behavior such as the following:
 - Another local user can read the staged files of a pack before they are in the `--output`
   directory.
 - Another local user who can write to the `--output` directory makes the pack write outside it, or
-  changes what the SBOM and the scan read, with no warning that the pack stages in it.
+  changes what the SBOM and the scan read, with no warning that the pack stages in it. An entry of
+  your own that they place there gives only a warning that the SBOM and the scan do not cover it.
 
 `pack go` downloads a module and runs the host's `go install` on it, so it runs the Go
 toolchain on code you named, as you. Only `--cgo-confine` limits that build. Report any of
