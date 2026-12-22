@@ -172,6 +172,8 @@ A change that breaks one of these is wrong, even with every test green:
    workflow needs a `setup-rust-toolchain` step with the same value.
    `scripts/check_rust_toolchains.py` fails on another value, but it cannot see a job that runs
    cargo with no such step, on the Rust of the runner.
+   A new file under `src/` needs a component in `codecov.yml`, which
+   `scripts/check_codecov_components.py` checks.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark
    the PR ready for review to start the rest of CI.
