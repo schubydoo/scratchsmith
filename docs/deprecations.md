@@ -184,7 +184,8 @@ In GitHub Actions, scratchsmith checks an archive that it writes to `/dev/stdout
 (see [An archive on a stream in GitHub Actions](usage.md#an-archive-on-a-stream-in-github-actions)).
 After `3>&1`, `/dev/fd/3` leads to the same stream but skips that check. If the stream is the
 runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
-the pack writes the archive as before, and then prints the warning.
+the pack writes the archive as before, and then prints the warning on standard error. After `3>&2`,
+that is the same stream, so it holds the archive and then the warning.
 
 </details>
 
@@ -711,13 +712,13 @@ the filter changes, and the pack fails with exit `1`. No working image depends o
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.
 
-Before an archive to any stream but `/dev/null`, the filter writes out the text that came before it.
-A process that scratchsmith started can still hold the stream open. The filter can then get text
-from that process, or get no text and write none for 5 seconds. Then the pack warns and writes the
-archive. If that process writes to the stream while the archive goes out, the pack fails with exit
-`1`. Otherwise it exits `0`. In every earlier release, such text went into the middle of the
-archive, so that archive was always broken too. In GitHub Actions, the dependable choice is a file
-path for `--oci-archive`.
+Before such an archive, the filter writes out the text that came before it, unless the stream goes
+to `/dev/null`. A process that scratchsmith started can still hold the stream open. The filter can
+then get text from that process, or get no text and write none for 5 seconds. Then the pack warns
+and writes the archive. If that process writes to the stream while the archive goes out, the pack
+fails with exit `1`. Otherwise it exits `0`. In every earlier release, such text went into the
+middle of the archive, so that archive was always broken too. In GitHub Actions, the dependable
+choice is a file path for `--oci-archive`.
 
 </details>
 

@@ -30,7 +30,8 @@
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
-/// - `mkfifo` ships in `coreutils`, which is `Essential: yes`.
+/// - `mkfifo` ships in `coreutils`, which is `Essential: yes`. So does an `env` that knows
+///   `--default-signal` (8.31), which the interrupt tests in `src/proc.rs` need.
 /// - `setsid` ships in `util-linux`, which is `Essential: yes`.
 /// - `ci.yml` installs `gcc-aarch64-linux-gnu` and `qemu-user` in both suite jobs, for
 ///   `tests/cross_arch.rs`.
