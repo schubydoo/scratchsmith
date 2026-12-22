@@ -57,7 +57,7 @@
 ///   and a skip there takes 2 s.
 /// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
 ///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
-///   `src/lint.rs` and `src/resolver.rs` rely on.
+///   `src/lint.rs` and `src/resolver/tests.rs` rely on.
 /// - The runner's user has few pipes, below `pipe-user-pages-soft`, so a new pipe has the default
 ///   16 pages, which the slow-reader tests in `src/actions.rs` need.
 ///
