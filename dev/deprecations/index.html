@@ -544,7 +544,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped or written in place while pack runs
+        A binary, library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -1203,7 +1203,7 @@
   <a href="#a-library-loader-or-included-file-swapped-while-pack-runs" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A library, loader or included file swapped or written in place while pack runs
+        A binary, library, loader or included file swapped or written in place while pack runs
       
     </span>
   </a>
@@ -1788,17 +1788,23 @@ Through 2.5.0, <code>pack</code> followed the link and staged the file. Now <cod
 that is not an ELF and exits <code>1</code>. glibc cannot load such a module, so name lookups through it
 never worked. <code>pack</code> also takes the NSS directory only from glibc's own <code>libc.so.6</code>. Through
 2.5.0, any library whose name began with <code>libc.so</code> could name it.</p>
-<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
+<h3 id="a-library-loader-or-included-file-swapped-while-pack-runs">A binary, library, loader or included file swapped or written in place while <code>pack</code> runs<a class="headerlink" href="#a-library-loader-or-included-file-swapped-while-pack-runs" title="Permanent link">&para;</a></h3>
 <p><code>pack</code> read each library, the loader and each <code>--include</code>d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
 that path between the two reads shipped the file it named.</p>
 <p>Held open: now <code>pack</code> holds each library, each <code>--include</code>d file and the loader open from the
 first read and copies that open file, so a swap at the path changes nothing. An NSS module that
 is also one of those libraries, such as <code>libresolv.so.2</code>, is copied from the same open file.</p>
-<p>Past 256 files: past 256 files held open at once, <code>pack</code> keeps the SHA-256 of each file it reads
-instead. It refuses a copy whose bytes differ, with exit <code>1</code>. Any other NSS module is copied from
-the file that its check read. Its copy must match the hash of that read, so a change in place is
-refused the same way.</p>
+<p>The binary: through 2.6.4, <code>pack</code> read the binary and each <code>--add-binary</code> file again by its path
+for each check and for the copy. A file swapped in after the first read could ship without the
+libraries it needs, and <code>pack</code> exited <code>0</code>. Now one read serves the checks and the copy, and <code>pack</code>
+holds the file open, as it does a library. A file that the command names twice, such as the binary
+also given as <code>--add-binary</code>, can get a read for each. <code>pack</code> also refuses a file that was written
+in place after its read, by the same check as below.</p>
+<p>Past 256 files: past 256 files held open at once, or fewer under a low <code>ulimit -n</code>, <code>pack</code> keeps
+the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit <code>1</code>.
+Any other NSS module is copied from the file that its check read. Its copy must match the hash of
+that read, so a change in place is refused the same way.</p>
 <p>Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
 the copy. Now, when the number of bytes it copied or the file's modification time differs
@@ -2215,8 +2221,8 @@ with exit <code>1</code>. The read uses the kernel's <code>openat2</code> call. 
 seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1, that walk
 dropped a <code>.</code> part and a trailing <code>/</code> in a link value. Since 2.6.2, it reads them as the kernel
 does, so a link such as <code>lib -&gt; libc.so.6/</code> now fails, as with <code>openat2</code>. As in 2.6.0, the
-stager copies the file that read held open. Past 256 held files it opens the path again inside
-the root, and it refuses a copy whose SHA-256 differs from the read. The stager's other reads
+stager copies the file that read held open. Past 256 held files, or fewer under a low
+<code>ulimit -n</code>, it opens the path again inside the root, and it refuses a copy whose SHA-256 differs from the read. The stager's other reads
 under the root stay inside it too: the NSS modules, the locale files, the loader's check of its
 machine and each <code>--add-file</code> source. Since 2.6.2, so does the read of an <code>--add-file</code> link that
 <code>--symlinks</code> keeps. Each of these swaps needs someone else who can write the root while <code>pack</code>

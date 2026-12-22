@@ -1778,6 +1778,14 @@ that is not there, or the archive and directory of <code>unpack</code>. The esca
 <code>--format json</code> holds the same escaped text, so a script that matches a path in a warning must
 match the escaped form. The text report also escapes any whole warning line that still holds a
 character that breaks or reorders a line.</p>
+<p>The text reports, such as those of <code>pack</code>, <code>index</code>, <code>unpack</code> and <code>verify</code>, escape a path, a
+reference, an identity or an issuer only when it holds such a character. So do the errors about a
+<code>--locale</code> name, a size, an identity pattern, a profile, a required or denied library, or an
+<code>--add-file</code> or <code>--add-binary</code> value that is not a valid <code>SRC:DST</code>. Without such a character, these
+show the value as you typed it, a quote or a backslash included. An error about the file itself,
+such as one that cannot be read, escapes its path as in the list above. So does the error about a
+<code>locale</code> in the config file that is a path and not a name. An error from the command-line parser
+itself, such as one for an unknown flag, shows your text unescaped.</p>
 <p><code>--scan</code> has grype scan the packed files, with or without <code>--sbom</code>. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an <code>--sbom</code>

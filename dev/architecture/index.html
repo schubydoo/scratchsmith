@@ -862,24 +862,28 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   it stages. It must be at its real path, a regular file, and a shared object of libc's class
   and machine. That is stricter than a library. A library of another class or machine stages
   with a note.</li>
-<li>Swap protection: the resolver keeps each library, each <code>--include</code>d file and the loader open
-  from its first read. The stager copies that open file, so a file swapped in at the path
-  afterwards does not ship. A write in place still reaches the open file. So the copy must have
-  as many bytes as the first read, and the file must keep the same modification time, or the
-  pack fails. That check misses three writes: a rewrite to the same length within the
-  granularity of the modification time, a writer that sets the modification time back, and a
-  write through a shared memory map whose time update has not landed yet. The resolver holds at
-  most 256 files open at once, across the whole pack. That is well under the usual limit of 1024
-  open files. Past it, the resolver keeps the SHA-256 of the bytes it read, and the staged copy
-  must have the same bytes. An NSS module that is also one of those libraries copies from the
-  same open file. Any other NSS module copies from the file that its check read, and the copy
-  must match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is
-  a file that was not a regular file at its first read. It must still be the kind of ELF that
-  was read first. Under <code>--sysroot</code>, each of the stager's opens of a file in the root stays
-  inside the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the
-  glibc version check also use what the resolver read of each library. The glibc version check
-  uses its read of the loader too. So a library or loader swapped in at its path does not change
-  what they judge.</li>
+<li>Swap protection: <code>pack</code> reads the binary once, and an added file once for each <code>--add-binary</code>
+  that names it. The resolver reads each library, each <code>--include</code>d file and the loader. Each of
+  these files stays open from its first read. The stager copies that open file, so a file
+  swapped in at the path afterwards does not ship. A write in place still reaches the open file.
+  So the copy must have as many bytes as the first read, and the file must keep the same
+  modification time, or the pack fails. That check misses three writes: a rewrite to the same
+  length within the granularity of the modification time, a writer that sets the modification
+  time back, and a write through a shared memory map whose time update has not landed yet. At
+  most 256 files are held open at once, across the whole pack. That is well under the usual
+  limit of 1024 open files. Under a lower limit (<code>ulimit -n</code>), at most half of that limit are
+  held. <code>pack</code> also keeps 64 back for the rest of its work, so a limit of 64 or less holds none.
+  Past that count, <code>pack</code> keeps the SHA-256 of the bytes it read, and the staged copy must
+  have the same bytes. An NSS module that is also one of those libraries copies from the same
+  open file. Any other NSS module copies from the file that its check read, and the copy must
+  match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is a
+  file that was not a regular file at its first read. It must still be the kind of ELF that was
+  read first. Under <code>--sysroot</code>, each of the stager's opens of a file in the root stays inside
+  the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the glibc
+  version check also use what the resolver read of each library. The glibc version check uses
+  its read of the loader too. That check and the libc check use the one read of the binary and
+  of each <code>--add-binary</code> file. So a file swapped in at one of these paths does not change what
+  they judge.</li>
 <li>Soname check: the host's <code>ldconfig</code> writes the cache for a binary of the host's
   architecture. It names a link after each library's soname. So before it runs, Scratchsmith
   checks every ELF in the tree. It refuses one whose soname has a <code>..</code> part. It also refuses
