@@ -1510,7 +1510,8 @@ func main() {
     // A user reads in docs/usage.md what a confined build gets, and which Go settings it does not.
     #[test]
     fn the_docs_list_what_a_confined_build_gets() {
-        // Those that `confine_build` sets itself.
+        // Those of the second list that `confine_build` sets itself. It also sets `GOTOOLCHAIN`
+        // and `CCACHE_DISABLE`, which that list leaves out.
         const REPLACED: [&str; 8] = [
             "GOCACHE",
             "GOCACHEPROG",
