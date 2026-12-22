@@ -105,10 +105,33 @@ jobs:
               echo "::warning::$branch has commits that rustsec-autofix.yml did not write; leaving it alone."
             fi
           fi
+          # An earlier run of the PR may have turned auto-merge on. A failed lookup or call must
+          # stop the step, or the PR could still merge by itself.
+          disable_auto_merge() {
+            local auto
+            if ! auto="$(gh pr view --repo "$GITHUB_REPOSITORY" "$existing" --json autoMergeRequest \
+              --jq '.autoMergeRequest != null')"; then
+              echo "::error::could not read whether PR $existing auto-merges; turn auto-merge off by hand."
+              exit 1
+            fi
+            case "$auto" in
+              true) gh pr merge --repo "$GITHUB_REPOSITORY" "$existing" --disable-auto ;;
+              false) ;;
+              *)
+                echo "::error::unexpected auto-merge state for PR $existing; turn auto-merge off by hand."
+                exit 1
+                ;;
+            esac
+          }
           if git diff --quiet -- Cargo.lock; then
             held="$(jq -r '.held | length' "$RUNNER_TEMP/rustsec/summary.json")"
             if [ "$held" != 0 ]; then
-              echo "A yank fix is held for the minimum release age; leaving any open PR alone."
+              # The open PR stays, but it must not merge by itself: main needs only the yank fix
+              # now, and that fix waits for a person.
+              echo "A yank fix is held for the minimum release age; an open PR stays open, with auto-merge off."
+              if [ -n "$existing" ] && [ "$owned" = true ]; then
+                disable_auto_merge
+              fi
               exit 0
             fi
             echo "Lockfiles already clean of fixable advisories and yanks."
@@ -141,10 +164,20 @@ jobs:
           fragment="$(git diff --cached --name-only -- .changeset/)"
           git commit -m "$title"
           # Each run makes a new commit, so its SHA changes even when the files do not. A
-          # push of the same tree would start a full CI run on the open PR for nothing.
+          # push of the same tree would start a full CI run on the open PR for nothing. Leave
+          # auto-merge as it is: a person may have turned it on after a review of this tree.
           if [ -n "$existing" ] && [ -n "$remote_head" ] && git diff --quiet "$remote_head" HEAD; then
             echo "PR $existing already has these lockfiles. Nothing to push."
             exit 0
+          fi
+          # A yank-driven update never auto-merges: a crate's publisher can yank a version
+          # at will, and so pick when this job moves the lockfile onto a release no one has
+          # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships.
+          # Turn auto-merge off before the push, so that a failure here pushes nothing. After
+          # a push, the next run would stop at the check above and never get here.
+          auto_merge="$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")"
+          if [ -n "$existing" ] && [ "$auto_merge" != true ]; then
+            disable_auto_merge
           fi
           git push --force-with-lease="$lease" "$remote" "HEAD:${branch}"
           if [ -z "$existing" ]; then
@@ -165,26 +198,7 @@ jobs:
             gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog ||
               echo "::warning::could not add the no-changelog label to PR $pr"
           fi
-          # A yank-driven update never auto-merges: a crate's publisher can yank a version
-          # at will, and so pick when this job moves the lockfile onto a release no one has
-          # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships. An
-          # earlier run of this PR may have turned auto-merge on, so turn it off. A failed
-          # lookup or call must stop the step, or the PR could still merge by
-          # itself.
-          if [ "$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")" != true ]; then
-            if ! auto="$(gh pr view --repo "$GITHUB_REPOSITORY" "$pr" --json autoMergeRequest \
-              --jq '.autoMergeRequest != null')"; then
-              echo "::error::could not read whether PR $pr auto-merges; turn auto-merge off by hand."
-              exit 1
-            fi
-            case "$auto" in
-              true) gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --disable-auto ;;
-              false) ;;
-              *)
-                echo "::error::unexpected auto-merge state for PR $pr; turn auto-merge off by hand."
-                exit 1
-                ;;
-            esac
+          if [ "$auto_merge" != true ]; then
             echo "::notice::PR $pr fixes only yanked or fuzz-only crates, so it waits for a person to merge it."
             exit 0
           fi
