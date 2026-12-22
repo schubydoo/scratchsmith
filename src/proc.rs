@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Run `command` until it exits or `limit` passes. `what` names it in messages, and `hint` says
@@ -31,10 +31,18 @@ pub fn run_streaming(
         Output::Hook => {
             crate::actions::hook_output().context("making a pipe for the hook's output")?
         }
-        Output::Step => None,
+        Output::Step | Output::Private => None,
+    };
+    // Dropped on every way out, which waits for the rest of the step's output.
+    let relay = match output {
+        Output::Private => Some(Relay::start().context("starting the copy of the step's output")?),
+        Output::Step | Output::Hook => None,
     };
     if let Some(pipe) = &hook_output {
         let (out, err) = pipe.stdio().context("duplicating the hook's pipe")?;
+        command.stdout(out).stderr(err);
+    } else if let Some(relay) = &relay {
+        let (out, err) = relay.stdio().context("duplicating the step's pipe")?;
         command.stdout(out).stderr(err);
     } else {
         let stderr = std::io::stderr()
@@ -71,6 +79,149 @@ pub enum Output {
     Hook,
     /// Any other step: scratchsmith's own filter, which rewrites every workflow command.
     Step,
+    /// As `Step`, for a step that must not read what else is on scratchsmith's stderr. It gets a
+    /// pipe of its own: a process can open its stdout or stderr again through /proc/self/fd, and
+    /// read there what a pipe or a memfd still holds.
+    Private,
+}
+
+// The pipe of an `Output::Private` step, with a thread that copies it to scratchsmith's stderr.
+struct Relay {
+    writer: std::io::PipeWriter,
+    state: Arc<RelayState>,
+    copier: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct RelayState {
+    // The step has ended, so all its output is in the pipe.
+    step_ended: AtomicBool,
+    copied: AtomicBool,
+}
+
+// The relays that still copy, for `end_by`.
+static RELAYS: Mutex<Vec<Arc<RelayState>>> = Mutex::new(Vec::new());
+
+fn relays() -> MutexGuard<'static, Vec<Arc<RelayState>>> {
+    RELAYS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Relay {
+    fn start() -> std::io::Result<Self> {
+        let (reader, writer) = std::io::pipe()?;
+        // What the step leaves running can take text out of the pipe between a look and a read.
+        rustix::io::ioctl_fionbio(&reader, true)?;
+        let state = Arc::new(RelayState::default());
+        let shared = Arc::clone(&state);
+        // Must not read the environment: see the thread rule on `registry::registry_clients`.
+        let copier = std::thread::Builder::new()
+            .name("relay".into())
+            .spawn(move || {
+                copy_step_output(reader, &mut std::io::stderr(), &shared.step_ended);
+                shared.copied.store(true, Ordering::SeqCst);
+            })?;
+        relays().push(Arc::clone(&state));
+        Ok(Self {
+            writer,
+            state,
+            copier: Some(copier),
+        })
+    }
+
+    fn stdio(&self) -> std::io::Result<(Stdio, Stdio)> {
+        Ok((
+            self.writer.try_clone()?.into(),
+            self.writer.try_clone()?.into(),
+        ))
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.state.step_ended.store(true, Ordering::SeqCst);
+        if let Some(copier) = self.copier.take() {
+            let _ = copier.join();
+        }
+        relays().retain(|state| !Arc::ptr_eq(state, &self.state));
+        // As in `AtSignal`: the exit is the signal's, not one of scratchsmith's own.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            park();
+        }
+    }
+}
+
+// Copy `pipe` to `to` until its end. Once `step_ended` is set, copy only what the pipe holds then:
+// later text is from a process that the step left running, which could hold the pipe for good. A
+// failed write loses its text and stops nothing (decision-128).
+fn copy_step_output(
+    mut pipe: std::io::PipeReader,
+    to: &mut (impl std::io::Write + AsFd),
+    step_ended: &AtomicBool,
+) {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use std::io::Read as _;
+    let tick = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    let mut chunk = [0u8; 8192];
+    let mut left = None;
+    loop {
+        if left.is_none() && step_ended.load(Ordering::SeqCst) {
+            left = Some(rustix::io::ioctl_fionread(&pipe).unwrap_or(0));
+        }
+        let most = left.map_or(chunk.len(), |left| {
+            usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()))
+        });
+        if most == 0 {
+            return;
+        }
+        let _ = poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&tick));
+        match pipe.read(&mut chunk[..most]) {
+            Ok(0) => return,
+            Ok(len) => {
+                write_waiting(to, &chunk[..len]);
+                left = left.map(|left| left - len as u64);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && left.is_none() => {}
+            Err(_) => return,
+        }
+    }
+}
+
+// `write_all` that waits for a slow reader when `to` is non-blocking, as a stderr that scratchsmith
+// inherits can be. The wait has no limit, as a blocking stderr has none: `drain_relays` bounds it
+// at a signal.
+fn write_waiting(to: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) {
+    use rustix::event::{poll, PollFd, PollFlags};
+    while !bytes.is_empty() {
+        match to.write(bytes) {
+            Ok(0) => return,
+            Ok(len) => bytes = &bytes[len..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut room = [PollFd::new(to, PollFlags::OUT)];
+                if rustix::io::retry_on_intr(|| poll(&mut room, None)).is_err() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+// Wait until each relay has copied what its ended step wrote, for `GRACE` at most: the reader of
+// scratchsmith's stderr can be stuck.
+fn drain_relays() {
+    let relays = relays().clone();
+    for relay in &relays {
+        relay.step_ended.store(true, Ordering::SeqCst);
+    }
+    let until = Instant::now() + GRACE;
+    while Instant::now() < until && relays.iter().any(|r| !r.copied.load(Ordering::SeqCst)) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Start `command`'s child in a process group of its own, so `wait_within` can stop it and every
@@ -365,8 +516,8 @@ fn printed(command: &[String], until: Instant) -> bool {
 }
 
 // Pass `signal` on to each watched child and its group, give them `GRACE` to end, kill what is
-// left, run the `AtSignal` commands, then end scratchsmith by `signal`, so the exit status is the
-// one it had with no handler.
+// left, copy the rest of a private step's output, run the `AtSignal` commands, then end
+// scratchsmith by `signal`, so the exit status is the one it had with no handler.
 fn end_by(signal: i32) -> ! {
     let signalled = {
         let watched = watched();
@@ -391,6 +542,7 @@ fn end_by(signal: i32) -> ! {
     for &pid in signalled.iter().filter(|&&pid| alive(pid)) {
         send(pid, rustix::process::Signal::KILL, true);
     }
+    drain_relays();
     let commands = at_signal().clone();
     for command in &commands {
         run_at_signal(command);
@@ -752,35 +904,76 @@ pub(crate) mod tests {
 
     #[test]
     fn the_limit_kills_the_whole_group() {
-        // The shell starts a grandchild that would outlive a kill of the shell alone. It writes
-        // its pid first, so the test can check that it is gone.
-        let dir = tempfile::tempdir().unwrap();
-        let pidfile = dir.path().join("pid");
-        let script = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+        for output in [Output::Step, Output::Private] {
+            // The shell starts a grandchild that would outlive a kill of the shell alone. It
+            // writes its pid first, so the test can check that it is gone.
+            let dir = tempfile::tempdir().unwrap();
+            let pidfile = dir.path().join("pid");
+            let script = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+            let started = Instant::now();
+            let err = run_streaming(
+                Command::new("sh").args(["-c", &script]),
+                "the step",
+                "",
+                Duration::from_secs(1),
+                output,
+            )
+            .unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(20), "{output:?}");
+            assert_eq!(
+                err.to_string(),
+                "the step did not finish within 1 second, so scratchsmith stopped it and every \
+                 process in its process group"
+            );
+            let pid: i32 = std::fs::read_to_string(&pidfile)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                crate::test_support::ended(pid),
+                "{output:?}: the grandchild {pid} is still running"
+            );
+        }
+    }
+
+    // A process that a step left running holds the step's pipe, and scratchsmith goes on.
+    #[test]
+    fn a_process_left_running_does_not_hold_up_a_private_step() {
         let started = Instant::now();
-        let err = run_streaming(
-            Command::new("sh").args(["-c", &script]),
+        let status = run_streaming(
+            Command::new("sh").args(["-c", "sleep 20 &"]),
             "the step",
             "",
-            Duration::from_secs(1),
-            Output::Step,
-        )
-        .unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(20));
-        assert_eq!(
-            err.to_string(),
-            "the step did not finish within 1 second, so scratchsmith stopped it and every \
-             process in its process group"
+            Duration::from_secs(60),
+            Output::Private,
         );
-        let pid: i32 = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(
-            crate::test_support::ended(pid),
-            "the grandchild {pid} is still running"
-        );
+        assert!(status.unwrap().success());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_output_of_an_ended_step_is_copied_whole() {
+        // Also to a non-blocking stderr whose reader is slow.
+        for non_blocking in [false, true] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            rustix::io::ioctl_fionbio(&reader, true).unwrap();
+            let (mut stderr, mut to, page) = crate::test_support::one_page_pipe();
+            rustix::io::ioctl_fionbio(&to, non_blocking).unwrap();
+            // In two pages, which every pipe holds.
+            let text: Vec<u8> = (0..251).cycle().take(page + page / 2).collect();
+            std::io::Write::write_all(&mut writer, &text).unwrap();
+            let copy = std::thread::spawn(move || {
+                copy_step_output(reader, &mut to, &AtomicBool::new(true));
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let mut copied = Vec::new();
+            std::io::Read::read_to_end(&mut stderr, &mut copied).unwrap();
+            copy.join().unwrap();
+            assert!(copied == text, "{non_blocking}: {} bytes", copied.len());
+            // The step's pipe had no end: this writer still held it.
+            drop(writer);
+        }
     }
 
     #[test]
@@ -1269,6 +1462,7 @@ pub(crate) mod tests {
         let output = match std::env::var(FILTER_STAND_IN).as_deref() {
             Ok("hook") => Output::Hook,
             Ok("step") => Output::Step,
+            Ok("private") => Output::Private,
             _ => return,
         };
         let routed = crate::actions::route_if_actions().expect("the output is not routed");
@@ -1290,6 +1484,7 @@ pub(crate) mod tests {
         for (variant, want) in [
             ("hook", "::add-mask::scratchsmith-test-mask"),
             ("step", ":\\u003aadd-mask::scratchsmith-test-mask"),
+            ("private", ":\\u003aadd-mask::scratchsmith-test-mask"),
         ] {
             let out = crate::test_support::rerun(
                 "proc::tests::streams_a_mask",

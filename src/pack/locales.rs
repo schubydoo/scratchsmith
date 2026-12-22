@@ -1,5 +1,7 @@
 //! The locale warning: whether the image environment selects a locale that the pack staged.
 
+use crate::display::escape_if_line_breaking;
+
 // glibc reads LC_ALL first, then each per-category LC_*, then LANG, so any of the three
 // selects a locale.
 fn locale_selectors(env: &[String]) -> Vec<&str> {
@@ -41,8 +43,9 @@ pub(super) fn locale_env_warning(locales: &[String], env: &[String]) -> Option<S
     if selectors.is_empty() {
         return Some(format!(
             "staged {} locale(s), but the image sets no LANG, LC_ALL or LC_* entry, so the \
-             binary runs in the C locale. Add --env LANG={first}",
-            locales.len()
+             binary runs in the C locale. Add --env LANG={}",
+            locales.len(),
+            escape_if_line_breaking(first)
         ));
     }
     let staged: Vec<String> = locales.iter().map(|l| normalize_locale(l)).collect();
@@ -58,8 +61,8 @@ pub(super) fn locale_env_warning(locales: &[String], env: &[String]) -> Option<S
         format!(
             "the image selects {}, which the pack did not stage, so glibc falls back to the C \
              locale there. Staged: {}",
-            missing.join(", "),
-            locales.join(", ")
+            escape_if_line_breaking(&missing.join(", ")),
+            escape_if_line_breaking(&locales.join(", "))
         )
     })
 }
@@ -94,6 +97,17 @@ mod tests {
         assert!(locale_warning(&["LANG=en_us.utf8"]).is_none());
         // An empty value selects nothing, so it reads as no selector at all.
         assert!(locale_warning(&["LANG="]).is_some());
+    }
+
+    // TASK-740: the JSON report holds a warning as it is here.
+    #[test]
+    fn a_locale_name_is_escaped_in_the_warnings() {
+        let warning = |env: &[String]| locale_env_warning(&["a\n\u{202e}b".into()], env).unwrap();
+        let none = warning(&[]);
+        assert!(none.ends_with(r"--env LANG=a\n\u{202e}b"), "{none:?}");
+        let other = warning(&["LANG=c\u{1b}d".into()]);
+        assert!(other.contains(r"selects c\u{1b}d, which"), "{other:?}");
+        assert!(other.ends_with(r"Staged: a\n\u{202e}b"), "{other:?}");
     }
 
     #[test]

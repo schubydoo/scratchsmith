@@ -144,6 +144,9 @@ If it cannot make the private folder, or the folder runs out of room, the pack w
 the output directory itself. This is [deprecated](deprecations.md#output-staged-in-place) when
 another user can change that directory.
 
+To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
+loader can miss a library found through `$ORIGIN`.
+
 ### Write an OCI archive
 
 Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
@@ -523,11 +526,15 @@ A static ELF, or a shared library, names no interpreter, so the interpreter chec
 `$ORIGIN` in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the program's directory in the image. So the pack fails when a
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
-to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
-`--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
-without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
-`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
+that it accepts. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
+`--add-binary DIR/opt/tool:/opt/tool`. It is the path with the prefix if the image can load a
+library only from there, which can happen with an entry such as `/x/$ORIGIN/lib`. It is also that
+path if a needed name with `$ORIGIN` does not start with `$ORIGIN/` or has another token.
+
+This check accepts the path with the prefix for every program, and a bare `SRC` gives that path
+[until 3.0](deprecations.md#sysroot-source-no-dst). But there a program can fail to start, which no
+warning says, or its pack can fail with `unresolved dependencies`, because its libraries belong at
+paths without the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -975,8 +982,8 @@ Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails 
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
-  start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
-  started, but that object will not.
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a `$` token. The program started, but that object will not.
 
 ### Check the hardening of a binary
 
@@ -1138,9 +1145,9 @@ before a source exits `2`. To pack a file, pass only its path.
   `2` with `pack go` or `[fetch]` until you pass `--no-hooks` or set `enabled = false`.
 
 The `[fetch]` table of `scratchsmith.toml` names the same build, with `ecosystem = "go"`,
-`source` and `cgo` (see [Configuration](configuration.md)). A path or `pack go` on the command
-line replaces it. `pack go` builds for Linux on the host's architecture only. The `:toolbox`
-image has no Go, so run `pack go` on a host that has it.
+`source`, `cgo` and `cgo-confine` (see [Configuration](configuration.md)). A path or `pack go`
+on the command line replaces it. `pack go` builds for Linux on the host's architecture only. The
+`:toolbox` image has no Go, so run `pack go` on a host that has it.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1166,12 +1173,14 @@ image has no Go, so run `pack go` on a host that has it.
     no warning.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
-- **Settings it keeps.** The rest of your Go environment applies. So `GOPROXY`, `GOPRIVATE`,
+- **Settings it keeps.** The rest of your Go environment applies, except `GOCACHE`,
+  `GOCACHEPROG` and `GOTMPDIR` with `--cgo-confine`. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
 - **Time limit.** If a build runs longer than 30 minutes, it is killed with every process in its
-  process group, and the pack exits `1`.
+  process group, and the pack exits `1`. With `--cgo-confine`, the download before the build has
+  its own 30 minutes.
 - **If scratchsmith ends early.** A signal to scratchsmith acts on the build as on
   [any running tool](#how-scratchsmith-passes-a-signal-on-to-a-running-tool). The temporary
   directory it built into, `scratchsmith-go-*` in `$TMPDIR` (or `/tmp`), stays behind after such an
@@ -1227,13 +1236,38 @@ through Go's own resolver.
   and any C code in the module or its dependencies. `scratchsmith doctor` shows whether `gcc`
   is there (it does not check a compiler that `CC` names). A program that links no cgo code
   comes out static even with `--cgo`.
-- **Code you trust.** The C code that cgo compiles can copy any file you can read into the
-  program, for example with the assembler's `.incbin`, and so into the image. That includes
-  registry credentials, SSH keys and cloud keys, and nothing in the report, the lint or the
-  SBOM shows it. scratchsmith does not confine the build. So use `--cgo` only for a module
-  whose code and dependencies you would run as you, or run the pack in an account or
-  container that holds no secrets. There, write the image with `--oci-archive` and push it
-  from where your registry login lives. A build with cgo off compiles no C code.
+- **Code you trust.** Without `--cgo-confine`, the C code that cgo compiles can copy any file you
+  can read into the program, for example with the assembler's `.incbin`, and so into the image.
+  That includes registry credentials, SSH keys and cloud keys, and nothing in the report, the
+  lint or the SBOM shows it. So use `--cgo` only for a module whose code and dependencies you
+  would run as you, or run the pack in an account or container that holds no secrets. There,
+  write the image with `--oci-archive` and push it from where your registry login lives. A build
+  with cgo off compiles no C code.
+- **Confine the build.** With `--cgo-confine` too, the kernel's Landlock limits the build:
+    - It reads only `/usr`, `/bin`, `/lib`, `/lib64`, the loader's library settings in `/etc`,
+      the Go root, the module cache, Go's checksum database files and its own temporary
+      directory.
+    - It writes only `/dev/null` and that directory. It compiles everything again, without your
+      build cache.
+    - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
+      nothing, downloads the modules with your logins.
+
+    It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
+    cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
+    conda, fails the build.
+
+- **What the confinement does not stop.** The C code can still copy what the build reads, such
+  as a private module in your module cache. If code gets past the compiler flags that Go allows
+  and runs, it can, among other things:
+    - read the build's environment variables, and see that a file exists
+    - change a file's metadata, such as its permissions and times
+    - send signals to your other processes
+    - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix
+    - use Multipath TCP, UDP and Unix sockets, and act outside the confinement through a socket
+      such as Docker's
+
+    The packed program is not confined.
+
 - **The host's libc.** The program links against this host's libc, and the image gets the
   same libc, so the two match. For that reason `--cgo` cannot go with `--sysroot`, which
   stages another root's libraries: the pair exits `2`.
@@ -1299,7 +1333,8 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`.
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. For a glibc program, an entry such as
+  `/x/$ORIGIN/lib` is read the same way first, and then with the `DIR` prefix.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The
@@ -1527,7 +1562,8 @@ The tree's first line is `binary: `, the binary's file name and, in parentheses,
 example `binary: app (/work/app)`. The tree shows each library in full the first time. A later
 repeat is marked `(*)`, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as `(missing)`, and `graph` then exits with code 1 after it prints the
-tree. If the binary has a loader (`PT_INTERP`), the last line names it.
+tree. If the binary has a loader (`PT_INTERP`), a line after the tree names it. Any `warning:`
+lines come last.
 
 `graph` shows the binary's own dependency tree and `--include`. It does not show the NSS modules
 (`libnss_files.so.2`, `libnss_dns.so.2` and `libresolv.so.2` by default) or an `--add-binary`
@@ -1551,6 +1587,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
+| `warnings` | For a glibc program, a line for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -2297,13 +2334,13 @@ object searches. See [Inspect the dependency graph](#inspect-the-dependency-grap
 scratchsmith graph --verbose ./app
 ```
 
-If the missing name is a relative path, such as `plugins/libplugin.so.1`, the error of `pack` and
-`graph` also gives the path that scratchsmith read. That path starts at the directory of the file
-that needs the library, with links followed, and not at the current directory. For an `--include`,
-that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`, the path
-starts at the directory where the loader finds that library, which can hold only a link to it. For
-a library path in a `--sysroot` root, absolute names included, the error gives the path as that
-root sees it, and names the root.
+If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
+`pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory. For an
+`--include`, that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`,
+the path starts at the directory where the loader finds that library, which can hold only a link to
+it. For a library path in a `--sysroot` root, absolute names included, the error gives the path as
+that root sees it, and names the root.
 
 **The container fails with `cannot open shared object file` (glibc) or `Error loading shared library`
 (musl), but the pack succeeded.** If the pack warned that the loader opens a path from the working

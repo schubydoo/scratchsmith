@@ -703,10 +703,11 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
 }
 
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
-// `--add-binary` program under the root runs at its place without the root's prefix. Not with an
-// entry that has `$ORIGIN` only after its start, which the resolver reads as the host directory:
-// there the libraries stage for the place with the prefix. No library is named `lib*`, or
-// ld.so.cache would find it. There is no musl case, because `--sysroot` refuses a musl binary.
+// `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
+// after the start of an entry, a library can be only under the host's name of that directory. Then
+// the program runs only at the place with the prefix (`old`), or at both if ld.so.cache finds the
+// library, as it does no other here (`cached`). There is no musl case, because `--sysroot` refuses a
+// musl binary.
 #[test]
 fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -724,45 +725,25 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     mirror_libraries(Path::new(bin), &root);
     std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
     let host_dir = |name: &str| root.join("opt").join(name);
-    let mid = format!("x{}/lib", host_dir("mid").display());
-    // The program, its DT_SONAME for the library, where the library is in the root, the flag and
-    // the value of the search path, and whether the program runs at its image place.
+    let old = format!("x{}/lib", host_dir("old").display());
+    let cached = format!("x{}/lib", host_dir("cached").display());
+    // The program, its DT_SONAME for the library, where the library is in the root, the value of the
+    // search path, and whether the program runs at its image place.
     let cases = [
-        (
-            "runpath",
-            "f.so",
-            "opt/runpath/lib",
-            "--enable-new-dtags",
-            "$ORIGIN/lib",
-            true,
-        ),
-        (
-            "rpath",
-            "f.so",
-            "opt/lib",
-            "--disable-new-dtags",
-            "/none:${ORIGIN}/../lib",
-            true,
-        ),
-        (
-            "needed",
-            "$ORIGIN/f.so",
-            "opt/needed",
-            "--enable-new-dtags",
-            "/none",
-            true,
-        ),
-        (
-            "mid",
-            "f.so",
-            &mid,
-            "--enable-new-dtags",
-            "/x/$ORIGIN/lib",
-            false,
-        ),
+        ("runpath", "f.so", "opt/runpath/lib", "$ORIGIN/lib", true),
+        ("rpath", "f.so", "opt/lib", "/none:${ORIGIN}/../lib", true),
+        ("needed", "$ORIGIN/f.so", "opt/needed", "/none", true),
+        ("mid", "f.so", "x/opt/mid/lib", "/x/$ORIGIN/lib", true),
+        ("old", "f.so", &old, "/x/$ORIGIN/lib", false),
+        ("cached", "libf.so", &cached, "/x/$ORIGIN/lib", true),
     ];
-    for (name, soname, lib_dir, tags, rpath, at_image) in cases {
-        let lib = root.join(lib_dir).join("f.so");
+    for (name, soname, lib_dir, rpath, at_image) in cases {
+        let tags = match name {
+            "rpath" => "--disable-new-dtags",
+            _ => "--enable-new-dtags",
+        };
+        let lib = Path::new(soname).file_name().unwrap();
+        let lib = root.join(lib_dir).join(lib);
         let prog = host_dir(name).join("prog");
         link_with(&prog, &lib, soname, &format!("-Wl,{tags},-rpath,{rpath}"));
         let out = base.join("out");
@@ -785,7 +766,6 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
             assert_eq!(ran.status.code(), Some(7), "{name}: {}", text(&ran));
         };
         let image = Path::new("/").join(prog.strip_prefix(&root).unwrap());
-        // The DST that a refusal names.
         let place = if at_image { &image } else { &prog };
         for src in [&prog, &base.join("alias/opt").join(name).join("prog")] {
             pack(src, place).unwrap_or_else(|e| panic!("{name}: {e:#}"));
@@ -794,12 +774,176 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
             let refused = [Some(elsewhere), (!at_image).then_some(&*image)];
             for dst in refused.into_iter().flatten() {
                 let err = format!("{:#}", pack(src, dst).expect_err(name));
-                let hint = format!("`--add-binary {}:{}`", src.display(), place.display());
-                assert!(err.contains(&hint), "{name}: {err}");
+                let mut hint = format!("`--add-binary {}:{}`", src.display(), place.display());
+                if !at_image {
+                    hint += ", but the program can still fail to start there";
+                }
+                assert!(err.ends_with(&hint), "{name}: {err}");
             }
         }
-        // The place with the prefix stays accepted, also where the program does not start.
-        pack(&prog, &prog).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        // The place with the prefix stays accepted, also where the program does not start. The
+        // loader would look for the library of `mid` under the prefix, where the root has none.
+        let kept = pack(&prog, &prog).map_err(|e| format!("{e:#}"));
+        let want = match name {
+            "mid" => Err("cannot pack: unresolved dependencies: \"f.so\"".to_string()),
+            _ => Ok(()),
+        };
+        assert_eq!(kept, want, "{name}");
+    }
+}
+
+// TASK-737. A program that keeps the root's prefix in its place gets a warning that names the path the
+// loader opens from there, prefix included. The program starts with that file, and not with one at
+// the path without the prefix. The warning names the program by its DST. A library of the program is the other way round (`y-f.so`), because
+// it is staged without the prefix.
+#[test]
+fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let dir = root.join("opt/p");
+    let library = |file: &str| dir.join(file).display().to_string();
+    let placed = dir.join("placed");
+    for (prog, name, opened) in [
+        ("p-f.so", "$ORIGIN/f.so", "p/f.so"),
+        ("p-x-f.so", "$ORIGIN-x/f.so", "p-x/f.so"),
+        ("y-f.so", "$ORIGIN/f.so", "p/f.so"),
+    ] {
+        let of_library = prog == "y-f.so";
+        let prog = dir.join(prog);
+        let lib = dir.join(name);
+        link_with(&prog, &lib, name, "-Wl,-rpath,/none");
+        if of_library {
+            // The program needs `liby.so`, and that needs the name.
+            let (y, y_c, main) = (library("liby.so"), library("y.c"), library("main.c"));
+            std::fs::write(&y_c, "int f(void);int g(void){return f();}").unwrap();
+            std::fs::write(&main, "int g(void);int main(void){return g();}").unwrap();
+            let soname = "-Wl,-soname,liby.so";
+            cc(&[
+                "-shared",
+                "-fPIC",
+                soname,
+                "-o",
+                &y,
+                &y_c,
+                lib.to_str().unwrap(),
+            ]);
+            let link = ["-Wl,-rpath,/opt/p", "-Wl,--allow-shlib-undefined"];
+            cc(&["-o", prog.to_str().unwrap(), &main, &y, link[0], link[1]]);
+        }
+        // The warnings of a pack, and the exit code of the program in the image.
+        let pack = |flag: &str, added: Option<&Path>| {
+            let out = base.join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            let file = added.map(|at| format!("{}:{}", lib.display(), at.display()));
+            let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .args(["pack", "--format", "json", "-n", "-o"])
+                .args([
+                    &out,
+                    Path::new("--sysroot"),
+                    &root,
+                    Path::new("--add-binary"),
+                ])
+                .arg(format!("{}:{}", prog.display(), placed.display()))
+                .arg(bin)
+                .args(file.iter().flat_map(|file| [flag, file]))
+                .output()
+                .unwrap();
+            assert_eq!(packed.status.code(), Some(0), "{name}: {}", text(&packed));
+            let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+            let warnings = report["warnings"].as_array().unwrap().iter();
+            let warnings: Vec<_> = warnings.filter(|w| w.to_string().contains(name)).collect();
+            std::fs::create_dir_all(out.join("proc")).unwrap();
+            let ran = in_rootfs(&out, &placed).output().expect("run unshare");
+            let warnings: Vec<_> = warnings
+                .iter()
+                .map(|w| w.as_str().unwrap().into())
+                .collect();
+            (warnings, ran.status.code())
+        };
+        let prefixed = root.join("opt").join(opened);
+        let plain = Path::new("/opt").join(opened);
+        let (from, works, fails) = if of_library {
+            (Path::new("/opt/p/liby.so"), plain, prefixed)
+        } else {
+            (placed.as_path(), prefixed, plain)
+        };
+        let want = format!(
+            "{} needs `{name}`, which the loader opens as \"{}\", and the image has no such file, \
+             so it will not start. Add the library with --add-file SRC:DST, where DST is that path",
+            from.display(),
+            works.display()
+        );
+        let (warnings, ran): (Vec<String>, _) = pack("--add-file", Some(&fails));
+        assert!(warnings.contains(&want), "{warnings:?}");
+        assert_eq!(ran, Some(127));
+        assert_eq!(pack("", None), (vec![want], Some(127)));
+        for flag in ["--add-file", "--add-binary"] {
+            assert_eq!(pack(flag, Some(&works)), (vec![], Some(7)));
+        }
+    }
+}
+
+// TASK-744. The loader reads `$ORIGIN` after the start of a RUNPATH entry as the image names the
+// directory. Up to 2.6.5 the pack looked only under the host's name of it. A library found only
+// there still ships, with a note, because the image can load it through its ld.so.cache.
+#[test]
+fn a_sysroot_program_with_origin_inside_an_entry_loads_its_library_in_the_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let dir = root.join("opt/m");
+    let old = format!("x{}/lib", dir.display());
+    // The soname, the library's directory in the root, the program's exit code in the image, and
+    // whether a note comes, and says that the image cannot find the library.
+    for (soname, lib_dir, code, notes, lost) in [
+        ("f.so", "x/opt/m/lib", 7, false, false),
+        ("libf.so", &old, 7, true, false),
+        ("g.so", &old, 127, true, true),
+    ] {
+        let prog = dir.join(soname).with_extension("prog");
+        let search = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib";
+        link_with(&prog, &root.join(lib_dir).join(soname), soname, search);
+        let out = base.join(soname);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .args([&out, Path::new("--sysroot"), &root, &prog])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(0), "{soname}: {stderr}");
+        let note = format!(
+            "note: RUNPATH entry `/x/$ORIGIN/lib` of {}, with `$ORIGIN` as `{}`: ld.so does not \
+             search this entry, because it expands `$ORIGIN` to `/opt/m`, the directory in the image",
+            prog.display(),
+            dir.display()
+        );
+        assert_eq!(stderr.contains(&note), notes, "{soname}: {stderr}");
+        assert_eq!(stderr.contains("cannot find"), lost, "{soname}: {stderr}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let at = Path::new("/").join(prog.strip_prefix(&root).unwrap());
+        let ran = in_rootfs(&out, &at).output().expect("run unshare");
+        assert_eq!(ran.status.code(), Some(code), "{soname}: {}", text(&ran));
     }
 }
 
@@ -934,6 +1078,13 @@ fn a_sysroot_source_with_no_dst_is_announced_on_stderr() {
          prefix, so set DST to {mid} now"
     );
     let told = prefix_notice("--add-binary", &mid, &rest);
+    assert_eq!(got, (vec![told], none()));
+    // The image can also load this library through its ld.so.cache, so it does not need the prefix.
+    let both = format!("{root}/opt/both");
+    let both_lib = mid_lib.with_file_name("libf.so");
+    link_with(Path::new(&both), &both_lib, "libf.so", mid_path);
+    let got = pack(&root, "", &["--add-binary", &both]);
+    let told = prefix_notice("--add-binary", &both, &moves_to("/opt/both"));
     assert_eq!(got, (vec![told], none()));
 
     // A source outside the root, a host link into the root whose path without the prefix is the

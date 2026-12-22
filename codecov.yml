@@ -154,6 +154,10 @@ component_management:
       name: proc (child processes, signals)
       paths:
         - src/proc.rs
+    - component_id: confine
+      name: confine (Landlock limits on a cgo build)
+      paths:
+        - src/confine.rs
     - component_id: hooks
       name: hooks (user commands around pack)
       paths:

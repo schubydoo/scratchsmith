@@ -135,6 +135,7 @@ cmd pack display_order=2 args_override_self=#false unknown_flags=value {
         conflicts "--push" "--no-build"
     }
     flag --cgo
+    flag --cgo-confine
     flag --no-hooks
     flag --format default=text {
         arg <FORMAT> {

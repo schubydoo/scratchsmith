@@ -40,6 +40,9 @@ pub struct DepGraphReport {
     pub nodes: Vec<DepNode>,
     /// Every soname that could not be resolved (deduplicated) — the image would be broken.
     pub missing: Vec<String>,
+    /// For a glibc program, a line for each object and each name with a `$` token that it needs, if
+    /// the library was found at the name as written.
+    pub warnings: Vec<String>,
     /// `missing` as the error line shows it, with the paths read. Not part of the JSON.
     #[serde(skip)]
     pub(crate) missing_shown: String,
@@ -68,6 +71,10 @@ impl TextReport for DepGraphReport {
                 "interpreter: {}",
                 crate::display::escape_if_line_breaking(interp)
             );
+        }
+        for w in &self.warnings {
+            let w = crate::display::escape_if_line_breaking(w);
+            let _ = writeln!(out, "warning: {w}");
         }
         out.trim_end().to_string()
     }

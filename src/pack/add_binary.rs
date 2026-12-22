@@ -41,7 +41,7 @@ pub(super) fn add_binary_libs(
         } else {
             &real
         };
-        let (start, _) = resolver::read_start(root, &real, called).map_err(|e| {
+        let (mut start, _) = resolver::read_start(root, &real, called).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(root, &real) {
@@ -54,13 +54,13 @@ pub(super) fn add_binary_libs(
         })?;
         #[cfg(test)]
         super::tests::run_hook(&super::tests::AFTER_READ, &real);
+        start.keeps_host_dir = add.dst.parent() == real.parent();
         let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
-        origin_fits(info, add, &real, &resolution.image_path(&real), &shown)?;
         // A library names no loader, so it loads through the packed binary's: in a musl image
         // its dependencies follow musl's rules, as the program that dlopen's it sees them
         // (decision-045, Option A). Anything else resolves by its own PT_INTERP.
-        let theirs = if main.is_musl() && info.interpreter.is_none() {
+        let mut theirs = if main.is_musl() && info.interpreter.is_none() {
             resolver::resolve_musl_library(&start, program, sysroot)
         } else {
             resolver::resolve_start(&start, sysroot, &[])
@@ -70,7 +70,24 @@ pub(super) fn add_binary_libs(
             Some(refusal) => anyhow!(refusal),
             None => e.context(format!("--add-binary {shown}")),
         })?;
+        let needs_host_dir = needs_host_dir(&start, &theirs, sysroot);
+        let image_place = resolution.image_path(&real);
+        let hint = if needs_host_dir && image_place != real {
+            ", but the program can still fail to start there"
+        } else {
+            ""
+        };
+        let place = if needs_host_dir { &real } else { &image_place };
+        origin_fits(info, add, &real, place, &shown, hint)?;
         added_libs_fit(binary, main, &start, &theirs, &shown)?;
+        for edge in &mut theirs.edges {
+            if edge.as_written && edge.from == real {
+                edge.placed = Some(add.dst.clone());
+            }
+        }
+        let opens = theirs.opened_elsewhere();
+        let opens = opens.filter(|(edge, ..)| edge.placed.is_some());
+        start.opens = opens.flat_map(|(_, paths, _)| paths).collect();
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
         let files = [add.dst.file_name(), real.file_name()];
@@ -87,9 +104,34 @@ pub(super) fn add_binary_libs(
             names.extend(files);
             names.extend(info.soname.clone());
         }
+        start.needs_host_dir = needs_host_dir;
         files_read.push(start);
     }
     Ok((names, files_read))
+}
+
+// Whether the `$ORIGIN` check takes an added file only in its host directory, a `--sysroot` prefix
+// included: a library loads only from there, or the walk leaves a needed name as written. The walk
+// `theirs` of a file that keeps this directory reads its entries only that way, so another one tells
+// whether the place without the prefix works too.
+fn needs_host_dir(start: &StartFile, theirs: &resolver::Resolution, sysroot: &Sysroot) -> bool {
+    let info = &start.object.info;
+    if !resolver::origin_leads(info) {
+        return true;
+    }
+    let mut entries = info.rpaths.iter().chain(&info.runpaths);
+    if sysroot.root().is_host()
+        || !start.keeps_host_dir
+        || !entries.any(|entry| resolver::names_origin(entry))
+    {
+        return theirs.needs_host_dir;
+    }
+    let elsewhere = StartFile {
+        keeps_host_dir: false,
+        ..start.clone()
+    };
+    // A failure of that walk would fail the pack there.
+    resolver::resolve_start(&elsewhere, sysroot, &[]).map_or(true, |other| other.needs_host_dir)
 }
 
 // The refusal when one of `names`, which an added file needs, is musl's libc in a glibc image. A
@@ -243,15 +285,16 @@ fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
 
 // ld.so expands `$ORIGIN` against the directory the program sits in inside the image. So an ELF
 // that searches through `$ORIGIN` must land in the directory whose libraries the resolver staged,
-// or they are not the ones ld.so looks for at run time. That is `image`, the file's place in the
-// image without a `--sysroot` prefix, when each entry with `$ORIGIN` starts with it. Its real host
-// directory passes too, as in 2.6.5, and it is the right one for any other `$ORIGIN`.
+// or they are not the ones ld.so looks for at run time. That is the directory of `place`, the file's
+// place in the image without a `--sysroot` prefix, or `real` if the file `needs_host_dir`. Its real
+// host directory passes too, as in 2.6.5.
 fn origin_fits(
     info: &resolver::ElfInfo,
     add: &AddFile,
     real: &Path,
-    image: &Path,
+    place: &Path,
     shown: &str,
+    hint: &str,
 ) -> Result<()> {
     let uses_origin = info
         .rpaths
@@ -262,17 +305,12 @@ fn origin_fits(
     if !uses_origin {
         return Ok(());
     }
-    let place = if resolver::origin_leads(info) {
-        image
-    } else {
-        real
-    };
     let dir = add.dst.parent();
     if dir != place.parent() && dir != real.parent() {
         bail!(
             "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. Stage it there, as \
-             `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
+             the program's own directory in the image. This check takes \
+             `--add-binary {shown}:{}`{hint}",
             display::printable(place)
         );
     }
@@ -365,13 +403,13 @@ mod tests {
         let plain = glibc_program();
         let moved = add(Path::new("/usr/local/bin/tool"));
         // No `$ORIGIN`: any destination works.
-        assert!(origin_fits(&plain, &moved, &src, &src, "t").is_ok());
+        assert!(origin_fits(&plain, &moved, &src, &src, "t", "").is_ok());
         for origin in ["$ORIGIN/../lib", "${ORIGIN}/../lib"] {
             let info = resolver::ElfInfo {
                 runpaths: vec![origin.to_string()],
                 ..plain.clone()
             };
-            let err = origin_fits(&info, &moved, &src, &src, "t")
+            let err = origin_fits(&info, &moved, &src, &src, "t", "")
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -379,13 +417,13 @@ mod tests {
                 "{err}"
             );
             // Its real directory, under another name, is fine.
-            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, &src, "t").is_ok());
+            assert!(origin_fits(&info, &add(&dir.join("tool2")), &src, &src, "t", "").is_ok());
         }
         let rpath = resolver::ElfInfo {
             rpaths: vec!["$ORIGIN".to_string()],
             ..plain.clone()
         };
-        assert!(origin_fits(&rpath, &moved, &src, &src, "t").is_err());
+        assert!(origin_fits(&rpath, &moved, &src, &src, "t", "").is_err());
     }
 
     #[test]
@@ -490,6 +528,9 @@ mod tests {
             path: PathBuf::from("/nonexistent/added"),
             object,
             pin: resolver::Pin::Digest([0; 32]),
+            keeps_host_dir: false,
+            needs_host_dir: false,
+            opens: Vec::new(),
         }
     }
 
