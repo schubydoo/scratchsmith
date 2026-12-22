@@ -501,8 +501,8 @@ Now `unpack` refuses an archive whose `manifest.json` lists any of these, and ex
 The platform comes from each image's config, which `docker load` reads, not from a label in
 `index.json`. Its names are read as Docker reads them, so `x86_64` is `amd64`. A host runs every variant of its arch up to its own, 386
 images on amd64 and arm images on arm64, so those count as one platform. A multi-platform archive whose `manifest.json` lists only some of its
-images still unpacks. `docker save` writes both files from one image list, so no archive it
-writes is refused.
+images still unpacks. `docker save` writes both files from one image list, so `unpack` accepts
+the `manifest.json` of an archive that `docker save` wrote from one image.
 
 ### An OCI archive with two images for one platform under two names
 

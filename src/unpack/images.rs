@@ -52,7 +52,8 @@ type Match = (String, serde_json::Value, crate::platform::Normalized);
 // index that one of them names, as skopeo writes a multi-arch image. A descriptor's own
 // `platform` decides when it has one, as `pack --oci-archive` writes it, and the image config's
 // `os`, `architecture` and `variant` otherwise, which is all an archive from 2.3.0 or earlier has.
-// Exactly one image must match.
+// Exactly one image must match. `docker save` lists each platform of an image and holds only those
+// on the host, so an absent image is skipped when its descriptor names another platform.
 fn manifest_for(
     blobs: &Blobs,
     index: &serde_json::Value,
@@ -69,6 +70,7 @@ fn manifest_for(
     let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut found: Vec<Match> = Vec::new();
     let wanted = platform.wanted();
+    let mut skipped = false;
     // A hostile index can list one large manifest many times. Parse each digest once.
     let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for depth in 0..2 {
@@ -79,6 +81,12 @@ fn manifest_for(
                     .as_str()
                     .context("manifest descriptor has no digest")?,
             )?;
+            // Before `handled`, because a later entry can give the same digest the asked platform.
+            if !blobs.contains_key(digest) && is_for_another(descriptor, digest, platform, &wanted)?
+            {
+                skipped = true;
+                continue;
+            }
             if !handled.insert(digest.to_owned()) {
                 continue;
             }
@@ -133,6 +141,12 @@ fn manifest_for(
     }
     match found.len() {
         1 => Ok(found.remove(0).1),
+        0 if seen.is_empty() && skipped => {
+            bail!(
+                "the archive holds no image for {platform}: its index lists other platforms, whose \
+                 images the archive does not hold"
+            )
+        }
         0 if seen.is_empty() => {
             bail!("the archive holds no image for {platform}: none of its images names a platform")
         }
@@ -153,6 +167,31 @@ fn manifest_for(
         ),
         _ => bail!(several_match(platform, &found)),
     }
+}
+
+// Whether the descriptor of an absent image gives a platform, and another one than `platform`. An
+// error when it gives `platform`, since the archive then lacks the image asked for.
+fn is_for_another(
+    descriptor: &serde_json::Value,
+    digest: &str,
+    platform: &Platform,
+    wanted: &crate::platform::Wanted,
+) -> Result<bool> {
+    let field = |key: &str| descriptor["platform"][key].as_str();
+    let Some(arch) = field("architecture") else {
+        return Ok(false);
+    };
+    let os = field("os").unwrap_or_default();
+    let image = crate::platform::normalized(os, arch, field("variant"));
+    if wanted.matches(&image) {
+        bail!(
+            "the archive's index lists a {} image, which matches {platform}, but the archive does \
+             not hold it: archive is missing blob sha256:{}",
+            shown(image, SHOWN_MAX),
+            shown(digest, SHOWN_MAX)
+        );
+    }
+    Ok(true)
 }
 
 // An image's `os`, `architecture` and `variant`: its descriptor's `platform`, or without one, its
