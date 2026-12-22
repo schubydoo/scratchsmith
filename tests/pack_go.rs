@@ -6,7 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::io::Write as _;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -957,7 +957,7 @@ fn a_confined_cgo_build_gives_the_same_program() {
     assert!(std::fs::read(&program).unwrap() == std::fs::read(&plain).unwrap());
 }
 
-// TASK-391. asdf and mise put a script named `go` on PATH, which the confined build cannot read.
+// TASK-391. A shim (asdf, mise) can be the `go` on PATH, and the confined build cannot read it.
 // With no other `go` behind it, only the one in the Go root is left to run.
 #[test]
 fn a_confined_build_runs_the_go_behind_a_script_on_the_path() {
@@ -1023,36 +1023,17 @@ fn a_confined_build_without_a_go_in_the_go_root_fails_before_the_download() {
     assert!(!ran.exists(), "go ran past `go env`");
 }
 
-// TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.
-// A seccomp filter stands in for a kernel without it, and a fake `go` logs each call.
-#[test]
-fn a_confined_build_without_landlock_fails_before_the_download() {
-    use std::os::unix::process::CommandExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let ran = tmp.path().join("ran");
-    let go = format!(
-        "case \"$1\" in\n\
-         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
-         *) echo \"$1\" >> {} ; exit 1 ;;\n\
-         esac",
-        ran.display()
-    );
-    let mut pack = scratchsmith();
-    pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
-        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]));
+// A seccomp filter for `command` that fails one system call.
+fn refuse_system_call(command: &mut Command, call: libc::c_long, errno: libc::c_int) {
     let filter = |code, jf, k| libc::sock_filter { code, jt: 0, jf, k };
-    // Load the system call's number, and answer ENOSYS to landlock_create_ruleset.
+    // Load the system call's number, and answer `errno` to `call`.
     let mut filter = [
         filter(0x20, 0, 0),
-        filter(
-            0x15,
-            1,
-            u32::try_from(libc::SYS_landlock_create_ruleset).unwrap(),
-        ),
-        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32),
+        filter(0x15, 1, u32::try_from(call).unwrap()),
+        filter(0x06, 0, libc::SECCOMP_RET_ERRNO | errno.cast_unsigned()),
         filter(0x06, 0, libc::SECCOMP_RET_ALLOW),
     ];
-    let without_landlock = move || {
+    let load = move || {
         let program = libc::sock_fprog {
             len: 4,
             filter: filter.as_mut_ptr(),
@@ -1072,7 +1053,26 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
         Ok(())
     };
     // SAFETY: the closure makes only system calls between fork and exec.
-    unsafe { pack.pre_exec(without_landlock) };
+    unsafe { command.pre_exec(load) };
+}
+
+// TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.
+// A seccomp filter stands in for a kernel without it, and a fake `go` logs each call.
+#[test]
+fn a_confined_build_without_landlock_fails_before_the_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\"}}' ;;\n\
+         *) echo \"$1\" >> {} ; exit 1 ;;\n\
+         esac",
+        ran.display()
+    );
+    let mut pack = scratchsmith();
+    pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]));
+    refuse_system_call(&mut pack, libc::SYS_landlock_create_ruleset, libc::ENOSYS);
     let out = pack.arg("--cgo-confine").output().unwrap();
     let said = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{said}");
@@ -1081,6 +1081,126 @@ fn a_confined_build_without_landlock_fails_before_the_download() {
         "{said}"
     );
     assert!(!ran.exists(), "go ran past `go env`");
+}
+
+// `pack go example.com/m@v1.0.0 --cgo` with a Go root whose `go` is this shell script. The `go` on
+// PATH answers `go env` and the dry run, and leaves the rest to that one.
+fn pack_with_go_root(tmp: &Path, script: &str) -> Command {
+    let root = common::fake_tools_dir(&tmp.join("root"), &[("go", script)]);
+    let bin = tmp.join("goroot/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::rename(root.join("go"), bin.join("go")).unwrap();
+    let go = format!(
+        "case \"$1 $2\" in\n\
+         env*) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\",\
+         \"GOROOT\":\"{0}/goroot\",\"GOMODCACHE\":\"{0}/mod\",\"GOPATH\":\"{0}/path\"}}' ;;\n\
+         'install -n') ;;\n\
+         *) exec {0}/goroot/bin/go \"$@\" ;;\n\
+         esac",
+        tmp.display()
+    );
+    let mut pack = scratchsmith();
+    pack.args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
+        .env("PATH", fake_tools(tmp, &[("go", &go)]));
+    pack
+}
+
+// TASK-391. scratchsmith's stderr can be a memfd that holds earlier text, and a process can open
+// its own stdout and stderr again and read them from the start. So the confined build gets a pipe
+// of its own, and all its output still arrives.
+#[test]
+fn a_confined_build_cannot_read_what_scratchsmiths_stderr_holds() {
+    use std::io::{Read, Seek};
+    if !can_confine() {
+        return;
+    }
+    let script = "exec 3>&1 4>&2\n\
+                  for n in 3 4; do\n\
+                  echo \"fd $n: $(dd if=/proc/self/fd/$n iflag=nonblock bs=64 count=1 2>/dev/null)\"\n\
+                  done\n\
+                  seq 1 30000\n\
+                  printf 'the last words'\n\
+                  exit 1";
+    for (confined, reads) in [(false, true), (true, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: the name is a C string, and nothing else owns the new descriptor.
+        let mut memfd = unsafe {
+            let fd = libc::memfd_create(c"stderr".as_ptr(), libc::MFD_CLOEXEC);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            std::fs::File::from_raw_fd(fd)
+        };
+        memfd.write_all(b"an-earlier-fake-token\n").unwrap();
+        let mut pack = pack_with_go_root(tmp.path(), script);
+        pack.args(confined.then_some("--cgo-confine"))
+            .stderr(memfd.try_clone().unwrap());
+        let status = pack.status().unwrap();
+        let mut said = String::new();
+        memfd.rewind().unwrap();
+        memfd.read_to_string(&mut said).unwrap();
+        let start: String = said.chars().take(600).collect();
+        assert_eq!(status.code(), Some(1), "{start}");
+        for n in [3, 4] {
+            let read = said.contains(&format!("fd {n}: an-earlier-fake-token"));
+            assert_eq!(read, reads, "confined: {confined}, fd {n}: {start}");
+        }
+        assert!(said.contains("\n29999\n30000\nthe last words"), "{start}");
+    }
+}
+
+// The build's last output is still in its pipe when a signal has ended it, here behind a slow
+// reader of scratchsmith's stderr. The text fits in the two pipes, so the build ends at once.
+#[test]
+fn a_signal_loses_no_output_of_a_confined_build() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::process::ExitStatusExt;
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let script = "trap 'seq 1 20000; echo the last words; exit 1' TERM\n\
+                  echo started\n\
+                  sleep 60 &\n\
+                  wait";
+    let mut pack = pack_with_go_root(tmp.path(), script)
+        .arg("--cgo-confine")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(pack.stderr.take().unwrap());
+    let mut line = String::new();
+    while line != "started\n" {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0, "it never started");
+    }
+    // SAFETY: a plain system call on the pid of a child that this test has not reaped.
+    unsafe { libc::kill(i32::try_from(pack.id()).unwrap(), libc::SIGTERM) };
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    let status = pack.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    let end = &rest[rest.len().saturating_sub(100)..];
+    assert!(end.ends_with("\n20000\nthe last words\n"), "{end}");
+}
+
+// A seccomp profile can refuse one of the calls that the child makes. The error must say which
+// option failed.
+#[test]
+fn a_refused_confinement_names_the_flag() {
+    if !can_confine() {
+        return;
+    }
+    for call in [libc::SYS_close_range, libc::SYS_landlock_restrict_self] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = pack_with_go_root(tmp.path(), "echo built");
+        refuse_system_call(&mut pack, call, libc::EPERM);
+        let out = pack.arg("--cgo-confine").output().unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let error = "error: running go install with --cgo-confine: Operation not permitted";
+        assert!(said.contains(error), "{said}");
+        assert!(!said.contains("built"), "{said}");
+    }
 }
 
 // The confinement is of a cgo build, so with cgo off it is refused, not ignored. The flag and the

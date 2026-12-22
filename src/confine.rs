@@ -1,7 +1,8 @@
 //! Landlock confinement of a child process: which files it can read, which it can write, and no
-//! plain TCP connection. Landlock has no rule for Multipath TCP, UDP or Unix sockets. For
-//! `pack go --cgo-confine`, whose C compiler runs on code from other people's modules. `libc`
-//! has the numbers of these system calls but no wrappers for them.
+//! connection out over plain TCP. Landlock has no rule for `listen`, Multipath TCP, UDP or Unix
+//! sockets, and a kernel without "landlock: Fix TCP Fast Open connection bypass" lets
+//! `MSG_FASTOPEN` connect. For `pack go --cgo-confine`, whose C compiler runs on code from other
+//! people's modules. `libc` has the numbers of these system calls but no wrappers for them.
 
 use anyhow::{bail, Context, Result};
 use std::io::ErrorKind;
@@ -95,8 +96,9 @@ fn check_version(version: std::io::Result<libc::c_long>) -> Result<()> {
 }
 
 /// Confine `command`'s child, and all that it starts, to these paths and what is under them: it
-/// can read `read`, and read and write `write`. It can open no plain TCP connection, and gets no
-/// open file but its standard streams. A path that does not exist gets no rule.
+/// can read `read`, and read and write `write`. It cannot connect out over plain TCP, and gets no
+/// open file but its standard streams. It can read what a pipe or a memfd there holds, so give it
+/// streams of its own (`proc::Output::Private`). A path that does not exist gets no rule.
 pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) -> Result<()> {
     let attr = RulesetAttr {
         handled_access_fs: HANDLED,
@@ -126,8 +128,7 @@ pub(crate) fn confine(command: &mut Command, read: &[&Path], write: &[&Path]) ->
             // Landlock asks for this from a process without CAP_SYS_ADMIN.
             checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
             // Landlock lets a child read an inherited pipe through /proc/self/fd, so the exec
-            // closes all but the standard streams. Those can be a pipe too, but stdin is the
-            // null device, and the other two carry only the build log.
+            // closes all but the standard streams.
             checked(libc::syscall(
                 libc::SYS_close_range,
                 3 as libc::c_uint,
@@ -187,6 +188,7 @@ fn checked(returned: libc::c_long) -> std::io::Result<libc::c_long> {
 mod tests {
     use super::*;
     use crate::test_support::required;
+    use std::io::Write as _;
 
     #[test]
     fn only_a_kernel_with_every_right_passes() {
@@ -250,7 +252,36 @@ mod tests {
         assert_eq!(kept, "text");
     }
 
-    // The child half of `a_confined_child_opens_no_tcp_connection`.
+    #[test]
+    fn a_confined_child_gets_no_inherited_pipe() {
+        required!(check().ok(), "no Landlock with TCP rules");
+        let read_pipe = |confined: bool| {
+            let (pipe, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(b"text").unwrap();
+            drop(writer);
+            let fd = pipe.as_raw_fd();
+            let mut command = Command::new("/bin/cat");
+            command.arg(format!("/proc/self/fd/{fd}"));
+            // SAFETY: the closure makes one system call, which clears close-on-exec in the child.
+            unsafe {
+                command.pre_exec(move || {
+                    checked(libc::fcntl(fd, libc::F_SETFD, 0).into())?;
+                    Ok(())
+                });
+            }
+            if confined {
+                let read = ["/usr", "/bin", "/lib", "/lib64"].map(Path::new);
+                confine(&mut command, &read, &[]).unwrap();
+            }
+            command.output().unwrap()
+        };
+        assert_eq!(read_pipe(false).stdout, b"text");
+        let confined = read_pipe(true);
+        assert!(!confined.status.success(), "{confined:?}");
+        assert_eq!(confined.stdout, b"");
+    }
+
+    // The child half of `a_confined_child_cannot_connect_over_tcp`.
     #[test]
     fn a_connection_to_the_port_in_the_environment() {
         if let Some(port) = std::env::var_os(PORT) {
@@ -262,7 +293,7 @@ mod tests {
     const PORT: &str = "SCRATCHSMITH_TEST_CONFINED_PORT";
 
     #[test]
-    fn a_confined_child_opens_no_tcp_connection() {
+    fn a_confined_child_cannot_connect_over_tcp() {
         required!(check().ok(), "no Landlock with TCP rules");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();

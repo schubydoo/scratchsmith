@@ -507,7 +507,7 @@ fn go_install(
         ),
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
-    let (mut command, hint) = if cgo == Cgo::Confined {
+    let (mut command, what, output, hint) = if cgo == Cgo::Confined {
         let all = all_settings(&settings)?;
         let mut command = go_command_at(go_in_its_root(&all)?);
         crate::stderr::line(format_args!("downloading the modules of {target}"));
@@ -515,22 +515,18 @@ fn go_install(
         dry_run.args(["install", "-n", target]).envs(settings);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
         confine_build(&mut command, &all, dir)?;
-        let hint = ". With --cgo-confine the build reads only the system's folders such as /usr, \
-                    the Go root and the module cache, so it finds no compiler, header or library \
-                    elsewhere";
-        (command, hint)
+        let hint =
+            ". With --cgo-confine the build reads little more than the system's folders such \
+                    as /usr, the Go root and the module cache, so it finds no compiler, header or \
+                    library elsewhere";
+        let what = "go install with --cgo-confine";
+        (command, what, crate::proc::Output::Private, hint)
     } else {
-        (go_command(), "")
+        (go_command(), "go install", crate::proc::Output::Step, "")
     };
     command.args(["install", target]).envs(settings);
     crate::stderr::line(format_args!("building {target} with go install"));
-    let status = crate::proc::run_streaming(
-        &mut command,
-        "go install",
-        &go_hint(),
-        limit,
-        crate::proc::Output::Step,
-    )?;
+    let status = crate::proc::run_streaming(&mut command, what, &go_hint(), limit, output)?;
     if !status.success() {
         bail!("go install {target} failed ({status}); its messages are above{hint}");
     }
@@ -589,7 +585,7 @@ fn setting<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> Result<&'a
     Ok(value)
 }
 
-// The `go` that a confined build runs. A `go` on PATH can be a script (asdf, mise) that the build
+// The `go` that a confined build runs. A `go` on PATH can be a shim (asdf, mise) that the build
 // may not read, and the exec would then go on to the next `go` on PATH, of any version.
 fn go_in_its_root(settings: &BTreeMap<String, String>) -> Result<PathBuf> {
     let go = Path::new(setting(settings, "GOROOT")?).join("bin/go");
