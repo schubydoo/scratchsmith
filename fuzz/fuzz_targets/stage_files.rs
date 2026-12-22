@@ -201,7 +201,7 @@ fn made_in(dir: &Path, found: &mut Made) -> std::io::Result<()> {
 }
 
 // Whether the host refused a write. Nothing in the target's own folder is closed to it, so such a
-// write went somewhere else. Sees only `std::io::Error`, which every write of the stager gives.
+// write went somewhere else.
 fn host_refused(err: &anyhow::Error) -> bool {
     use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
     let mut causes = err
