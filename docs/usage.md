@@ -1451,12 +1451,13 @@ scratchsmith index --sign ghcr.io/you/app:1.0 "$@"
 ```
 
 If one child is a tag, has no signature or has another signer, the script exits `1` and pushes no
-index. Keep each `|| exit 1`: without it, a shell that does not run with `set -e` goes on and signs.
+index. Keep the `|| exit 1`: without it, a shell that does not run with `set -e` goes on and signs.
 Do not use tags here, because a tag can move between the check and the signing.
 
 A pass proves that the expected identity signed each digest at some time. It does not prove which
-build was signed: an older image from the same workflow passes too. So take the digests from the
-`pack` runs of this release.
+build was signed: an older image from the same workflow passes too, and so does one from another
+branch. So take the digests from the `pack` runs of this release, and end the pattern with the ref
+that you release from, such as `@refs/heads/main$`.
 
 <details markdown="1">
 <summary markdown="block">

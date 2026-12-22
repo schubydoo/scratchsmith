@@ -154,11 +154,13 @@ jobs:
             done
             scratchsmith index --sign "$index" "$@"
           )
+          # A registry or cosign error exits 1 too, so the reason must be the right one.
           stops() {
             local got=0
-            recipe "${PUSH_REF%:*}:smoke-refused" "$1" || got=$?
-            if [ "$got" != 1 ]; then
-              echo "::error::the recipe exited $got, not 1, on $1"
+            recipe "${PUSH_REF%:*}:smoke-refused" "$1" 2> "$RUNNER_TEMP/stops.err" || got=$?
+            cat "$RUNNER_TEMP/stops.err" >&2
+            if [ "$got" != 1 ] || ! grep -qF "$2" "$RUNNER_TEMP/stops.err"; then
+              echo "::error::the recipe exited $got on $1, expected 1 with '$2'"
               exit 1
             fi
           }
@@ -166,8 +168,8 @@ jobs:
           unsigned="$(scratchsmith pack --push "${PUSH_REF%:*}" --push-untagged --label smoke=unsigned \
             --format json ./authtest/id | jq -r '.pushed')"
           case "$unsigned" in *@sha256:*) ;; *) echo "::error::pack reported no pushed digest: $unsigned"; exit 1 ;; esac
-          stops "$PUSH_REF"
-          stops "$unsigned"
+          stops "$PUSH_REF" 'not a digest'
+          stops "$unsigned" 'no signatures found'
           recipe "${PUSH_REF%:*}:smoke-index" "$signed" 2> "$RUNNER_TEMP/index.err" || { cat "$RUNNER_TEMP/index.err" >&2; exit 1; }
           cat "$RUNNER_TEMP/index.err" >&2
           if grep -q 'is deprecated' "$RUNNER_TEMP/index.err"; then
