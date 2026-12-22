@@ -112,7 +112,8 @@ jobs:
       # `str::escape_debug` keeps a combining mark raw here and escapes it on the release toolchain,
       # so only a run on the MSRV shows that src/display.rs escapes it on both (TASK-696). cargo
       # test passes when no test matches, so grep asks for at least one that passed.
-      - run: |
+      - shell: bash # with pipefail
+        run: |
           cargo test --lib display::tests | tee /dev/stderr | grep '^test result: ok\. [1-9]'
 
   test:
