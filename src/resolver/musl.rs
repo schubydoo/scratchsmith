@@ -403,6 +403,7 @@ pub(super) fn resolve_musl(
         loaded,
         visited,
         libc_copies: HashSet::new(),
+        misfits: Vec::new(),
         queue: VecDeque::from([WalkItem {
             obj_path: root_path.to_path_buf(),
             found_at: root_path.to_path_buf(),
@@ -415,8 +416,16 @@ pub(super) fn resolve_musl(
     while let Some(item) = walk.queue.pop_front() {
         walk.object(item)?;
     }
-    walk.resolution.musl = Some(walk.search);
-    Ok((walk.resolution, walk.loaded))
+    Ok(walk.finish())
+}
+
+// A library of another arch, with its warning less the effect, which waits for the whole walk: a
+// plugin can lead to a library before the program's own needs do.
+struct Misfit {
+    real: PathBuf,
+    same_class: bool,
+    found: String,
+    advice: String,
 }
 
 // The musl walk: what it reads against, and what it has found so far.
@@ -437,6 +446,8 @@ struct MuslWalk<'a> {
     visited: HashSet<PathBuf>,
     // Real paths of musl libc copies, which load as the loader (rule 8).
     libc_copies: HashSet<PathBuf>,
+    // In the order the walk first took them.
+    misfits: Vec<Misfit>,
     queue: VecDeque<WalkItem<Vec<PathBuf>>>,
 }
 
@@ -573,7 +584,7 @@ impl<'a> MuslWalk<'a> {
             MuslRead::File(child) => child,
         };
         self.record_type(&hit.real, child.as_ref());
-        self.warn_arch(name, &hit, child.as_ref(), loads_at_start);
+        self.note_misfit(name, &hit, child.as_ref());
         self.record(object, name, &hit, system_dir, loads_at_start);
         if let Some(child) = child {
             self.queue_child(object, hit, child, loads_at_start);
@@ -611,7 +622,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // musl opens the first file of that name and does not skip one of another class or
-    // machine (see `warn_arch`).
+    // machine (see `arch_warnings`).
     // Returns the file found, and the system dir it is in as the image names it, if the
     // system search path found it.
     fn find(&self, object: &MuslObject, name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
@@ -745,26 +756,11 @@ impl<'a> MuslWalk<'a> {
         }
     }
 
-    // A warning when the file is of another arch. musl refuses one of another class, whose headers
-    // it cannot parse. It never reads `e_machine`, so one of the same class can be refused, crash
-    // as it loads, or load and crash when called. Measured with musl 1.2.5 and 1.2.6 on
-    // Alpine 3.21 and 3.25.
-    fn warn_arch(&mut self, name: &str, hit: &Hit, child: Option<&ElfInfo>, at_start: bool) {
+    fn note_misfit(&mut self, name: &str, hit: &Hit, child: Option<&ElfInfo>) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         if arch_fits(source, root, &hit.real, root_info) {
             return;
         }
-        let effect = if child.is_none_or(|c| c.is_64 != root_info.is_64) {
-            format!(", so musl will not load it and {}", arch_effect(at_start))
-        } else if at_start {
-            ". musl does not check the machine of a library, so the image can fail to start, or \
-             crash when it uses the library"
-                .into()
-        } else {
-            ". musl does not check the machine of a library, so the program can fail to open it, or \
-             crash"
-                .into()
-        };
         let (how, place) = if is_bare(name) {
             (
                 "the first file of that name on the search path",
@@ -773,16 +769,72 @@ impl<'a> MuslWalk<'a> {
         } else {
             ("named by path", "at that path")
         };
-        let warning = format!(
-            "`{}` resolved to {}, {how}, which is a {} library. {} is {}{effect}. \
-             Put a {4} copy {place}.",
-            escape_for_display(name),
-            printable(&hit.found),
-            arch_of(source, root, &hit.real),
-            printable(self.root_path),
-            arch_label(root_info.is_64, root_info.machine),
-        );
-        push_unique(&mut self.resolution.arch_warnings, warning);
+        let ours = arch_label(root_info.is_64, root_info.machine);
+        self.misfits.push(Misfit {
+            real: hit.real.clone(),
+            same_class: child.is_some_and(|c| c.is_64 == root_info.is_64),
+            found: format!(
+                "`{}` resolved to {}, {how}, which is a {} library. {} is {ours}",
+                escape_for_display(name),
+                printable(&hit.found),
+                arch_of(source, root, &hit.real),
+                printable(self.root_path),
+            ),
+            advice: format!("Put a {ours} copy {place}."),
+        });
+    }
+
+    // The warning for each library of another arch. musl misreads the headers of one of another
+    // class, and so refuses it. It never reads `e_machine`, so one of the same class can be
+    // refused, crash as it loads, or load and crash when called. Measured with musl 1.2.5 and
+    // 1.2.6 on Alpine 3.21 and 3.25.
+    fn arch_warnings(&self) -> Vec<String> {
+        if self.misfits.is_empty() {
+            return Vec::new();
+        }
+        let at_start = self.loaded_at_start();
+        let warning = |misfit: &Misfit| {
+            let at_start = at_start.contains(misfit.real.as_path());
+            let effect = if !misfit.same_class {
+                format!(", so musl will not load it and {}", arch_effect(at_start))
+            } else if at_start {
+                ". musl does not check the machine of a library, so the image can fail to start, \
+                 or crash when it uses the library"
+                    .into()
+            } else {
+                ". musl does not check the machine of a library, so the program can fail to open \
+                 it, or crash"
+                    .into()
+            };
+            format!("{}{effect}. {}", misfit.found, misfit.advice)
+        };
+        self.misfits.iter().map(warning).collect()
+    }
+
+    // Each file that the declared needs of the program lead to, whichever object led the walk
+    // there first.
+    fn loaded_at_start(&self) -> HashSet<&Path> {
+        let mut needs: HashMap<&Path, Vec<&Path>> = HashMap::new();
+        for edge in self.resolution.edges.iter().filter(|e| e.declared) {
+            if let Some(to) = &edge.to {
+                needs.entry(&edge.from).or_default().push(to);
+            }
+        }
+        let mut reached = HashSet::new();
+        let mut next = vec![self.root_path];
+        while let Some(object) = next.pop() {
+            for to in needs.remove(object).unwrap_or_default() {
+                reached.insert(to);
+                next.push(to);
+            }
+        }
+        reached
+    }
+
+    fn finish(mut self) -> (Resolution, MuslLoaded) {
+        self.resolution.arch_warnings = self.arch_warnings();
+        self.resolution.musl = Some(self.search);
+        (self.resolution, self.loaded)
     }
 
     // A name that resolved to a file the walk takes: the names it now answers to, the

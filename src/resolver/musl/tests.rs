@@ -1122,50 +1122,70 @@ fn an_included_fifo_is_not_refused_as_a_declared_name() {
     assert_eq!(res.libs.len(), 1, "{res:?}");
 }
 
-// TASK-742. musl refuses a library of another class. It does not check the machine, so one of the
-// same class can load. A name with a slash is opened with no search.
-#[test]
-fn a_wrong_arch_library_warns_by_how_it_loads() {
-    let refused = |effect: &str| format!(", so musl will not load it and {effect}. ");
-    let loads =
-        |effect: &str| format!(". musl does not check the machine of a library, so the {effect}. ");
-    let searched = "the first file of that name on the search path";
-    for (info, arch, at_start, opened) in [
+const SEARCHED: &str = "the first file of that name on the search path";
+
+// A library of another class and one of another machine, each with its arch and what the warning
+// says when it loads at start, and when only a plugin needs it.
+fn misfits() -> [(ElfInfo, &'static str, &'static str, &'static str); 2] {
+    [
         (
             elf_32(),
             "32-bit 386",
-            refused("the image cannot start"),
-            refused("the program cannot open it"),
+            ", so musl will not load it and the image cannot start",
+            ", so musl will not load it and the program cannot open it",
         ),
         (
             elf_aarch64(),
             "64-bit AARCH64",
-            loads("image can fail to start, or crash when it uses the library"),
-            loads("program can fail to open it, or crash"),
+            ". musl does not check the machine of a library, so the image can fail to start, or \
+             crash when it uses the library",
+            ". musl does not check the machine of a library, so the program can fail to open it, \
+             or crash",
         ),
-    ] {
+    ]
+}
+
+fn arch_warning(
+    name: &str,
+    file: &Path,
+    arch: &str,
+    exe: &Path,
+    how: &str,
+    effect: &str,
+) -> String {
+    let place = if how == SEARCHED {
+        "first on the search path"
+    } else {
+        "at that path"
+    };
+    format!(
+        "`{name}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit X86_64{effect}. \
+         Put a 64-bit X86_64 copy {place}.",
+        file.display(),
+        exe.display()
+    )
+}
+
+// TASK-742. musl refuses a library of another class. It does not check the machine, so one of the
+// same class can load. A name with a slash is opened with no search.
+#[test]
+fn a_wrong_arch_library_warns_by_how_it_loads() {
+    for (info, arch, at_start, opened) in misfits() {
         let tmp = tempfile::tempdir().unwrap();
         let root = &canonical(tmp.path());
-        let exe = setup(root);
-        let names = [
-            "lib/libz.so.1",
-            "opt/libp.so",
-            "plug/plugin.so",
-            "lib/libdep.so",
-        ];
-        for name in names {
-            touch(&root.join(name));
+        let exe = canonical(&setup(root));
+        let at = |name: &str| root.join(name);
+        let (z, p, dep) = (at("lib/libz.so.1"), at("opt/libp.so"), at("lib/libdep.so"));
+        let plugin = at("plug/plugin.so");
+        for file in [&z, &p, &dep, &plugin] {
+            touch(file);
         }
-        let at = |name: &str| canonical(&root.join(name));
         let infos = HashMap::from([
-            (
-                canonical(&exe),
-                bin(&["libz.so.1", "/opt/libp.so"], &[], &[]),
-            ),
-            (at("lib/libz.so.1"), info.clone()),
-            (at("opt/libp.so"), info.clone()),
-            (at("plug/plugin.so"), elf(&["libdep.so"], &[], &[], None)),
-            (at("lib/libdep.so"), info),
+            (exe.clone(), bin(&["libz.so.1", "/opt/libp.so"], &[], &[])),
+            (z.clone(), info.clone()),
+            (p.clone(), info.clone()),
+            (plugin, elf(&["libdep.so"], &[], &[], None)),
+            (dep.clone(), info),
         ]);
         let res = resolve_with(
             &exe,
@@ -1176,37 +1196,96 @@ fn a_wrong_arch_library_warns_by_how_it_loads() {
         .unwrap();
         // The program starts without the library that only the plugin needs.
         let want = [
-            (
-                "libz.so.1",
-                names[0],
-                searched,
-                &at_start,
-                "first on the search path",
-            ),
-            (
-                "/opt/libp.so",
-                names[1],
-                "named by path",
-                &at_start,
-                "at that path",
-            ),
-            (
-                "libdep.so",
-                names[3],
-                searched,
-                &opened,
-                "first on the search path",
-            ),
-        ]
-        .map(|(name, file, how, effect, place)| {
-            format!(
-                "`{name}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit \
-                 X86_64{effect}Put a 64-bit X86_64 copy {place}.",
-                root.join(file).display(),
-                canonical(&exe).display()
-            )
-        });
+            arch_warning("libz.so.1", &z, arch, &exe, SEARCHED, at_start),
+            arch_warning("/opt/libp.so", &p, arch, &exe, "named by path", at_start),
+            arch_warning("libdep.so", &dep, arch, &exe, SEARCHED, opened),
+        ];
         assert_eq!(res.arch_warnings, want);
+    }
+}
+
+// TASK-742. The image cannot start without a library that the program's own needs lead to, also
+// when the walk took it for an `--include` first.
+#[test]
+fn a_wrong_arch_library_needed_at_start_and_by_a_plugin_warns_about_the_start() {
+    type Needs = &'static [(&'static str, &'static [&'static str])];
+    const BY_PATH: &str = "/lib/libdep.so";
+    // What each object needs, the `--include`, and the name that the walk takes the library by.
+    let cases: [(&str, Needs, &str, &str); 5] = [
+        (
+            "the plugin leads to it first",
+            &[
+                ("exe", &["liba.so"]),
+                ("liba.so", &["libb.so"]),
+                ("libb.so", &["libdep.so"]),
+                ("plugin.so", &["libdep.so"]),
+            ],
+            "/lib/plugin.so",
+            "libdep.so",
+        ),
+        (
+            "the program leads to it first",
+            &[("exe", &["libdep.so"]), ("plugin.so", &["libdep.so"])],
+            "/lib/plugin.so",
+            "libdep.so",
+        ),
+        (
+            "the include is the library, and comes first",
+            &[("exe", &["liba.so"]), ("liba.so", &["libdep.so"])],
+            BY_PATH,
+            BY_PATH,
+        ),
+        (
+            "the include is the library, and comes second",
+            &[("exe", &["libdep.so"])],
+            BY_PATH,
+            "libdep.so",
+        ),
+        (
+            "a library that the plugin led to first needs it",
+            &[
+                ("exe", &["liba.so"]),
+                ("liba.so", &["libb.so"]),
+                ("libb.so", &["libmid.so"]),
+                ("plugin.so", &["libmid.so"]),
+                ("libmid.so", &["libdep.so"]),
+            ],
+            "/lib/plugin.so",
+            "libdep.so",
+        ),
+    ];
+    for (case, needs, include, name) in cases {
+        for (info, arch, at_start, _) in misfits() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &canonical(tmp.path());
+            let exe = canonical(&setup(root));
+            let dep = root.join("lib/libdep.so");
+            touch(&dep);
+            let mut infos = HashMap::from([(dep.clone(), info)]);
+            for (object, needed) in needs {
+                if *object == "exe" {
+                    infos.insert(exe.clone(), bin(needed, &[], &[]));
+                } else {
+                    let file = root.join("lib").join(object);
+                    touch(&file);
+                    infos.insert(file, elf(needed, &[], &[], None));
+                }
+            }
+            let res = resolve_with(
+                &exe,
+                &Sysroot::new(root),
+                &[include.to_string()],
+                &with_leaves(root, infos),
+            )
+            .unwrap();
+            let how = if name == BY_PATH {
+                "named by path"
+            } else {
+                SEARCHED
+            };
+            let want = arch_warning(name, &dep, arch, &exe, how, at_start);
+            assert_eq!(res.arch_warnings, [want], "{case}");
+        }
     }
 }
 
