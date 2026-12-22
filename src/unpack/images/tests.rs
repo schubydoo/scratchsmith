@@ -1163,7 +1163,6 @@ fn an_absent_image_that_may_be_the_asked_one_is_refused() {
     let amd64 = test_image("amd64", "held");
     let gone = digest_of(b"gone");
     let on = |arch: &str| serde_json::json!({ "os": "linux", "architecture": arch });
-    let arm = |variant: &str| serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant });
     let held = listed(&digest_of(&amd64.manifest), &on("amd64"));
     let missing = format!("archive is missing blob sha256:{:?}", hex_of(b"gone"));
     let lists = |image: &str, platform: &str| {
@@ -1172,7 +1171,6 @@ fn an_absent_image_that_may_be_the_asked_one_is_refused() {
              does not hold it: {missing}"
         )
     };
-    let v7 = test_image_with(&arm("v7"), "v7");
     for (what, entries, images, platform, says) in [
         (
             "the asked platform",
@@ -1187,16 +1185,6 @@ fn an_absent_image_that_may_be_the_asked_one_is_refused() {
             vec![&amd64],
             "linux/amd64",
             lists("linux/amd64/v1", "linux/amd64"),
-        ),
-        (
-            "another variant that the flag allows",
-            vec![
-                listed(&digest_of(&v7.manifest), &arm("v7")),
-                listed(&gone, &arm("v6")),
-            ],
-            vec![&v7],
-            "linux/arm",
-            lists("linux/arm/v6", "linux/arm"),
         ),
         (
             "one digest under two platforms",
@@ -1254,6 +1242,39 @@ fn an_absent_image_that_may_be_the_asked_one_is_refused() {
         let out = tmp.path().join("out");
         let err = run_for(&archive, &out, Some(&platform.parse().unwrap())).unwrap_err();
         assert_eq!(err.to_string(), says, "{what}");
+    }
+}
+
+// An absent image of another variant that the flag allows is refused too. TASK-705: when a variant
+// in the flag picks an image that the archive holds, the error says so.
+#[test]
+fn an_absent_variant_names_the_ones_that_the_archive_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let arm = |variant: &str| serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant });
+    let v7 = test_image_with(&arm("v7"), "v7");
+    let entries = [
+        listed(&digest_of(&v7.manifest), &arm("v7")),
+        listed(&digest_of(b"gone"), &arm("v6")),
+        listed(&digest_of(b"gone too"), &arm("v5")),
+    ];
+    let archive = partial_save(tmp.path(), &entries, &[&v7]);
+    for (platform, hint) in [
+        (
+            "linux/arm",
+            ". It holds \"linux/arm/v7\". Give the variant too",
+        ),
+        ("linux/arm/v6", ""),
+    ] {
+        let out = tmp.path().join("out");
+        let err = run_for(&archive, &out, Some(&platform.parse().unwrap())).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the archive's index lists a \"linux/arm/v6\" image, which matches {platform}, but \
+                 the archive does not hold it: archive is missing blob sha256:{:?}{hint}",
+                hex_of(b"gone")
+            )
+        );
     }
 }
 
