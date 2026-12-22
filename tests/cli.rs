@@ -4599,10 +4599,10 @@ fn a_full_tmpdir_stages_in_the_output_directory_with_a_warning() {
     assert!(report.ends_with("staged to out\n"), "{report}");
 }
 
-// decision-150: strip, upx and ldconfig say only in words that they had no room, so the kernel
-// decides. syft, grype and rpmdb work in `$TMPDIR` too, so the pack asks before it runs them. It
-// never runs again after another failure, such as that of the scan gate: in the output directory
-// another user could hide a file from the second scan.
+// decision-150: syft, grype and rpmdb work in `$TMPDIR` too, so the pack looks for room before it
+// runs them. If strip, upx, ldconfig, syft or grype fails there, the pack stages again in the output
+// directory. It never does so after a gate, a missing tool or a time limit: there another user could
+// hide a file from the second scan.
 #[test]
 fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() {
     let Some((bin, _)) = common::glibc_fixture() else {
@@ -4632,7 +4632,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
     if Command::new("strip").arg("--version").output().is_ok() {
         let (code, said, dir) = packed("real", &tight, &[], "out --packages none --strip").unwrap();
         assert_eq!(code, Some(0), "{said}");
-        assert!(said.contains("(strip failed there)"), "{said}");
+        assert!(said.contains("(strip failed on "), "{said}");
         assert!(dir.join("out").join(&bin[1..]).exists());
     } else {
         skip_required("no strip on this host");
@@ -4863,10 +4863,16 @@ fn an_archive_that_grype_left_out_fails_the_scan_gate_and_warns_without_one() {
     assert_eq!(std::fs::read_dir(base.join("t")).unwrap().count(), 0);
 }
 
-// Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does.
-const FAILS_ONCE: &str = r#"[ -e failed ] || { : > failed; echo "no luck" >&2; exit 1; }"#;
+// Runs the fake above, but fails the first time, as a tool that cannot read `$TMPDIR` does. `$SAID`
+// is its error, in a trace log whose other entries say "error" too.
+const FAILS_ONCE: &str = r#"[ -e failed ] || { : > failed; echo "[0000]  WARN slow
+[0000] DEBUG config:
+  error: hunter2
+[0000] TRACE cataloger returned errors error=hunter2$SAID
+[0001] TRACE worker error=hunter2" >&2; exit 1; }"#;
 
-// TASK-781: the second run of a tool, in the output directory, is watched too.
+// TASK-781: the second run of a tool, in the output directory, is watched too. The warning about it
+// quotes one line of the first run, and none of its trace.
 #[test]
 fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
     let Some((bin, _)) = common::glibc_fixture() else {
@@ -4875,14 +4881,20 @@ fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let grype = format!("{FAILS_ONCE}\n{FAKE_TRACER}");
-    for (lost, code) in [("grype", 1), ("", 0)] {
-        let dir = tmp.path().join(format!("lost-by-{lost}"));
+    let error = "\n[0001] ERROR no luck";
+    for (lost, error, quoted, code) in [
+        ("grype", error, "[0001] ERROR no luck", 1),
+        ("", error, "[0001] ERROR no luck", 0),
+        ("grype", "", "[0000]  WARN slow", 1),
+    ] {
+        let dir = tmp.path().join(format!("{lost}-{}", error.len()));
         std::fs::create_dir(&dir).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
             .args(["pack", "-n", "-o", "out", "--packages", "none"])
             .args(["--scan-fail-on", "high", bin])
             .current_dir(&dir)
             .env("PATH", fake_tools(&dir, &[("grype", &grype)]))
+            .env("SAID", error)
             .env("LOST", lost)
             .env("WHY", "no space left on device")
             .env("TMPDIR", &dir)
@@ -4890,7 +4902,11 @@ fn an_archive_that_the_second_run_left_out_fails_the_scan_gate() {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(code), "{said}");
-        assert!(said.contains("(grype failed there)"), "{said}");
+        let quoted = format!("(grype failed: {quoted}), so the pack");
+        assert!(said.contains(&quoted), "{said}");
+        for trace in ["hunter2", "TRACE", "DEBUG"] {
+            assert!(!said.contains(trace), "{said}");
+        }
         // The failure says nothing of the archives.
         assert!(!said.contains("unpack archives in TMPDIR too"), "{said}");
         let lost = said.contains("grype could not unpack an archive");
@@ -5091,7 +5107,7 @@ fn the_timings_count_a_stage_that_was_given_up() {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("(upx failed there)"), "{said}");
+    assert!(said.contains("(upx failed on "), "{said}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for field in ["stage_ms", "total_ms"] {
         let ms = report["timings"][field].as_u64().unwrap();
@@ -5185,9 +5201,10 @@ fn a_tool_that_cannot_read_the_private_directory_gets_the_output_directory() {
         let dir = tmp.path().join(name);
         let (code, said, calls) = pack_logged(&dir, &[(tool, &body)], flags, bin);
         assert_eq!(code, Some(0), "{name}: {said}");
-        assert!(said.contains(&format!("({tool} failed there)")), "{said}");
-        let hint = format!("Set TMPDIR to a writable directory that {tool} can read, with room");
-        assert!(said.contains(&hint), "{said}");
+        assert!(said.contains(&format!("({tool} failed")), "{said}");
+        assert!(said.contains(": no luck), so the pack"), "{said}");
+        assert!(said.contains(&format!("If {tool} cannot read ")), "{said}");
+        assert!(said.contains("set TMPDIR to a writable directory that it can read, with room"));
         assert!(
             calls.starts_with(&format!("{tool} private")),
             "{name}: {calls}"

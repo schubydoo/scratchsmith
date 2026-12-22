@@ -1,5 +1,5 @@
 //! Error types that the code asks for by type: `UsageError`, a refusal of the command line that
-//! `main` exits 2 for, and `ToolFailed`, a tool that failed on the staged files. A leaf module, so
+//! `main` exits 2 for, and `ToolFailed`, the failure of a tool that scratchsmith ran. A leaf module, so
 //! the core modules can raise them without depending on `cli` or `pack`.
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
@@ -29,13 +29,14 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
-/// The failure of a tool that ran on the staged tree. The text can quote what the tool said.
+/// The failure of a tool that scratchsmith ran. The text can quote what the tool said.
 #[derive(Debug)]
 pub(crate) struct ToolFailed {
     err: anyhow::Error,
-    /// The tool, when it can work on a tree in another place. A tool can see only some directories,
-    /// or have no room, and gives the reason only in words. So `--no-build` then runs the whole pack
-    /// again in the output directory. Never set it for the refusal of a gate, or for a time limit.
+    /// The tool, if it could pass on a tree in another place. It can see only some directories, or
+    /// have no room, and gives the reason only in words. Only `--no-build` reads this, for a tool
+    /// that worked on the private tree: it then runs the whole pack again in the output directory.
+    /// Never set it for the refusal of a gate, or for a time limit.
     pub(crate) retry: Option<String>,
 }
 

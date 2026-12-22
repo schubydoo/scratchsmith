@@ -18,6 +18,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 /// The output directory, held open, so a path swapped later leads the copy nowhere else.
 pub(super) struct Output<'a> {
@@ -197,8 +198,8 @@ impl<'a> Output<'a> {
     /// back in a warning. `tools` says whether syft or grype ran.
     pub(super) fn fill(&self, rootfs: &Path, tools: bool) -> Result<Vec<String>> {
         if let Some((path, sbom)) = self.pending.take() {
-            let writing = || SbomFile(printable(&path));
-            std::fs::write(&path, sbom).with_context(writing)?;
+            let writing = SbomFile(printable(&path));
+            write_within(path, sbom, SBOM_LIMIT).context(writing)?;
         }
         let mut copied = self.copied.borrow_mut();
         let mut copy = TreeCopy::new(self, &mut copied);
@@ -329,9 +330,10 @@ impl<'a> Output<'a> {
         let temp = shown_temp_dir();
         let shown = printable(self.path);
         let io = why.chain().find_map(<dyn std::error::Error>::downcast_ref);
-        let tool = tool_failure(why).and_then(|failed| failed.retry.as_deref());
-        let reason = match (tool, io) {
-            (Some(tool), _) => format!("{tool} failed there"),
+        let failed = tool_failure(why);
+        let tool = failed.and_then(|failed| failed.retry.as_deref());
+        let reason = match (failed, io) {
+            (Some(failed), _) => tool_reason(&failed.to_string()),
             (_, Some(e)) => std::io::Error::kind(e).to_string(),
             _ => why.to_string(),
         };
@@ -359,11 +361,18 @@ impl<'a> Output<'a> {
                 Some(StageInPlace::Same) => "another",
                 _ => "a",
             };
-            let seen = tool.map_or_else(String::new, |tool| format!(" that {tool} can read,"));
+            // A broken database or network ends here too, and another directory does not help it.
+            let (set, seen) = match tool {
+                Some(tool) => (
+                    format!("If {tool} cannot read {temp}, or has too little room there, set"),
+                    " that it can read,",
+                ),
+                None => ("Set".into(), ""),
+            };
             format!(
                 "cannot stage the rootfs in a private directory in {temp} ({reason}), so the pack \
-                 stages it in {shown} itself. Set TMPDIR to {other} writable directory{seen} with \
-                 room for {need}"
+                 stages it in {shown} itself. {set} TMPDIR to {other} writable directory{seen} \
+                 with room for {need}"
             )
         };
         if !self.is_shared() {
@@ -594,6 +603,17 @@ pub(super) fn helps_in_place(err: &anyhow::Error) -> bool {
                 .chain()
                 .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
                 .any(|e| [StorageFull, QuotaExceeded].contains(&e.kind()))
+}
+
+// The error of a failed tool in one line, with the first of the tool's lines that says "error", or
+// else the first. grype can print a warning before it. `quote_output` escaped each line and put
+// several below the first.
+fn tool_reason(said: &str) -> String {
+    let (head, quoted) = said.split_once('\n').unwrap_or((said, ""));
+    let lines = || quoted.lines().filter_map(|line| line.strip_prefix("  | "));
+    let error = lines().find(|line| line.to_ascii_lowercase().contains("error"));
+    let line = error.or_else(|| lines().find(|line| !line.starts_with("…(")));
+    line.map_or_else(|| head.to_string(), |line| format!("{head} {line}"))
 }
 
 /// Whether an entry with a name of the rootfs was there before the copy.
@@ -884,6 +904,19 @@ fn open_dir(
     rustix::fs::openat(at, name, flags, Mode::empty())
 }
 
+// How long a pipe can take the SBOM, as long as syft may run.
+const SBOM_LIMIT: Duration = Duration::from_mins(15);
+
+// Write `text` to the pipe `path`. One with no reader blocks the open, so a thread does it, which
+// ends with the process.
+fn write_within(path: PathBuf, text: String, limit: Duration) -> std::io::Result<()> {
+    let (done, written) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(std::fs::write(path, text)));
+    written
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+}
+
 // What `access` says of the directory. Any other error says nothing: a seccomp filter can refuse the
 // call itself, with EPERM.
 fn unwritable(access: rustix::io::Result<()>) -> rustix::io::Result<()> {
@@ -1087,6 +1120,47 @@ mod tests {
             (Errno::NOSYS, false),
         ] {
             assert_eq!(unwritable(Err(errno)).is_err(), refused, "{errno}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_with_no_reader_does_not_block_the_pack_forever() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let err = write_within(pipe, "x".into(), Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let file = tmp.path().join("file");
+        write_within(file.clone(), "x".into(), Duration::from_secs(60)).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"x");
+    }
+
+    // The reason of a failed first run is only here, and the words are the tool's.
+    #[test]
+    fn the_warning_quotes_one_line_of_a_failed_tool_that_forges_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = Output::open(tmp.path()).unwrap();
+        for (said, reason) in [
+            ("no luck", "(grype failed: no luck)"),
+            ("", "(grype failed: (no messages))"),
+            (
+                "WARN no name\nERROR \u{1b}[31mbroken\u{202e} db\nmore",
+                "(grype failed: ERROR \\u{1b}[31mbroken\\u{202e} db)",
+            ),
+            ("one\n::error::two", "(grype failed: ::error::two)"),
+            ("one\ntwo", "(grype failed: one)"),
+            (&"line\n".repeat(30), "(grype failed: line)"),
+        ] {
+            let said = crate::proc::quote_output(said.as_bytes(), crate::proc::QUOTED_LINES);
+            let err = anyhow::anyhow!("grype failed:{said}");
+            let err = crate::error::tool_failed(Some("grype"), err);
+            let warning = output.in_place_warning(&err, true);
+            assert!(warning.contains(reason), "{warning}");
+            assert!(
+                !warning.contains(crate::display::breaks_a_line),
+                "{warning}"
+            );
         }
     }
 

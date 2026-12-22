@@ -138,7 +138,7 @@ staged. Remove the directory before you run the pack again.
 
 Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
 syft and grype read it in the private folder. If your syft or grype runs in a container and sees
-only some folders, set `TMPDIR` to one of them.
+only some folders, set `TMPDIR` to one of them, or the pack runs twice.
 
 If something else changes the output directory while the pack runs, the pack
 [can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
@@ -147,8 +147,10 @@ only you can write to.
 The pack warns and stages in the output directory itself in these cases:
 
 - `$TMPDIR` is the output directory, or the pack cannot make the private folder.
-- strip, upx, ldconfig, syft or grype fails in the private folder. The pack then runs a second time,
-  and a tool that fails again fails the pack.
+- strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
+  refuses the tree.
 - An entry of your own takes a name of the tree before the pack copies it, in a directory that only
   you can change.
 
@@ -156,13 +158,13 @@ It also does so if there is too little room for:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
-- four more copies of the tree and 16 MiB in the private folder, with `--sbom`, `--scan` or
+- four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
   `--packages image`, because syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir)
 - the copy in the output directory
 
-There the pack does not look for changes by something else. So this is
-[deprecated](deprecations.md#output-staged-in-place) when another user can change the output
-directory.
+When the pack stages in the output directory itself, it does not look for changes by something else.
+So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
+output directory.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
 loader can miss a library found through `$ORIGIN`.
@@ -2568,8 +2570,8 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
 syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`. scratchsmith
-[reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches its time limit, the
-error quotes only warnings and errors from it. A log file that you set in the configuration of syft
+[reads that log](#archives-that-need-room-in-tmpdir). If the tool fails or reaches its time limit,
+scratchsmith quotes only warnings and errors from it. A log file that you set in the configuration of syft
 or grype gets the whole log. It holds file names and that configuration, which can include a secret,
 such as a database URL with a password.
 
