@@ -672,7 +672,7 @@ pub struct Resolution {
     pub relative_loader: Option<(String, PathBuf)>,
     /// Whether the binary reaches a library only through a `$ORIGIN` read as its host directory
     /// under a `--sysroot`, and the image's ld.so.cache cannot load it either. The binary then
-    /// loads it only from that directory, prefix included. Always false for a [`StartFile`] that
+    /// loads it only from that directory, prefix included. Always false for a `StartFile` that
     /// `keeps_host_dir`, whose walk has only that reading.
     pub needs_host_dir: bool,
     /// Every transitive shared library, deduplicated by real path.
