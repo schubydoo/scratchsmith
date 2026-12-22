@@ -605,18 +605,20 @@ once the write is done. The refused copy is removed, so an `--output` tree keeps
 
 `pack go` builds the program in a new directory under `$TMPDIR`, or `/tmp`. With `--cgo`, a module
 can set the program's library search path. Through 2.6.5, `pack` read `$ORIGIN` in that path, and a
-relative path, from the directory of the build. So `$ORIGIN/../../lib` was `/tmp/lib`, where every
-local user can put a library. `pack` staged that library with no warning and exited `0`, and on
-glibc the image loaded it.
+relative path, from the directory of the build. So by default `$ORIGIN/../../lib` was `/tmp/lib`,
+where every local user can put a library. `pack` staged that library with no warning and exited `0`,
+and on glibc the image loaded it. A relative `--include` path, such as `../../lib/libfoo.so`, led to
+the same place, with or without `--cgo`.
 
 Now `pack` reads both from `/usr/local/bin`, the program's directory in the image, which is also what
 the image's loader takes for `$ORIGIN`. So `$ORIGIN/../lib` is `/usr/local/lib`. A library that is
 only in the old place is an unresolved dependency, and the pack exits `1`. A relative `--include`
-path is read the same way.
+path is read the same way, with or without `--cgo`.
 
 Go puts nothing but the program in that directory, so a library beside it is never part of the
 build. If you put a library in `$TMPDIR/lib` yourself, install it in a directory that the search path
-names from `/usr/local/bin`, or in a default library directory such as `/usr/lib`.
+names from `/usr/local/bin`, or in a default library directory such as `/usr/lib`. For `--include`,
+give its absolute path.
 
 </details>
 

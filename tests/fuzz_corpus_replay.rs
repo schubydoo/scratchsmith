@@ -128,7 +128,8 @@ fn replay_go_build_info() {
 #[ignore = "coverage audit; needs a grown fuzz/corpus"]
 fn replay_github_spec() {
     for b in corpus("github_spec") {
-        // The split of the target, with a file name and a good hash where the input has none. No asserts.
+        // The split of the target, with a file name and a good hash where the input has none. No
+        // asserts.
         let text = String::from_utf8_lossy(&b);
         let mut parts = text.split('\0');
         let spec = parts.next().unwrap_or_default();

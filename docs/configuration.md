@@ -58,7 +58,8 @@ A key that is not in this table, a value of the wrong type, or a `[fetch]` table
 ecosystem, such as `cgo = true` with `github`, fails it with exit code 2.
 A relative path in the file is read from the directory where you run scratchsmith, not from the
 directory of the file. The exception is `include`: a relative path there starts at the directory of
-the binary's real file, or at `/usr/local/bin` with a `[fetch]` table.
+the binary's real file, or at `/usr/local/bin` for a program from a source, whether `[fetch]` or the
+command line names it.
 
 A config file with every top-level key, and how to run it (`[fetch]` and `[hooks]` follow below):
 

@@ -764,7 +764,8 @@ pub(crate) struct StartFile {
 impl StartFile {
     /// Walk the libraries of a program in a temporary directory from `at`, its place in the image.
     /// `$ORIGIN` and a relative path then never lead to a file beside that directory, where every
-    /// local user can write.
+    /// local user can write by default. The program is never opened at `at`, because the host can
+    /// have another file there.
     pub(crate) fn place_at(&mut self, root: &Path, at: &Path) {
         self.path = root.join(at.strip_prefix("/").unwrap_or(at));
     }

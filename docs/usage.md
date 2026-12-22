@@ -1312,8 +1312,10 @@ scratchsmith pack github cli/cli@v2.80.0 \
 - `--asset` is the exact file name: the program itself, or a `.tar.gz` or `.tgz` archive.
 - `--asset-member` is the program's path in the archive, needed when there is more than one file.
   Only the program is taken from the archive. Its libraries come from this host or the `--sysroot`
-  root. Its `$ORIGIN` is `/usr/local/bin` there, so a library that the archive has in `../lib` must be
-  in `/usr/local/lib`. If it is not, unpack the archive yourself and pack the program by its path.
+  root. Its `$ORIGIN` is `/usr/local/bin` there. So a library that the archive has in `../lib` is
+  looked for in `/usr/local/lib` and then in the default library directories, and a copy found there
+  ships in place of the archive's own. To ship the archive's own, or if the library is in none of
+  them, unpack the archive yourself and pack the program by its path.
 - `--sha256` is required, with or without `sha256:` in front. GitHub shows the hash beside each file
   on the release page. For an older file with no hash, download it, check it, and run `sha256sum`.
   A wrong hash exits `1` before scratchsmith opens the file. The hash proves that you got that
@@ -2418,7 +2420,8 @@ scratchsmith graph --verbose ./app
 If the missing library's name is a relative path, such as `plugins/libplugin.so.1`, the error of
 `pack` and `graph` also gives the path that scratchsmith read. That path starts at the directory of
 the file that needs the library, with links followed, and not at the current directory. For an
-`--include`, that file is the binary. If a glibc library needs a name that starts with `$ORIGIN/`,
+`--include`, that file is the binary. For a program from `pack go` or `pack github`, the path starts
+at `/usr/local/bin`. If a glibc library needs a name that starts with `$ORIGIN/`,
 the path starts at the directory where the loader finds that library, which can hold only a link to
 it. For a library path in a `--sysroot` root, absolute names included, the error gives the path as
 that root sees it, and names the root.

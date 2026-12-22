@@ -3375,9 +3375,9 @@ mod tests {
         },
     ];
 
-    // Every local user can write `$TMPDIR/lib`, which is `$ORIGIN/../lib` for a program in a
-    // directory under `$TMPDIR`. Each case first packs the same file by its path, which finds the
-    // planted library, so the case can fail.
+    // `$ORIGIN/../lib` of a program in a directory under `$TMPDIR` is `$TMPDIR/lib`, which every
+    // local user can write with the default `$TMPDIR`, `/tmp`. Each case first packs the same file
+    // by its path, which finds the planted library, so the case can fail.
     #[test]
     fn a_fetched_program_finds_no_library_through_its_temporary_directory() {
         fetched_programs_with_planted_libraries("cc", false);
