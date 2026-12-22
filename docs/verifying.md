@@ -22,7 +22,8 @@ workflow that calls it can't add steps to its jobs. `--signer-workflow` checks f
 a provenance signed by any other workflow in the repository fails the check. v2.2.0 is the first
 release built this way. v2.1.0 and older carry Build Level 2 provenance, signed by
 `knope-release.yml`. For those, leave out `--signer-workflow`. `--source-ref` accepts only a run on
-the `main` branch, where every release is built, so keep it for every version.
+the `main` branch, where every release is built, so keep it for every version. It needs `gh` 2.68.0
+or newer.
 
 The Build Level 3 provenance covers the tarballs and the SBOM, not the GHCR image. The image packs
 the same release binaries. It carries its own cosign signature, which the `cosign verify` command
@@ -109,8 +110,8 @@ OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of th
 For a terminal login with another provider, the identity is still your email, and the issuer is
 that provider's. Sigstore's [verification cheat sheet](https://docs.sigstore.dev/quickstart/verification-cheat-sheet/)
 lists them. In CI, `--certificate-identity-regexp` lets one check hold for every branch or tag
-of the workflow. To accept only one branch, end the pattern with its ref, such as
-`@refs/heads/main$`.
+of the workflow. To accept only one branch, put its ref and a `$` after the `@`, as in
+`release\.yml@refs/heads/main$`.
 
 ### With `scratchsmith verify`
 

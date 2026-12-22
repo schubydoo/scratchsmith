@@ -186,8 +186,8 @@ jobs:
         with:
           subject-checksums: release/checksums.txt
       # Fail closed: check the bundle the way a user will, signer workflow and branch included, so
-      # a provenance that does not name this file as its signer never reaches a release. The
-      # merged release PR and the manual run both have the ref of main.
+      # a provenance that does not name this file as its signer and main as its branch never
+      # reaches a release. The merged release PR and the manual run both have the ref of main.
       - name: Verify the provenance names this workflow as its signer
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
