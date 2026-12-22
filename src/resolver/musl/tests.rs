@@ -1122,43 +1122,92 @@ fn an_included_fifo_is_not_refused_as_a_declared_name() {
     assert_eq!(res.libs.len(), 1, "{res:?}");
 }
 
+// TASK-742. musl refuses a library of another class. It does not check the machine, so one of the
+// same class can load. A name with a slash is opened with no search.
 #[test]
 fn a_wrong_arch_library_warns_by_how_it_loads() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &canonical(tmp.path());
-    let exe = setup(root);
-    let i386 = || {
-        let mut info = elf(&[], &[], &[], None);
-        info.is_64 = false;
-        info.machine = goblin::elf::header::EM_386;
-        info
-    };
-    touch(&root.join("lib/libz.so.1"));
-    touch(&root.join("plug/plugin.so"));
-    let infos = HashMap::from([
-        (canonical(&exe), bin(&["libz.so.1"], &[], &[])),
-        (canonical(&root.join("lib/libz.so.1")), i386()),
-        (canonical(&root.join("plug/plugin.so")), i386()),
-    ]);
-    let res = resolve_with(
-        &exe,
-        &Sysroot::new(root),
-        &["/plug/plugin.so".to_string()],
-        &with_leaves(root, infos),
-    )
-    .unwrap();
-    let warns = &res.arch_warnings;
-    assert_eq!(warns.len(), 2, "{warns:?}");
-    assert!(
-        warns.iter().any(|w| w.starts_with("`libz.so.1`")
-            && w.contains("musl will not load it and the image cannot start")),
-        "{warns:?}"
-    );
-    assert!(
-        warns.iter().any(|w| w.starts_with("`/plug/plugin.so`")
-            && w.contains("musl will not load it and the program cannot open it")),
-        "{warns:?}"
-    );
+    let refused = |effect: &str| format!(", so musl will not load it and {effect}. ");
+    let loads =
+        |effect: &str| format!(". musl does not check the machine of a library, so the {effect}. ");
+    let searched = "the first file of that name on the search path";
+    for (info, arch, at_start, opened) in [
+        (
+            elf_32(),
+            "32-bit 386",
+            refused("the image cannot start"),
+            refused("the program cannot open it"),
+        ),
+        (
+            elf_aarch64(),
+            "64-bit AARCH64",
+            loads("image can fail to start, or crash when it uses the library"),
+            loads("program can fail to open it, or crash"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &canonical(tmp.path());
+        let exe = setup(root);
+        let names = [
+            "lib/libz.so.1",
+            "opt/libp.so",
+            "plug/plugin.so",
+            "lib/libdep.so",
+        ];
+        for name in names {
+            touch(&root.join(name));
+        }
+        let at = |name: &str| canonical(&root.join(name));
+        let infos = HashMap::from([
+            (
+                canonical(&exe),
+                bin(&["libz.so.1", "/opt/libp.so"], &[], &[]),
+            ),
+            (at("lib/libz.so.1"), info.clone()),
+            (at("opt/libp.so"), info.clone()),
+            (at("plug/plugin.so"), elf(&["libdep.so"], &[], &[], None)),
+            (at("lib/libdep.so"), info),
+        ]);
+        let res = resolve_with(
+            &exe,
+            &Sysroot::new(root),
+            &["/plug/plugin.so".to_string()],
+            &with_leaves(root, infos),
+        )
+        .unwrap();
+        // The program starts without the library that only the plugin needs.
+        let want = [
+            (
+                "libz.so.1",
+                names[0],
+                searched,
+                &at_start,
+                "first on the search path",
+            ),
+            (
+                "/opt/libp.so",
+                names[1],
+                "named by path",
+                &at_start,
+                "at that path",
+            ),
+            (
+                "libdep.so",
+                names[3],
+                searched,
+                &opened,
+                "first on the search path",
+            ),
+        ]
+        .map(|(name, file, how, effect, place)| {
+            format!(
+                "`{name}` resolved to {}, {how}, which is a {arch} library. {} is 64-bit \
+                 X86_64{effect}Put a 64-bit X86_64 copy {place}.",
+                root.join(file).display(),
+                canonical(&exe).display()
+            )
+        });
+        assert_eq!(res.arch_warnings, want);
+    }
 }
 
 // The libc check comes before the type refusal: a libc of any ELF type is musl's call.

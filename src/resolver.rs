@@ -691,10 +691,10 @@ pub struct Resolution {
     /// line each. The image still loads the library through its ld.so.cache, so nothing here
     /// changes what resolves or stages. `pack` prints them with `print_notes`.
     pub notes: Vec<String>,
-    /// A staged library of another ELF class or machine than the binary, which ld.so will not
-    /// load, one line each. It is the only copy found, or the binary names it by path. `pack`
-    /// prints them with `print_notes`, and stages the library as it did before. `graph` lists them
-    /// in its report.
+    /// A staged library of another ELF class or machine than the binary, one line each. ld.so will
+    /// not load it: it is the only copy found, or the binary names it by path. musl takes the first
+    /// file of the name, and refuses it or can crash on it. `pack` prints them with `print_notes`,
+    /// and stages the library as it did before. `graph` lists them in its report.
     pub arch_warnings: Vec<String>,
     /// Set when the binary loads through musl's loader: what its search path needs in the
     /// image. `None` for a glibc binary.

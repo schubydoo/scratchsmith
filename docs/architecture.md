@@ -167,8 +167,9 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
    `stdin` for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader.
 9. **No skip on class or machine.** glibc skips a library file of another ELF class or
-   machine and keeps searching. musl opens the first file of the needed name and fails to load
-   it. Scratchsmith takes that file too, and warns.
+   machine and keeps searching. musl opens the first file of the needed name. It refuses one
+   of another class. It does not check the machine, so there the program can fail to start, or
+   crash. Scratchsmith takes that file too, and warns.
 
 musl has no NSS: it reads `/etc/passwd`, `/etc/group`, `/etc/hosts` and `/etc/resolv.conf`
 directly. A musl image always gets the minimal `/etc/passwd` and `/etc/group`, and no

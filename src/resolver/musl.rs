@@ -573,7 +573,7 @@ impl<'a> MuslWalk<'a> {
             MuslRead::File(child) => child,
         };
         self.record_type(&hit.real, child.as_ref());
-        self.warn_arch(name, &hit, declared);
+        self.warn_arch(name, &hit, child.as_ref(), loads_at_start);
         self.record(object, name, &hit, system_dir, loads_at_start);
         if let Some(child) = child {
             self.queue_child(object, hit, child, loads_at_start);
@@ -611,7 +611,7 @@ impl<'a> MuslWalk<'a> {
     }
 
     // musl opens the first file of that name and does not skip one of another class or
-    // machine: it fails to load it instead. Measured with musl 1.2.5 on Alpine 3.21.
+    // machine (see `warn_arch`).
     // Returns the file found, and the system dir it is in as the image names it, if the
     // system search path found it.
     fn find(&self, object: &MuslObject, name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
@@ -745,17 +745,37 @@ impl<'a> MuslWalk<'a> {
         }
     }
 
-    // A warning when the file is of another arch, which musl will not load.
-    fn warn_arch(&mut self, name: &str, hit: &Hit, declared: bool) {
+    // A warning when the file is of another arch. musl refuses one of another class, whose headers
+    // it cannot parse. It never reads `e_machine`, so one of the same class can be refused, crash
+    // as it loads, or load and crash when called. Measured with musl 1.2.5 and 1.2.6 on
+    // Alpine 3.21 and 3.25.
+    fn warn_arch(&mut self, name: &str, hit: &Hit, child: Option<&ElfInfo>, at_start: bool) {
         let (source, root, root_info) = (self.source, self.root(), self.root_info);
         if arch_fits(source, root, &hit.real, root_info) {
             return;
         }
-        let effect = arch_effect(declared);
+        let effect = if child.is_none_or(|c| c.is_64 != root_info.is_64) {
+            format!(", so musl will not load it and {}", arch_effect(at_start))
+        } else if at_start {
+            ". musl does not check the machine of a library, so the image can fail to start, or \
+             crash when it uses the library"
+                .into()
+        } else {
+            ". musl does not check the machine of a library, so the program can fail to open it, or \
+             crash"
+                .into()
+        };
+        let (how, place) = if is_bare(name) {
+            (
+                "the first file of that name on the search path",
+                "first on the search path",
+            )
+        } else {
+            ("named by path", "at that path")
+        };
         let warning = format!(
-            "`{}` resolved to {}, the first file of that name on the search path, \
-             which is a {} library. {} is {}, so musl will not load it and {effect}. \
-             Put a {4} copy first on the search path.",
+            "`{}` resolved to {}, {how}, which is a {} library. {} is {}{effect}. \
+             Put a {4} copy {place}.",
             escape_for_display(name),
             printable(&hit.found),
             arch_of(source, root, &hit.real),

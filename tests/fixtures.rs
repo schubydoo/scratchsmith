@@ -2315,6 +2315,12 @@ fn graph_warns_about_a_library_of_another_arch_as_pack_does() {
             .filter(|line| line.contains("which is a 64-bit RISCV library"))
             .collect();
         assert_eq!(of_pack.len(), 1, "musl {musl}: {stderr}");
+        let effect = if musl {
+            "musl does not check the machine of a library, so the image can fail to start"
+        } else {
+            "the loader will not load it and the image cannot start"
+        };
+        assert!(of_pack[0].contains(effect), "{}", of_pack[0]);
 
         let mut graphs = vec![vec!["graph", app]];
         if musl {
