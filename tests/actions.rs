@@ -381,18 +381,8 @@ fn an_oci_archive_on_another_path_to_a_streams_file_starts_the_file() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let archive = file_archive(tmp.path(), false);
-    let hooks = [
-        ("post.toml", "post-pack = [[\"echo\", \"after\"]]"),
-        // Leaves a process that writes on, until this pack ends and SIGPIPE stops it.
-        (
-            "busy.toml",
-            "pre-pack = [[\"sh\", \"-c\", \"while sleep 0.01; do echo busy; done &\"]]",
-        ),
-    ];
-    for (name, hook) in hooks {
-        std::fs::write(tmp.path().join(name), format!("[hooks]\n{hook}\n")).unwrap();
-    }
-    let file = tmp.path().join("f");
+    let hook = "[hooks]\npost-pack = [[\"echo\", \"after\"]]\n";
+    std::fs::write(tmp.path().join("post.toml"), hook).unwrap();
     std::os::unix::fs::symlink("f", tmp.path().join("link")).unwrap();
     let report = "wrote OCI archive";
     // Text of an earlier command of the step. A stream that is already past the archive's end
@@ -418,48 +408,82 @@ fn an_oci_archive_on_another_path_to_a_streams_file_starts_the_file() {
             report,
         ),
         (
-            "> f 2>&1 3>&1",
-            0,
-            "pack --config busy.toml --oci-archive /dev/fd/3",
-            report,
-        ),
-        (
             "2> f 3>&2",
             0,
             "pack --config post.toml --oci-archive /dev/fd/3",
             "\nafter\n",
         ),
     ] {
-        let case = format!("{args} {redirect}, after {before} bytes");
-        std::fs::write(&file, b"kept\n").unwrap();
-        let out = Command::new("sh")
-            .current_dir(tmp.path())
-            .arg("-c")
-            .arg(format!(
-                "exec {redirect}; yes | head -c {before}; exec \"$0\" {args} \"$1\""
-            ))
-            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
-            .arg(fixture)
-            .env("GITHUB_ACTIONS", "true")
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
-        assert_eq!(stderr, "", "{case}");
-        let got = std::fs::read(&file).unwrap();
-        let rest = got.strip_prefix(archive.as_slice());
-        let mut rest = rest.unwrap_or_else(|| panic!("{case}: the archive is not whole"));
-        if before > archive.len() {
-            let gap;
-            (gap, rest) = rest.split_at(before - archive.len());
-            assert!(gap.iter().all(|&b| b == 0), "{case}");
-        }
-        let rest = std::str::from_utf8(rest).unwrap();
-        assert!(
-            !rest.starts_with('\0') && rest.contains(after),
-            "{case}: {rest}"
-        );
+        starts_the_file(tmp.path(), fixture, &archive, redirect, before, args, after);
     }
+}
+
+#[test]
+fn an_oci_archive_starts_the_file_while_a_process_that_a_hook_left_writes() {
+    // Apart from the test above, as the hook's end waits 5 s for that process.
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = file_archive(tmp.path(), false);
+    // The process writes on until this pack ends and SIGPIPE stops it.
+    let hook =
+        "[hooks]\npre-pack = [[\"sh\", \"-c\", \"while sleep 0.01; do echo busy; done &\"]]\n";
+    std::fs::write(tmp.path().join("busy.toml"), hook).unwrap();
+    let args = "pack --config busy.toml --oci-archive /dev/fd/3";
+    let report = "wrote OCI archive";
+    starts_the_file(
+        tmp.path(),
+        fixture,
+        &archive,
+        "> f 2>&1 3>&1",
+        0,
+        args,
+        report,
+    );
+}
+
+// Pack in `dir` with `args`, its streams sent by `redirect` to the file `f` after `before` bytes of
+// other text. The file must start with `archive`, and hold `after` past it.
+fn starts_the_file(
+    dir: &std::path::Path,
+    fixture: &std::path::Path,
+    archive: &[u8],
+    redirect: &str,
+    before: usize,
+    args: &str,
+    after: &str,
+) {
+    let case = format!("{args} {redirect}, after {before} bytes");
+    let file = dir.join("f");
+    std::fs::write(&file, b"kept\n").unwrap();
+    let out = Command::new("sh")
+        .current_dir(dir)
+        .arg("-c")
+        .arg(format!(
+            "exec {redirect}; yes | head -c {before}; exec \"$0\" {args} \"$1\""
+        ))
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .arg(fixture)
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{case}: {stderr}");
+    assert_eq!(stderr, "", "{case}");
+    let got = std::fs::read(&file).unwrap();
+    let rest = got.strip_prefix(archive);
+    let mut rest = rest.unwrap_or_else(|| panic!("{case}: the archive is not whole"));
+    if before > archive.len() {
+        let gap;
+        (gap, rest) = rest.split_at(before - archive.len());
+        assert!(gap.iter().all(|&b| b == 0), "{case}");
+    }
+    let rest = std::str::from_utf8(rest).unwrap();
+    assert!(
+        !rest.starts_with('\0') && rest.contains(after),
+        "{case}: {rest}"
+    );
 }
 
 #[test]

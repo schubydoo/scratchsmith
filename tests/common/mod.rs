@@ -14,8 +14,9 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Debug;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub mod differential;
@@ -412,7 +413,16 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
     (rt, server)
 }
 
-/// A link to `bin` with this process's pid in its name, and the directory that holds the link.
+/// `name` with a random end. A pid is no replacement: two containers that share a Docker daemon can
+/// have the same one.
+pub fn unique_name(name: &str) -> String {
+    use std::hash::BuildHasher;
+    let random = std::hash::RandomState::new().hash_one(0);
+    format!("{name}-{random:016x}")
+}
+
+/// A link to `bin` with a [`unique_name`], and a guard that removes the link's directory and the
+/// image that a pack of the link loads into Docker.
 ///
 /// The image tag comes from the name of the packed file. A Docker test that packs `/usr/bin/id`
 /// by its own name shares its tag with every checkout that runs on the same daemon, and the
@@ -420,42 +430,71 @@ pub fn mock_server() -> (tokio::runtime::Runtime, wiremock::MockServer) {
 /// stages the target of a link at its real path, so the image is the same with the link.
 /// The pack report is not: with no entrypoint set, it has the TASK-564 link warning, because the
 /// link's name differs from the target's.
-pub fn own_name(bin: &Path) -> (tempfile::TempDir, PathBuf) {
+pub fn own_name(bin: &Path) -> ((DockerCleanup, tempfile::TempDir), PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let name = bin.file_name().unwrap().to_str().unwrap();
-    let link = dir.path().join(format!("{name}-{}", std::process::id()));
+    let name = unique_name(bin.file_name().unwrap().to_str().unwrap());
+    let link = dir.path().join(&name);
     std::os::unix::fs::symlink(bin, &link).unwrap();
-    (dir, link)
+    let image = DockerCleanup::image(&format!("scratchsmith/{name}:packed"));
+    ((image, dir), link)
 }
 
-/// Runs `docker <args>` for each entry on drop, so a failed assertion (a panic) still removes
-/// the images and containers a test made. In a test that holds its file's Docker lock, declare
-/// it after the lock guard, so it runs before the lock is released.
-pub struct DockerCleanup(pub Vec<Vec<String>>);
+/// Runs shell commands on drop, so a failed assertion (a panic) still removes the images and
+/// containers a test made. A child process runs them at the end of its standard input, so they
+/// also run when the test is killed. In a test that holds its file's Docker lock, declare it
+/// after the lock guard, so it runs before the lock is released.
+pub struct DockerCleanup(Child);
 
 impl DockerCleanup {
-    /// Removes the image `tag` on drop.
+    fn new(commands: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+        // A drop adds an `exit`. With none, the test was killed, and an engine can still be
+        // loading its image, so the commands run a second time.
+        let script = "todo=$(cat); eval \"$todo\"; sleep 30; eval \"$todo\"";
+        let child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // nextest kills the test's whole process group.
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut cleanup = Self(child);
+        cleanup.add(commands);
+        cleanup
+    }
+
+    /// Runs `commands` too, after the ones before.
+    pub fn add(&mut self, commands: &str) {
+        writeln!(self.0.stdin.as_mut().unwrap(), "{commands}").unwrap();
+    }
+
+    /// Removes the image `tag` on drop, and first its containers: one that still runs keeps
+    /// `rmi -f` from removing the image.
     pub fn image(tag: &str) -> Self {
-        Self(vec![docker_args(&["rmi", "-f", tag])])
+        Self::new(&format!(
+            "docker ps -a --format '{{{{.Image}}}} {{{{.ID}}}}' | while read -r image id; do
+                 [ \"$image\" != '{tag}' ] || docker rm -f -v \"$id\"
+             done
+             docker rmi -f '{tag}'"
+        ))
     }
 
     /// Removes the container `name` on drop, with its anonymous volumes: an image that
     /// declares a `VOLUME`, such as registry:2, leaves one behind on a plain `rm -f`.
     pub fn container(name: &str) -> Self {
-        Self(vec![docker_args(&["rm", "-f", "-v", name])])
+        Self::new(&format!("docker rm -f -v '{name}'"))
     }
 }
 
 impl Drop for DockerCleanup {
     fn drop(&mut self) {
-        for args in &self.0 {
-            let _ = Command::new("docker").args(args).output();
+        if let Some(mut stdin) = self.0.stdin.take() {
+            let _ = stdin.write_all(b"exit\n");
         }
+        let _ = self.0.wait();
     }
-}
-
-pub fn docker_args(what: &[&str]) -> Vec<String> {
-    what.iter().map(ToString::to_string).collect()
 }
 
 /// Does `tool` answer `--version`? The generic probe, for a tool with no named helper here.

@@ -455,6 +455,8 @@ pub struct AddFile {
     pub src: PathBuf,
     /// Where it lands inside the image (absolute).
     pub dst: PathBuf,
+    /// The spec named no `DST`, so `dst` is `src`.
+    pub bare: bool,
 }
 
 impl AddFile {
@@ -475,7 +477,8 @@ impl AddFile {
     ///
     /// As [`AddFile::parse`].
     pub fn parse_as(spec: &str, flag: &str) -> Result<AddFile> {
-        let (src, dst) = spec.rsplit_once(':').unwrap_or((spec, spec));
+        let named = spec.rsplit_once(':');
+        let (src, dst) = named.unwrap_or((spec, spec));
         let shown = crate::display::escape_if_line_breaking;
         if src.is_empty() || dst.is_empty() {
             bail!(
@@ -508,6 +511,7 @@ impl AddFile {
         Ok(AddFile {
             src: PathBuf::from(src),
             dst: dst_path.to_path_buf(),
+            bare: named.is_none(),
         })
     }
 }
