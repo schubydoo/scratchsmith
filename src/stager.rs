@@ -5482,6 +5482,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_failed_strip_leaves_in_the_second_folder_is_seen_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, _, _, elves) = strip_fixture(tmp.path());
+        let body = "[ $# -gt 1 ] && { : > \"${2%/*}/stFAKEtmp\"; exit 137; }";
+        let (program, log) = fake_strip(tmp.path(), body);
+        assert_ne!(elves[0].parent(), elves[1].parent());
+        let targets: Vec<&Path> = elves.iter().map(PathBuf::as_path).collect();
+
+        let err = strip_all(&program, &targets, usize::MAX).unwrap_err();
+
+        assert_eq!(calls(&log), [joined(&elves)], "no per-file rerun");
+        let left = elves[1].with_file_name("stFAKEtmp");
+        let said = format!("and left {} behind", left.display());
+        assert!(err.to_string().contains(&said), "{err}");
+    }
+
+    #[test]
     fn a_strip_target_in_a_missing_folder_fails_before_strip_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let (program, log) = fake_strip(tmp.path(), "");
