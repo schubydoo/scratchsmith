@@ -168,13 +168,16 @@ pub(super) fn loadable_dsts(
             &runpath
         };
         let edges = resolution.edges.iter();
-        // An `--include` too, which the program opens with `dlopen`.
+        // An `--include` too, which the program opens with `dlopen`. A path there is how the user named
+        // the file on the host, so it tells no path that the program opens.
         for edge in edges.filter(|e| e.from == real) {
             let Some(to) = &edge.to else { continue };
             let mut opened = expand(&edge.soname);
             let bare = opened.iter().all(|name| name.components().count() == 1);
             if bare {
                 opened = search.iter().map(|dir| dir.join(&edge.soname)).collect();
+            } else if !edge.declared {
+                opened.clear();
             }
             let mut hits = Vec::new();
             for path in opened {

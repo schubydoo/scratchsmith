@@ -1194,6 +1194,15 @@ fn the_prefix_warnings_keep_a_library_where_the_packed_program_loads_it() {
         }
     }
 
+    // The path of an `--include` can hold the prefix too, and nothing opens the library there.
+    let (typed, prog) = (text("opt/i/h.so"), text("opt/i/prog"));
+    let packed = (prog.as_str(), base.as_path());
+    let added = ["--include", &typed, "--add-file", &typed];
+    let got = prefix_lines(packed, &root, "", &added);
+    let rest = format!(". {}", taken("/opt/i/h.so"));
+    let told = prefix_notice("--add-file", &typed, &rest);
+    assert_eq!(got, (vec![told], Vec::new()));
+
     // The `$ORIGIN` of the packed program has no prefix.
     let (lib, prog) = (text("opt/o/lib/g.so"), at("opt/o/prog"));
     let own = "-Wl,-rpath,$ORIGIN/lib";
