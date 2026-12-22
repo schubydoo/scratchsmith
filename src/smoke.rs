@@ -327,6 +327,18 @@ mod tests {
     }
 
     #[test]
+    fn a_library_that_cannot_be_opened_is_a_loader_failure() {
+        // ld.so's line at the start of a program, and what dlopen says for a missing plugin.
+        for line in [
+            "./app: error while loading shared libraries: libzz.so: cannot open shared object \
+             file: No such file or directory",
+            "libplugin.so.1: cannot open shared object file: No such file or directory",
+        ] {
+            assert!(outcome(Some(1), line).loader_failed(), "{line}");
+        }
+    }
+
+    #[test]
     fn a_runtime_that_cannot_exec_the_entrypoint_is_a_loader_failure() {
         // A missing PT_INTERP: runc, crun (podman) and an older Docker daemon.
         for line in [

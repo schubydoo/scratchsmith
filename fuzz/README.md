@@ -35,7 +35,7 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
-| `stage_files` | `stager::stage` | The staging of a pack's files: the path of each `DT_NEEDED` name, `PT_INTERP` and each path that musl's search found through a link, with planted links on the way. Asserts that no file, folder or link lands outside the output folder, and that each link that staging makes is relative and ends inside it. The check sees the target's own temporary folder and ten fixed names at the host's `/`, such as `/b` and `/l`. The target does not start on a host that has one of them. It runs no `ldconfig`. Structured input. |
+| `stage_files` | `stager::stage` | The staging of a pack's files: the path of each `DT_NEEDED` name, `PT_INTERP` and each path that musl's search found through a link, with planted links on the way. Asserts that no file, folder or link lands outside the output folder, and that each link that staging makes is relative and ends inside it. The check sees the target's own temporary folder and ten fixed names at the host's `/`, such as `/ssfz-b`. A write that the host refuses also counts as an escape. The target does not start on a host that has one of them. It runs no `ldconfig`. Structured input. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
@@ -67,7 +67,7 @@ carries a character that breaks a line.
 - `SmokeOutcome::exec_format_failed` and `loader_failed`: they search the run's stderr for
   fixed phrases, one of them only after an exec word on the same line, and `loader_failed` looks
   at the exit code too. The unit tests in `src/smoke.rs` hold real lines of each kind, and a
-  target would have to repeat the same rules.
+  target can only repeat the same rules.
 
 ## Seeds
 

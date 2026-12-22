@@ -2129,9 +2129,9 @@ fn outside_of(dest: &Path, base: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
 }
 
 // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
-// no file, folder or link outside the output folder, also when planted links are on
-// the way, and each link it makes is relative and ends inside. The names are pseudo-random with
-// a fixed seed, so a failure repeats.
+// no file, folder or link outside the output folder, also when planted links are on the way, and
+// each link it makes is relative and ends inside. The names are pseudo-random with a fixed seed,
+// so a failure repeats.
 #[test]
 fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
     const PARTS: [&str; 14] = [
