@@ -187,7 +187,8 @@ A change that breaks one of these is wrong, even with every test green:
    `scripts/check_doc_lists.py` compares lists in the docs with the code, such as the
    architecture map in `AGENTS.md`. `scripts/check_markdown_links.py` checks the links in the
    Markdown files that lead to a file or heading of this repository, and
-   `scripts/check_changesets.py` checks the changesets.
+   `scripts/check_changesets.py` checks the changesets. Where a script cannot be sure, it only
+   warns.
    Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
    name what your branch removed, and `scripts/prose_words.py` counts the net words of prose that
    it adds.
@@ -250,9 +251,10 @@ A docs-only PR needs none even when users read those docs (`README.md`, `docs/`)
 **`no-changelog`** label instead. Never hand-edit `CHANGELOG.md`. It is generated.
 
 > Releases are **live** (the `KNOPE_ENABLED` flow is on). The `chore: prepare release …` PR
-> picks up a merged fragment, and that fragment ships once the PR merges. The changeset
-> check itself is **advisory**: a non-blocking sticky-comment nudge. Add a fragment anyway,
-> because fragments are the source of truth for the version bump and `CHANGELOG.md`.
+> picks up a merged fragment, and that fragment ships once the PR merges. The check for a
+> missing fragment is **advisory**: a non-blocking sticky-comment nudge. Add a fragment anyway,
+> because fragments are the source of truth for the version bump and `CHANGELOG.md`. A malformed
+> fragment fails the `lint` job.
 
 [knope]: https://knope.tech
 

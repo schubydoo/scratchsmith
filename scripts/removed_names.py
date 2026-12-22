@@ -1,23 +1,11 @@
 #!/usr/bin/env python3
-"""List the names that a diff removes or renames, and each place that still names one.
+"""List the names that a diff removes or renames, and the places that still name one.
 
-Usage: removed_names.py [BASE [HEAD]]   (default: origin/main HEAD)
+Usage: removed_names.py [BASE [HEAD]]   (default: origin/main HEAD; the diff is BASE...HEAD)
 
-The diff is ``BASE...HEAD``, so it starts at the merge base. A name is a function, test, type,
-trait, constant, static, module or macro of a Rust file, or a function, class or constant of a
-Python file. It counts as removed when the diff takes a line that defines it away and HEAD defines
-the name nowhere. When HEAD still defines it, in another place or in the same one with a changed
-signature, the name stands only in the last line of the output.
-
-It searches the tracked files of HEAD for the whole word, without CHANGELOG.md, the lock file and
-the released goldens. For a plain word, such as ``apply``, it prints only the places that look like
-code: `apply`, ``x::apply``, ``.apply``, ``apply(``, and the names of functions, tests included,
-that hold the word.
-
-It only prints. A place can be right, so a person or an agent judges each one. It cannot see text
-that describes moved code without its name, or that names a function whose work moved.
-
-Exit codes: ``0`` it ran, with or without a hit; ``2`` git failed or the arguments are wrong.
+It reads the definitions of functions, types, constants and modules in Rust and Python files, and
+searches the tracked files of HEAD. It only prints, and a place that it prints can be right.
+Exit codes: ``0`` it ran; ``2`` git failed or the arguments are wrong.
 """
 
 from __future__ import annotations
@@ -36,6 +24,11 @@ RUST = re.compile(
 PYTHON = re.compile(
     r"\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)|([A-Z][A-Z0-9_]+)\s*(?::[^=]+)?="
 )
+KEYWORDS = [
+    arg
+    for word in "fn struct enum union trait type const static mod macro_rules def class".split()
+    for arg in ("-e", word)
+] + ["-e", "="]
 SKIP = ("CHANGELOG.md", "Cargo.lock", "tests/*.released.*")
 
 
@@ -69,18 +62,12 @@ def removed(diff: str) -> dict[str, str]:
     return names
 
 
-def is_word(name: str) -> bool:
-    return re.fullmatch(r"[A-Z]?[a-z]+", name) is not None
-
-
-def place(name: str, line: str) -> str | None:
-    """Return the text around the name, or None when the line does not mean the removed name."""
-    pattern = rf"\b{name}\b"
-    if is_word(name):
-        in_fn_name = rf"\bfn (?:\w+_)?{name.lower()}(?:_\w+)?\("
-        pattern = rf"`{name}`|(?:::|\.){name}\b|\b{name}\(|{in_fn_name}"
-    found = re.search(pattern, line)
-    return line[max(found.start() - 60, 0) : found.end() + 80].strip() if found else None
+def pattern(name: str) -> re.Pattern[str]:
+    """Return what counts as a use of a name. A plain word, such as `apply`, must look like code."""
+    if not re.fullmatch(r"[A-Z]?[a-z]+", name):
+        return re.compile(rf"\b{name}\b")
+    in_fn_name = rf"\b(?:fn|def) (?:\w+_)?{name.lower()}(?:_\w+)?\b"
+    return re.compile(rf"`{name}`|(?:::|\.){name}\b|\b{name}\(|{in_fn_name}")
 
 
 def main() -> int:
@@ -95,23 +82,25 @@ def main() -> int:
     if not names:
         print("the diff removes no name")
         return 0
-    # An underscore ends a word here, so a function name that holds the word is found too.
-    pattern = f"(^|[^A-Za-z0-9])({'|'.join(names)})([^A-Za-z0-9]|$)"
-    skip = [f":(exclude){path}" for path in SKIP]
-    found = git("grep", "-nIiE", "--no-color", pattern, head, "--", ".", *skip)
-    places: dict[str, list[str]] = {name: [] for name in names}
-    kept = set()
-    for hit in found.splitlines():
-        path, number, line = hit[len(head) + 1 :].split(":", 2)
-        if (defined := name_in(path, line)) in names:
-            kept.add(defined)
-        for name in names:
-            if name != defined and (text := place(name, line)):
-                places[name].append(f"  {path}:{number}: {text}")
-    for name in sorted(names.keys() - kept):
-        print(f"{name} (was in {names[name]}): {len(places[name])} places")
-        for text in places[name]:
-            print(text)
+    # `path:line` of each line that holds a keyword of a definition.
+    lines = git("grep", "-IF", "--no-color", *KEYWORDS, head, "--", "*.rs", "*.py").splitlines()
+    split = (line[len(head) + 1 :].partition(":") for line in lines)
+    kept = names.keys() & {name_in(path, text) for path, _, text in split}
+    gone = {name: pattern(name) for name in sorted(names.keys() - kept)}
+    places: dict[str, list[str]] = {name: [] for name in gone}
+    if gone:
+        # Fixed strings, because one large pattern takes git minutes.
+        words = [arg for name in gone for arg in ("-e", name)]
+        skip = [f":(exclude){path}" for path in SKIP]
+        found = git("grep", "-nIiF", "--no-color", *words, head, "--", ".", *skip)
+        for hit in found.splitlines():
+            path, number, line = hit[len(head) + 1 :].split(":", 2)
+            for name in gone:
+                if name.lower() in line.lower() and (use := gone[name].search(line)):
+                    text = line[max(use.start() - 60, 0) : use.end() + 80].strip()
+                    places[name].append(f"  {path}:{number}: {text}")
+    for name, uses in places.items():
+        print("\n".join([f"{name} (was in {names[name]}): {len(uses)} places", *uses]))
     if kept:
         print(f"not searched, because {head} still defines them: {', '.join(sorted(kept))}")
     return 0

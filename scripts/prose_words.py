@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Print the net words that a diff adds to the prose files.
+"""Print the net words that a diff adds to the Markdown files.
 
-Usage: prose_words.py [BASE [HEAD]]   (default: origin/main HEAD)
+Usage: prose_words.py [BASE [HEAD]]   (default: origin/main HEAD; the diff is BASE...HEAD)
 
-The prose files are the tracked Markdown files, without the changesets and CHANGELOG.md. A word is
-what `wc -w` counts, so code blocks and tables count too. The diff is ``BASE...HEAD``, so it starts
-at the merge base and leaves out uncommitted changes. It prints one line for each file, then the
-sum. Above 300 net words, the limit for a pull request in decision-135, it prints a note. The note
-fails nothing: the person or agent that writes the pull request judges the number.
-
+It counts as `wc -w` does and leaves out the changesets and CHANGELOG.md. Above 300 words, the limit
+for a pull request (decision-135), it prints a note.
 Exit codes: ``0`` it ran, above the limit too; ``2`` git failed or the arguments are wrong.
 """
 
