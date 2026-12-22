@@ -211,6 +211,47 @@ fn ca_certs_keeps_an_added_file_at_cert_pem() {
 }
 
 #[test]
+fn ca_certs_packs_with_an_added_file_or_link_above_a_bundle_link() {
+    // TASK-726. Both packs worked before the links existed.
+    let bin = Path::new(env!("CARGO_BIN_EXE_scratchsmith"));
+    let tmp = tempfile::tempdir().unwrap();
+    let own = tmp.path().join("own");
+    std::fs::write(&own, b"mine").unwrap();
+    let link = tmp.path().join("certs");
+    std::os::unix::fs::symlink("/etc/ssl/certs", &link).unwrap();
+    let stage = |src: &Path, dst: &str, out: &str| {
+        let out = tmp.path().join(out);
+        let opts = PackOptions {
+            extras: RuntimeExtras {
+                ca_certs: true,
+                ..Default::default()
+            },
+            add_files: vec![scratchsmith::stager::AddFile {
+                src: src.into(),
+                dst: dst.into(),
+            }],
+            symlinks: scratchsmith::stager::SymlinkMode::Preserve,
+            ..Default::default()
+        };
+        let report = scratchsmith::pack::stage_only(bin, &out, &opts).unwrap();
+        let mut warnings = report.warnings;
+        warnings.retain(|w| w.contains("is not linked to the CA bundle"));
+        (out, warnings)
+    };
+    let (out, warnings) = stage(&own, "/etc/pki", "file");
+    assert_eq!(std::fs::read(out.join("etc/pki")).unwrap(), b"mine");
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+
+    // The link that Rocky has. The bundle's link lands beside the bundle, not in /etc/pki.
+    let (out, warnings) = stage(&link, "/etc/pki/tls/certs", "link");
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_link(out.join("etc/ssl/certs/ca-bundle.crt")).unwrap(),
+        Path::new("ca-certificates.crt")
+    );
+}
+
+#[test]
 fn tmp_stages_an_empty_sticky_tmp_without_docker() {
     use std::os::unix::fs::PermissionsExt;
     // Not scratchsmith itself: a packed binary keeps its host path, so a checkout under /tmp

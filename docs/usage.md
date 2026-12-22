@@ -393,12 +393,25 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 ### Add CA certificates or the time zone
 
-`--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
-there, it reads the paths of the RHEL family, `/etc/pki/tls/certs/ca-bundle.crt`, then
-`/etc/ssl/certs/ca-bundle.crt`, and last openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the
-bundle is always at the Debian path, so a program that looks only at another path, such as the
-`curl` of Rocky, Fedora or openSUSE, needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+`--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
+`/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
+family, `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/certs/ca-bundle.crt`, and last
+openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the bundle is always at the Debian path. These
+paths link to it, whatever the host is, because the TLS clients of other distributions look there:
+
+- `/etc/ssl/cert.pem` (Alpine)
+- `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/pki/tls/cert.pem` and
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` (the RHEL family)
+- `/etc/ssl/ca-bundle.pem` and `/var/lib/ca-certificates/ca-bundle.pem` (openSUSE)
+
+If `--add-file` or `--add-binary` put something at such a path, or a file above it, `pack` keeps it,
+makes no link there and warns. The other links still lead to the `--ca-certs` bundle, not to a
+bundle of your own.
+
+An OpenSSL program that looks at yet another path needs
+`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. A program that takes its certificates from
+p11-kit, as Fedora's GnuTLS does, reads neither the links nor that variable. Give it the bundle with
+an option of its own, such as `--x509cafile` of `gnutls-cli`.
 
 `--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
 pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
@@ -1036,8 +1049,8 @@ What changes for a musl binary:
   library's own.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
-  links the first to it, as Alpine does, so TLS works with no `--cacert` flag. A file that
-  `--add-file` puts at `/etc/ssl/cert.pem` is kept, and no link is made.
+  [links the first to it](#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
+  no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
   The report says null there, as on any host with no dpkg or rpm database.
 

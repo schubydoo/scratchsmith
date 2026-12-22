@@ -986,7 +986,7 @@ fn stage_requested_files(
     )?);
     stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
     if opts.extras.ca_certs {
-        stager::stage_ca_bundle_link(dest)?;
+        warnings.extend(stager::stage_ca_bundle_links(dest)?);
     }
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));

@@ -61,8 +61,9 @@ pub struct Config {
     /// Fail the pack when grype finds a vuln at or above this severity (implies `scan`).
     #[serde(rename = "scan-fail-on")]
     pub scan_fail_on: Option<Severity>,
-    /// Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`, linked from
-    /// `/etc/ssl/cert.pem`). Read from the first of these that exists:
+    /// Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`, with links from the paths
+    /// where the TLS clients of other distributions look). Read from the first of these that
+    /// exists:
     /// `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
     /// `/etc/ssl/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`.
     #[serde(default, rename = "ca-certs")]
