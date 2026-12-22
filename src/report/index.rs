@@ -1,6 +1,6 @@
 //! The `index` report: the pushed image index and its per-arch children.
 
-use super::TextReport;
+use super::{shown, TextReport};
 use serde::Serialize;
 use std::fmt::Write as _; // a write to a String cannot fail, so its result is dropped
 
@@ -40,20 +40,22 @@ impl TextReport for IndexReport {
             let w = crate::display::escape_if_line_breaking(w);
             let _ = writeln!(out, "warning: {w}");
         }
-        let _ = writeln!(out, "pushed index {}", self.pushed);
+        // oci-client parsed the references and checked the digests, so those hold no control
+        // character, but nothing here enforces that.
+        let _ = writeln!(out, "pushed index {}", shown(&self.pushed));
         for m in &self.manifests {
             // The platform comes from a registry-served config blob: escaped if it holds a
             // character that breaks a line, or it could forge one here.
             let _ = writeln!(
                 out,
                 "  {} {} ({})",
-                crate::display::escape_if_line_breaking(&m.platform),
-                m.digest,
-                m.source
+                shown(&m.platform),
+                shown(&m.digest),
+                shown(&m.source)
             );
         }
         if let Some(signed) = &self.signed {
-            let _ = writeln!(out, "signed {signed}");
+            let _ = writeln!(out, "signed {}", shown(signed));
         }
         out.trim_end().to_string()
     }

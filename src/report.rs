@@ -28,8 +28,8 @@ pub trait TextReport {
     fn to_text(&self) -> String;
 }
 
-// An untrusted value for a line of the `graph`, `unpack` or `verify` report, such as a library
-// name out of the packed binary: a line break in one would forge a line of the report.
+// An untrusted value for a line of a text report, such as a library name out of the packed
+// binary: a line break in one would forge a line of the report.
 fn shown(text: &str) -> std::borrow::Cow<'_, str> {
     crate::display::escape_if_line_breaking(text)
 }

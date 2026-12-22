@@ -71,6 +71,8 @@ pub fn run(req: &Request) -> Result<VerifyReport> {
 fn check_anchored(identity: &CertificateIdentity) -> Result<()> {
     match identity {
         CertificateIdentity::Regexp(pattern) if !pattern.starts_with('^') => {
+            // Not `escape_for_display`: it would double each backslash of an honest pattern.
+            let pattern = crate::display::escape_if_line_breaking(pattern);
             bail!(UsageError(format!(
                 "the pattern {pattern} does not start with ^, so cosign matches it anywhere in \
                  the identity, and a longer identity that contains it passes too. Anchor it, \
@@ -94,6 +96,17 @@ mod tests {
             err.to_string().contains("'^github\\.com/you/'"),
             "the message shows the anchored pattern: {err}"
         );
+    }
+
+    #[test]
+    fn an_unanchored_pattern_cannot_forge_a_line() {
+        // TASK-683. The backslash of an honest pattern stays single: see the test above.
+        let pattern = "a\nerror: forged";
+        let err = check_anchored(&CertificateIdentity::Regexp(pattern.into())).unwrap_err();
+        let err = err.to_string();
+        assert!(!err.contains('\n'), "{err}");
+        assert!(err.contains("the pattern a\\nerror: forged does"), "{err}");
+        assert!(err.contains("'^a\\nerror: forged'"), "{err}");
     }
 
     #[test]

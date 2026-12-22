@@ -11,12 +11,16 @@ use anyhow::{bail, Context, Result};
 /// Fails if the part before the unit is not a number, or if the unit is unknown.
 pub fn parse_size(s: &str) -> Result<u64> {
     let s = s.trim();
+    let shown = crate::display::escape_if_line_breaking;
     let split = s
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
     let num: f64 = num.parse().with_context(|| {
-        format!("invalid size '{s}': expected a number, optionally with a unit")
+        format!(
+            "invalid size '{}': expected a number, optionally with a unit",
+            shown(s)
+        )
     })?;
     let mult: f64 = match unit.trim().to_ascii_lowercase().as_str() {
         "" | "b" => 1.0,
@@ -26,7 +30,11 @@ pub fn parse_size(s: &str) -> Result<u64> {
         "mi" | "mib" => 1_048_576.0,
         "g" | "gb" => 1_000_000_000.0,
         "gi" | "gib" => 1_073_741_824.0,
-        other => bail!("invalid size unit '{other}' in '{s}' (use B, KB/MB/GB, or KiB/MiB/GiB)"),
+        other => bail!(
+            "invalid size unit '{}' in '{}' (use B, KB/MB/GB, or KiB/MiB/GiB)",
+            shown(other),
+            shown(s)
+        ),
     };
     // A leading '-' is the split point (a non-digit), so `num` parses empty and errors
     // above — a negative value can never reach here, so no explicit non-negative guard.

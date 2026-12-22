@@ -1,6 +1,6 @@
 //! The `pack` report, with the time that each phase took.
 
-use super::TextReport;
+use super::{shown, TextReport};
 use crate::stager::SizeReport;
 use crate::supplychain::ScanSummary;
 use serde::Serialize;
@@ -107,6 +107,8 @@ impl TextReport for PackReport {
                 crate::display::escape_if_line_breaking(interp)
             );
         }
+        // The paths below can hold any character. The checks on the source spec, the tag and the
+        // references keep a line break out of those, but nothing here enforces that.
         if let Some(source) = &self.source {
             let builder = match source.builder.strip_prefix("host:") {
                 Some(go) => format!("{go} on this host"),
@@ -114,26 +116,28 @@ impl TextReport for PackReport {
             };
             let _ = writeln!(
                 out,
-                "built {} (module {}) with {builder}",
-                source.spec, source.name
+                "built {} (module {}) with {}",
+                shown(&source.spec),
+                shown(&source.name),
+                shown(&builder)
             );
         }
         out.push_str("payload size:\n");
         let _ = writeln!(out, "{}", self.size);
         if let Some(tag) = &self.tag {
-            let _ = writeln!(out, "loaded image {tag}");
+            let _ = writeln!(out, "loaded image {}", shown(tag));
         }
         if let Some(archive) = &self.archive {
-            let _ = writeln!(out, "wrote OCI archive {archive}");
+            let _ = writeln!(out, "wrote OCI archive {}", shown(archive));
         }
         if let Some(reference) = &self.pushed {
-            let _ = writeln!(out, "pushed {reference}");
+            let _ = writeln!(out, "pushed {}", shown(reference));
         }
         if let Some(dir) = &self.staged_dir {
-            let _ = writeln!(out, "staged to {dir}");
+            let _ = writeln!(out, "staged to {}", shown(dir));
         }
         if let Some(sbom) = &self.sbom {
-            let _ = writeln!(out, "sbom: {sbom}");
+            let _ = writeln!(out, "sbom: {}", shown(sbom));
         }
         if let Some(scan) = &self.scan {
             let _ = writeln!(
@@ -150,7 +154,7 @@ impl TextReport for PackReport {
             );
         }
         if let Some(signed) = &self.signed {
-            let _ = writeln!(out, "signed {signed}");
+            let _ = writeln!(out, "signed {}", shown(signed));
         }
         if self.smoke_ok == Some(true) {
             out.push_str("smoke-run ok: the binary starts inside the image\n");

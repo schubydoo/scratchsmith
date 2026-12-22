@@ -194,7 +194,12 @@ pub fn run() -> Result<()> {
 
 fn render(statuses: &[ToolStatus], out: &mut impl Write) -> std::io::Result<()> {
     for status in statuses {
-        match &status.version {
+        // A tool's own text: one line, which can still hold a carriage return or an escape.
+        let version = status
+            .version
+            .as_deref()
+            .map(crate::display::escape_if_line_breaking);
+        match version {
             Some(v) => match status.limit {
                 None => writeln!(
                     out,
@@ -582,6 +587,29 @@ mod tests {
             "  ok    strip      2.42  (shrink)\n\
              \x20 warn  rpm        4.11  (records) — too old\n\
              \x20 MISS  docker     not found — load; install docker\n"
+        );
+    }
+
+    #[test]
+    fn a_version_text_cannot_forge_a_row() {
+        // TASK-683. A tool's first line of output can hold a carriage return and an escape.
+        let plain = ToolStatus {
+            name: "syft",
+            version: Some("v1\r  ok    cosign\x1b[2J".to_string()),
+            purpose: "scan",
+            hint: "install syft",
+            limit: None,
+        };
+        let limited = ToolStatus {
+            limit: Some("too old"),
+            ..plain.clone()
+        };
+        let mut out = Vec::new();
+        render(&[plain, limited], &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "  ok    syft       v1\\r  ok    cosign\\u{1b}[2J  (scan)\n\
+             \x20 warn  syft       v1\\r  ok    cosign\\u{1b}[2J  (scan) — too old\n"
         );
     }
 

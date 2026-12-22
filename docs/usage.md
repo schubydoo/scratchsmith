@@ -360,6 +360,15 @@ The `warnings` list in
 match the escaped form. The text report also escapes any whole warning line that still holds a
 character that breaks or reorders a line.
 
+The text reports, such as those of `pack`, `index`, `unpack` and `verify`, escape a path, a
+reference, an identity or an issuer only when it holds such a character. So do the errors about a
+`--locale` name, a size, an identity pattern, a profile, a required or denied library, or an
+`--add-file` or `--add-binary` value that is not a valid `SRC:DST`. Without such a character, these
+show the value as you typed it, a quote or a backslash included. An error about the file itself,
+such as one that cannot be read, escapes its path as in the list above. So does the error about a
+`locale` in the config file that is a path and not a name. An error from the command-line parser
+itself, such as one for an unknown flag, shows your text unescaped.
+
 `--scan` has grype scan the packed files, with or without `--sbom`. grype reads which functions
 each Go program links, and it drops a Go vulnerability whose affected functions are not in the
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`

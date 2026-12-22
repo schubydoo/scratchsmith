@@ -129,15 +129,15 @@ fn check_lib_policy(
             }
         }
     }
-    let denied: Vec<&str> = deny
+    let denied: Vec<_> = deny
         .iter()
-        .map(String::as_str)
         .filter(|d| present.contains(*d))
+        .map(|d| display::escape_if_line_breaking(d))
         .collect();
-    let missing: Vec<&str> = require
+    let missing: Vec<_> = require
         .iter()
-        .map(String::as_str)
         .filter(|r| !present.contains(*r))
+        .map(|r| display::escape_if_line_breaking(r))
         .collect();
     let mut parts = Vec::new();
     if !denied.is_empty() {
@@ -2208,6 +2208,29 @@ mod tests {
         .unwrap_err();
         let msg = both.to_string();
         assert!(msg.contains("denied library present") && msg.contains("required library missing"));
+    }
+
+    #[test]
+    fn a_lib_policy_name_cannot_forge_a_line() {
+        // TASK-683. The denied name is one a crafted binary can hold, too.
+        let name = "a\nerror: forged".to_string();
+        let res = resolution(&[&name]);
+        let absent = "b\nerror: forged".to_string();
+        let err = check_lib_policy(
+            &res,
+            &[],
+            &[],
+            LibPolicy {
+                require: &[absent],
+                deny: &[name],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "library policy failed: denied library present: a\\nerror: forged and required \
+             library missing: b\\nerror: forged"
+        );
     }
 
     #[test]

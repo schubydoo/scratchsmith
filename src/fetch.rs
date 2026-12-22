@@ -400,7 +400,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     if info.path != spec.package {
         bail!(
             "go install {target} built the package {}, not {}",
-            info.path,
+            crate::display::escape_if_line_breaking(&info.path),
             spec.package
         );
     }

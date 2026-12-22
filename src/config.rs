@@ -182,12 +182,13 @@ impl Config {
     /// `[profile.a.profile.b]` parses, because a profile has the same shape as the base config,
     /// but no `--profile` value can reach it. Reject it rather than drop its keys silently.
     fn reject_nested_profiles(&self, path: &Path) -> Result<()> {
+        use crate::display::escape_if_line_breaking as shown;
         // Every nested table at any depth, by full path, with its inner name.
         fn walk<'a>(cfg: &'a Config, prefix: &str, out: &mut Vec<(String, &'a str)>) {
             let mut names: Vec<&String> = cfg.profile.keys().collect();
             names.sort();
             for name in names {
-                let path = format!("{prefix}.profile.{name}");
+                let path = format!("{prefix}.profile.{}", shown(name));
                 let table = &cfg.profile[name];
                 // A table with no keys of its own that only parents a deeper one is implicit
                 // (the user wrote the deeper header), so it gets no advice of its own.
@@ -206,7 +207,11 @@ impl Config {
         tops.sort();
         let mut nested: Vec<(String, &str)> = Vec::new();
         for top in tops {
-            walk(&self.profile[top], &format!("profile.{top}"), &mut nested);
+            walk(
+                &self.profile[top],
+                &format!("profile.{}", shown(top)),
+                &mut nested,
+            );
         }
         if nested.is_empty() {
             return Ok(());
@@ -214,7 +219,9 @@ impl Config {
         // Name every nested table, so one edit fixes the whole file.
         let fix = |inner: &str| {
             let shared = nested.iter().filter(|(_, i)| *i == inner).count() > 1;
-            if self.profile.contains_key(inner) {
+            let merge = self.profile.contains_key(inner);
+            let inner = shown(inner);
+            if merge {
                 format!("merge its keys into the existing [profile.{inner}]")
             } else if shared {
                 format!(
@@ -260,16 +267,18 @@ impl Config {
     /// Fails when the config has no profile `name`.
     pub fn select_profile(self, name: &str) -> Result<Config> {
         let Some(profile) = self.profile.get(name).cloned() else {
+            use crate::display::escape_if_line_breaking as shown;
             let mut names: Vec<&String> = self.profile.keys().collect();
             names.sort();
             bail!(
-                "unknown --profile '{name}'; defined profiles: {}",
+                "unknown --profile '{}'; defined profiles: {}",
+                shown(name),
                 if names.is_empty() {
                     "(none)".to_string()
                 } else {
                     names
                         .iter()
-                        .map(|s| s.as_str())
+                        .map(|s| shown(s))
                         .collect::<Vec<_>>()
                         .join(", ")
                 }

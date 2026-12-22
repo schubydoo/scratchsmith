@@ -19,13 +19,15 @@ pub fn printable(path: &Path) -> String {
 }
 
 /// A string from the packed binary, an image's file names, or a registry, made safe to print:
-/// control characters are escaped, so it cannot break or forge a line. Warnings and errors
-/// escape this way on every call; a report line uses `escape_if_line_breaking`, which leaves
-/// an honest name as it is.
+/// control characters are escaped, so it cannot break or forge a line. Most warnings and errors
+/// escape this way on every call. A report line, and an error that quotes a value as it was
+/// typed, uses `escape_if_line_breaking`, which leaves an honest name as it is.
 #[allow(clippy::disallowed_methods)] // the one sanctioned escape_debug call
 #[must_use]
 pub fn escape_for_display(text: &str) -> String {
-    text.escape_debug().to_string()
+    // Each character on its own: `str::escape_debug` of the MSRV (1.96) keeps a combining mark
+    // raw after another character, where the pinned toolchain and `{:?}` escape it.
+    text.chars().flat_map(char::escape_debug).collect()
 }
 
 /// Untrusted text in double quotes, for a message that shows where the text ends. It reads as
@@ -59,9 +61,9 @@ pub fn breaks_a_line(c: char) -> bool {
         )
 }
 
-/// An untrusted name for a report line: as it is, unless it holds a character that breaks
-/// or reorders a line, and then `escape_for_display` whole. So an honest name with a quote,
-/// a backslash or a non-ASCII space reads exactly as it is.
+/// An untrusted name for a report line, or a typed value for an error: as it is, unless it
+/// holds a character that breaks or reorders a line, and then `escape_for_display` whole. So an
+/// honest name with a quote, a backslash or a non-ASCII space reads exactly as it is.
 ///
 /// The set: the Cc controls (C0, DEL, C1: newline, CR, ESC, CSI), the line and paragraph
 /// separators, and the bidi embeddings, overrides and isolates, which reorder the rest of
@@ -118,6 +120,9 @@ mod tests {
             ("a\"b", r#""a\"b""#),
             ("a\\'b", r#""a\\'b""#),
             ("a\nb\x1b[2J\u{202e}", r#""a\nb\u{1b}[2J\u{202e}""#),
+            // A combining mark after a base character: only the MSRV's `str::escape_debug`
+            // keeps it raw.
+            ("e\u{301}", r#""e\u{301}""#),
         ] {
             assert_eq!(quoted(text), shown);
         }

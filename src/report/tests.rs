@@ -210,6 +210,71 @@ fn verify_and_unpack_text_escape_every_untrusted_value() {
     }
 }
 
+#[test]
+fn pack_and_index_text_escape_every_untrusted_value() {
+    // TASK-683. One different value per field, so a field that stays raw or goes missing is named.
+    let evil = |field: &str| format!("{field}\nerror: forged\x1b[2J\u{202e}");
+    let mut pack = sample_report();
+    pack.tag = Some(evil("tag"));
+    pack.archive = Some(evil("archive"));
+    pack.pushed = Some(evil("pushed"));
+    pack.staged_dir = Some(evil("staged"));
+    pack.sbom = Some(evil("sbom"));
+    pack.signed = Some(evil("signed"));
+    pack.source = Some(crate::fetch::SourceReport {
+        ecosystem: crate::fetch::Ecosystem::Go,
+        spec: evil("spec"),
+        name: evil("module"),
+        version: evil("version"),
+        digest: None,
+        builder: evil("host:go"),
+        verified: vec![],
+    });
+    let mut other_builder = pack.clone();
+    if let Some(source) = &mut other_builder.source {
+        source.builder = evil("builder");
+    }
+    let index = IndexReport {
+        pushed: evil("pushed"),
+        manifests: vec![IndexManifest {
+            source: evil("source"),
+            platform: evil("platform"),
+            digest: evil("digest"),
+        }],
+        signed: Some(evil("signed")),
+        warnings: vec![],
+    };
+    let honest_lines = sample_report().to_text().lines().count();
+    let pack_fields = [
+        "tag", "archive", "pushed", "staged", "sbom", "signed", "spec", "module", "go",
+    ];
+    for (text, lines, fields) in [
+        // The sample has no archive, pushed, staged, signed or built line.
+        (pack.to_text(), honest_lines + 5, &pack_fields[..]),
+        (other_builder.to_text(), honest_lines + 5, &["builder"][..]),
+        (
+            index.to_text(),
+            3,
+            &["pushed", "source", "platform", "digest", "signed"][..],
+        ),
+    ] {
+        for field in fields {
+            let shown = format!("{field}\\nerror: forged\\u{{1b}}[2J\\u{{202e}}");
+            assert!(text.contains(&shown), "{field}: {text:?}");
+        }
+        assert_eq!(text.lines().count(), lines, "{text:?}");
+        for line in text.lines() {
+            assert!(!line.chars().any(breaks_a_line), "{line:?}");
+        }
+    }
+    // The JSON keeps each value as it is.
+    let v = serde_json::to_value(&pack).unwrap();
+    assert_eq!(v["archive"], evil("archive"));
+    assert_eq!(v["source"]["name"], evil("module"));
+    let v = serde_json::to_value(&index).unwrap();
+    assert_eq!(v["manifests"][0]["source"], evil("source"));
+}
+
 // The `--format json` contract: each report's JSON Schema, as serde writes it, against
 // its golden. See `check_schema_goldens` for the failure and the regen. The list is
 // `json_reports!`.
