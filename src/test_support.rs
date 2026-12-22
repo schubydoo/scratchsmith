@@ -20,8 +20,8 @@
 /// - `getent` ships in `libc-bin`, which is `Essential: yes` — the same package as `ldconfig`,
 ///   which `CONTRIBUTING.md` already names as the suite's one hard prerequisite.
 /// - `docker info` answers on the runner.
-/// - `ci.yml` installs `upx-ucl` and `syft` for the test and coverage jobs, which are the
-///   only two jobs that run the suite.
+/// - `ci.yml` installs `upx-ucl` and `syft` for the test and coverage jobs, the two
+///   jobs that run the suite on a PR.
 /// - `ci.yml` allows unprivileged user namespaces in those two jobs, so `unshare -r` works for
 ///   `tests/differential.rs` and `tests/differential_musl.rs`, and a pid namespace inside one
 ///   (`unshare -Urpf --mount-proc`) for the PID 1 signal test in `src/proc.rs`.
@@ -39,6 +39,8 @@
 ///   it runs from `tests/pack.rs`.
 /// - `ci.yml` installs Go with `actions/setup-go` in both suite jobs, for `tests/pack_go.rs`
 ///   and the comparison with Go's pattern match in `src/fetch.rs`, which reads Go's source.
+/// - `ci.yml` installs `cosign` in both suite jobs, for the test in `tests/pack.rs` that signs a
+///   pushed image with a local key.
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.

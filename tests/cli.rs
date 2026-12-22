@@ -4229,20 +4229,21 @@ fn the_upx_warning_names_smoke_only_when_it_is_off() {
     }
 }
 
-// A fake engine. It logs each call to `$FAKE_LOG`, its `run` exits `$FAKE_RUN`, and its `inspect`
-// prints `$FAKE_STARTED`, or fails as for no container when that is `none`. With `$FAKE_RM`, its
-// `rm` fails with that text.
+// A fake engine. It logs each call to `$FAKE_LOG`, its `run` prints `$FAKE_SAYS` and exits
+// `$FAKE_RUN`, and its `inspect` prints `$FAKE_STARTED`, or fails as for no container when that is
+// `none`. Its `rm` prints the name, or fails with the text of `$FAKE_RM`. nerdctl's exits 0 then
+// too.
 const FAKE_ENGINE: &str = r#"echo "$@" >> "$FAKE_LOG"
 case "$1" in
-run) echo "words of the run" >&2; exit "$FAKE_RUN" ;;
+run) echo "words of the run $FAKE_SAYS" >&2; exit "$FAKE_RUN" ;;
 inspect) if [ "$FAKE_STARTED" = none ]; then echo "no such object" >&2; exit 1; fi
     echo "$FAKE_STARTED" ;;
-rm) if [ -n "$FAKE_RM" ]; then echo "$FAKE_RM" >&2; exit 1; fi ;;
+rm) if [ -z "$FAKE_RM" ]; then echo "$3"; exit; fi
+    echo "$FAKE_RM" >&2; case "$0" in */nerdctl) ;; *) exit 1 ;; esac ;;
 esac"#;
 
-// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the standard error and the logged calls. The
-// pack must pass.
-fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+// Run `pack --smoke` with `FAKE_ENGINE` as `engine`: the output and the logged calls.
+fn fake_smoke(engine: &str, envs: &[(&str, &str)]) -> (std::process::Output, Vec<String>) {
     let bin = small_fixture().expect("checked by the caller");
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log");
@@ -4251,15 +4252,24 @@ fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String
         .arg(bin)
         .env("PATH", fake_tools(tmp.path(), &[(engine, FAKE_ENGINE)]))
         .env("FAKE_LOG", &log)
-        .env("FAKE_RUN", code)
-        .env("FAKE_STARTED", started)
-        .env("FAKE_RM", rm)
+        .envs(envs.iter().copied())
         .output()
         .unwrap();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    (out, calls.lines().map(String::from).collect())
+}
+
+// `fake_smoke` for a pack that must pass: the standard error and the logged calls.
+fn smoke_with_fake(engine: &str, code: &str, started: &str, rm: &str) -> (String, Vec<String>) {
+    let envs = [
+        ("FAKE_RUN", code),
+        ("FAKE_STARTED", started),
+        ("FAKE_RM", rm),
+    ];
+    let (out, calls) = fake_smoke(engine, &envs);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{engine} {code} {started}: {stderr}");
-    let calls = std::fs::read_to_string(&log).unwrap();
-    (stderr, calls.lines().map(String::from).collect())
+    (stderr, calls)
 }
 
 // TASK-415: a 125 warns only when the engine does not say that the container started. The
@@ -4269,7 +4279,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    // What each engine answered on a real host: a start time, and its zero value.
+    // What each engine answered on a real host for a container that ran, and one that did not.
     for (engine, ran, never) in [
         (
             "docker",
@@ -4281,7 +4291,7 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             "2026-12-22 01:13:17.789920954 -0800 PST",
             "0001-01-01 00:00:00 +0000 UTC",
         ),
-        ("nerdctl", "2026-12-22T09:13:36.631634126Z", ""),
+        ("nerdctl", "exited|", "|failed to create shim task"),
     ] {
         for (code, started, warns) in [
             ("125", ran, false),
@@ -4299,6 +4309,9 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
             );
             let run = calls.iter().find(|c| c.starts_with("run ")).unwrap();
             assert!(!run.contains("--rm"), "{case}: {run}");
+            // TASK-751: `docker` can be podman, whose `rm -f` else waits 10 s.
+            let no_wait = run.contains("--stop-timeout 0");
+            assert_eq!(no_wait, engine != "nerdctl", "{case}: {run}");
             let name = run
                 .split(' ')
                 .find(|a| a.starts_with("scratchsmith-smoke-"))
@@ -4314,21 +4327,66 @@ fn a_smoke_run_that_exits_125_warns_only_when_the_container_never_started() {
     }
 }
 
+// TASK-746: nerdctl exits 1 for its own failure, as a program can. Only a clear answer that the
+// container never started fails the pack.
+#[test]
+fn a_nerdctl_smoke_run_that_exits_1_fails_only_when_the_container_never_started() {
+    if small_fixture().is_none() {
+        return skip_required("no id binary to pack");
+    }
+    let fatal = "level=fatal msg=\"no users found\"";
+    for (says, answer, code, warns) in [
+        ("", "exited|", 0, false),
+        (fatal, "none", 1, false),
+        (fatal, "|failed to create shim task", 1, false),
+        ("", "none", 0, true),
+        (fatal, "|", 0, true),
+    ] {
+        let envs = [
+            ("FAKE_RUN", "1"),
+            ("FAKE_SAYS", says),
+            ("FAKE_STARTED", answer),
+        ];
+        let (out, calls) = fake_smoke("nerdctl", &envs);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let case = format!("{says:?} {answer:?}: {stdout}{stderr}");
+        assert_eq!(out.status.code(), Some(code), "{case}");
+        assert_eq!(stdout.contains("smoke-run ok"), code == 0, "{case}");
+        let failed = stderr.contains("nerdctl did not start the container");
+        assert_eq!(failed, code == 1, "{case}");
+        assert_eq!(stderr.contains("may not have run"), warns, "{case}");
+        assert!(calls.last().unwrap().starts_with("rm -f "), "{calls:?}");
+    }
+    // docker and podman are asked only after a 125.
+    for engine in ["docker", "podman"] {
+        let (stderr, calls) = smoke_with_fake(engine, "1", "none", "");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("inspect ")),
+            "{calls:?}"
+        );
+        assert_eq!(stderr, "", "{engine}");
+    }
+}
+
 // TASK-415: a container that stays is named, and one that was never made is no failure.
 #[test]
 fn a_smoke_container_that_is_not_removed_is_named() {
     if small_fixture().is_none() {
         return skip_required("no id binary to pack");
     }
-    let (stderr, _) = smoke_with_fake("docker", "0", "", "the daemon is busy");
-    assert!(
-        stderr.contains("Remove it with `docker rm -f scratchsmith-smoke-"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("the daemon is busy"), "{stderr}");
-    let gone = "Error: No such container: scratchsmith-smoke-1-2";
-    let (stderr, _) = smoke_with_fake("docker", "0", "", gone);
-    assert!(!stderr.contains("did not remove"), "{stderr}");
+    for engine in ["docker", "nerdctl"] {
+        let (stderr, _) = smoke_with_fake(engine, "0", "", "the daemon is busy");
+        let fix = format!("Remove it with `{engine} rm -f scratchsmith-smoke-");
+        assert!(stderr.contains(&fix), "{stderr}");
+        assert!(stderr.contains("the daemon is busy"), "{stderr}");
+        for gone in ["Error: No such container: scratchsmith-smoke-1-2", ""] {
+            let (stderr, _) = smoke_with_fake(engine, "0", "", gone);
+            assert_eq!(stderr, "", "{engine} {gone:?}");
+        }
+    }
 }
 
 // TASK-415: the engine owns the container, so a signal that ends the pack must also remove it.

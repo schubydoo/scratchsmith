@@ -95,6 +95,11 @@ A breaking change to any of these requires a new **major** version. This page is
       too. It still writes the whole archive to the file, but its report is lost, so it exits `1`
       where it exited `0`. This shipped as a fix under the wrong-exit-`0` rule. A closed standard
       output (`>&-`) still exits `0`, because the program then starts with `/dev/null` there.
+    - History: up to 2.6.5, `pack --smoke --runtime nerdctl` could print `smoke-run ok` and exit `0`
+      although nerdctl never started the container, as with `--user` and a name that the image does
+      not have. nerdctl exits `1` for its own failure, and scratchsmith read that as the program's
+      exit code. From 2.7.0, if nerdctl's messages show that the container never started, such a run
+      exits `1`. This shipped as a fix under the wrong-exit-`0` rule.
     - Config files: for `scratchsmith.toml` the same rule holds. A value that parses and is then
       refused exits `2`, for example a `label` with no `=`. A file that cannot be read or parsed
       exits `1`, for example a value of the wrong type or an unknown key. A nested
