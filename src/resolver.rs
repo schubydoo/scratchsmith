@@ -4411,7 +4411,7 @@ fn entry_dir(
 
 // `entry_dir`, with `platform` as the value of `$PLATFORM`.
 fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib: &str) -> PathBuf {
-    let from_origin = entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}");
+    let from_origin = leads_with_origin(entry);
     // For an object under the root, ld.so in a chroot of the root expands `$ORIGIN` to the
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
     // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
@@ -4473,19 +4473,18 @@ pub(crate) fn names_origin(text: &str) -> bool {
     text.contains("$ORIGIN") || text.contains("${ORIGIN}")
 }
 
-/// Whether each `$ORIGIN` of `info` starts its RPATH or RUNPATH entry, or its needed name. Under a
-/// `--sysroot` root, the walk expands such a one as a chroot of the root does (`entry_dir_as`,
-/// `at_origin`), and any other one to the host directory.
-pub(crate) fn origin_only_leads(info: &ElfInfo) -> bool {
-    let leads = |entry: &str| {
-        entry
-            .strip_prefix("${ORIGIN}")
-            .or_else(|| entry.strip_prefix("$ORIGIN"))
-            .is_some_and(|rest| !names_origin(rest))
-    };
+fn leads_with_origin(entry: &str) -> bool {
+    entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}")
+}
+
+/// Whether each RPATH or RUNPATH entry of `info` that holds `$ORIGIN` starts with it, and each
+/// needed name holds it only at its start. Under a `--sysroot` root, the walk expands `$ORIGIN` in
+/// such an entry or name as a chroot of the root does (`entry_dir_as`, `at_origin`), and in any
+/// other one to the host directory.
+pub(crate) fn origin_leads(info: &ElfInfo) -> bool {
     search_entries(&info.rpaths)
         .chain(search_entries(&info.runpaths))
-        .all(|entry| !names_origin(entry) || leads(entry))
+        .all(|entry| !names_origin(entry) || leads_with_origin(entry))
         && info
             .needed
             .iter()
@@ -6207,18 +6206,10 @@ pub(crate) mod tests {
             ("/a:${ORIGIN}/../lib:$ORIGIN/b", true),
             ("/x/$ORIGIN/lib", false),
             ("$ORIGIN/lib:/x/${ORIGIN}/lib", false),
-            ("$ORIGIN/x/$ORIGIN", false),
+            ("$ORIGIN/x/$ORIGIN", true),
         ] {
-            assert_eq!(
-                origin_only_leads(&elf(&[], &[path], &[], None)),
-                leads,
-                "{path}"
-            );
-            assert_eq!(
-                origin_only_leads(&elf(&[], &[], &[path], None)),
-                leads,
-                "{path}"
-            );
+            assert_eq!(origin_leads(&elf(&[], &[path], &[], None)), leads, "{path}");
+            assert_eq!(origin_leads(&elf(&[], &[], &[path], None)), leads, "{path}");
         }
         for (name, leads) in [
             ("libx.so", true),
@@ -6227,11 +6218,7 @@ pub(crate) mod tests {
             ("$ORIGIN/$ORIGIN/libx.so", false),
             ("$ORIGIN-x/libx.so", false),
         ] {
-            assert_eq!(
-                origin_only_leads(&elf(&[name], &[], &[], None)),
-                leads,
-                "{name}"
-            );
+            assert_eq!(origin_leads(&elf(&[name], &[], &[], None)), leads, "{name}");
         }
     }
 

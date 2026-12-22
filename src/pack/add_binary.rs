@@ -30,8 +30,7 @@ pub(super) fn add_binary_libs(
     let mut files_read = Vec::new();
     for add in added {
         let shown = display::printable(&add.src);
-        // Found as the root sees it, like the packed binary (TASK-331). Its real path, which
-        // `$ORIGIN` names.
+        // Found as the root sees it, like the packed binary (TASK-331). Its real path.
         let real =
             resolver::locate(root, &add.src).with_context(|| format!("--add-binary {shown}"))?;
         #[cfg(test)]
@@ -216,7 +215,7 @@ fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
 // ld.so expands `$ORIGIN` against the directory the program sits in inside the image. So an ELF
 // that searches through `$ORIGIN` must land in the directory whose libraries the resolver staged,
 // or they are not the ones ld.so looks for at run time. That is `image`, the file's place in the
-// image without a `--sysroot` prefix, when each `$ORIGIN` leads its entry. Its real host directory
+// image without a `--sysroot` prefix, when each entry with `$ORIGIN` starts with it. Its real host directory
 // passes too, as in 2.6.5, and it is the right one for any other `$ORIGIN`.
 fn origin_fits(
     info: &resolver::ElfInfo,
@@ -234,7 +233,7 @@ fn origin_fits(
     if !uses_origin {
         return Ok(());
     }
-    let place = if resolver::origin_only_leads(info) {
+    let place = if resolver::origin_leads(info) {
         image
     } else {
         real
@@ -243,7 +242,7 @@ fn origin_fits(
     if dir != place.parent() && dir != real.parent() {
         bail!(
             "--add-binary {shown} finds libraries through `$ORIGIN`, which ld.so reads from \
-             the program's own directory in the image. Stage it in its real directory, as \
+             the program's own directory in the image. Stage it there, as \
              `--add-binary {shown}:{}`, so the libraries found for it are the ones it loads",
             display::printable(place)
         );
