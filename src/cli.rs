@@ -475,6 +475,33 @@ pub enum Command {
     },
 }
 
+/// Escape a typed value in clap's parse error when it holds a character that breaks or reorders a
+/// line. clap builds the text from these values when it prints, so any other error prints as before.
+pub fn escape_parse_error(err: &mut clap::Error) {
+    use clap::error::{ContextKind, ContextValue};
+    for kind in [
+        ContextKind::InvalidArg,
+        ContextKind::InvalidSubcommand,
+        ContextKind::InvalidValue,
+    ] {
+        let Some(ContextValue::String(typed)) = err.get(kind) else {
+            continue;
+        };
+        let std::borrow::Cow::Owned(shown) = escape_if_line_breaking(typed) else {
+            continue;
+        };
+        // A tip repeats the value inside text that clap has already styled.
+        if let Some(ContextValue::StyledStrs(tips)) = err.get(ContextKind::Suggested) {
+            let tips = tips
+                .iter()
+                .map(|tip| tip.ansi().to_string().replace(typed, &shown).into())
+                .collect();
+            err.insert(ContextKind::Suggested, ContextValue::StyledStrs(tips));
+        }
+        err.insert(kind, ContextValue::String(shown));
+    }
+}
+
 /// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
 /// or a parse error, happens before the output is routed through a filter it would bypass.
 ///
@@ -1642,6 +1669,33 @@ mod tests {
                 assert_eq!(output, PathBuf::from("out"));
             }
             other => panic!("expected Unpack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_line_breaking_value_changes_a_parse_error() {
+        let shown = |args: &[&str]| {
+            let mut err = Cli::try_parse_from(args).unwrap_err();
+            let before = err.render().ansi().to_string();
+            escape_parse_error(&mut err);
+            (before, err.render().ansi().to_string())
+        };
+        // The tip shows the value two more times, and the styles around it stay.
+        for (value, escaped) in [
+            ("--a'\\b\"é", "--a'\\b\"é"),
+            ("--a'\n\x1b[2Jb", r"--a\'\n\u{1b}[2Jb"),
+        ] {
+            let (before, after) = shown(&["scratchsmith", "pack", "x", value]);
+            assert_eq!(before.matches(value).count(), 3, "{before:?}");
+            assert_eq!(after, before.replace(value, escaped));
+        }
+        for args in [
+            &["pack", "x", "--packages", "it's"][..],
+            &["pakc"],
+            &["index"],
+        ] {
+            let (before, after) = shown(&[&["scratchsmith"], args].concat());
+            assert_eq!(after, before);
         }
     }
 

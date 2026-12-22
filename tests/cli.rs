@@ -525,6 +525,33 @@ fn a_config_value_cannot_forge_an_error_line() {
     assert!(bad.is_empty(), "{}", bad.join("\n---\n"));
 }
 
+// TASK-696: clap's error and toml's have several lines on purpose, but a value starts none of them.
+#[test]
+fn a_value_in_a_parser_error_cannot_forge_a_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("s.toml");
+    std::fs::write(&config, "\"a\\nerror: forged\" = 1").unwrap();
+    let flag = format!("--{FORGED}");
+    let strip = format!("--strip={FORGED}");
+    for (args, code) in [
+        (&["pack", "x", "--packages", FORGED][..], 2),
+        (&["pack", "x", "--label", FORGED], 2),
+        (&["pack", "x", &flag], 2),
+        (&["pack", "x", &strip], 2),
+        (&[FORGED], 2),
+        (&["pack", "x", "--config", config.to_str().unwrap()], 1),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(stderr.contains(r"a\nerror: forged"), "{args:?}: {stderr}");
+        assert!(!stderr.contains(FORGED), "{args:?}: {stderr}");
+    }
+}
+
 #[test]
 fn a_locale_already_in_the_tree_is_not_a_usage_error() {
     // The command line names the locale once. Something else put it in the tree first, so the
