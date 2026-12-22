@@ -797,6 +797,17 @@ fn can_confine() -> bool {
 // `pack go <package>@v1.0.0 --cgo` with `extra`, from the proxy in `tmp`, with a module cache and
 // a build cache in `tmp` that the packs of one test share. Returns the output and the program.
 fn pack_cgo(tmp: &Path, package: &str, extra: &[&str], out_dir: &str) -> (Output, PathBuf) {
+    let path = std::env::var_os("PATH").unwrap();
+    pack_cgo_with_path(&path, tmp, package, extra, out_dir)
+}
+
+fn pack_cgo_with_path(
+    path: &std::ffi::OsStr,
+    tmp: &Path,
+    package: &str,
+    extra: &[&str],
+    out_dir: &str,
+) -> (Output, PathBuf) {
     let out_dir = tmp.join(out_dir);
     let modcache = tmp.join("modcache");
     let out = scratchsmith()
@@ -804,6 +815,7 @@ fn pack_cgo(tmp: &Path, package: &str, extra: &[&str], out_dir: &str) -> (Output
         .args(extra)
         .args(["--packages", "none", "-n", "-o"])
         .arg(&out_dir)
+        .env("PATH", path)
         // Settings of the go env file, which `go env -w` writes, must reach the build.
         .env("GOENV", tmp.join("goenv"))
         .env("GOSUMDB", "off")
@@ -893,6 +905,70 @@ fn a_confined_cgo_build_gives_the_same_program() {
     let (free, plain) = pack_cgo(tmp.path(), package, &[], "free");
     assert!(free.status.success(), "{}", stderr(&free));
     assert!(std::fs::read(&program).unwrap() == std::fs::read(&plain).unwrap());
+}
+
+// TASK-391. asdf and mise put a script named `go` on PATH, which the confined build cannot read.
+// With no other `go` behind it, only the one in the Go root is left to run.
+#[test]
+fn a_confined_build_runs_the_go_behind_a_script_on_the_path() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    std::fs::write(tmp.path().join("goenv"), format!("GOPROXY={proxy}\n")).unwrap();
+    let find = |tool: &str| {
+        let dirs = std::env::var_os("PATH").unwrap();
+        let found = std::env::split_paths(&dirs).map(|dir| dir.join(tool));
+        found.into_iter().find(|path| path.is_file())
+    };
+    let shim = format!("exec '{}' \"$@\"", find("go").unwrap().display());
+    let path = common::fake_tools_dir(tmp.path(), &[("go", &shim)]);
+    for tool in ["gcc", "g++", "as", "ld", "ar"] {
+        if let Some(found) = find(tool) {
+            std::os::unix::fs::symlink(found, path.join(tool)).unwrap();
+        }
+    }
+    let package = "example.com/hello/hellocgo";
+    let args = ["--cgo-confine"];
+    let (out, program) =
+        pack_cgo_with_path(path.as_os_str(), tmp.path(), package, &args, "confined");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ran = Command::new(&program).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "cgo says 42\n");
+}
+
+// A Go root with no `go` in it: no other `go` may take its place, so nothing is downloaded.
+#[test]
+fn a_confined_build_without_a_go_in_the_go_root_fails_before_the_download() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"amd64\",\"GOROOT\":\"/no/go\"}}' ;;\n\
+         *) echo \"$1\" >> {} ; exit 1 ;;\n\
+         esac",
+        ran.display()
+    );
+    let out = scratchsmith()
+        .args([
+            "pack",
+            "go",
+            "example.com/m@v1.0.0",
+            "--cgo",
+            "--cgo-confine",
+        ])
+        .env("PATH", fake_tools(tmp.path(), &[("go", &go)]))
+        .output()
+        .unwrap();
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("--cgo-confine (or"), "{said}");
+    assert!(said.contains("there is no /no/go/bin/go"), "{said}");
+    assert!(!ran.exists(), "go ran past `go env`");
 }
 
 // TASK-391. Without Landlock the pack fails before any download, and nothing builds unconfined.

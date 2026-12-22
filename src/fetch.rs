@@ -352,10 +352,14 @@ struct GoEnv {
 
 // Every go call in this module goes through here. GOTOOLCHAIN=local stops go from downloading
 // and running another toolchain. Set nothing else: each call adds its own environment.
-fn go_command() -> Command {
-    let mut command = Command::new("go");
+fn go_command_at(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
     command.env("GOTOOLCHAIN", "local");
     command
+}
+
+fn go_command() -> Command {
+    go_command_at("go")
 }
 
 fn go_env() -> Result<GoEnv> {
@@ -503,18 +507,22 @@ fn go_install(
         ),
         ("GOFLAGS", GO_FLAGS.as_ref()),
     ];
-    let mut command = go_command();
-    command.args(["install", target]).envs(settings);
-    let mut hint = "";
-    if cgo == Cgo::Confined {
+    let (mut command, hint) = if cgo == Cgo::Confined {
+        let all = all_settings(&settings)?;
+        let mut command = go_command_at(go_in_its_root(&all)?);
         crate::stderr::line(format_args!("downloading the modules of {target}"));
         let mut dry_run = go_command();
         dry_run.args(["install", "-n", target]).envs(settings);
         crate::supplychain::run_captured(dry_run, "go install -n", &go_hint(), limit)?;
-        confine_build(&mut command, &all_settings(&settings)?, dir)?;
-        hint = ". With --cgo-confine the build reads only the system's folders such as /usr, the \
-                Go root and the module cache, so it finds no compiler, header or library elsewhere";
-    }
+        confine_build(&mut command, &all, dir)?;
+        let hint = ". With --cgo-confine the build reads only the system's folders such as /usr, \
+                    the Go root and the module cache, so it finds no compiler, header or library \
+                    elsewhere";
+        (command, hint)
+    } else {
+        (go_command(), "")
+    };
+    command.args(["install", target]).envs(settings);
     crate::stderr::line(format_args!("building {target} with go install"));
     let status = crate::proc::run_streaming(
         &mut command,
@@ -575,6 +583,26 @@ fn all_settings(settings: &[(&str, &OsStr)]) -> Result<BTreeMap<String, String>>
     Ok(all)
 }
 
+fn setting<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> Result<&'a str> {
+    let value = settings.get(name).filter(|value| !value.is_empty());
+    let value = value.with_context(|| format!("go env reports no {name}"))?;
+    Ok(value)
+}
+
+// The `go` that a confined build runs. A `go` on PATH can be a script (asdf, mise) that the build
+// may not read, and the exec would then go on to the next `go` on PATH, of any version.
+fn go_in_its_root(settings: &BTreeMap<String, String>) -> Result<PathBuf> {
+    let go = Path::new(setting(settings, "GOROOT")?).join("bin/go");
+    if !go.is_file() {
+        bail!(
+            "--cgo-confine (or `cgo-confine = true` in [fetch]) runs the go command of the Go \
+             root, and there is no {}. Nothing was built. Install a complete Go toolchain",
+            crate::display::printable(&go)
+        );
+    }
+    Ok(go)
+}
+
 // Confine `go install` for `--cgo-confine`. A cgo build runs the C compiler on code from other
 // people's modules, and that code can name a file to copy into the program. The dry run before
 // this one downloaded the modules, so this build needs no network and no login.
@@ -583,11 +611,7 @@ fn confine_build(
     settings: &BTreeMap<String, String>,
     dir: &Path,
 ) -> Result<()> {
-    let setting = |name: &str| {
-        let value = settings.get(name).filter(|value| !value.is_empty());
-        value.with_context(|| format!("go env reports no {name}"))
-    };
-    let modules = Path::new(setting("GOMODCACHE")?);
+    let modules = Path::new(setting(settings, "GOMODCACHE")?);
     let work = make_dir(dir, "work")?;
     command
         .current_dir(&work)
@@ -603,7 +627,7 @@ fn confine_build(
         .env("GOTMPDIR", &work)
         .env("TMPDIR", &work);
     // The checksum database's signed state, which Go keeps in the first GOPATH entry.
-    let sumdb = std::env::split_paths(setting("GOPATH")?).next();
+    let sumdb = std::env::split_paths(setting(settings, "GOPATH")?).next();
     let sumdb = sumdb.unwrap_or_default().join("pkg/sumdb");
     let read = [
         "/usr",
@@ -613,7 +637,7 @@ fn confine_build(
         // The library paths of the glibc and of the musl loader.
         "/etc/ld.so.cache",
         "/etc/ld-musl-x86_64.path",
-        setting("GOROOT")?,
+        setting(settings, "GOROOT")?,
     ]
     .map(Path::new);
     let read = [&read[..], &[modules, &sumdb]].concat();
