@@ -355,8 +355,8 @@ that is not there, or the archive and directory of `unpack`. The escapes are:
 - any other control character, or an invisible format character such as a bidi mark, shows as
   `\u{…}`, for example `\u{202e}`
 
-Some errors repeat a path in double quotes after `at path`. In that copy, an apostrophe shows as it
-is, and a byte that is not UTF-8 shows as `\xFF`, for example.
+Some errors end with `at path` and a path in double quotes, often of a temporary file. There, an
+apostrophe shows as it is, and a byte that is not UTF-8 shows as `\xFF`, for example.
 
 The `warnings` list in
 `--format json` holds the same escaped text, so a script that matches a path in a warning must
