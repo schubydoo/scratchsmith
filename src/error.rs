@@ -1,5 +1,5 @@
 //! Error types that the code asks for by type: `UsageError`, a refusal of the command line that
-//! `main` exits 2 for, and `ToolFailed`, a tool that failed on the staged files. A leaf module, so
+//! `main` exits 2 for, and `ToolFailed`, the failure of a tool that scratchsmith ran. A leaf module, so
 //! the core modules can raise them without depending on `cli` or `pack`.
 
 /// A refusal of the command line itself (a flag pair, a missing argument, a bad value) that
@@ -29,34 +29,40 @@ pub fn is_usage(err: &anyhow::Error) -> bool {
     err.chain().any(<dyn std::error::Error>::is::<UsageError>)
 }
 
-/// The failure of a tool that writes in the staged tree (strip, upx or ldconfig). Such a tool gives
-/// the reason only in words, so `--no-build` asks the kernel if room was short, and can then run the
-/// pack again. So never mark the refusal of a gate, which must get no second run.
+/// The failure of a tool that scratchsmith ran. The text can quote what the tool said.
 #[derive(Debug)]
-pub(crate) struct ToolFailed(anyhow::Error);
+pub(crate) struct ToolFailed {
+    err: anyhow::Error,
+    /// The tool, if it could pass on a tree in another place. It can see only some directories, or
+    /// have no room, and gives the reason only in words. Only `--no-build` reads this, for a tool
+    /// that worked on the private tree: it then runs the whole pack again in the output directory.
+    /// Never set it for the refusal of a gate, or for a time limit.
+    pub(crate) retry: Option<String>,
+}
 
 impl std::fmt::Display for ToolFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.err.fmt(f)
     }
 }
 
 impl std::error::Error for ToolFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
+        self.err.source()
     }
 }
 
 /// Mark `err` as [`ToolFailed`], with its text and causes kept. An I/O error stays as it is: it
 /// has its own reason, such as a tool that is not installed.
-pub(crate) fn tool_failed(err: anyhow::Error) -> anyhow::Error {
+pub(crate) fn tool_failed(retry: Option<&str>, err: anyhow::Error) -> anyhow::Error {
     if err
         .chain()
         .any(<dyn std::error::Error>::is::<std::io::Error>)
     {
         return err;
     }
-    ToolFailed(err).into()
+    let retry = retry.map(str::to_string);
+    ToolFailed { err, retry }.into()
 }
 
 #[cfg(test)]
@@ -65,11 +71,14 @@ mod tests {
 
     #[test]
     fn a_failed_tool_keeps_its_text_and_causes() {
-        let marked = tool_failed(anyhow::anyhow!("inner").context("outer"));
+        let marked = tool_failed(None, anyhow::anyhow!("inner").context("outer"));
         assert!(marked.is::<ToolFailed>());
         assert_eq!(format!("{marked:#}"), "outer: inner");
         let absent = std::io::Error::from(std::io::ErrorKind::NotFound);
-        let absent = tool_failed(anyhow::Error::from(absent).context("strip not found"));
+        let absent = tool_failed(
+            Some("strip"),
+            anyhow::Error::from(absent).context("strip not found"),
+        );
         assert!(!absent.is::<ToolFailed>());
     }
 

@@ -280,8 +280,9 @@ musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copie
 8. **A glibc libc is not loaded.** musl takes a library that defines `__libc_start_main` and
    `stdin` for its own libc. Scratchsmith fails the pack on a glibc libc in a musl graph, and
    maps a copy of musl's libc to the loader.
-9. **No skip on class or machine.** musl opens the first file of the needed name, and fails to load
-   one of another ELF class or machine. Scratchsmith takes that file too, and `pack` warns.
+9. **No skip on class or machine.** musl opens the first file of the needed name. It misreads one of
+   another ELF class, and so refuses it. It does not check the machine, so there the program can fail
+   to start, or crash. Scratchsmith takes that file too, and `pack` and `graph` warn.
 
 </details>
 

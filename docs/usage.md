@@ -136,24 +136,36 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. If
-something else puts an entry in the output directory before the copy, or changes a directory before
-the pack fills it, the pack fails. Another user who can write there can still change an entry once it
-is copied, so use a directory that only you can write to. In a chroot with no `/proc`, a file with
-two names is copied twice.
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
+syft and grype read it in the private folder. If your syft or grype runs in a container and sees
+only some folders, set `TMPDIR` to one of them, or the pack runs twice.
 
-The pack warns and stages in the output directory itself if it cannot make the private folder, or if
-one of these does not fit:
+If something else changes the output directory while the pack runs, the pack
+[can fail](deprecations.md#output-directory-that-changes-while-pack-runs), so use a directory that
+only you can write to.
+
+The pack warns and stages in the output directory itself in these cases:
+
+- `$TMPDIR` is the output directory, or the pack cannot make the private folder.
+- strip, upx, ldconfig, syft or grype fails on the tree in the private folder. The pack then runs a
+  second time, and a tool that fails again fails the pack. There is no second run after a time limit,
+  for a missing tool, or when `--scan-fail-on` or a severity limit in grype's own configuration
+  refuses the tree.
+- An entry of your own takes a name of the tree before the pack copies it, in a directory that only
+  you can change.
+
+It also does so if there is too little room for:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
-- with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
-  16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
-  that does not fit
+- four more copies of the tree and 16 MiB in `$TMPDIR`, with `--sbom`, `--scan` or
+  `--packages image`. syft and grype unpack archives there, and give no message when they leave out
+  one that does not fit
 - the copy in the output directory
 
-This is [deprecated](deprecations.md#output-staged-in-place) when another user can change the output
-directory.
+When the pack stages in the output directory itself, it does not look for changes by something else.
+So this is [deprecated](deprecations.md#output-staged-in-place) when another user can change the
+output directory.
 
 To run the program with `chroot`, mount `/proc` on a new `proc` directory in the rootfs, or the
 loader can miss a library found through `$ORIGIN`.
@@ -1599,7 +1611,7 @@ under its payload sizes (`size.entries` in `--format json`).
 | `sysroot` | The `--sysroot` directory, or `/` |
 | `nodes` | The nodes of the graph, with the fields below |
 | `missing` | Every soname that did not resolve |
-| `warnings` | For a glibc program, a line for each object and each name with a `$` token that it needs, if the library was found at the name as written |
+| `warnings` | A line for each library of another ELF class or machine than the binary. For a glibc program, also one for each object and each name with a `$` token that it needs, if the library was found at the name as written |
 
 Each node has these fields:
 
@@ -2405,7 +2417,7 @@ The other fields of the pack report:
   [How scratchsmith escapes a path in its messages](#how-scratchsmith-escapes-a-path-in-its-messages)
   says, so a file or link name with a newline or a terminal control character cannot forge a line
   or change the terminal. Some warnings go only to standard error,
-  such as those of a `--smoke` run and some deprecations.
+  such as those of a `--smoke` run, those about the `--output` directory and some deprecations.
 - `smoke_ok`: `true` after a passing `--smoke`, otherwise null.
 - `sbom`: the SBOM path with `--sbom`, otherwise null.
 - `scan`: with `--scan`, the finding counts `critical`, `high`, `medium`, `low`, `negligible`,
@@ -2694,5 +2706,5 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
 can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
 `--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
-pack that is killed can leave its directory behind, and an `--output` directory that is empty or
-partly filled.
+pack that is killed can leave its directory behind, and an `--output` directory that is empty,
+partly filled, or complete but not yet scanned. Remove the output directory before you pack again.

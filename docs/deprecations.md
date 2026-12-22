@@ -47,7 +47,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 | [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
-| [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
+| [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory that syft and grype can read, and [enough room](usage.md#stage-a-rootfs-directory-and-build-no-image) there and in the output directory |
 | [A program with a relative loader path](#relative-loader-path) | 2.7.0 | Refused | `-Wl,--dynamic-linker=` with an absolute path |
 | [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
@@ -208,10 +208,10 @@ that is the same stream, so it holds the archive and then the warning.
 </summary>
 
 When `pack --no-build` cannot use a [private folder](usage.md#stage-a-rootfs-directory-and-build-no-image),
-it stages in the output directory. Then another user can
-[change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the directory
-belongs to them, its mode or default ACL lets them write there, or they can move it or a link on the
-way to it.
+such as when a tool cannot work on the tree there, it stages in the output directory. Then another
+user can [change the tree during the pack](#output-directory-that-changes-while-pack-runs), if the
+directory belongs to them, its mode or default ACL lets them write there, or they can move it or a
+link on the way to it.
 
 </details>
 
@@ -796,11 +796,28 @@ the dependable choice is a file path for `--oci-archive`.
 
 Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another user who could write
 to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
-copies the finished tree into `DIR`. If `DIR` is not empty when the copy starts, or holds an entry
-that the pack is about to copy, it exits `1`. It does the same if a directory that it made is
-replaced, or holds something before its files are in it. `DIR` is empty when the pack starts, so no
-working pack depends on that. A change to an entry after its copy is not noticed. The
-[fallback](#output-staged-in-place) still stages in `DIR`.
+copies the finished tree into `DIR`. It exits `1` in these cases:
+
+- an entry of another user is in `DIR`, or in a directory that the pack filled there
+- another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
+  copies, or replaced or removed an entry of the tree before the SBOM and the scan were done
+
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
+working pack depends on that.
+
+If only you can change `DIR`, the pack only warns about a replaced or removed entry. It also warns
+about any other entry of your own user, which stays in `DIR`. The usual cause is a cache that syft
+or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
+cache setting points into `DIR`. The SBOM and the scan do not cover such an entry. Another user who
+can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
+the same warning. It changes nothing in the tree that the pack staged.
+
+The pack knows an entry of another user by its owner. A network file system can show one owner for
+several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p with `uid=`. An entry of
+such a user gets the warning.
+
+The pack does not notice a change to the content of a file that it copied, or a change after it
+looked. When it [stages in `DIR` itself](#output-staged-in-place), it makes none of these checks.
 
 </details>
 
