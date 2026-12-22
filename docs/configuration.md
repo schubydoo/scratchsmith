@@ -115,7 +115,7 @@ push = "ghcr.io/you/tool:1.4.2"
 ecosystem = "go"
 source = "github.com/owner/repo/cmd/tool@v1.4.2"
 # cgo = true                    # build with cgo on: a dynamic program on the host's libc
-# cgo-confine = true            # limit what that build can read (Linux 6.7 or later)
+# cgo-confine = true            # confine that build (Linux 6.7 or later)
 ```
 
 The delivery sinks `--oci-archive <file>` and `--no-build` / `--output <dir>`, the display-only
@@ -175,12 +175,8 @@ and the pack adds its libraries. It needs a C compiler. Unless `cgo-confine` is 
 C code can copy any file you can read into the image. So set the key only for code you trust (see
 [Usage](usage.md#build-with-cgo)).
 
-- With `sysroot`, it fails the pack with exit code 2.
-- If the C compiler targets musl on a host other than x86_64, such as arm64 Alpine, it fails the
-  pack with exit code 1 before the build.
-- A source on the command line replaces the whole `[fetch]` table, this key included. So pass
-  `--cgo`, and `--cgo-confine` if you use it. With only `--cgo`, the build is not confined, and
-  the pack warns if the table sets `cgo-confine`.
+A source on the command line replaces the whole `[fetch]` table. So pass `--cgo`, and
+`--cgo-confine` if you use it. With only `--cgo`, the build is not confined.
 
 `packages` works as follows:
 
@@ -222,9 +218,9 @@ command-line flag. Each kind of value layers in its own way:
 - Scalars: the more specific layer replaces the value.
 - Lists: a non-empty list replaces the one beneath it.
 - `[fetch]`: a `[profile.<name>.fetch]` table replaces the base `[fetch]` table whole, so give
-  it every key it needs. A profile table with no `cgo` builds with cgo off, and one with
-  `cgo = true` but no `cgo-confine` builds unconfined, even if the base sets the key. On the
-  command line, only a source turns off a `cgo = true`.
+  it every key it needs. A profile table with no `cgo` builds with cgo off. One with `cgo = true`
+  but no `cgo-confine` builds unconfined, even if the base sets the key. No flag turns off a
+  `cgo = true`, but a path or a source on the command line replaces the whole table.
 - `binary` and `[fetch]`: a profile cannot swap one for the other. The two together fail the
   pack with exit code 2, even with a path on the command line. So keep the one a profile swaps
   in out of the base.
