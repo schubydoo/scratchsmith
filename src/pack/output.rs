@@ -537,6 +537,10 @@ mod tests {
         std::fs::write(staged.join("a/one"), "x").unwrap();
         std::fs::hard_link(staged.join("a/one"), staged.join("two")).unwrap();
         symlink("/nowhere", staged.join("a/link")).unwrap();
+        // As `--tmp` makes it, whatever the umask.
+        let tmp_mode = std::fs::Permissions::from_mode(0o1777);
+        std::fs::create_dir(staged.join("tmp")).unwrap();
+        std::fs::set_permissions(staged.join("tmp"), tmp_mode).unwrap();
         Output::open(&out).unwrap().fill(&staged).unwrap();
         assert!(
             listing(&out).iter().eq(&listing(&staged)),
