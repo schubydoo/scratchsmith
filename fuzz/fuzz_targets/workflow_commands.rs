@@ -11,10 +11,14 @@
 //! possible runner log. Another path to the stream, such as `/dev/fd/3` after `3>&1`, skips it
 //! until 3.0 (TASK-662). What it sends is a prefix of the input and holds no command, it refuses
 //! exactly what the filter would change, and it sends the whole input when it refuses nothing.
+//!
+//! The input is also a child tool's output that an error quotes (`quote_output`). No line of it
+//! may pass for a line of scratchsmith's own.
 
 use libfuzzer_sys::fuzz_target;
 // The filter ends a line held `LONGEST_LINE` long, which can change its verdict.
 use scratchsmith::actions::{neutralise, neutralise_hook, Checked, Neutraliser, LONGEST_LINE};
+use scratchsmith::{display::breaks_a_line, proc::quote_output};
 use std::io::Write;
 
 fn no_command(bytes: &[u8]) {
@@ -86,6 +90,19 @@ fuzz_target!(|data: &[u8]| {
             "the check refused nothing but did not send it all"
         );
     }
+
+    let quoted = quote_output(rest, chunk);
+    let mut lines = quoted.split('\n');
+    // This text stays on the error's own line.
+    let first = lines.next().unwrap_or_default();
+    assert!(first.is_empty() || first.starts_with(' '), "{first:?}");
+    assert!(!quoted.replace('\n', "").contains(breaks_a_line));
+    for line in lines.clone() {
+        assert!(line.starts_with("  | "), "not behind the bar: {line:?}");
+    }
+    // One more line can say how many were left out.
+    assert!(lines.count() <= chunk + 1, "too many lines: {quoted:?}");
+
     // The whole input here, so a JSON seed stays JSON.
     if let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) {
         for out in [neutralise(data), neutralise_hook(data)] {

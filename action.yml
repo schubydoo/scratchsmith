@@ -127,8 +127,9 @@ inputs:
       Read the libraries, the loader and the NSS modules under this root directory instead of
       the runner's `/`, for example a pinned glibc root, or an arm64 root such as
       `/usr/aarch64-linux-gnu` to pack an arm64 binary on an amd64 runner (or the other way
-      round). A path may hold spaces, which the `args` input cannot pass. Needs scratchsmith
-      v2.4.0 or later.
+      round). In 3.0, an `add-file` or `add-binary` source under it with no `DST` loses the root's
+      prefix in the image. A path may hold spaces, which the `args` input cannot pass. Needs
+      scratchsmith v2.4.0 or later.
     required: false
     default: ""
   nss:

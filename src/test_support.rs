@@ -44,6 +44,8 @@
 /// - Both suite jobs run as the runner's non-root user, so a directory with mode `000` is
 ///   unreadable.
 /// - `/dev/shm` is a tmpfs on `ubuntu-latest`, so it holds a sparse file of any length.
+/// - `jq` ships on `ubuntu-latest`, for the documented comparison of two `unpack` reports in
+///   `tests/cli.rs`.
 /// - `ubuntu-latest` ships the CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and
 ///   `libnss_files.so.2` beside its libc.
 /// - Docker on `ubuntu-latest` comes with the `buildx` plugin.

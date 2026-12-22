@@ -1281,6 +1281,11 @@ mod tests {
         assert_eq!(source, "glibc");
         assert_eq!(parse_row("file /x is not owned by any package"), None);
         assert_eq!(parse_row("a\tnot-a-number\tb\tc\td\te"), None);
+        // TASK-739. rpm 4.16 prints this row for a header whose name is empty. Without the row,
+        // the file would read as owned by no package.
+        let (n, source) = parse_row("\t0\t1\t1\tx86_64\tsrc-1-1.src.rpm").unwrap();
+        assert_eq!(n, nevra("", 0, "1", "1", "x86_64"));
+        assert_eq!(source, "src");
         // The fuzz target's entry point gives the same rows, and skips the message line.
         let text = "no row\nglibc\t0\t2.43\t9.fc44\tx86_64\tglibc-2.43-9.fc44.src.rpm\n";
         assert_eq!(

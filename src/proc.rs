@@ -508,8 +508,10 @@ const QUOTED_LINE_MAX: usize = 512;
 /// holds a character that breaks or reorders a line, and cut at a fixed length. One line
 /// stays on the error's own line. More go on lines of their own, each behind `  | `, so none
 /// can pass for a line of scratchsmith's own or start with `::`, and only the last `lines`
-/// of them are kept.
-pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
+/// of them are kept. Public for the `workflow_commands` fuzz target.
+#[doc(hidden)]
+#[must_use]
+pub fn quote_output(raw: &[u8], lines: usize) -> String {
     let text = String::from_utf8_lossy(raw);
     let all: Vec<&str> = text.trim().lines().collect();
     let kept = &all[all.len().saturating_sub(lines)..];
@@ -956,8 +958,8 @@ pub(crate) mod tests {
         end(start(test, env, false), signal)
     }
 
-    // This test binary, started with SIGINT ignored, as a shell's background job is, or with its
-    // default action, whatever this run itself started with (TASK-676).
+    // This test binary, started with SIGINT ignored, as a shell's background job is, or with the
+    // default action of SIGINT and SIGTERM, whatever this run itself started with (TASK-676).
     fn this_binary(ignore_int: bool) -> Command {
         let mut command = if ignore_int {
             let mut c = Command::new("sh");
@@ -965,7 +967,7 @@ pub(crate) mod tests {
             c
         } else {
             let mut c = Command::new("env");
-            c.arg("--default-signal=INT");
+            c.arg("--default-signal=INT,TERM");
             c
         };
         command.arg(std::env::current_exe().unwrap());
@@ -1196,7 +1198,8 @@ pub(crate) mod tests {
         // TASK-415. The signal lands after the main thread's own `rm -f` and before the drop, so
         // the drop runs while `end_by` runs the command.
         let dir = tempfile::tempdir().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        // With SIGTERM ignored, the child would wait for its command for ever.
+        let status = this_binary(false)
             .args(["proc::tests::drops_an_at_signal_while_ending", "--exact"])
             .env("AT_SIGNAL_RUNNING", dir.path().join("running"))
             .stdout(Stdio::null())

@@ -419,7 +419,8 @@ pub fn has_go_build_info(bytes: &[u8]) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SymbolVersions {
     /// `(file, version)`: the soname the version is needed from, such as `libc.so.6`, and
-    /// the version, such as `GLIBC_2.34`.
+    /// the version, such as `GLIBC_2.34`. A weak need is left out: ld.so starts the program
+    /// without that version.
     pub needed: Vec<(String, String)>,
     /// Every version name this object defines, its own soname's base entry included.
     pub defined: Vec<String>,
@@ -444,13 +445,18 @@ fn versions_of(elf: &goblin::elf::Elf) -> Result<SymbolVersions> {
             continue;
         };
         for aux in &need {
-            if let Some(version) = name(aux.vna_name) {
-                let pair = (
-                    copied.take("DT_VERNEED", file)?,
-                    copied.take("DT_VERNEED", version)?,
-                );
-                versions.needed.push(pair);
-            }
+            // lld marks a version weak when only weak symbols use it, as Rust's std does.
+            let weak = aux.vna_flags & goblin::elf::symver::VER_FLG_WEAK != 0;
+            let Some(version) = name(aux.vna_name).filter(|_| !weak) else {
+                // Every need can walk one shared chain, so a skipped entry counts as a name too.
+                copied.count("DT_VERNEED", "")?;
+                continue;
+            };
+            let pair = (
+                copied.take("DT_VERNEED", file)?,
+                copied.take("DT_VERNEED", version)?,
+            );
+            versions.needed.push(pair);
         }
     }
     for def in elf.verdef.iter().flatten() {
