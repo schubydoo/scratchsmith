@@ -175,14 +175,14 @@ struct StagedRootfs {
     libc: Option<Libc>,
     /// The files staged so far that a package can own, as `(host path, image path)`.
     bundled: Vec<(PathBuf, PathBuf)>,
-    /// The one read of each `--add-binary` file, which `finish_staging` copies.
+    /// What `finish_staging` needs of the added files.
     added: Added,
     clock: Clock,
 }
 
-/// What the resolver knows of the added files, for `finish_staging`.
+/// See `StagedRootfs::added`.
 struct Added {
-    /// The one read of each `--add-binary` file.
+    /// The one read of each `--add-binary` file, which `finish_staging` copies.
     binaries: Vec<StartFile>,
     /// See `loadable_dsts`.
     loadable: HashSet<PathBuf>,
@@ -541,21 +541,28 @@ fn resolve_libraries(
     Ok((resolution, added_libs, added))
 }
 
-// `loadable` is empty without a `--sysroot`, as only the notices about its prefix ask it.
+// `loadable` stays empty when no file can get a `sysroot_prefix_warning`, which alone asks it.
 fn added_files(
     start: &StartFile,
     binaries: Vec<StartFile>,
     resolution: &resolver::Resolution,
     opts: &PackOptions,
 ) -> Added {
+    let root = opts.sysroot.path();
     let files = opts.add_files.iter().chain(&opts.add_binaries);
-    let dsts: HashSet<_> = files.map(|add| add.dst.as_path()).collect();
+    let can_warn = |add: &AddFile| {
+        under_prefix(root, &add.dst).is_some()
+            || add.bare && resolver::under_root(root, &add.src).is_some()
+    };
     let mut loadable = HashSet::new();
-    if !opts.sysroot.is_host() && !dsts.is_empty() {
+    if !opts.sysroot.is_host() && files.clone().any(can_warn) {
+        let dsts = files.map(|add| add.dst.as_path()).collect();
         let programs = opts.add_binaries.iter().zip(&binaries);
         let programs = programs.map(|(add, read)| (read.path.clone(), add.dst.clone()));
+        let packed = (start.path.clone(), resolution.image_path(&start.path));
+        let programs = programs.chain([packed]).collect();
         let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
-        loadable = loadable_dsts(programs.collect(), &dsts, resolution, &lib);
+        loadable = loadable_dsts(programs, &dsts, resolution, &lib);
     }
     Added { binaries, loadable }
 }
@@ -1102,7 +1109,7 @@ fn stage_requested_files(
             Some("pack accepts its `$ORIGIN` only at the path with the prefix")
         } else {
             let loadable = added.loadable.contains(&add.dst);
-            loadable.then_some("A program in the image can load it from this path")
+            loadable.then_some("Another file in the image can load it from this path")
         };
         match sysroot_prefix_warning(dest, root, add, flag, keep) {
             // A deprecation, so on standard error like every other.
@@ -1119,8 +1126,9 @@ fn stage_requested_files(
 // The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
 // holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so
 // only that one is a deprecation. `keep` says why a DST with the prefix is right: the `$ORIGIN` of a
-// program works only there (see `origin_fits`), or a program loads the file from there (see
-// `loadable_dsts`).
+// program works only there (see `origin_fits`), or the loader can open the file there (see
+// `loadable_dsts`). `pack` cannot see each use, such as `dlopen`, so any other advice holds only if
+// nothing opens the file there.
 fn sysroot_prefix_warning(
     dest: &Path,
     root: &Path,
@@ -1161,25 +1169,32 @@ fn sysroot_prefix_warning(
     };
     let lands = format!("{flag} {shown} lands in the image at {at}{prefix}.");
     let default = "This default for a SRC with no DST is deprecated";
+    let unused = "If nothing in the image opens it at this path,";
     // What 3.0 does with a taken place is open (TASK-755), so the notice does not say.
     let use_another = format!(
-        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
-         or leave the entry out"
+        "The image already holds {place}, the path inside the --sysroot root. {unused} set another \
+         DST or leave the entry out"
     );
     if let Some(why) = keep {
+        // The place that 3.0 gives a link's source is open too (TASK-755).
+        let moves = if below.is_some() {
+            ", and 3.0 will drop the prefix"
+        } else {
+            ""
+        };
         return Some(format!(
-            "{lands} {default}, and 3.0 will drop the prefix. {why}, so set DST to {shown} now"
+            "{lands} {default}{moves}. {why}, so set DST to {shown} now"
         ));
     }
+    let set_place = format!("{unused} set DST to {place}");
     Some(match (add.bare, taken) {
         (true, true) => format!("{lands} {default}. {use_another}"),
-        // The place that 3.0 gives a link's source is open too (TASK-755).
-        (true, false) if below.is_none() => format!("{lands} {default}. Set DST to {place} now"),
-        (true, false) => format!(
-            "{lands} {default}, and 3.0 will put the file at {place}. Set DST to {place} now"
-        ),
+        (true, false) if below.is_none() => format!("{lands} {default}. {set_place} now"),
+        (true, false) => {
+            format!("{lands} {default}, and 3.0 will put the file at {place}. {set_place} now")
+        }
         (false, true) => format!("{lands} {use_another}"),
-        (false, false) => format!("{lands} Set DST to {place}"),
+        (false, false) => format!("{lands} {set_place}"),
     })
 }
 

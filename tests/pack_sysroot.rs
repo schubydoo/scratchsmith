@@ -910,10 +910,11 @@ fn build(at: &Path, soname: &str, code: &str, args: &[&str]) {
     cc(&[shared, &paths, args, &["-Wl,--allow-shlib-undefined"]].concat());
 }
 
-// Pack `bin` with `added`, as (flag, SRC, DST) and an empty DST for a bare SRC. Return `added` as the
-// prefix warnings say to change it, and how many there were.
+// Pack `bin` with `extra` and `added`, as (flag, SRC, DST) and an empty DST for a bare SRC. Return
+// `added` as the prefix warnings say to change it, and how many there were.
 fn follow_the_advice(
     (bin, base): (&str, &Path),
+    extra: &[&str],
     added: &[(&'static str, String, String)],
 ) -> (Vec<(&'static str, String, String)>, usize) {
     let args: Vec<_> = added
@@ -923,7 +924,8 @@ fn follow_the_advice(
             dst => [(*flag).to_string(), format!("{src}:{dst}")],
         })
         .collect();
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let args = args.iter().map(String::as_str).chain(extra.iter().copied());
+    let args: Vec<_> = args.collect();
     let root = base.join("root").display().to_string();
     let (mut told, reported) = prefix_lines((bin, base), &root, "", &args);
     told.extend(reported);
@@ -1071,6 +1073,9 @@ fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
     // The copy for the CPU, which the loader finds with no `g.so` beside `glibc-hwcaps`.
     let by_cpu: Case = (&["m"], &[same("opt/m/lib/glibc-hwcaps/x86-64-v2/g.so")]);
     let has_v2 = cpu_is_x86_64_v2();
+    if !has_v2 {
+        skip_optional("the glibc-hwcaps case: no x86-64-v2 CPU");
+    }
     for (programs, libraries) in cases.into_iter().chain(has_v2.then_some(by_cpu)) {
         for (bare, flag) in [
             (true, "--add-file"),
@@ -1105,12 +1110,12 @@ fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
                     assert_eq!(ran.status.code(), Some(7), "{case}: {ran:?}");
                 }
             };
-            let (advised, told) = follow_the_advice((bin, &base), &added);
+            let (advised, told) = follow_the_advice((bin, &base), &[], &added);
             runs(&added);
             let bares = added.iter().filter(|(.., dst)| dst.is_empty()).count();
             assert_eq!(told, bares, "{case}");
             assert_eq!(advised.len(), added.len(), "{case}: an entry to leave out");
-            let (again, told) = follow_the_advice((bin, &base), &advised);
+            let (again, told) = follow_the_advice((bin, &base), &[], &advised);
             runs(&advised);
             assert_eq!((again, told), (advised, 0), "{case}");
         }
@@ -1121,8 +1126,83 @@ fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
     std::fs::copy(text("opt/q-x/f.so"), &copy).unwrap();
     let program = ("--add-binary", text("opt/q/prog"), text("opt/q/prog"));
     let added = [program, ("--add-file", copy, String::new())];
-    let (advised, _) = follow_the_advice((bin, &base), &added);
+    let (advised, _) = follow_the_advice((bin, &base), &[], &added);
     assert_eq!(advised[1].2, "/opt/q-x/glibc-hwcaps/x86-64-v2/f.so");
+}
+
+// TASK-690. The packed program sits at its place without the prefix. It loads a library from a path
+// with the prefix if a search entry or a needed name holds that path, its own or one of an
+// `--include` library.
+#[test]
+fn the_prefix_warnings_keep_a_library_where_the_packed_program_loads_it() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let at = |path: &str| Path::new(&root).join(path);
+    let text = |path: &str| at(path).display().to_string();
+    let (g_code, main) = (
+        "int g(void){return 7;}",
+        "int g(void);int main(void){return g();}",
+    );
+    let entry = |dir: &str| format!("-Wl,--enable-new-dtags,-rpath,{}", text(dir));
+    let [a, b, i] = ["opt/a/lib/g.so", "opt/b/g.so", "opt/i/lib/g.so"].map(text);
+    build(Path::new(&a), "g.so", g_code, &[]);
+    build(&at("opt/a/prog"), "", main, &[&a, &entry("opt/a/lib")]);
+    build(Path::new(&b), &b, g_code, &[]);
+    build(&at("opt/b/prog"), "", main, &[&b]);
+    build(Path::new(&i), "g.so", g_code, &[]);
+    let calls = "int g(void);int h(void){return g();}";
+    build(&at("opt/i/h.so"), "h.so", calls, &[&i, &entry("opt/i/lib")]);
+    let opens = "#include <dlfcn.h>
+        int main(void){void*h=dlopen(\"/opt/i/h.so\",RTLD_NOW);
+        return h?((int(*)(void))dlsym(h,\"h\"))():1;}";
+    build(&at("opt/i/prog"), "", opens, &[]);
+
+    let include: &[&str] = &["--include", "/opt/i/h.so"];
+    for (name, lib, extra) in [("a", &a, &[][..]), ("b", &b, &[]), ("i", &i, include)] {
+        let prog = text(&format!("opt/{name}/prog"));
+        let place = format!("/opt/{name}/prog");
+        for (flag, bare) in [
+            ("--add-file", true),
+            ("--add-file", false),
+            ("--add-binary", true),
+            ("--add-binary", false),
+        ] {
+            let case = format!("{name} {flag} bare: {bare}");
+            let follow = |added: &[_]| {
+                let got = follow_the_advice((&prog, &base), extra, added);
+                std::fs::create_dir_all(base.join("out/proc")).unwrap();
+                let mut program = in_rootfs(&base.join("out"), Path::new(&place));
+                let ran = program.output().unwrap();
+                assert_eq!(ran.status.code(), Some(7), "{case}: {ran:?}");
+                got
+            };
+            let named = vec![(flag, lib.clone(), lib.clone())];
+            let dst = if bare { String::new() } else { lib.clone() };
+            let got = follow(&[(flag, lib.clone(), dst)]);
+            assert_eq!(got, (named.clone(), usize::from(bare)), "{case}");
+            assert_eq!(follow(&named), (named, 0), "{case}");
+        }
+    }
+
+    // The `$ORIGIN` of the packed program has no prefix.
+    let (lib, prog) = (text("opt/o/lib/g.so"), at("opt/o/prog"));
+    let own = "-Wl,-rpath,$ORIGIN/lib";
+    link_with(&prog, Path::new(&lib), "g.so", own);
+    let packed = (prog.to_str().unwrap(), base.as_path());
+    let got = prefix_lines(packed, &root, "", &["--add-file", &lib]);
+    let rest = format!(". {}", taken("/opt/o/lib/g.so"));
+    let told = prefix_notice("--add-file", &lib, &rest);
+    assert_eq!(got, (vec![told], Vec::new()));
 }
 
 // For a program that keeps the root's prefix, the pack looks for its libraries at the other place too.
@@ -1220,6 +1300,8 @@ fn a_sysroot_program_with_origin_inside_an_entry_loads_its_library_in_the_image(
 }
 
 const KEEPS: &str = "--sysroot prefix included.";
+// `pack` cannot see each use of a file, such as `dlopen`, so its advice starts with this condition.
+const UNUSED: &str = "If nothing in the image opens it at this path,";
 
 fn prefix_notice(flag: &str, src: &str, rest: &str) -> String {
     format!(
@@ -1229,13 +1311,13 @@ fn prefix_notice(flag: &str, src: &str, rest: &str) -> String {
 }
 
 fn moves_to(place: &str) -> String {
-    format!(", and 3.0 will put the file at {place}. Set DST to {place} now")
+    format!(", and 3.0 will put the file at {place}. {UNUSED} set DST to {place} now")
 }
 
 fn taken(place: &str) -> String {
     format!(
-        "The image already holds {place}, the path inside the --sysroot root, so set another DST \
-         or leave the entry out"
+        "The image already holds {place}, the path inside the --sysroot root. {UNUSED} set another \
+         DST or leave the entry out"
     )
 }
 
@@ -1392,20 +1474,31 @@ fn a_sysroot_source_through_a_host_link_is_announced_with_no_prefix() {
     let Some((bin, _)) = glibc_fixture() else {
         return skip_required("no glibc /usr/bin/id to pack");
     };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let root = prefix_root(bin, &base);
     std::os::unix::fs::symlink(format!("{root}/opt"), base.join("app")).unwrap();
+    // The packed program looks for this library first at the path through the host link.
+    let lib = base.join("app/lib/f.so").display().to_string();
+    let prog = format!("{root}/opt/prog");
+    let entry = format!("-Wl,-rpath,{}:$ORIGIN/lib", base.join("app/lib").display());
+    link_with(Path::new(&prog), Path::new(&lib), "f.so", &entry);
     std::os::unix::fs::symlink(format!("{root}/opt/conf"), base.join("link.conf")).unwrap();
     std::os::unix::fs::symlink(format!("{root}/etc"), base.join("etc2")).unwrap();
-    let set = |place: &str| format!("Set DST to {place} now");
-    for (src, advice) in [
-        ("app/conf", set("/opt/conf")),
-        ("link.conf", set("/opt/conf")),
-        ("etc2/passwd", taken("/etc/passwd")),
+    let set = |place: &str| format!("{UNUSED} set DST to {place} now");
+    let keep =
+        format!("Another file in the image can load it from this path, so set DST to {lib} now");
+    for (packed, src, advice) in [
+        (bin, "app/conf", set("/opt/conf")),
+        (bin, "link.conf", set("/opt/conf")),
+        (bin, "etc2/passwd", taken("/etc/passwd")),
+        (&prog, "app/lib/f.so", keep),
     ] {
         let src = base.join(src).display().to_string();
-        let (told, reported) = prefix_lines((bin, &base), &root, "", &["--add-file", &src]);
+        let (told, reported) = prefix_lines((packed, &base), &root, "", &["--add-file", &src]);
         let lands = format!("warning: --add-file {src} lands in the image at its full host path.");
         let default = "This default for a SRC with no DST is deprecated";
         assert_eq!(told, [format!("{lands} {default}. {advice}")]);
@@ -1448,7 +1541,7 @@ fn a_dst_with_the_sysroot_prefix_warns_in_the_report() {
     let passwd = format!("{root}/etc/passwd");
     // As SRC spells it, with SRC in another spelling, with another name, through a host link to
     // the root, and at a place whose path without the prefix the pack fills itself.
-    let set = |place: &str| format!("Set DST to {place}");
+    let set = |place: &str| format!("{UNUSED} set DST to {place}");
     for (src, dst, advice) in [
         (&conf, &conf, set("/opt/conf")),
         (&format!("{root}/etc/../opt/conf"), &conf, set("/opt/conf")),

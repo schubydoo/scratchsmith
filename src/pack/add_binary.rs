@@ -125,7 +125,8 @@ fn needs_host_dir(start: &StartFile, theirs: &resolver::Resolution, sysroot: &Sy
 
 // The paths of `dsts` at which the loader can open a library, by a search entry or by a needed name,
 // for one of `programs` (real path and image path) or for a library that it loads. A library in
-// `dsts` reads its own `$ORIGIN` from there. `lib` is the value of `$LIB`.
+// `dsts` reads its own `$ORIGIN` from there. `lib` is the value of `$LIB`. It compares the text of a
+// DST, so a link that a `--symlinks` mode keeps counts, and its target does not.
 pub(super) fn loadable_dsts(
     programs: Vec<(PathBuf, PathBuf)>,
     dsts: &HashSet<&Path>,
@@ -133,6 +134,13 @@ pub(super) fn loadable_dsts(
     lib: &str,
 ) -> HashSet<PathBuf> {
     let mut loadable = HashSet::new();
+    // In each directory that it searches, the loader first tries the copies for the CPU.
+    let mut by_cpu: HashMap<PathBuf, Vec<&Path>> = HashMap::new();
+    for dst in dsts {
+        if let Some(name) = resolver::hwcaps_baseline(dst) {
+            by_cpu.entry(name).or_default().push(dst);
+        }
+    }
     // Each object at a place, with the RPATH directories of all the objects that load it there. A set
     // only grows, so a cycle of libraries ends.
     let mut seen: HashMap<(PathBuf, PathBuf), BTreeSet<PathBuf>> = HashMap::new();
@@ -160,26 +168,23 @@ pub(super) fn loadable_dsts(
             &runpath
         };
         let edges = resolution.edges.iter();
-        for edge in edges.filter(|e| e.declared && e.from == real) {
+        // An `--include` too, which the program opens with `dlopen`.
+        for edge in edges.filter(|e| e.from == real) {
             let Some(to) = &edge.to else { continue };
             let mut opened = expand(&edge.soname);
             let bare = opened.iter().all(|name| name.components().count() == 1);
             if bare {
                 opened = search.iter().map(|dir| dir.join(&edge.soname)).collect();
             }
-            let opened = opened.iter().map(|p| lexical_image_path(Path::new("/"), p));
-            let opened: HashSet<_> = opened.collect();
-            // In each directory that it searches, the loader first tries the copies for the CPU.
-            let by_cpu = |dst: &Path| {
-                resolver::hwcaps_baseline(dst).is_some_and(|name| bare && opened.contains(&name))
-            };
-            let hits = dsts
-                .iter()
-                .filter(|dst| opened.contains(**dst) || by_cpu(dst));
-            let opened: Vec<_> = hits.map(|dst| dst.to_path_buf()).collect();
-            let places = opened.iter().cloned().chain([resolution.image_path(to)]);
+            let mut hits = Vec::new();
+            for path in opened {
+                let path = lexical_image_path(Path::new("/"), &path);
+                let copies = by_cpu.get(&path).filter(|_| bare).into_iter().flatten();
+                hits.extend(copies.chain(dsts.get(path.as_path())).map(PathBuf::from));
+            }
+            let places = hits.iter().cloned().chain([resolution.image_path(to)]);
             todo.extend(places.map(|at| ((to.clone(), at), rpath.clone())));
-            loadable.extend(opened);
+            loadable.extend(hits);
         }
     }
     loadable
