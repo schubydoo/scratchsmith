@@ -108,6 +108,10 @@ Otherwise a SHA pin, or a branch, downloads the latest release.
 
 ## Inputs
 
+From v2.7, the inputs and outputs change only additively within a major version.
+[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
+rule and its exceptions.
+
 Most inputs map to the `pack` flag of the same name. See [Configuration](configuration.md) for what
 each does, and [Usage](usage.md) for the equivalent command-line recipes. A few inputs are
 action-specific:
