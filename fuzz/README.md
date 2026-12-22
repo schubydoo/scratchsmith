@@ -30,11 +30,12 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `rpm_rows` | `rpm::row_fields` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a line is a row if, and only if, it has six fields and a number as the epoch. Also asserts that each value equals its field, with the epoch compared as a number. The source package name must be the last field without the version, the release and the suffix, or the whole field when it has another form. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a pack writes when the image's loader is for another architecture than the host: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
-| `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. |
+| `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked`, `proc::quote_output` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. It also quotes the input as a child tool's output in an error. No line of the quote can pass for scratchsmith's own. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
 | `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each value equals the field of the line it comes from: the last `path` line, the last `mod` line, and every `dep` line in order. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
+| `stage_files` | `stager::stage` | The staging of a pack's files: the path of each `DT_NEEDED` name, `PT_INTERP` and each path that musl's search found through a link, with planted links on the way. Asserts that no file, folder or link lands outside the output folder, and that each link that staging makes is relative and ends inside it. The check sees the target's own temporary folder and ten fixed names at the host's `/`, such as `/ssfz-b`. The target does not start on a host that has one of them. A write that the host refuses also counts as an escape. It runs no `ldconfig`. Structured input. |
 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
@@ -58,12 +59,24 @@ target first checks that `parse_musl_path_file` splits them into entries with no
 or NUL. The musl walk's note quotes a search path string, so the target checks that no note
 carries a character that breaks a line.
 
+## Functions with no target
+
+- `Config::load`: a config file is trusted like a script (see [SECURITY.md](../SECURITY.md)),
+  and the `toml` crate limits its nesting.
+- `supplychain::parse_grype`: `serde_json` reads the JSON, and the code only counts severities.
+- `SmokeOutcome::exec_format_failed` and `loader_failed`: they search the run's stderr for
+  fixed phrases, and `loader_failed` looks at the exit code too. Two phrases have a condition.
+  `no such file or directory` counts only after an exec word on the same line. `not found (required
+  by` does not count if it is only about weak versions, unless the kept stderr is full. The unit
+  tests in `src/smoke.rs` hold a line for each phrase and crafted version names, and a target can
+  only repeat the same rules.
+
 ## Seeds
 
 A target whose entry point parses a concrete format starts from a seed corpus. The
-`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`, `walk_in_root`) synthesize
-their own structure, so they take no seed. `.clusterfuzzlite/build.sh` generates the seeds
-in CI, and they are not committed:
+`Arbitrary`-driven targets (`resolve_graph`, `unpack_structured`, `ld_cache`, `walk_in_root`,
+`stage_files`) synthesize their own structure, so they take no seed.
+`.clusterfuzzlite/build.sh` generates the seeds in CI, and they are not committed:
 
 - `parse_elf_info`, `glibc_versions` and `analyze_hardening`: a real dynamic executable plus link-variant ELFs
   (RPATH, RUNPATH with `$ORIGIN`, a shared object, a static PIE, and a full-RELRO build), plus
@@ -126,9 +139,10 @@ cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 
 `tests/fuzz_corpus_replay.rs` replays the byte-in corpora from `fuzz/corpus/`. It is
 `#[ignore]`d, so a normal `cargo test` and CI skip it. The `resolve_graph`, `unpack_structured`,
-`ld_cache` and `walk_in_root` targets take structured input, so the local replay skips them.
+`ld_cache`, `walk_in_root` and `stage_files` targets take structured input, so the local replay
+skips them.
 The local replay also skips `workflow_commands` and `bearer_realm`, which have no replay test
-yet. The weekly report covers all six, because it replays every target's stored corpus.
+yet. The weekly report covers all seven, because it replays every target's stored corpus.
 
 ## Checking it compiles
 
