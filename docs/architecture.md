@@ -102,8 +102,9 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       the root. The `--deny` and `--require` check, the `--add-binary` libc check and the library
       version check also use what the resolver read of each library. The library version check uses
       its read of the loader too. That check and the libc check use the one read of the binary and
-      of each `--add-binary` file. So a file swapped in at one of these paths does not change what
-      they judge.
+      of each `--add-binary` file. The NSS checks take libc's class and machine from the resolver's
+      read too, and the cache step takes the loader's machine from it. So a file swapped in at one
+      of these paths does not change what they judge.
     - Soname check: the host's `ldconfig` writes the cache for a binary of the host's
       architecture. It names a link after each library's soname. So before it runs, Scratchsmith
       checks every ELF in the tree. It refuses one whose soname has a `..` part. It also refuses
@@ -178,6 +179,8 @@ stable contract. A breaking change to any of them requires a new major version:
   change is always deliberate.
 - **Hook environment**: `SCRATCHSMITH_BINARY` and `SCRATCHSMITH_REPORT`, the two variables a
   `[hooks]` command gets, and what they hold.
+- **GitHub Action** (from v2.7): the inputs and outputs of the [action](github-action.md), the
+  defaults of the inputs, and what the outputs hold.
 - **Exit codes**: `0` on success, `2` on a usage error and `1` on any other failure.
   [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md) has the
   full rule, with its exceptions and history.

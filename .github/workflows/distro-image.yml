@@ -1,13 +1,19 @@
-# Weekly run of the distro-image recipes in docs/usage.md ("A root from a distro image"): the
-# a_root_from_a_distro_image* tests in tests/pack.rs. Each copies debian:bookworm-slim with
-# skopeo and unpacks it. One packs the image's own `id` against that root, one packs an outside
-# arm64 program against the arm64 image, and one picks the arm64 image out of an archive of
-# every architecture. They are #[ignore]d in ci.yml because they need the network and skopeo,
-# so this is the only place they run.
-# NOT a required check.
+# Run of the distro-image recipes in docs/usage.md ("A root from a distro image"), weekly and on a
+# PR that changes tests/pack.rs, where the image digest is pinned. Each
+# a_root_from_a_distro_image* test copies debian:bookworm-slim with skopeo and unpacks it. One
+# packs the image's own `id` against that root, one packs an outside arm64 program against the
+# arm64 image, and one picks the arm64 image out of an archive of every architecture. They are
+# #[ignore]d in ci.yml because they need the network and skopeo, so this is the only place they
+# run. NOT a required check, but Renovate merges a digest update itself and waits for every check
+# of the PR.
 name: Distro image recipe
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "tests/pack.rs"
+      - ".github/workflows/distro-image.yml"
   schedule:
     - cron: "41 4 * * 1" # weekly, Monday 04:41 UTC
   workflow_dispatch:
@@ -17,12 +23,13 @@ permissions: {}
 jobs:
   recipe:
     name: distro image recipe
+    if: github.event.pull_request.draft != true # a draft skips this; ready_for_review re-fires it (see ci.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
-      group: ${{ github.workflow }}
+      group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,5 +51,5 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --test pack -- --ignored a_root_from_a_distro_image | tee "$RUNNER_TEMP/recipe.log"
-          grep -q '^test result: ok\. 3 passed' "$RUNNER_TEMP/recipe.log" \
+          grep -q '^test result: ok\. 3 passed; 0 failed' "$RUNNER_TEMP/recipe.log" \
             || { echo "::error::not exactly 3 recipe tests ran; if you added or renamed one, change this count"; exit 1; }
