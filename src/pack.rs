@@ -1775,7 +1775,7 @@ mod tests {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
-            started: false,
+            engine_says_started: None,
         };
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
         // TASK-415: a 125 from a container that started is the program's own.
         let mut own = ran(Some(125), "app: failed");
-        own.started = true;
+        own.engine_says_started = Some(true);
         assert_eq!(verdict(own, &[]), Ok(Vec::new()));
         // The engine did not start the container: a pass, with a deprecation line that quotes
         // its messages.

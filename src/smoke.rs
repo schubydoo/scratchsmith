@@ -47,9 +47,9 @@ pub struct SmokeOutcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// After exit code 125, whether the engine says that the container started. Not asked after
-    /// another code, and then false.
-    pub started: bool,
+    /// Whether the engine says that the container started. `None`: not asked, because the exit
+    /// code was not 125. A program that exits with another code may well have started.
+    pub engine_says_started: Option<bool>,
 }
 
 impl SmokeOutcome {
@@ -84,7 +84,7 @@ impl SmokeOutcome {
     /// so the code alone does not tell them apart.
     #[must_use]
     pub fn runtime_failed(&self) -> bool {
-        self.code == Some(125) && !self.started
+        self.code == Some(125) && self.engine_says_started != Some(true)
     }
 }
 
@@ -135,10 +135,12 @@ pub fn smoke_run(
     let limit = std::time::Duration::from_secs(timeout_secs.into());
     // Signalling the CLI at the limit is not enough: it forwards SIGTERM to the container, and
     // a PID 1 with no handler ignores it, so the CLI waits for good.
-    let remove = || drop(container.remove());
-    let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, remove)
+    let stop = || container.stop();
+    let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
-    outcome.started = outcome.code == Some(125) && container.started();
+    if outcome.code == Some(125) {
+        outcome.engine_says_started = Some(container.started());
+    }
     Ok(outcome)
 }
 
@@ -148,6 +150,8 @@ pub fn smoke_run(
 struct Container {
     runtime: Runtime,
     name: String,
+    // Set once `stop` has removed it, so the drop has nothing left to do.
+    removed: std::cell::Cell<bool>,
     _at_signal: crate::proc::AtSignal,
 }
 
@@ -159,6 +163,7 @@ impl Container {
             runtime,
             _at_signal: crate::proc::AtSignal::new(rm.into()),
             name,
+            removed: std::cell::Cell::new(false),
         }
     }
 
@@ -184,6 +189,13 @@ impl Container {
             .is_ok_and(|got| got.code == Some(0) && is_start_time(&got.stdout))
     }
 
+    // Remove it while its CLI still runs. An `rm -f` that prints no name found no container, and
+    // the CLI can still make one, so then the drop tries again.
+    fn stop(&self) {
+        let done = |got: SmokeOutcome| got.code == Some(0) && !got.stdout.trim().is_empty();
+        self.removed.set(self.remove().is_ok_and(done));
+    }
+
     fn remove(&self) -> Result<SmokeOutcome> {
         let cmd = self.engine(&["rm", "-f", &self.name]);
         run_bounded(cmd, ENGINE_LIMIT, std::time::Duration::ZERO, || {})
@@ -192,6 +204,9 @@ impl Container {
 
 impl Drop for Container {
     fn drop(&mut self) {
+        if self.removed.get() {
+            return;
+        }
         let why = match self.remove() {
             Ok(got) if got.code == Some(0) => return,
             Ok(got) => got.stderr,
@@ -284,7 +299,7 @@ fn run_bounded(
         code: status,
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
-        started: false,
+        engine_says_started: None,
     })
 }
 
@@ -297,7 +312,7 @@ mod tests {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
-            started: false,
+            engine_says_started: None,
         }
     }
 
@@ -351,7 +366,9 @@ mod tests {
         // Exit code 125 is the runtime's own failure, unless the container started.
         let mut failed = outcome(Some(125), "docker: Error response from daemon");
         assert!(failed.runtime_failed());
-        failed.started = true;
+        failed.engine_says_started = Some(false);
+        assert!(failed.runtime_failed());
+        failed.engine_says_started = Some(true);
         assert!(!failed.runtime_failed());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
@@ -458,6 +475,47 @@ mod tests {
         assert!(!outcome(None, "").loader_failed());
     }
 
+    #[test]
+    fn stops_a_run_at_its_limit() {
+        // The child of the test below. On its own it does nothing.
+        if std::env::var_os("FAKE_LOG").is_some() {
+            let outcome = smoke_run(Runtime::Docker, "x", None, &[], 1).unwrap();
+            assert_eq!(outcome.code, None);
+        }
+    }
+
+    #[test]
+    fn a_container_removed_at_the_limit_is_not_removed_again() {
+        // TASK-415. The fake `rm` ends the run, as a real one does. It prints the name when it
+        // removed a container, and nothing when it found none: then the drop tries again.
+        let dir = crate::tempdir::private_tempdir(".tmp").unwrap();
+        for (says, removals) in [("echo \"$3\"", 1), (":", 2)] {
+            let (log, docker) = (dir.path().join("log"), dir.path().join("docker"));
+            let script = format!(
+                "#!/bin/sh\necho \"$1\" >> \"$FAKE_LOG\"\ncase \"$1\" in\n\
+                 run) echo $$ > \"$FAKE_LOG.pid\"; exec sleep 30 ;;\n\
+                 rm) kill \"$(cat \"$FAKE_LOG.pid\")\" 2>/dev/null; {says} ;;\nesac\n"
+            );
+            // Written by a child: see `fake_tools_dir` in tests/common/mod.rs (ETXTBSY).
+            let write = "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+            let status = Command::new("sh")
+                .args(["-c", write, docker.to_str().unwrap(), &script])
+                .status();
+            assert!(status.unwrap().success());
+            let path = format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            let envs = [("PATH", path), ("FAKE_LOG", log.display().to_string())];
+            crate::test_support::rerun("smoke::tests::stops_a_run_at_its_limit", envs).unwrap();
+            let calls = std::fs::read_to_string(&log).unwrap();
+            let expected = format!("run\n{}", "rm\n".repeat(removals));
+            assert_eq!(calls, expected, "{says}");
+            std::fs::remove_file(&log).unwrap();
+        }
+    }
+
     // A smoke run names the platform only for an image of another architecture than the
     // host's, and a run the kernel could not exec reads as a missing emulator.
     #[test]
@@ -476,7 +534,7 @@ mod tests {
             code: Some(255),
             stdout: String::new(),
             stderr: stderr.into(),
-            started: false,
+            engine_says_started: None,
         };
         assert!(outcome("exec /app: exec format error\n").exec_format_failed());
         assert!(!outcome("exec /app: no such file or directory\n").exec_format_failed());

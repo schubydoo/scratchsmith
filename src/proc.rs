@@ -315,6 +315,11 @@ impl AtSignal {
 impl Drop for AtSignal {
     fn drop(&mut self) {
         at_signal().retain(|command| *command != self.0);
+        // `end_by` may still run the command. Do not go on: scratchsmith could exit by a code of
+        // its own before the signal ends it.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            park();
+        }
     }
 }
 
@@ -399,7 +404,8 @@ fn end_by(signal: i32) -> ! {
     std::process::exit(128 + signal)
 }
 
-// To the child's group, or with `alone` to the child alone when it leads none (a terminal tool).
+// To the child's group, or with `alone` to the child alone when it leads none (a terminal
+// tool, or the engine's CLI in a smoke run).
 // The child alone is signalled only while still watched, that is not yet reaped.
 fn send(pid: rustix::process::Pid, signal: rustix::process::Signal, alone: bool) {
     if rustix::process::kill_process_group(pid, signal).is_err() && alone {
@@ -1121,6 +1127,45 @@ pub(crate) mod tests {
         assert!(at_signal().contains(&command));
         drop(held);
         assert!(!at_signal().contains(&command));
+    }
+
+    #[test]
+    fn drops_an_at_signal_while_ending() {
+        // The child of the test below. On its own it does nothing.
+        let Some(running) = std::env::var_os("AT_SIGNAL_RUNNING") else {
+            return;
+        };
+        let running = std::path::PathBuf::from(running);
+        let script = r#": > "$0"; sleep 1; echo removed"#;
+        let command = ["sh", "-c", script, running.to_str().unwrap()].map(String::from);
+        let held = AtSignal::new(command.into());
+        install_handler();
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        while !running.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+        // As a run that goes on and ends by itself.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn an_at_signal_dropped_while_ending_leaves_the_exit_to_the_signal() {
+        // TASK-415. The signal lands after the main thread's own `rm -f` and before the drop, so
+        // the drop runs while `end_by` runs the command.
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["proc::tests::drops_an_at_signal_while_ending", "--exact"])
+            .env("AT_SIGNAL_RUNNING", dir.path().join("running"))
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(libc::SIGTERM),
+            "{status}"
+        );
     }
 
     #[test]

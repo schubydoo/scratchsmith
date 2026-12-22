@@ -1388,8 +1388,9 @@ struct Clients {
 /// threads that a timed-out tool (`supplychain`) leaves behind could join them, and so could
 /// `rpm`'s two `rpmdb --exportdb` readers, from the package records of the pack before this
 /// push, when a process rpmdb left behind holds a pipe open.
-/// They only read pipes, write files, or wait for and pass on a signal. Any thread added must
-/// keep off the environment too.
+/// They only read pipes, write files, or wait for and pass on a signal. `signals` also starts
+/// each held `proc::AtSignal` command, and that reads `PATH`. Only a smoke run holds one, and no
+/// push runs with it. Any thread added must keep off the environment too.
 fn registry_clients(endpoint: &str) -> Result<Clients> {
     let build = || -> Result<Clients> {
         Ok(Clients {
