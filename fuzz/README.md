@@ -22,15 +22,17 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 | `parse_elf_info` | `resolver::parse_elf_info`, `ensure_packable_musl`, `ldcache::raw_sonames`, `ldcache::climbing_soname`, `ldcache::climbing_soname_read` | ELF header and dynamic-section parse (goblin), and the byte-level DT_SONAME check that runs before the host's `ldconfig`. Asserts that the musl loader and arch refusals hold no character that breaks a line, and that the names it copies stay within their limits. It also compares the one-pass check with the plain read of every name, for an input of up to 64 KiB. The check must refuse a name if, and only if, the plain read finds one with a `..` part. The name it refuses is one of those. A block read finds the same name as a whole read: its first 256 bytes and its length. Only the block read refuses a file with more than 65536 `DT_SONAME` entries to check. |
 | `glibc_versions` | `resolver::symbol_versions`, `glibc_release` | The `DT_VERNEED` and `DT_VERDEF` read behind the library version warning, and the `GLIBC_x.y` parse. Asserts that the names it copies stay within their limit. |
 | `analyze_hardening` | `lint::hardening_from_bytes` | ELF hardening read (PIE, RELRO, NX, canary, fortify). |
-| `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint or `$PLATFORM` error holds a character that breaks a line. Structured input. |
+| `resolve_graph` | `resolver::resolve_with`, `resolve_musl_library_with`, `canonical_in` | `ld.so` search: RPATH, RUNPATH, `$ORIGIN`, soname lookup, `DT_NEEDED` and `--include` names that start with `$ORIGIN`, and the refusals: a corrupt, non-ELF, or wrong-type library or loader, and `$PLATFORM` with no value. Asserts that no hint, no `$PLATFORM` error and no text that names the missing libraries (`Resolution::missing_for_display`) holds a character that breaks a line. Structured input. |
 | `unpack` | `unpack::run` | The outer OCI-archive parse (tar, gzip, JSON) on raw bytes, with the header checks that layers get too: tar format, size of a header-only entry, PAX records, GNU long names, name prefix and mode. Also the archive's name cleaning, the JSON key checks, the compression sniff, and the guard that follows tar's reading to bound its meta entries and count every byte read. |
-| `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, the `--platform` pick and its refusals, and the check of a `docker save` manifest.json against the index. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. Structured input. |
+| `unpack_structured` | `unpack::run`, `unpack::run_for` | Layer application, whiteout deletion and its symlink containment, digest checks, media dispatch, and the check of a `docker save` manifest.json against the index. Also the `--platform` pick, among the images of the index and of a nested index, by the platform in the descriptor or in the image config, and its refusals: an image that the archive lacks, no match and several matches. Asserts that a pick applies the one image that matches, and fails when none or several do. Some inputs come through a pipe, so the archive read also takes its pipe path: the blob spool, and a layer read back from it. Structured input. |
 | `registry_parse` | `registry::parse_child_manifest`, `parse_child_config`, `manifest_kind`, `select_token` | Registry manifest, config blob, and token-response JSON parse. |
 | `rpm_headers` | `rpm::header_names` | The rpm header-list reader behind `--packages` on an rpm host: the split into headers, the check against rpm's header limits, and the field reads. |
+| `rpm_rows` | `rpm::row_names` | The reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. Asserts that a row is a line of six fields, and that the package name and the source package name come whole from it. |
 | `dpkg_output` | `packages::parse_dpkg_output` | The readers of `dpkg-query` output behind `--packages` on a dpkg host: owner rows and diversions, package rows, and status stanzas. Asserts that every package name and record file name is one safe path component. |
 | `ld_cache` | `ldcache::build`, `ldcache::parse` | The loader cache that a pack writes when the image's loader is for another architecture than the host: the scan of a tree of crafted libraries, names and links, and the cache format. Asserts that no link lands outside the root and that the cache reads back. Structured input. |
 | `workflow_commands` | `actions::neutralise`, `neutralise_hook`, `Neutraliser`, `Checked` | The GitHub Actions workflow-command filters for scratchsmith's own output and for hook output. Asserts that no command survives, except a hook's line-leading `::add-mask::`. Also asserts that the result does not depend on how the input is split, and that JSON stays JSON. It also writes the input in chunks through `Checked`, the check of an archive on a stream in GitHub Actions. What reaches the stream must be a prefix of the input with no command. For lines up to 64 KiB, the check must refuse the input if, and only if, the filter changes it. When it refuses nothing, it must send the whole input. |
 | `source_spec` | `fetch::parse_source_spec` | The `pack go` source spec: the package path checks, the program name, and the exact-version rule. Asserts that an accepted spec names one plain file in `/usr/local/bin` and an exact version, and that no refusal holds a character that breaks a line. |
+| `go_build_info` | `fetch::parse_build_info` | The reader of `go version -m` output for a program that `pack go` built: the Go version, the package path, the main module with its version and hash, and the dependencies. Asserts that each path, version and hash is one whole field of the text, with no tab or newline in it. |
 | `bearer_realm` | `registry::bearer_in`, `registry::extract_challenge_param` | The read of a `WWW-Authenticate` line for the Bearer realm that a login asks for a token. Compares it with http-auth, the parser oci-client uses: where oci-client finds a Bearer challenge with a realm, scratchsmith must find a Bearer challenge with the same realm and service. A miss sent a password login through oci-client, which asks the realm with no https check. |
 | `walk_in_root` | `resolver::open_both_ways` | The userspace walk that stands in for openat2 under `--sysroot` on a kernel without it, or where it is blocked. The target builds a root of directories, files and links, some of which point at a host tree beside the root. It asserts that the walk opens the same file as openat2 with `RESOLVE_IN_ROOT`, or fails with the same errno. Structured input. |
 
@@ -45,8 +47,8 @@ routes. A library with `no_facts` set has the ELF magic and no scripted facts. W
 `DT_NEEDED` entry names that library, the walk fails it. With `non_elf` too, it drives the
 refusal of a library that is not an ELF. The target's own loader, `/lib64/ld-fuzz.so.2`, has
 no facts unless `interp_core` gives it some. So `place_interp` alone makes the PT_INTERP read
-fail before the walk starts. Its line-break assertion exercises the search-path entry in the
-`$PLATFORM` error. It does not exercise a file name, because every file name that the target
+fail before the walk starts. Its line-break assertions exercise the search-path entry in the
+`$PLATFORM` error and the `DT_NEEDED` strings in the missing-library text. They do not exercise a file name, because every file name that the target
 creates is a safe one.
 
 With `musl` set, the binary loads through `/lib/ld-musl-x86_64.so.1`, so the same graph runs
@@ -68,10 +70,13 @@ in CI, and they are not committed:
 - `unpack`: a real OCI-layout archive whose blob digests match.
 - `registry_parse` and `workflow_commands`: a valid child manifest, config blob, token response, and an index with no `mediaType`.
 - `rpm_headers`: one small valid header with a name, a version, a release and an architecture.
+- `rpm_rows`: two owner rows, and the line rpm prints for a file with no owner.
 - `dpkg_output`: one text for each `dpkg-query` mode: owner rows with a diversion, package
   rows, and two status stanzas.
 - `source_spec`: a module root at a tag, a `/v2` package at a pre-release, and a
   pseudo-version.
+- `go_build_info`: the output for a tagged module with a hash and dependencies, and for a
+  program built from a checkout.
 - `bearer_realm`: a registry's Bearer challenge, a Basic challenge before a Bearer one in one
   line, and `forms.txt`, with a key in capitals, spaces around `=` and an escaped quote.
 
@@ -110,8 +115,10 @@ cargo +nightly fuzz run analyze_hardening -- -max_total_time=60
 cargo +nightly fuzz run unpack -- -max_total_time=60
 cargo +nightly fuzz run registry_parse -- -max_total_time=60
 cargo +nightly fuzz run rpm_headers -- -max_total_time=60
+cargo +nightly fuzz run rpm_rows -- -max_total_time=60
 cargo +nightly fuzz run dpkg_output -- -max_total_time=60
 cargo +nightly fuzz run source_spec -- -max_total_time=60
+cargo +nightly fuzz run go_build_info -- -max_total_time=60
 cd ..
 cargo llvm-cov --test fuzz_corpus_replay -- --ignored
 ```
@@ -124,9 +131,10 @@ yet. The weekly report covers all six, because it replays every target's stored 
 
 ## Checking it compiles
 
-The required `fuzz harness check` CI job type-checks this crate, so an API change that breaks
-a target fails a required check. Run the same command locally:
+The required `fuzz harness check` CI job runs clippy on this crate, with the pedantic lints. So an
+API change that breaks a target, or a new clippy hit, fails a required check. Run the same command
+locally:
 
 ```sh
-RUSTFLAGS="-D warnings" cargo check --locked --manifest-path fuzz/Cargo.toml
+cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
 ```

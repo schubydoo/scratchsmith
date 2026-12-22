@@ -388,10 +388,15 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 ### Add CA certificates or the time zone
 
 `--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`, and `--tz` reads the
-host's `/etc/localtime`. If that file is not on the host, the pack fails with exit `1`. With
-`--sysroot`, each reads the file of the root first. To add any other host file, use `--add-file`,
-as [Add a host file](#add-a-host-file) shows.
+it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
+there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
+`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at
+`/etc/ssl/certs/ca-certificates.crt`. A program that looks only at a RHEL path, such as Rocky's
+`curl`, needs `--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+
+`--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
+pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
+host file, use `--add-file`, as [Add a host file](#add-a-host-file) shows.
 
 ### Add a writable /tmp
 
@@ -774,10 +779,10 @@ Each entry names one package and the files in the image that it owns:
   It also covers the files from `--tz`, `--init`, `--add-file` and `--add-binary`.
 - If `--symlinks` staged an `--add-file` entry as a link, that entry is not in the list. A link
   carries none of the package's content.
-- The `--ca-certs` bundle is a special case. The host generates that file, so no package owns
-  its path. Scratchsmith names the `ca-certificates` package for it, because the bundle is
-  built from that package. This one entry is a convention and not a lookup. With `--sysroot`,
-  only a bundle read from the root gets this entry.
+- The `--ca-certs` bundle is a special case. A Debian host generates that file, so no package
+  owns its path there. Scratchsmith names the `ca-certificates` package for it, on an rpm host
+  too, because the bundle comes from that package. This one entry is a convention and not a lookup.
+  With `--sysroot`, only a bundle read from the root gets this entry.
 - A locale from `--locale` is not in the list.
 - A file that no package owns, such as a binary that you built, is not in the list.
 - On a dpkg host, a file whose host path contains `*`, `?`, `[` or `\` is not in the list.
@@ -2343,13 +2348,10 @@ Some errors end with `at path` and a path in double quotes, often of a temporary
 apostrophe shows as it is, and a byte that is not UTF-8 shows as `\xFF`, for example.
 
 The text reports, such as those of `pack`, `index`, `unpack` and `verify`, escape a path, a
-reference, an identity or an issuer only when it holds such a character. So do the errors about a
-`--locale` name, a size, an identity pattern, a profile, a required or denied library, or an
-`--add-file` or `--add-binary` value that is not a valid `SRC:DST`. Without such a character, these
-show the value as you typed it, a quote or a backslash included. An error about the file itself,
-such as one that cannot be read, escapes its path as in the list above. So does the error about a
-`locale` in the config file that is a path and not a name. An error from the command-line parser
-itself, such as one for an unknown flag, shows your text unescaped.
+reference, an identity or an issuer only when it holds a character that breaks or reorders a line.
+So do most errors about a value that you typed, that the config file holds or that Go reported. An
+error that puts the value in double quotes also escapes a quote or a backslash in it. An error about
+the file itself, such as one that cannot be read, escapes its path as in the list above.
 
 </details>
 

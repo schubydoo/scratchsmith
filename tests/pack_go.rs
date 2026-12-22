@@ -299,6 +299,45 @@ esac"#;
     );
 }
 
+// TASK-696: `go env` is a tool's output too.
+#[test]
+fn the_host_in_go_env_cannot_forge_a_line() {
+    for (os, arch, shown) in [
+        (
+            r"b\nerror: forged",
+            "amd64",
+            r"runs on b\nerror: forged. Run",
+        ),
+        (
+            "linux",
+            r"b\nerror: forged",
+            r"on this b\nerror: forged host",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("env.json"),
+            format!(r#"{{"GOHOSTOS":"{os}","GOHOSTARCH":"{arch}","CC":"cc"}}"#),
+        )
+        .unwrap();
+        let go = format!("cat '{}'", tmp.path().join("env.json").display());
+        let path = fake_tools(
+            tmp.path(),
+            &[("go", go.as_str()), ("cc", "echo aarch64-linux-musl")],
+        );
+        let out = scratchsmith()
+            .args(["pack", "go", "a.com/b@v1.0.0", "--cgo", "-n", "-o"])
+            .arg(tmp.path().join("rootfs"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{stderr:?}");
+        assert!(stderr.contains(shown), "{stderr:?}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    }
+}
+
 #[test]
 fn the_documented_fetch_config_reaches_the_build() {
     // The second toml block of docs/configuration.md is the one with `[fetch]`. With no Go on

@@ -26,6 +26,10 @@ http-auth = { version = "0.1", default-features = false }
 [dependencies.scratchsmith]
 path = ".."
 
+# The lint level of the main crate, whose table does not reach this one.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
 [[bin]]
 name = "parse_elf_info"
 path = "fuzz_targets/parse_elf_info.rs"
@@ -83,6 +87,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rpm_rows"
+path = "fuzz_targets/rpm_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dpkg_output"
 path = "fuzz_targets/dpkg_output.rs"
 test = false
@@ -99,6 +110,13 @@ bench = false
 [[bin]]
 name = "source_spec"
 path = "fuzz_targets/source_spec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go_build_info"
+path = "fuzz_targets/go_build_info.rs"
 test = false
 doc = false
 bench = false

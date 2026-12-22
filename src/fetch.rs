@@ -2,7 +2,7 @@
 //! toolchain, then hand the binary to the pack pipeline. The source spec is user input that
 //! decides what code is fetched, so it is parsed strictly here and fuzzed.
 
-use crate::display::{quoted, quoted_char, quoted_list};
+use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -400,7 +400,7 @@ pub fn fetch_go(spec: &SourceSpec, cgo: bool) -> Result<Fetched> {
     if info.path != spec.package {
         bail!(
             "go install {target} built the package {}, not {}",
-            crate::display::escape_if_line_breaking(&info.path),
+            escape_if_line_breaking(&info.path),
             spec.package
         );
     }
@@ -454,7 +454,7 @@ fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
         bail!(
             "pack go builds for Linux, and this Go toolchain runs on {}. Run pack go on a Linux \
              host",
-            env.gohostos
+            escape_if_line_breaking(&env.gohostos)
         );
     }
     if cgo && env.gohostarch != "amd64" && host_cc_is_musl(&env.cc) {
@@ -462,7 +462,7 @@ fn check_go_host(env: &GoEnv, cgo: bool) -> Result<()> {
             "pack go --cgo (or `cgo = true` in [fetch]) on this {} host builds a musl program, \
              and scratchsmith packs musl programs on x86_64 (amd64) only. Build without cgo, or \
              on a glibc host",
-            env.gohostarch
+            escape_if_line_breaking(&env.gohostarch)
         );
     }
     Ok(())
@@ -646,16 +646,21 @@ fn glob_match(glob: &str, name: &str) -> bool {
     go(&g, &n)
 }
 
-// What `go version -m` reports for the built program.
+/// What `go version -m` reports for the built program.
 #[derive(Debug, PartialEq, Eq)]
-struct BuildInfo {
-    go: String,
-    path: String,
-    module: String,
-    version: String,
-    sum: Option<String>,
+pub struct BuildInfo {
+    /// The Go version that built it, such as `go1.24.7`.
+    pub go: String,
+    /// The package path of the program.
+    pub path: String,
+    /// The main module's path.
+    pub module: String,
+    /// The main module's version.
+    pub version: String,
+    /// The main module's hash (`h1:...`), when the build information holds one.
+    pub sum: Option<String>,
     /// The module paths of the dependencies built in.
-    deps: Vec<String>,
+    pub deps: Vec<String>,
 }
 
 fn build_info(binary: &Path) -> Result<BuildInfo> {
@@ -675,8 +680,13 @@ fn build_info(binary: &Path) -> Result<BuildInfo> {
         .context("reading the Go build information of the built program")
 }
 
-// `<file>: go1.24.7`, then tab-separated `path`, `mod` and other lines.
-fn parse_build_info(text: &str) -> Result<BuildInfo> {
+/// Read the output of `go version -m`: `<file>: go1.24.7`, then tab-separated `path`, `mod` and
+/// other lines. Public for the `go_build_info` fuzz target.
+///
+/// # Errors
+///
+/// Fails when `text` names no Go version, no package path or no main module.
+pub fn parse_build_info(text: &str) -> Result<BuildInfo> {
     let mut lines = text.lines();
     let go = lines
         .next()
@@ -900,6 +910,168 @@ mod tests {
         assert!(!match_prefix_patterns("github.com/*x", "github.com/a/bx"));
         // A class this does not read counts as a match.
         assert!(match_prefix_patterns("github.com/[ab]", "github.com/zzz"));
+    }
+
+    // Every string of up to `max` characters of `alphabet`.
+    fn strings_of(alphabet: &str, max: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut longest = all.clone();
+        for _ in 0..max {
+            longest = longest
+                .iter()
+                .flat_map(|s| alphabet.chars().map(move |c| format!("{s}{c}")))
+                .collect();
+            all.extend_from_slice(&longest);
+        }
+        all
+    }
+
+    // Go's own answers: a row for each glob list, with one digit for each target. The digit is 1
+    // when `module.MatchPrefixPatterns` matches, plus 2 when `path.Match` does. The first comes
+    // from the source of the host's `go` command, the code that decides which modules skip the
+    // checksum database.
+    fn go_matches(x_mod: &Path, globs: &[String], targets: &[String]) -> Vec<Vec<u8>> {
+        const MAIN: &str = r#"package main
+
+import (
+	"bufio"
+	"os"
+	"path"
+	"strings"
+
+	"golang.org/x/mod/module"
+)
+
+func lines(name string) []string {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		panic(err)
+	}
+	return strings.Split(string(b), "\n")
+}
+
+func main() {
+	out := bufio.NewWriter(os.Stdout)
+	defer out.Flush()
+	targets := lines("targets")
+	for _, globs := range lines("globs") {
+		for _, target := range targets {
+			answer := byte('0')
+			if module.MatchPrefixPatterns(globs, target) {
+				answer += 1
+			}
+			if ok, _ := path.Match(globs, target); ok {
+				answer += 2
+			}
+			out.WriteByte(answer)
+		}
+		out.WriteByte('\n')
+	}
+}
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        // A copy, because Go lets no other module import a package that `cmd` vendors.
+        let dir = tmp.path().join("mod");
+        let copied = Command::new("cp")
+            .arg("-r")
+            .args([x_mod, &dir])
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("globs", &globs.join("\n"));
+        write("targets", &targets.join("\n"));
+        write("main.go", MAIN);
+        // The language version of the toolchain, or Go would read its own source as Go 1.16.
+        let version = go_command().args(["env", "GOVERSION"]).output().unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
+        let minor = version.trim().trim_start_matches("go").split('.').take(2);
+        let minor = minor.collect::<Vec<_>>().join(".");
+        write(
+            "go.mod",
+            &format!("module golang.org/x/mod\n\ngo {minor}\n"),
+        );
+        let out = go_command()
+            .args(["run", "."])
+            .current_dir(&dir)
+            .envs([("GOFLAGS", ""), ("GOWORK", "off"), ("GOPROXY", "off")])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+            .split(|&b| b == b'\n')
+            .filter(|row| !row.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+
+    #[test]
+    fn prefix_patterns_match_as_the_go_command_matches_them() {
+        let goroot = go_command().args(["env", "GOROOT"]).output().ok();
+        let x_mod = goroot
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .map(|root| Path::new(&root).join("src/cmd/vendor/golang.org/x/mod"))
+            .filter(|dir| dir.join("module/module.go").is_file());
+        let x_mod = crate::test_support::required!(x_mod, "no Go toolchain with its source");
+
+        let mut globs = strings_of("a*?/, [\\", 4);
+        globs.extend(
+            [
+                "*.corp.example,github.com/c?rp/*",
+                "github.com/corp,,golang.org/x/",
+                "github.com/*/r*o",
+                "*/*/*",
+                "[a-c]*.com/x",
+                "a.com/x, github.com/*",
+                "a.com//",
+            ]
+            .map(str::to_owned),
+        );
+        // A module path has no empty element.
+        let mut targets = strings_of("ab/", 5);
+        targets.retain(|t| t.split('/').all(|element| !element.is_empty()));
+        targets.extend(
+            [
+                "github.com/corp/repo",
+                "github.com/corpx/repo/v2",
+                "git.corp.example/x/y",
+                "golang.org/x/text",
+                "a.com/x",
+                "b.com/x/y",
+            ]
+            .map(str::to_owned),
+        );
+
+        let rows = go_matches(&x_mod, &globs, &targets);
+        assert_eq!(rows.len(), globs.len());
+        let mut same = [0, 0];
+        for (glob, row) in globs.iter().zip(&rows) {
+            assert_eq!(row.len(), targets.len());
+            // Three things this reads more widely than Go, so that a module which skipped the
+            // database is never reported as checked: a class or an escape, a space around a
+            // glob, and a second slash at its end.
+            let wider =
+                glob.contains(['[', '\\', ' ']) || glob.split(',').any(|g| g.ends_with("//"));
+            for (target, answer) in targets.iter().zip(row) {
+                let (go, go_glob) = (answer & 1 != 0, answer & 2 != 0);
+                let ours = match_prefix_patterns(glob, target);
+                assert!(
+                    ours == go || (wider && ours),
+                    "{glob:?} on {target:?}: Go says {go}, scratchsmith {ours}"
+                );
+                same[usize::from(go)] += usize::from(!wider);
+                // `glob_match` never sees a class or an escape.
+                if !glob.contains(['[', '\\']) {
+                    assert_eq!(glob_match(glob, target), go_glob, "{glob:?} on {target:?}");
+                }
+            }
+        }
+        // Both answers must come up often, or the loop above compared nothing.
+        assert!(same.iter().all(|&n| n > 10_000), "{same:?}");
     }
 
     #[test]

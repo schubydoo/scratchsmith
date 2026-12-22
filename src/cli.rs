@@ -270,7 +270,8 @@ pub struct PackArgs {
     #[arg(long = "scan-fail-on", value_enum, value_name = "SEVERITY")]
     pub scan_fail_on: Option<crate::supplychain::Severity>,
     /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from
-    /// /etc/ssl/cert.pem).
+    /// /etc/ssl/cert.pem). Read from the first of these that exists: that path,
+    /// /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/certs/ca-bundle.crt.
     #[arg(long = "ca-certs")]
     pub ca_certs: bool,
     /// Add the resolved local timezone (/etc/localtime).
@@ -473,6 +474,45 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+}
+
+/// Escape each typed value in clap's parse error that holds a character that breaks or reorders a
+/// line. clap builds the text from these values when it prints, so any other error prints as before.
+pub fn escape_parse_error(err: &mut clap::Error) {
+    use clap::error::ContextValue::{String as One, Strings, StyledStrs};
+    let context: Vec<_> = err.context().map(|(k, v)| (k, v.clone())).collect();
+    let typed: Vec<&String> = context
+        .iter()
+        .flat_map(|(_, value)| match value {
+            One(text) => std::slice::from_ref(text),
+            Strings(texts) => texts,
+            _ => &[],
+        })
+        .filter(|text| text.contains(crate::display::breaks_a_line))
+        .collect();
+    if typed.is_empty() {
+        return;
+    }
+    let shown = |text: &String| escape_if_line_breaking(text).into_owned();
+    for (kind, value) in &context {
+        let value = match value {
+            One(text) => One(shown(text)),
+            Strings(texts) => Strings(texts.iter().map(shown).collect()),
+            // A tip repeats a value inside text that clap has already styled. The usage is styled
+            // text too, but it names no value.
+            StyledStrs(tips) => StyledStrs(
+                tips.iter()
+                    .map(|tip| {
+                        let tip = tip.ansi().to_string();
+                        let tip = typed.iter().fold(tip, |tip, t| tip.replace(*t, &shown(t)));
+                        tip.into()
+                    })
+                    .collect(),
+            ),
+            _ => continue,
+        };
+        err.insert(*kind, value);
+    }
 }
 
 /// Run an already parsed command line. `main` parses first, so clap's own exit, for `--help`
@@ -1642,6 +1682,86 @@ mod tests {
                 assert_eq!(output, PathBuf::from("out"));
             }
             other => panic!("expected Unpack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_line_breaking_value_changes_a_parse_error() {
+        let shown = |args: &[&str]| {
+            let mut err = Cli::try_parse_from(args).unwrap_err();
+            let before = err.render().ansi().to_string();
+            escape_parse_error(&mut err);
+            (before, err.render().ansi().to_string())
+        };
+        // The tip shows the value two more times, and the styles around it stay.
+        for (value, escaped) in [
+            ("--a'\\b\"é", "--a'\\b\"é"),
+            ("--a'\n\x1b[2Jb", r"--a\'\n\u{1b}[2Jb"),
+        ] {
+            let (before, after) = shown(&["scratchsmith", "pack", "x", value]);
+            assert_eq!(before.matches(value).count(), 3, "{before:?}");
+            assert_eq!(after, before.replace(value, escaped));
+        }
+        for args in [
+            &["pack", "x", "--packages", "it's"][..],
+            &["pakc"],
+            &["index"],
+        ] {
+            let (before, after) = shown(&[&["scratchsmith"], args].concat());
+            assert_eq!(after, before);
+        }
+    }
+
+    // Each shape of parse error that shows a typed value, with a hostile value and an honest one. The
+    // characters that break a line must be the same in both: clap's own newlines and styles.
+    #[test]
+    fn no_shape_of_parse_error_shows_a_line_breaking_character() {
+        use std::os::unix::ffi::OsStringExt;
+        const HOSTILE: &str = "q\nerror: forged\r\x1b[2J\u{9b}\u{2028}\u{202e}";
+        let render = |args: &[&[u8]], value: &str| {
+            let args = args.iter().map(|arg| {
+                let at = arg.iter().position(|b| *b == b'@');
+                let mut bytes = arg[..at.unwrap_or(arg.len())].to_vec();
+                if at.is_some() {
+                    bytes.extend(value.as_bytes());
+                }
+                std::ffi::OsString::from_vec(bytes)
+            });
+            let mut err = Cli::try_parse_from(args).unwrap_err();
+            escape_parse_error(&mut err);
+            let text = err.render();
+            let colored = text.ansi().to_string();
+            [text.to_string(), colored]
+        };
+        let breaks = |text: &str| -> String {
+            let breaks = text.chars().filter(|c| crate::display::breaks_a_line(*c));
+            breaks.collect()
+        };
+        let honest = HOSTILE.replace(crate::display::breaks_a_line, "");
+        let shapes: [&[&[u8]]; 12] = [
+            &[b"@"],
+            &[b"help", b"@"],
+            &[b"diff", b"a", b"b", b"@"],
+            &[b"pack", b"x", b"--@"],
+            &[b"pack", b"x", b"--\xff@"],
+            &[b"pack", b"x", b"--strip=@"],
+            &[b"pack", b"x", b"--packages", b"@"],
+            &[b"pack", b"x", b"--nss", b"files,@"],
+            &[b"pack", b"x", b"--label", b"@"],
+            &[b"pack", b"x", b"--env", b"@"],
+            &[b"unpack", b"a", b"b", b"--platform", b"@"],
+            &[b"pack", b"x", b"--format=@"],
+        ];
+        for shape in shapes {
+            let args = [&[&b"scratchsmith"[..]], shape].concat();
+            let name = String::from_utf8_lossy(&shape.concat()).into_owned();
+            for (hostile, plain) in render(&args, HOSTILE).iter().zip(render(&args, &honest)) {
+                assert!(
+                    hostile.contains(r"q\nerror: forged\r"),
+                    "{name}: {hostile:?}"
+                );
+                assert_eq!(breaks(hostile), breaks(&plain), "{name}: {hostile:?}");
+            }
         }
     }
 

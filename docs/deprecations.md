@@ -303,6 +303,9 @@ release is under each of them, with the part that changed.
       the binary and each `--add-binary` file
     - [An OCI archive with a workflow command, written to a stream in GitHub Actions](#an-oci-archive-with-a-workflow-command-written-to-a-stream-in-github-actions):
       from 2.6.0 only
+- Through 2.6.5:
+    - [A binary, library, loader or included file swapped or written in place while `pack` runs](#a-binary-library-loader-or-included-file-swapped-or-written-in-place-while-pack-runs):
+      the check of the NSS modules
 
 </details>
 
@@ -503,7 +506,9 @@ The checks: through 2.6.1, the `--deny` and `--require` check, the `--add-binary
 the library version check read each library again by its path. A swap after the walk made them
 judge a file that did not ship. Now they use what the resolver read of each library, and the
 library version check also its read of the loader. So a pack whose check passed on a swapped file
-now gets the result of the file that ships.
+now gets the result of the file that ships. Through 2.6.5, the check of the NSS modules read libc
+again too. With libc and the modules all swapped for files of another architecture, `pack` staged
+modules that the shipped libc cannot load, and exited `0`. Now it refuses them with exit `1`.
 
 A refused copy: a swap needs write access to the directory while `pack` runs, and a write in
 place needs write access to the file. That can be someone else, or a build that is still writing

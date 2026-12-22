@@ -2,7 +2,7 @@
 //! flags (flags win).
 
 use crate::supplychain::{SbomFormat, Severity};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,8 @@ pub struct Config {
     #[serde(rename = "scan-fail-on")]
     pub scan_fail_on: Option<Severity>,
     /// Add the TLS CA bundle (`/etc/ssl/certs/ca-certificates.crt`, linked from
-    /// `/etc/ssl/cert.pem`).
+    /// `/etc/ssl/cert.pem`). Read from the first of these that exists: that path,
+    /// `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/certs/ca-bundle.crt`.
     #[serde(default, rename = "ca-certs")]
     pub ca_certs: bool,
     /// Add the resolved local timezone (`/etc/localtime`).
@@ -162,6 +163,35 @@ pub struct Hooks {
     pub enabled: Option<bool>,
 }
 
+// toml's own text for `err`: a position and a quoted line of the file, then the message. It has
+// several lines on purpose, so only the file's own text is escaped, and an honest error prints as
+// toml wrote it. A tab in the quoted line, and the CR of a CRLF file at its end, are honest.
+fn parse_error(err: &toml::de::Error) -> String {
+    use crate::display::{breaks_a_line, escape_for_display, escape_if_line_breaking};
+    let text = err.to_string();
+    // A text that does not end with the message is escaped as the quoted line is.
+    let (quote, message) = text
+        .strip_suffix('\n')
+        .and_then(|text| text.strip_suffix(err.message()))
+        .map_or((text.as_str(), String::new()), |quote| {
+            (
+                quote,
+                format!("{}\n", escape_if_line_breaking(err.message())),
+            )
+        });
+    let mut shown = String::new();
+    let mut chars = quote.chars().peekable();
+    while let Some(c) = chars.next() {
+        let honest = matches!(c, '\n' | '\t') || (c == '\r' && chars.peek() == Some(&'\n'));
+        if breaks_a_line(c) && !honest {
+            shown.push_str(&escape_for_display(c.encode_utf8(&mut [0; 4])));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown + &message
+}
+
 impl Config {
     /// Read and parse a config file. A missing file or a syntax error is a clear
     /// error, never a panic.
@@ -174,6 +204,7 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", crate::display::printable(path)))?;
         let cfg: Config = toml::from_str(&text)
+            .map_err(|e| anyhow!(parse_error(&e)))
             .with_context(|| format!("parsing config {}", crate::display::printable(path)))?;
         cfg.reject_nested_profiles(path)?;
         Ok(cfg)
@@ -459,6 +490,48 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("unknown field"), "got: {msg}");
         assert!(msg.contains("bogus_key"), "got: {msg}");
+    }
+
+    #[test]
+    fn only_a_line_breaking_character_changes_a_parse_error() {
+        let error = |text: &str| toml::from_str::<Config>(text).unwrap_err();
+        for honest in [
+            "\tbogus\t= \"it's\" # \\ é",
+            "strip = true\r\nbogus = 1\r\n",
+            "\"it's \\\"q\\\"\" = 1",
+            "strip = \"\"\"a\nb\"\"\"",
+            "x = [1,",
+            "[fetch]\nsource = \"x\"",
+        ] {
+            let err = error(honest);
+            assert_eq!(parse_error(&err), err.to_string(), "{honest:?}");
+        }
+        // A key is decoded in the message, and raw in the quoted line.
+        let text = parse_error(&error("\"a\\nb\" = 1 # it's\u{202e}"));
+        assert!(
+            text.starts_with(
+                "TOML parse error at line 1, column 1\n  |\n\
+                 1 | \"a\\nb\" = 1 # it's\\u{202e}\n  | ^^^^^^\n\
+                 unknown field `a\\nb`, expected one of `binary`"
+            ),
+            "{text:?}"
+        );
+        assert!(text.ends_with("`profile`\n"), "{text:?}");
+        let text = parse_error(&error("user = \"a\rb\""));
+        assert!(text.contains("1 | user = \"a\\rb\"\n"), "{text:?}");
+        // Without its input, toml names the keys after the message.
+        for (config, keys) in [
+            ("user = 1", "in `user`\n"),
+            (
+                "[profile.\"a\\u001bb\"]\nuser = 1",
+                "in `profile.a\\u{1b}b.user`\n",
+            ),
+        ] {
+            let mut err = error(config);
+            err.set_input(None);
+            let message = "invalid type: integer `1`, expected a string\n";
+            assert_eq!(parse_error(&err), format!("{message}{keys}"));
+        }
     }
 
     #[test]
