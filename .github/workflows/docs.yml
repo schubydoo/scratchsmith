@@ -7,6 +7,8 @@ name: Docs
 #     moves the `latest` alias (the site default) to it, so visitors land on
 #     the newest release: the version they can actually install. `dev` is
 #     opt-in via the selector and carries a version-warning banner.
+# After each deploy it also writes a redirect page at the site root for every page of `latest`
+# (mike/page-redirect.html), so a link with no version, such as /scratchsmith/usage/, still works.
 # Pull requests only build with --strict (link/config validation), never deploy.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
@@ -143,14 +145,41 @@ jobs:
       - name: Redirect links with no version to latest
         run: |
           set -euo pipefail
+          shopt -s nullglob
           pages="$RUNNER_TEMP/gh-pages"
           git fetch origin gh-pages --depth=1
           git worktree add --detach "$pages" FETCH_HEAD
-          for doc in docs/*.md; do
-            page="$(basename "$doc" .md)"
-            [ "$page" = index ] && continue # mike's set-default writes the root page
+          if [ ! -f "$pages/latest/index.html" ]; then
+            echo "::error::gh-pages has no latest version, so the redirects have no target"
+            exit 1
+          fi
+          # The canonical link of mike/page-redirect.html. No page that mike writes has it.
+          is_redirect() { grep -qsF "/scratchsmith/latest/$1/\"" "$pages/$1/index.html"; }
+          # Check every name before the first write. docs/ is in the list too, so a bad name
+          # fails on the push that adds the page, before a release puts it in `latest`.
+          for path in docs/*.md "$pages"/latest/*/index.html; do
+            page="$(basename "${path%/index.html}" .md)"
+            taken=false
+            case "$page" in
+              latest | dev | [0-9]*.[0-9]*) taken=true ;;
+            esac
+            if [ -e "$pages/$page" ] && ! is_redirect "$page"; then taken=true; fi
+            if [ "$taken" = true ]; then
+              echo "::error::the docs page '$page' has the name of a site version, an alias or a file at the site root; rename it"
+              exit 1
+            fi
+          done
+          for path in "$pages"/latest/*/index.html; do
+            page="$(basename "${path%/index.html}")"
             mkdir -p "$pages/$page"
             sed "s/{{page}}/$page/g" mike/page-redirect.html > "$pages/$page/index.html"
+          done
+          # A page that `latest` no longer has: its redirect would lead to a 404.
+          for path in "$pages"/*/index.html; do
+            page="$(basename "${path%/index.html}")"
+            if is_redirect "$page" && [ ! -f "$pages/latest/$page/index.html" ]; then
+              rm "$path"
+            fi
           done
           git -C "$pages" add -A
           if git -C "$pages" diff --cached --quiet; then

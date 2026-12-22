@@ -10,8 +10,9 @@ name: Prepare Release
 #
 # Override guard: a dispatch with `override_version` labels its release PR `release-pinned`;
 # a later plain push to main then skips refreshing that PR, so a stray merge can't silently
-# downgrade a pinned release back to the natural version. Re-dispatch to change a pinned PR.
-# (This exact race shipped v0.1.4 when a merge re-ran this workflow without the override.)
+# downgrade a pinned release back to the natural version. Re-dispatch with `override_version` to
+# change a pinned PR. (This exact race shipped v0.1.4 when a merge re-ran this workflow without
+# the override.)
 #
 # Gated on the `KNOPE_ENABLED` repo variable. Needs the scratchsmith-ci GitHub App
 # installed (SCRATCHSMITH_CI_CLIENT_ID / SCRATCHSMITH_CI_APP_PRIVATE_KEY secrets),
@@ -82,7 +83,7 @@ jobs:
               fi
             else
               has=false
-              echo "::warning::couldn't query the release PR's pin state; skipping this push-triggered prepare (fail-closed) so a pinned release can't be downgraded. Re-dispatch knope-prepare to refresh."
+              echo "::warning::couldn't query the release PR's pin state; skipping this push-triggered prepare (fail-closed) so a pinned release can't be downgraded. Re-dispatch knope-prepare to refresh, with override_version if the PR is pinned."
             fi
           fi
           echo "has=$has" >> "$GITHUB_OUTPUT"
@@ -158,7 +159,7 @@ jobs:
               sleep 3
             done
             if [ -z "$pr" ]; then
-              echo "::error::override prepared but no open release PR was found to pin; a later push could downgrade it. Re-dispatch or add the release-pinned label by hand."
+              echo "::error::override prepared but no open release PR was found to pin; a later push could downgrade it. Re-dispatch with the same override_version, or add the release-pinned label by hand."
               exit 1
             fi
             if ! gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label release-pinned; then
