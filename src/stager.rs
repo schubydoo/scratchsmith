@@ -775,7 +775,7 @@ fn link_target_in_image(dest: &Path, image_link: &Path, value: &Path) -> bool {
 // image" probe gets answered by the HOST filesystem. A staging decision must never read
 // host state that way. The inverse matters too: `/etc/../usr/x` must answer for `/usr/x`,
 // not miss because `dest/etc` does not exist yet.
-fn lexical_image_path(base_dir: &Path, value: &Path) -> PathBuf {
+pub(crate) fn lexical_image_path(base_dir: &Path, value: &Path) -> PathBuf {
     use std::path::Component;
     let mut parts: Vec<&OsStr> = Vec::new();
     let walk: Vec<Component> = if value.is_absolute() {

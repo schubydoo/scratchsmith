@@ -672,7 +672,8 @@ pub struct Resolution {
     pub relative_loader: Option<(String, PathBuf)>,
     /// Whether the binary reaches a library only through a `$ORIGIN` read as its host directory
     /// under a `--sysroot`, and the image's ld.so.cache cannot load it either. The binary then
-    /// loads it only from that directory, prefix included.
+    /// loads it only from that directory, prefix included. Always false for a [`StartFile`] that
+    /// `keeps_host_dir`, whose walk has only that reading.
     pub needs_host_dir: bool,
     /// Every transitive shared library, deduplicated by real path.
     pub libs: Vec<ResolvedLib>,
@@ -758,9 +759,6 @@ pub(crate) struct StartFile {
     pub(crate) keeps_host_dir: bool,
     /// Whether the `$ORIGIN` check of `--add-binary` takes it only in that directory.
     pub(crate) needs_host_dir: bool,
-    /// For an `--add-binary` file, the image paths that the loader opens for its needed names found
-    /// as written ([`Resolution::opened_elsewhere`]).
-    pub(crate) opens: Vec<PathBuf>,
 }
 
 /// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with
@@ -777,7 +775,6 @@ pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(Star
         pin: keep(held, &bytes, pin_cap()),
         keeps_host_dir: false,
         needs_host_dir: false,
-        opens: Vec::new(),
     };
     Ok((start, bytes))
 }
@@ -1904,6 +1901,28 @@ pub(crate) fn resolve_start(
     sysroot: &Sysroot,
     includes: &[String],
 ) -> Result<Resolution> {
+    walk_start(start, sysroot, includes, false)
+}
+
+/// [`Resolution::needs_host_dir`] of a file at its place without the `--sysroot` prefix. Its walk
+/// stages nothing, so it prints no `--verbose` line.
+pub(crate) fn needs_host_dir_there(start: &StartFile, sysroot: &Sysroot) -> bool {
+    let mut there = StartFile {
+        keeps_host_dir: false,
+        ..start.clone()
+    };
+    // The walk of the libraries does not need the loader, whose read prints a line.
+    there.object.info.interpreter = None;
+    // A failure of that walk would fail the pack there.
+    walk_start(&there, sysroot, &[], true).map_or(true, |walked| walked.needs_host_dir)
+}
+
+fn walk_start(
+    start: &StartFile,
+    sysroot: &Sysroot,
+    includes: &[String],
+    quiet: bool,
+) -> Result<Resolution> {
     let once = OnceSource::new(&GoblinSource);
     let info = start.object.info.clone();
     // An `--include` or a library can name this file too.
@@ -1915,8 +1934,8 @@ pub(crate) fn resolve_start(
     };
     let entry = (true, read.into());
     once.reads.borrow_mut().insert(start.path.clone(), entry);
-    let keeps_host_dir = start.keeps_host_dir;
-    let mut resolution = walk_from(&start.path, info, keeps_host_dir, sysroot, includes, &once)?;
+    let how = (start.keeps_host_dir, quiet);
+    let mut resolution = walk_from(&start.path, info, how, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
     // An added file can link this one, and its library copy then lands on the same image path:
     // `merge` keeps the first read of a path, so both copies are of this read.
@@ -2196,14 +2215,22 @@ fn walk(
             damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
-    walk_from(&root_path, root_info, false, sysroot, includes, source)
+    walk_from(
+        &root_path,
+        root_info,
+        (false, false),
+        sysroot,
+        includes,
+        source,
+    )
 }
 
-// `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`.
+// `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`,
+// and a `quiet` walk prints no `--verbose` line.
 fn walk_from(
     root_path: &Path,
     mut root_info: ElfInfo,
-    keeps_host_dir: bool,
+    (keeps_host_dir, quiet): (bool, bool),
     sysroot: &Sysroot,
     includes: &[String],
     source: &dyn LinkInfoSource,
@@ -2252,13 +2279,6 @@ fn walk_from(
             }
         }
     }
-    crate::verbose::line(|| {
-        format!(
-            "the default library dirs are {}",
-            dirs_for_display(&sysroot.default_dirs)
-        )
-    });
-
     // Breadth-first walk. Each item carries the RPATH state it inherits (`SearchDirs`): RPATH
     // is inherited down the tree, RUNPATH is not.
     let mut walk = GlibcWalk {
@@ -2266,6 +2286,7 @@ fn walk_from(
         source,
         root_path,
         keeps_host_dir,
+        quiet,
         root_info: &root_info,
         libs: &libs,
         resolution,
@@ -2283,6 +2304,12 @@ fn walk_from(
         cpu_notes: Vec::new(),
         hwcaps_notes: Vec::new(),
     };
+    walk.log(|| {
+        format!(
+            "the default library dirs are {}",
+            dirs_for_display(&sysroot.default_dirs)
+        )
+    });
     while let Some(item) = walk.queue.pop_front() {
         walk.object(item)?;
     }
@@ -2296,6 +2323,7 @@ struct GlibcWalk<'a> {
     root_path: &'a Path,
     // For the object at `root_path`, as in `StartFile`.
     keeps_host_dir: bool,
+    quiet: bool,
     root_info: &'a ElfInfo,
     // The `$LIB` values (see `lib_values`).
     libs: &'a [String],
@@ -2409,6 +2437,12 @@ impl<'a> GlibcWalk<'a> {
         self.sysroot.root.path()
     }
 
+    fn log(&self, build: impl FnOnce() -> String) {
+        if !self.quiet {
+            crate::verbose::line(build);
+        }
+    }
+
     // One object off the queue: its search list, then each name it needs, in order.
     fn object(&mut self, item: WalkItem<SearchDirs>) -> Result<()> {
         let object = self.search_list(item)?;
@@ -2466,7 +2500,9 @@ impl<'a> GlibcWalk<'a> {
             search,
             for_children,
         };
-        object.log_search();
+        if !self.quiet {
+            object.log_search();
+        }
         Ok(object)
     }
 
@@ -2764,9 +2800,7 @@ impl<'a> GlibcWalk<'a> {
         for hint in hints {
             push_unique(&mut self.resolution.hints, hint);
         }
-        crate::verbose::line(|| {
-            format!("{} needs `{soname}`: not found", object.obj_path.display())
-        });
+        self.log(|| format!("{} needs `{soname}`: not found", object.obj_path.display()));
         push_unique(&mut self.resolution.missing, soname.to_owned());
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
@@ -2815,7 +2849,7 @@ impl<'a> GlibcWalk<'a> {
                 push_unique(&mut self.hwcaps_notes, note);
             }
         }
-        crate::verbose::line(|| {
+        self.log(|| {
             let how = if matched { ", already loaded" } else { "" };
             format!(
                 "{} needs `{soname}`: {}{how}",
@@ -3133,8 +3167,8 @@ impl Gap {
             if let Some(miss) = miss {
                 let _ = write!(
                     note,
-                    ". The image's ld.so cannot find `{}` through its cache either, because ldconfig does not \
-                     cache it under that name: {miss}",
+                    ". The image's ld.so cannot find `{}` through its cache either, because ldconfig \
+                     does not cache it under that name: {miss}",
                     escape_for_display(soname)
                 );
             }
@@ -3641,7 +3675,7 @@ fn readings<'a>(raw: &'a [String], libs: &'a [String], origins: &[Origin]) -> Ve
 // string, and ld.so splits it on ':' (`decompose_rpath`). An empty entry in a list is the
 // working directory at run time to ld.so, which a build cannot know, so it is skipped. A
 // string with no ':' stays one entry, exactly as before the split.
-fn search_entries(raw: &[String]) -> impl Iterator<Item = &str> {
+pub(crate) fn search_entries(raw: &[String]) -> impl Iterator<Item = &str> {
     raw.iter().flat_map(|list| {
         let is_list = list.contains(':');
         list.split(':')
@@ -3842,6 +3876,26 @@ fn leads_with_origin(entry: &str) -> bool {
 // Whether an absolute entry holds `$ORIGIN`, which is then after its start.
 fn origin_in_middle(entry: &str) -> bool {
     entry.starts_with('/') && names_origin(entry)
+}
+
+/// Whether a search entry of `info` holds `$ORIGIN` after its start.
+pub(crate) fn origin_in_an_entry(info: &ElfInfo) -> bool {
+    search_entries(&info.rpaths)
+        .chain(search_entries(&info.runpaths))
+        .any(origin_in_middle)
+}
+
+/// The paths that glibc's loader reads a search entry or a needed name as, for an object that the
+/// image holds at `at`. `lib` is the value of `$LIB`.
+pub(crate) fn loader_paths(text: &str, at: &Path, info: &ElfInfo, lib: &str) -> Vec<PathBuf> {
+    let dir = at.parent().unwrap_or(Path::new("/"));
+    let paths = expanded_names(text, dir, info, lib).into_iter();
+    paths.map(PathBuf::from).collect()
+}
+
+/// The value of `$LIB` in the image (see `lib_values`).
+pub(crate) fn lib_value(sysroot: &Sysroot, info: &ElfInfo) -> String {
+    lib_values(sysroot, info, &GoblinSource).swap_remove(0)
 }
 
 /// Whether each needed name of `info` that holds `$ORIGIN` starts with `$ORIGIN/` and has no other

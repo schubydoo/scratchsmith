@@ -8,7 +8,7 @@ mod package_lookup;
 mod tag;
 mod target;
 
-use self::add_binary::add_binary_libs;
+use self::add_binary::{add_binary_libs, loadable_dsts};
 use self::glibc::symbol_version_warnings;
 use self::locales::locale_env_warning;
 use self::package_lookup::{database_root, drop_unread_sbom, lookup_owners, report_packages};
@@ -23,6 +23,7 @@ use crate::smoke;
 use crate::stager::{self, AddFile, NssSelection, RuntimeExtras, SizeReport, StagedTree};
 use crate::supplychain::{self, SbomRequest, ScanRequest, ScanSummary};
 use anyhow::{bail, Context, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -93,7 +94,7 @@ fn check_lib_policy(
     if require.is_empty() && deny.is_empty() {
         return Ok(());
     }
-    let mut present: std::collections::HashSet<String> = added.iter().cloned().collect();
+    let mut present: HashSet<String> = added.iter().cloned().collect();
     let mut name = |needed: &str| {
         present.insert(needed.to_string());
         if let Some((_, last)) = needed.rsplit_once('/') {
@@ -175,8 +176,16 @@ struct StagedRootfs {
     /// The files staged so far that a package can own, as `(host path, image path)`.
     bundled: Vec<(PathBuf, PathBuf)>,
     /// The one read of each `--add-binary` file, which `finish_staging` copies.
-    added: Vec<StartFile>,
+    added: Added,
     clock: Clock,
+}
+
+/// What the resolver knows of the added files, for `finish_staging`.
+struct Added {
+    /// The one read of each `--add-binary` file.
+    binaries: Vec<StartFile>,
+    /// See `loadable_dsts`.
+    loadable: HashSet<PathBuf>,
 }
 
 /// The pack's stopwatch: when it began, and the time per phase so far. Every sink starts
@@ -262,6 +271,7 @@ fn build_rootfs(
     };
     let (resolution, added_libs, added) = resolve_libraries(binary, &start, opts)?;
     let will_not_start = version_gaps(binary, &start, &added, &resolution, opts);
+    let added = added_files(&start, added, &resolution, opts);
     warnings.extend(will_not_start.iter().cloned());
     clock.timings.resolve_ms = millis(clock.started);
     let staging = Instant::now();
@@ -407,7 +417,7 @@ fn token_warnings(needs: &[TokenNeed], dest: &Path, workdir: Option<&str>) -> Ve
             // The loader's `..` needs the folder that it climbs out of.
             (false, true) => (
                 "opens",
-                "that path without its `..` parts, and add each folder before a `..` too",
+                "the path that this leads to, and the image also needs each folder before a `..`",
             ),
         };
         let (when, start) = match (by_cpu, everywhere) {
@@ -529,6 +539,25 @@ fn resolve_libraries(
         );
     }
     Ok((resolution, added_libs, added))
+}
+
+// `loadable` is empty without a `--sysroot`, as only the notices about its prefix ask it.
+fn added_files(
+    start: &StartFile,
+    binaries: Vec<StartFile>,
+    resolution: &resolver::Resolution,
+    opts: &PackOptions,
+) -> Added {
+    let files = opts.add_files.iter().chain(&opts.add_binaries);
+    let dsts: HashSet<_> = files.map(|add| add.dst.as_path()).collect();
+    let mut loadable = HashSet::new();
+    if !opts.sysroot.is_host() && !dsts.is_empty() {
+        let programs = opts.add_binaries.iter().zip(&binaries);
+        let programs = programs.map(|(add, read)| (read.path.clone(), add.dst.clone()));
+        let lib = resolver::lib_value(&opts.sysroot(), &start.object.info);
+        loadable = loadable_dsts(programs.collect(), &dsts, resolution, &lib);
+    }
+    Added { binaries, loadable }
 }
 
 // A warning for each symbol version that the image lacks, from the one read of each file.
@@ -965,7 +994,7 @@ fn finish_staging(
     warnings: &mut Vec<String>,
     timings: &mut Timings,
     bundled: Vec<(PathBuf, PathBuf)>,
-    added: Vec<StartFile>,
+    added: Added,
     machine: Option<u16>,
 ) -> Result<Finished> {
     let staging = Instant::now();
@@ -978,7 +1007,7 @@ fn finish_staging(
     warnings.extend(said);
     // Everything a package can own is in the tree now, so this is where the owners are
     // asked for: the files the flags above copied in, on top of the binary and its libraries.
-    let bundled = owned_files(dest, opts, &extras, &added, bundled);
+    let bundled = owned_files(dest, opts, &extras, &added.binaries, bundled);
     // Copied, so close them: the SBOM, the scan and the delivery can take minutes.
     drop(added);
     #[cfg(test)]
@@ -1041,7 +1070,7 @@ fn finish_staging(
 fn stage_requested_files(
     dest: &Path,
     opts: &PackOptions,
-    added: &[StartFile],
+    added: &Added,
     from: stager::ExtrasFrom,
 ) -> Result<(stager::RuntimeResult, Vec<String>)> {
     let mut extras = stager::stage_runtime_extras_in(dest, &opts.extras, from)?;
@@ -1055,32 +1084,27 @@ fn stage_requested_files(
         "--add-file",
         root,
     )?);
-    stager::stage_added_binaries(dest, &opts.add_binaries, added, root)?;
+    stager::stage_added_binaries(dest, &opts.add_binaries, &added.binaries, root)?;
     warnings.extend(stager::stage_locales_in(dest, &opts.locales, from.root)?);
     warnings.extend(locale_env_warning(&opts.locales, &opts.image.env));
-    // A program at the path with the prefix can open a library there, and the warning of
-    // `token_warnings` then names that DST.
-    let is_opened = |add: &AddFile| {
-        let at = |path: &Path| stager::staged_path(dest, path, false).ok();
-        let mut opens = added.iter().flat_map(|read| &read.opens);
-        !add.bare && opens.any(|path| at(path).is_some_and(|path| at(&add.dst) == Some(path)))
-    };
     // After the locales, which can take the place that a warning names. Before the CA link, which
     // yields to an added file.
-    let files = opts.add_files.iter();
-    let files = files.map(|add| (add, "--add-file", is_opened(add)));
-    debug_assert_eq!(opts.add_binaries.len(), added.len());
-    let binaries = opts
-        .add_binaries
-        .iter()
-        .zip(added)
-        .map(|(add, read)| (add, "--add-binary", read.needs_host_dir || is_opened(add)));
-    for (add, flag, needs_prefix) in files.chain(binaries) {
+    let files = opts.add_files.iter().map(|add| (add, "--add-file", false));
+    debug_assert_eq!(opts.add_binaries.len(), added.binaries.len());
+    let binaries = opts.add_binaries.iter().zip(&added.binaries);
+    let binaries = binaries.map(|(add, read)| (add, "--add-binary", read.needs_host_dir));
+    for (add, flag, needs_host_dir) in files.chain(binaries) {
         // `--symlinks skip-unsafe` can leave a source out.
         if staged_meta(dest, &add.dst).is_none() {
             continue;
         }
-        match sysroot_prefix_warning(dest, root, add, flag, needs_prefix) {
+        let keep = if needs_host_dir {
+            Some("pack accepts its `$ORIGIN` only at the path with the prefix")
+        } else {
+            let loadable = added.loadable.contains(&add.dst);
+            loadable.then_some("A program in the image can load it from this path")
+        };
+        match sysroot_prefix_warning(dest, root, add, flag, keep) {
             // A deprecation, so on standard error like every other.
             Some(line) if add.bare => crate::stderr::line(format_args!("warning: {line}")),
             line => warnings.extend(line),
@@ -1094,17 +1118,17 @@ fn stage_requested_files(
 
 // The warning for a source under the `--sysroot` root that lands at its host path, or whose DST
 // holds the root's prefix (TASK-690, decision-141). 3.0 changes only the default of a bare SRC, so
-// only that one is a deprecation. `needs_prefix` is a program whose `$ORIGIN` works only at the path
-// with the prefix (see `origin_fits`), or a library that a program opens there: a DST with the
-// prefix is right.
+// only that one is a deprecation. `keep` says why a DST with the prefix is right: the `$ORIGIN` of a
+// program works only there (see `origin_fits`), or a program loads the file from there (see
+// `loadable_dsts`).
 fn sysroot_prefix_warning(
     dest: &Path,
     root: &Path,
     add: &AddFile,
     flag: &str,
-    needs_prefix: bool,
+    keep: Option<&str>,
 ) -> Option<String> {
-    if needs_prefix && !add.bare {
+    if keep.is_some() && !add.bare {
         return None;
     }
     // Not a plain prefix test: a host link can spell the root another way.
@@ -1142,11 +1166,12 @@ fn sysroot_prefix_warning(
         "The image already holds {place}, the path inside the --sysroot root, so set another DST \
          or leave the entry out"
     );
+    if let Some(why) = keep {
+        return Some(format!(
+            "{lands} {default}, and 3.0 will drop the prefix. {why}, so set DST to {shown} now"
+        ));
+    }
     Some(match (add.bare, taken) {
-        (true, _) if needs_prefix => format!(
-            "{lands} {default}, and 3.0 will drop the prefix. pack accepts its `$ORIGIN` only at \
-             the path with the prefix, so set DST to {shown} now"
-        ),
         (true, true) => format!("{lands} {default}. {use_another}"),
         // The place that 3.0 gives a link's source is open too (TASK-755).
         (true, false) if below.is_none() => format!("{lands} {default}. Set DST to {place} now"),
@@ -2395,7 +2420,7 @@ mod tests {
         // No directory to climb out of, so the path stays as it is, and the image needs that too.
         let gap = warn(&[need("/gap/../x.so")]);
         assert!(gap[0].contains(r#"opens as "/gap/../x.so""#), "{gap:?}");
-        let dst = "DST is that path without its `..` parts, and add each folder before a `..` too";
+        let dst = "DST is the path that this leads to, and the image also needs each folder before a `..`";
         assert!(gap[0].ends_with(dst), "{gap:?}");
         std::fs::write(tmp.path().join("app/x\n.so"), "").unwrap();
         assert_eq!(warn(&twice), Vec::<String>::new());

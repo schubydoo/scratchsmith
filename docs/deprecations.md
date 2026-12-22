@@ -206,8 +206,9 @@ that is the same stream, so it holds the archive and then the warning.
 
 </summary>
 
-The kernel reads such a path (`PT_INTERP`) from the working directory, and scratchsmith from the
-current directory. `pack` also warns when `--workdir` keeps the program from starting.
+The kernel reads such a path (`PT_INTERP`) from the working directory of the program, and
+scratchsmith from the directory you run it in. `pack` also warns when `--workdir` keeps the program
+from starting.
 
 </details>
 
@@ -222,9 +223,13 @@ With the command in the table, the file lands at `/srv/root/etc/app.conf` in the
 program looks for it.
 
 One kind of program needs the path with the prefix, for
-[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
-says. A library that a program opens there through `$ORIGIN` needs such a `DST` too. Any other `DST`
-with the prefix gets a plain warning, and 3.0 does not move the file.
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). A library that a program loads from such a
+path needs it too. Set the `DST` to that path, as the warning says. Any other `DST` with the prefix
+gets a plain warning, and 3.0 does not move the file.
+
+`pack` does not see that a program loads a library from there with `dlopen`, or as a copy in a
+`glibc-hwcaps` directory. For such a library, set the `DST` to the path with the prefix, whatever the
+warning says.
 
 If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
 another `DST` or leave the entry out.

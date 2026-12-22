@@ -794,8 +794,8 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
 
 // TASK-737. A program that keeps the root's prefix in its place gets a warning that names the path the
 // loader opens from there, prefix included. The program starts with that file, and not with one at
-// the path without the prefix. The warning names the program by its DST. A library of the program is the other way round (`y-f.so`), because
-// it is staged without the prefix.
+// the path without the prefix. The warning names the program by its DST. A library of the program is
+// the other way round (`y-f.so`), because it is staged without the prefix.
 #[test]
 fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -892,6 +892,257 @@ fn a_token_warning_for_a_program_at_its_prefixed_place_names_a_path_that_works()
             assert_eq!(pack(flag, Some(&works)), (vec![], Some(7)));
         }
     }
+}
+
+// Build a program (no `soname`) or a library at `at` from `code`, linked with `args`.
+fn build(at: &Path, soname: &str, code: &str, args: &[&str]) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let source = at.with_extension("c");
+    std::fs::write(&source, code).unwrap();
+    let soname = format!("-Wl,-soname,{soname}");
+    let shared = ["-shared", "-fPIC", &soname];
+    let shared = if soname.ends_with(',') {
+        &[][..]
+    } else {
+        &shared
+    };
+    let paths = ["-o", at.to_str().unwrap(), source.to_str().unwrap()];
+    cc(&[shared, &paths, args, &["-Wl,--allow-shlib-undefined"]].concat());
+}
+
+// Pack `bin` with `added`, as (flag, SRC, DST) and an empty DST for a bare SRC. Return `added` as the
+// prefix warnings say to change it, and how many there were.
+fn follow_the_advice(
+    (bin, base): (&str, &Path),
+    added: &[(&'static str, String, String)],
+) -> (Vec<(&'static str, String, String)>, usize) {
+    let args: Vec<_> = added
+        .iter()
+        .flat_map(|(flag, src, dst)| match dst.as_str() {
+            "" => [(*flag).to_string(), src.clone()],
+            dst => [(*flag).to_string(), format!("{src}:{dst}")],
+        })
+        .collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let root = base.join("root").display().to_string();
+    let (mut told, reported) = prefix_lines((bin, base), &root, "", &args);
+    told.extend(reported);
+    let advised = added.iter().filter_map(|(flag, src, dst)| {
+        let ours = format!("{flag} {src} lands in the image at ");
+        let line = told.iter().find(|line| {
+            line.contains(&ours) && (dst.is_empty() || line.contains(&format!(" {dst}, ")))
+        });
+        let Some(line) = line else {
+            return Some((*flag, src.clone(), dst.clone()));
+        };
+        let place = line.split(" DST to ").nth(1)?;
+        let place = place.strip_suffix(" now").unwrap_or(place);
+        Some((*flag, src.clone(), place.to_string()))
+    });
+    (advised.collect(), told.len())
+}
+
+// The programs of the next test, each of which exits with 7.
+fn build_prefix_programs(root: &str) {
+    let at = |path: &str| Path::new(&root).join(path);
+    let text = |path: &str| at(path).display().to_string();
+    // Only at its place with the prefix does each program of an `entry` case find `p.so`.
+    let only_there = |name: &str| at(&format!("x{root}/opt/{name}/lib/p.so"));
+    let entry = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib:$ORIGIN/lib";
+    let old_entry = entry.replace("enable", "disable");
+    let (three, four) = ("int p(void){return 3;}", "int g(void){return 4;}");
+    let main = "int p(void);int g(void);int main(void){return p()+g();}";
+
+    build(
+        &at("opt/q/$ORIGIN-x/f.so"),
+        "$ORIGIN-x/f.so",
+        "int f(void){return 7;}",
+        &[],
+    );
+    build(
+        &at("opt/q-x/f.so"),
+        "$ORIGIN-x/f.so",
+        "int f(void){return 7;}",
+        &[],
+    );
+    let f = text("opt/q/$ORIGIN-x/f.so");
+    build(
+        &at("opt/q/prog"),
+        "",
+        "int f(void);int main(void){return f();}",
+        &[&f],
+    );
+    for name in ["m", "n"] {
+        let (p, g) = (only_there(name), text(&format!("opt/{name}/lib/g.so")));
+        build(&p, "p.so", three, &[]);
+        build(Path::new(&g), "g.so", four, &[]);
+        let prog = at(&format!("opt/{name}/prog"));
+        let entry = entry.replace(":$ORIGIN", &format!(":$ORIGIN/../{name}"));
+        build(&prog, "", main, &[p.to_str().unwrap(), &g, &entry]);
+    }
+    // `h.so` needs `g.so`: through its own RUNPATH, or through the RPATH of the program.
+    let calls = "int g(void);int h(void){return g();}";
+    for (name, g_dir, flag, own) in [
+        (
+            "l",
+            "lib/sub",
+            entry,
+            "-Wl,--enable-new-dtags,-rpath,$ORIGIN/sub",
+        ),
+        ("r", "lib", &old_entry, "-Wl,--as-needed"),
+    ] {
+        let p = only_there(name);
+        let [g, h] = [format!("{g_dir}/g.so"), "lib/h.so".into()]
+            .map(|file| text(&format!("opt/{name}/{file}")));
+        build(&p, "p.so", three, &[]);
+        build(Path::new(&g), "g.so", four, &[]);
+        build(Path::new(&h), "h.so", calls, &[&g, own]);
+        let main = "int p(void);int h(void);int main(void){return p()+h();}";
+        let prog = at(&format!("opt/{name}/prog"));
+        build(&prog, "", main, &[p.to_str().unwrap(), &h, flag]);
+    }
+    // `libh.so` is in a default directory, and finds `g.so` through the RPATH of each program.
+    let h = text("lib/libh.so");
+    for name in ["c", "d"] {
+        let (p, g) = (only_there(name), text(&format!("opt/{name}/lib/g.so")));
+        build(&p, "p.so", three, &[]);
+        build(Path::new(&g), "g.so", four, &[]);
+        build(Path::new(&h), "libh.so", calls, &[&g]);
+        let main = "int p(void);int h(void);int main(void){return p()+h();}";
+        let prog = at(&format!("opt/{name}/prog"));
+        build(&prog, "", main, &[p.to_str().unwrap(), &h, &old_entry]);
+    }
+}
+
+// Programs, and the SRC and the place of each library.
+type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+
+// TASK-690, TASK-737. A program at its place with the root's prefix loads a library from there, by a
+// needed name or by a search entry. Who follows each warning for such a library must get a program
+// that starts, and a DST with the prefix gets no warning.
+#[test]
+fn the_prefix_warnings_keep_a_library_where_a_program_loads_it() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    build_prefix_programs(&root);
+    let text = |path: &str| Path::new(&root).join(path).display().to_string();
+    // The programs, and each library: its SRC and the place where the program loads it.
+    let same = |path: &'static str| (path, path);
+    let cases: [Case; 7] = [
+        (&["q"], &[same("opt/q-x/f.so")]),
+        (&["m"], &[same("opt/m/lib/g.so")]),
+        // A library needed by a library.
+        (
+            &["l"],
+            &[same("opt/l/lib/h.so"), same("opt/l/lib/sub/g.so")],
+        ),
+        (&["r"], &[same("opt/r/lib/h.so"), same("opt/r/lib/g.so")]),
+        (&["c"], &[same("opt/c/lib/g.so")]),
+        // Two programs that load the same file from two places.
+        (
+            &["m", "n"],
+            &[same("opt/m/lib/g.so"), ("opt/m/lib/g.so", "opt/n/lib/g.so")],
+        ),
+        (
+            &["c", "d"],
+            &[same("opt/c/lib/g.so"), ("opt/c/lib/g.so", "opt/d/lib/g.so")],
+        ),
+    ];
+    for (programs, libraries) in cases {
+        for (bare, flag) in [
+            (true, "--add-file"),
+            (true, "--add-binary"),
+            (false, "--add-file"),
+            (false, "--add-binary"),
+        ] {
+            // The pack resolves an added library alone, without the RPATH of the program.
+            if programs == ["r"] && flag == "--add-binary" {
+                continue;
+            }
+            let case = format!("{programs:?} {flag} bare: {bare}");
+            let spec = |flag, src: &str, dst: &str| {
+                let dst = if bare && src == dst {
+                    String::new()
+                } else {
+                    text(dst)
+                };
+                (flag, text(src), dst)
+            };
+            let programs = programs.iter().map(|name| format!("opt/{name}/prog"));
+            let mut added: Vec<_> = programs.map(|p| spec("--add-binary", &p, &p)).collect();
+            let count = added.len();
+            added.extend(libraries.iter().map(|(src, dst)| spec(flag, src, dst)));
+            let runs = |added: &[(&str, String, String)]| {
+                for (_, src, dst) in &added[..count] {
+                    let place = if dst.is_empty() { src } else { dst };
+                    std::fs::create_dir_all(base.join("out/proc")).unwrap();
+                    let ran = in_rootfs(&base.join("out"), Path::new(place))
+                        .output()
+                        .unwrap();
+                    assert_eq!(ran.status.code(), Some(7), "{case}: {ran:?}");
+                }
+            };
+            let (advised, told) = follow_the_advice((bin, &base), &added);
+            runs(&added);
+            let bares = added.iter().filter(|(.., dst)| dst.is_empty()).count();
+            assert_eq!(told, bares, "{case}");
+            assert_eq!(advised.len(), added.len(), "{case}: an entry to leave out");
+            let (again, told) = follow_the_advice((bin, &base), &advised);
+            runs(&advised);
+            assert_eq!((again, told), (advised, 0), "{case}");
+        }
+    }
+}
+
+// For a program that keeps the root's prefix, the pack looks for its libraries at the other place too.
+// That walk stages nothing, so `--verbose` shows only the first one.
+#[test]
+fn verbose_shows_one_walk_of_an_added_program_with_the_sysroot_prefix() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = prefix_root(bin, &base);
+    let prog = format!("{root}/opt/mid");
+    let lib = format!("{root}/x{root}/opt/lib/f.so");
+    let entry = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib";
+    link_with(Path::new(&prog), Path::new(&lib), "f.so", entry);
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["--verbose", "pack", "--no-build", "--output"])
+        .arg(base.join("out"))
+        .args(["--sysroot", &root, "--add-binary", &prog, bin])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let ours = format!("verbose: {prog} ");
+    let lines: Vec<_> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix(&ours))
+        .collect();
+    let needs = lines.iter().filter(|l| l.starts_with("needs `")).count();
+    assert_eq!((lines.len(), needs), (4, 2), "{lines:#?}");
+    let walks = stderr
+        .matches("verbose: the default library dirs are ")
+        .count();
+    assert_eq!(
+        walks, 2,
+        "one for the binary and one for the added program: {stderr}"
+    );
 }
 
 // TASK-744. The loader reads `$ORIGIN` after the start of a RUNPATH entry as the image names the
