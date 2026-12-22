@@ -33,6 +33,7 @@ on:
       - README.md
       - docs/**
       - overrides/**
+      - mike/**
       - mkdocs.yml
       - .github/workflows/docs.yml
   workflow_dispatch:
@@ -139,3 +140,22 @@ jobs:
             # users see by default; the version-warning banner flags `dev`.
             mike deploy --push --update-aliases dev
           fi
+      - name: Redirect links with no version to latest
+        run: |
+          set -euo pipefail
+          pages="$RUNNER_TEMP/gh-pages"
+          git fetch origin gh-pages --depth=1
+          git worktree add --detach "$pages" FETCH_HEAD
+          for doc in docs/*.md; do
+            page="$(basename "$doc" .md)"
+            [ "$page" = index ] && continue # mike's set-default writes the root page
+            mkdir -p "$pages/$page"
+            sed "s/{{page}}/$page/g" mike/page-redirect.html > "$pages/$page/index.html"
+          done
+          git -C "$pages" add -A
+          if git -C "$pages" diff --cached --quiet; then
+            echo "The redirects are up to date."
+            exit 0
+          fi
+          git -C "$pages" commit -m "Redirect links with no version to latest"
+          git -C "$pages" push origin HEAD:gh-pages

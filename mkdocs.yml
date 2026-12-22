@@ -55,6 +55,9 @@ theme:
 plugins:
   - search
 
+extra_css:
+  - assets/extra.css
+
 markdown_extensions:
   - admonition
   - attr_list

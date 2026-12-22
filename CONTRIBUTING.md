@@ -64,6 +64,7 @@ These are strict in CI:
 - `/etc/debian_version` (from `base-files`)
 - the host timezone at `/etc/localtime`
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp)
+- a `/proc/<pid>/wchan` that names what a process waits for
 
 A missing one **fails** the
 test instead of skipping it. The workflow installs or guarantees all of them, so a miss there
@@ -71,8 +72,8 @@ is a broken runner. If the `CI` environment variable holds anything other than a
 the strict gate turns on. The opt-out words are `0`, `false`, `no`, `off` and the empty string,
 in any case.
 
-`tini`, the `registry:2` pull, the host locale sources and the host's `os-release` stay optional
-everywhere. The x86_64-only `$PLATFORM` CPU-name
+`tini`, `skopeo`, `busybox`, the `registry:2` pull, Docker's containerd image store, the host
+locale sources and the host's `os-release` stay optional everywhere. The x86_64-only `$PLATFORM` CPU-name
 test skips on other architectures.
 
 If your own machine has `CI` set for an unrelated reason, set `SCRATCHSMITH_NO_CI_GATE=1` to

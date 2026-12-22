@@ -114,7 +114,8 @@ inputs:
   include:
     description: >-
       Extra libraries to force-stage (e.g. dlopen'd plugins), one soname/path per line. A
-      relative path starts at the directory of the binary's real file.
+      relative path starts at the directory of the binary's real file. A relative path with a
+      directory in it needs scratchsmith v2.6.5 or later.
     required: false
     default: ""
   sysroot:

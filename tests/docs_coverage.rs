@@ -237,3 +237,48 @@ fn every_action_input_and_output_has_a_row_in_the_action_page() {
         "these action.yml entries have no row in docs/github-action.md: {missing:?}"
     );
 }
+
+// The site keeps its pages under a version, so such a link needs `latest`, `dev` or `X.Y` before
+// the page. docs.yml redirects a link without one, but only for a page that `latest` has.
+fn links_with_no_version(text: &str) -> Vec<&str> {
+    text.split("schubydoo.github.io/scratchsmith/")
+        .skip(1)
+        .map(|rest| {
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && !"./-_".contains(c));
+            &rest[..end.unwrap_or(rest.len())]
+        })
+        .filter(|path| {
+            path.starts_with(|c: char| c.is_ascii_alphabetic())
+                && !path.starts_with("latest/")
+                && !path.starts_with("dev/")
+        })
+        .collect()
+}
+
+#[test]
+fn site_links_name_a_version() {
+    let base = "https://schubydoo.github.io/scratchsmith";
+    let sample = format!("({base}/usage/#x) ({base}/latest/usage/) ({base}/2.6/usage/) {base}/");
+    assert_eq!(links_with_no_version(&sample), ["usage/"]);
+
+    let mut found = Vec::new();
+    for dir in [".", ".changeset", "docs"] {
+        let Ok(entries) = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)) else {
+            // knope removes every fragment on the release branch, and so the folder.
+            assert_eq!(dir, ".changeset");
+            continue;
+        };
+        for path in entries.map(|e| e.unwrap().path()) {
+            // The changelog holds old links, and nobody edits it by hand.
+            if path.extension().is_some_and(|x| x == "md") && !path.ends_with("CHANGELOG.md") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let links = links_with_no_version(&text).into_iter();
+                found.extend(links.map(|link| format!("{}: {link}", path.display())));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "write /scratchsmith/latest/<page>/ in these links: {found:?}"
+    );
+}
