@@ -89,7 +89,7 @@ impl SmokeOutcome {
             || self.stderr.lines().any(exec_not_found)
     }
 
-    /// Exit code 125, which docker and podman use when they cannot run the image at all, from a
+    /// Exit code 125, which docker and podman use for most failures of their own, from a
     /// container that the engine does not say has started. A program can exit 125 itself too,
     /// so the code alone does not tell them apart.
     #[must_use]
@@ -155,7 +155,8 @@ pub fn smoke_run(
     let stop = || container.stop();
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
-    // nerdctl exits 1 when it cannot run the image, where docker and podman exit 125 (TASK-746).
+    // nerdctl exits 1 for its own failure, where docker and podman mostly exit 125, 126 or 127
+    // (TASK-746). `loader_failed` takes the last two.
     // Docker also exits 1 when its daemon does not answer (TASK-762).
     if outcome.code == Some(125) || (runtime == Runtime::Nerdctl && outcome.code == Some(1)) {
         outcome.engine_says_started = Some(container.started(&outcome.stderr));

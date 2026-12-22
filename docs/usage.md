@@ -919,8 +919,8 @@ These results fail the pack, because the binary did not start:
 - the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
-- with `--runtime nerdctl`, the run exits with code 1, and nerdctl says that the container never
-  started
+- with `--runtime nerdctl`, the run exits with code 1, and nerdctl's messages show that the
+  container never started
 - the run exits with code 126 or 127, which shells use for a command that did not run
 
 These runs pass:
@@ -944,7 +944,7 @@ another architecture runs under an emulator, as
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for them:
 
 - The run exits with code 125, and the engine does not say that the container started. docker and
-  podman use that code when they cannot run the image. The warning quotes the engine's messages. A
+  podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.
 - The pack already warned that the binary, an `--add-binary` file or a staged library will not
   start, because the image lacks a library version or a `$ORIGIN/` path that it needs. The program
