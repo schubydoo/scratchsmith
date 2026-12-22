@@ -1856,6 +1856,9 @@ mod tests {
         let line = "/app: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /app)";
         let err = verdict(ran(Some(1), line), &[]).unwrap_err();
         assert!(err.contains("could not start the binary"), "{err}");
+        // TASK-757: a version needed only weakly, which ld.so names and does without.
+        let weak = line.replace("version", "weak version");
+        assert_eq!(verdict(ran(Some(0), &weak), &[]), Ok(Vec::new()));
         // The pack already warned of a version gap in an object the program did not load: a
         // pass, with a deprecation line.
         let gap = "/opt/tool needs GLIBC_2.38 from libc.so.6, ... so it will not start".to_string();

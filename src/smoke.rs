@@ -72,9 +72,7 @@ impl SmokeOutcome {
             // musl's loader: a missing library, and a symbol no loaded library defines.
             || self.stderr.contains("Error loading shared library")
             || self.stderr.contains("Error relocating")
-            // glibc's ld.so refusing a binary that needs a newer library version, such as
-            // "version `GLIBC_2.38' not found (required by /app)", which exits 1.
-            || self.stderr.contains("not found (required by")
+            || version_refused(&self.stderr)
             || self.stderr.contains("version lookup error")
             || self.stderr.lines().any(exec_not_found)
     }
@@ -86,6 +84,16 @@ impl SmokeOutcome {
     pub fn runtime_failed(&self) -> bool {
         self.code == Some(125) && self.engine_says_started != Some(true)
     }
+}
+
+// glibc's ld.so refusing a binary that needs a newer library version, such as "version
+// `GLIBC_2.38' not found (required by /app)", which exits 1. For a version that the binary needs
+// only weakly, it prints "weak version `...' not found (required by ...)" and starts the program.
+// The names in both are the ELF's own text: one can hold the weak form, or a line break before it.
+// So the strong form wins, wherever it stands.
+fn version_refused(stderr: &str) -> bool {
+    stderr.contains("not found (required by")
+        && (stderr.contains(": version `") || !stderr.contains(": weak version `"))
 }
 
 // The runtime's own line for an entrypoint it could not exec, such as runc's
@@ -372,6 +380,25 @@ mod tests {
         assert!(!failed.runtime_failed());
         assert!(!outcome(Some(1), "").runtime_failed());
         assert!(!outcome(None, "").runtime_failed());
+    }
+
+    #[test]
+    fn a_missing_weak_version_is_not_a_loader_failure() {
+        // TASK-757. What glibc 2.41 prints: it starts the program in the first case only.
+        let weak = "/app: /lib/libfoo.so.1: weak version `FOO_2' not found (required by /app)";
+        let strong = "/app: /lib/libfoo.so.1: version `FOO_3' not found (required by /app)";
+        for code in [0, 1] {
+            assert!(!outcome(Some(code), weak).loader_failed(), "{code}");
+        }
+        assert!(outcome(Some(1), strong).loader_failed());
+        for mixed in [format!("{weak}\n{strong}\n"), format!("{strong}\n{weak}\n")] {
+            assert!(outcome(Some(1), &mixed).loader_failed(), "{mixed}");
+        }
+        // A strong need whose version name holds the weak form, on one line and after a break.
+        for name in ["A: weak version `B", "A\nB: weak version `C"] {
+            let crafted = strong.replace("FOO_3", name);
+            assert!(outcome(Some(1), &crafted).loader_failed(), "{crafted}");
+        }
     }
 
     #[test]

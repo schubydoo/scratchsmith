@@ -43,8 +43,9 @@ against a newer glibc than the host's. It packs, but then fails to start with an
 same way. For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_`, `CXXABI_` and `GCC_` versions
 that the binary, each `--add-binary` file and each library need. `GLIBCXX_` and `CXXABI_` are the
 versions of libstdc++, and `GCC_` those of libgcc_s. When the staged library does not define a
-version that an object needs, `pack` adds a warning. There is one warning for each object and each
-of the four kinds, and it names the highest missing version:
+version that an object needs, `pack` adds a warning. A version that it needs only weakly does not
+count, because the loader starts the program without it. There is one warning for each object and
+each of the four kinds, and it names the highest missing version:
 
 - The text report prints it on standard output as `warning: …`.
 - `--format json` lists it in `warnings`.
@@ -931,7 +932,8 @@ no input on standard input. So choose `--cmd` defaults that are safe to run once
 These results fail the pack, because the binary did not start:
 
 - a library or the loader is missing
-- the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
+- the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
+  A `weak version` in that message does not stop the program, so it does not count.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
 - the run exits with code 126 or 127, which shells use for a command that did not run

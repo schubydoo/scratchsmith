@@ -133,7 +133,7 @@ scratchsmith warns, and 3.0 fails the pack.
 
 `pack` warns that a file will not start when the image lacks one of these:
 
-- a glibc, libstdc++ or libgcc_s version that the file needs
+- a glibc, libstdc++ or libgcc_s version that the file needs, and not only weakly
 - the file that the loader opens for a library needed as `$ORIGIN/<name>`, if `pack` found that
   library in a directory that is itself named `$ORIGIN`
 
