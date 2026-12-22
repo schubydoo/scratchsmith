@@ -83,6 +83,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rpm_rows"
+path = "fuzz_targets/rpm_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dpkg_output"
 path = "fuzz_targets/dpkg_output.rs"
 test = false

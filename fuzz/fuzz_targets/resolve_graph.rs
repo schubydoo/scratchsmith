@@ -182,7 +182,25 @@ struct Scenario {
     // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
     // the root, or a loop. The resolver must read every one inside the root.
     links: Vec<Link>,
+    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, and a
+    // `Vec`, so an input from before this field still decodes to the same graph.
+    origin_names: Vec<OriginName>,
 }
+
+// `ORIGIN_DIRS[dir]` and the file name of a placed library, so that the name can resolve.
+#[derive(Arbitrary, Debug)]
+struct OriginName {
+    dir: u8,
+    lib: u8,
+    include: bool,
+}
+
+const ORIGIN_DIRS: [&str; 4] = [
+    "$ORIGIN/",
+    "$ORIGIN/libs/",
+    "${ORIGIN}/../lib64/",
+    "$ORIGIN/$LIB/",
+];
 
 #[derive(Arbitrary, Debug)]
 struct Link {
@@ -377,7 +395,20 @@ fuzz_target!(|scn: Scenario| {
     }
 
     let sysroot = Sysroot::new(root);
-    let includes: Vec<String> = scn.includes.into_iter().take(8).collect();
+    let mut includes: Vec<String> = scn.includes.into_iter().take(8).collect();
+    for name in scn.origin_names.iter().take(8) {
+        let file = match placed.len() {
+            0 => None,
+            n => placed[usize::from(name.lib) % n].file_name(),
+        };
+        let file = file.and_then(|f| f.to_str()).unwrap_or("x.so");
+        let dir = ORIGIN_DIRS[usize::from(name.dir) % ORIGIN_DIRS.len()];
+        let list = match infos.get_mut(&canonical(&exe)) {
+            Some(info) if !name.include => &mut info.needed,
+            _ => &mut includes,
+        };
+        list.push(format!("{dir}{file}"));
+    }
     let source = MapSource { infos, unreadable };
     if scn.musl && !placed.is_empty() {
         let library = &placed[usize::from(scn.added) % placed.len()];
@@ -423,6 +454,13 @@ fuzz_target!(|scn: Scenario| {
             "a hint carries a character that breaks a line: {hint:?}"
         );
     }
+    // The error for an unresolved library quotes each DT_NEEDED string, which is arbitrary here,
+    // and the paths it was read as.
+    let missing = resolution.missing_for_display();
+    assert!(
+        !missing.chars().any(breaks_a_line),
+        "the missing-library text carries a character that breaks a line: {missing:?}"
+    );
     // The musl walk's note quotes a search path string out of the binary.
     if scn.musl {
         for note in &resolution.notes {

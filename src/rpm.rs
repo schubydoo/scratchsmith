@@ -831,6 +831,17 @@ pub fn header_names(list: &[u8]) -> Result<Vec<Option<String>>> {
     Ok(names)
 }
 
+/// The package name and the source package name in every row that rpm prints for `--packages`, in
+/// order. A text-level entry point for fuzzing: it runs the row parser that `owners` reads
+/// `rpm -q` and `rpm -qf` with, on any text.
+#[must_use]
+pub fn row_names(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(parse_row)
+        .map(|(nevra, source)| (nevra.name, source))
+        .collect()
+}
+
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
     let raw = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_be_bytes(raw.try_into().ok()?))

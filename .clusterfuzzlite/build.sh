@@ -120,6 +120,11 @@ rpm_seed="$(mktemp -d)"
   printf 'a\0001\0001\000x\000'
 } > "$rpm_seed/header.bin"
 
+# Text seeds for rpm_rows: two owner rows, one with an epoch, and rpm's "no owner" line.
+rows_seed="$(mktemp -d)"
+printf 'glibc\t0\t2.43\t9.fc44\tx86_64\tglibc-2.43-9.fc44.src.rpm\nopenssl-libs\t1\t3.5.4\t1.fc44\tx86_64\topenssl-3.5.4-1.fc44.src.rpm\n' > "$rows_seed/rows.txt"
+printf 'file /opt/app is not owned by any package\n' > "$rows_seed/no-owner.txt"
+
 # Text seeds for dpkg_output, one per `dpkg-query` mode that the readers take: `-S` owner rows
 # with a diversion, `-W` rows (five fields, and the two-field status form), and one `-s`
 # stanza. Without them the engine has to find the row shapes one byte at a time.
@@ -156,6 +161,7 @@ seed_dir_for() {
   unpack) printf '%s' "$oci_seed" ;;
   registry_parse | workflow_commands) printf '%s' "$json_seed" ;;
   rpm_headers) printf '%s' "$rpm_seed" ;;
+  rpm_rows) printf '%s' "$rows_seed" ;;
   dpkg_output) printf '%s' "$dpkg_seed" ;;
   source_spec) printf '%s' "$spec_seed" ;;
   go_build_info) printf '%s' "$go_seed" ;;
@@ -171,4 +177,4 @@ for f in fuzz/fuzz_targets/*.rs; do
   rm -f "$dest" # zip appends; keep it idempotent if $OUT is reused
   ( cd "$src" && zip -q -r "$dest" . )
 done
-rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed"
+rm -rf "$elf_seed" "$oci_seed" "$oci" "$json_seed" "$rpm_seed" "$rows_seed" "$dpkg_seed" "$spec_seed" "$go_seed" "$auth_seed"
