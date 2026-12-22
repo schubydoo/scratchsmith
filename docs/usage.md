@@ -39,17 +39,20 @@ left, `<name>` is `image`.
 
 The image gets the build host's glibc (or, for a musl binary, its musl). A binary can be built
 against a newer glibc than the host's. It packs, but then fails to start with an error like
-``version `GLIBC_2.38' not found``. A C++ binary can need a newer libstdc++ in the same way.
-For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions that the binary,
-each `--add-binary` file and each library need. The last two are the versions of libstdc++. When the
-staged library does not define a version that an object needs, `pack` adds a warning. There is one
-warning for each object and each of the three kinds, and it names the highest missing version:
+``version `GLIBC_2.38' not found``. A binary can need a newer libstdc++ or libgcc_s in the
+same way. For a glibc binary, `pack` reads the `GLIBC_`, `GLIBCXX_`, `CXXABI_` and `GCC_` versions
+that the binary, each `--add-binary` file and each library need. `GLIBCXX_` and `CXXABI_` are the
+versions of libstdc++, and `GCC_` those of libgcc_s. When the staged library does not define a
+version that an object needs, `pack` adds a warning. A version that it needs only weakly does not
+count, because the loader starts the program without it. There is one warning for each object and
+each of the four kinds, and it names the highest missing version:
 
 - The text report prints it on standard output as `warning: …`.
 - `--format json` lists it in `warnings`.
 - The pack still succeeds, unless `--smoke` finds that the loader refuses the binary.
 
-Pack on a host whose glibc and libstdc++ are as new as the ones the binary was built against.
+Pack on a host whose glibc, libstdc++ and libgcc_s are as new as the ones the binary was built
+against.
 
 By default, `pack` loads the image into Docker. To deliver the image to another place, see
 [Choose where the image goes](#choose-where-the-image-goes). If the pack or the container fails,
@@ -381,7 +384,8 @@ These rules apply to the paths in the warning:
 - A path that is not UTF-8 cannot be an entrypoint, so the warning says to give the link a UTF-8
   path first.
 
-A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning.
+A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. Nor
+does a link to the same name in another directory.
 
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
@@ -399,12 +403,25 @@ the first argument, so `--cmd id` runs them as `id`. GNU coreutils built as one 
 
 ### Add CA certificates or the time zone
 
-`--ca-certs` and `--tz` each add a fixed file (`--ca-certs` also links `/etc/ssl/cert.pem` to
-it). `--ca-certs` reads the host's `/etc/ssl/certs/ca-certificates.crt`. If the host has no file
-there, it reads the paths of the RHEL family: `/etc/pki/tls/certs/ca-bundle.crt`, then
-`/etc/ssl/certs/ca-bundle.crt`. In the image, the bundle is always at the Debian path, so a
-program that looks only at a RHEL path, such as Rocky's `curl`, needs
-`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`.
+`--ca-certs` and `--tz` each add a fixed file. `--ca-certs` reads the host's
+`/etc/ssl/certs/ca-certificates.crt`. If the host has no file there, it reads the paths of the RHEL
+family, `/etc/pki/tls/certs/ca-bundle.crt`, then `/etc/ssl/certs/ca-bundle.crt`, and last
+openSUSE's `/etc/ssl/ca-bundle.pem`. In the image, the bundle is always at the Debian path. These
+paths link to it, whatever the host is, because the TLS clients of other distributions look there:
+
+- `/etc/ssl/cert.pem` (Alpine)
+- `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/pki/tls/cert.pem` and
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` (the RHEL family)
+- `/etc/ssl/ca-bundle.pem` and `/var/lib/ca-certificates/ca-bundle.pem` (openSUSE)
+
+If `--add-file` or `--add-binary` put something at such a path, or a file above it, `pack` keeps it,
+makes no link there and warns. The other links still lead to the `--ca-certs` bundle, not to a
+bundle of your own.
+
+An OpenSSL program that looks at yet another path needs
+`--env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. A program that takes its certificates from
+p11-kit, as Fedora's GnuTLS does, reads neither the links nor that variable. Give it the bundle with
+an option of its own, such as `--x509cafile` of `gnutls-cli`.
 
 `--tz` reads the host's `/etc/localtime`. If the host has no CA bundle or no time zone file, the
 pack fails with exit `1`. With `--sysroot`, each flag looks in the root first. To add any other
@@ -508,8 +525,8 @@ host, and the loader reads it from the program's directory in the image. So the 
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
 to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
+without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
 `/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
@@ -924,7 +941,10 @@ no input on standard input. So choose `--cmd` defaults that are safe to run once
 These results fail the pack, because the binary did not start:
 
 - a library or the loader is missing
-- the loader did not find a library version (glibc's `version 'GLIBC_2.38' not found`)
+- the loader refused to start without a library version (glibc's `version 'GLIBC_2.38' not found`).
+  A `weak version` in that message does not stop the program, so it does not count. But if the run
+  prints about 64 KiB or more on standard error, scratchsmith keeps only the end of it and cannot
+  rule out a refusal. Then a `weak version` in the kept part fails the pack too.
 - for musl, a symbol that no loaded library defines
 - the runtime did not exec the entrypoint
 - with `--runtime nerdctl`, the run exits with code 1, and nerdctl's messages show that the
@@ -1046,8 +1066,8 @@ What changes for a musl binary:
   library's own.
 - **`--ca-certs`.** Alpine's OpenSSL and curl read the CA bundle at `/etc/ssl/cert.pem`, not at
   `/etc/ssl/certs/ca-certificates.crt`. `--ca-certs` stages the bundle at the second path and
-  links the first to it, as Alpine does, so TLS works with no `--cacert` flag. A file that
-  `--add-file` puts at `/etc/ssl/cert.pem` is kept, and no link is made.
+  [links the first to it](#add-ca-certificates-or-the-time-zone), as Alpine does, so TLS works with
+  no `--cacert` flag.
 - **`--packages`.** An Alpine host keeps an apk database, which `--packages` does not read yet.
   The report says null there, as on any host with no dpkg or rpm database.
 
@@ -1237,8 +1257,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 - **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
   `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
-  An `--add-file` or `--add-binary` path is different. It keeps its full host path, so name its
-  place in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
+  An `--add-file` or `--add-binary` path under `DIR` is different. With no `DST`, it keeps its full
+  host path until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place
+  in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
   [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
   the rule for each kind of path.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
@@ -1286,12 +1307,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   relative one is read from the directory of the binary's real file, which can be outside
   `DIR`.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
-  prefix in the image, and outside `DIR` it keeps its own path. An added file or program
-  keeps its full host path, so name its place in the image:
-  `--add-file DIR/etc/app.conf:/etc/app.conf`. A link at such a path under `DIR` is followed
-  as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and `..` stops
-  there, so no host file ships. If `DIR` does not have the target of such a link, `pack` or
-  `graph` fails with exit `1`.
+  prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
+  paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
+  `DIR`, and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
+  link, `pack` or `graph` fails with exit `1`.
 - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
   directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
   hints and warnings about such copies follow links the same way. So a link under `DIR` that
@@ -1436,6 +1455,40 @@ scratchsmith index --sign ghcr.io/you/app:1.0 \
 A tag source with `--sign` still works, and prints one warning line to standard error for each
 tag, naming the digest it resolved to. It is deprecated, and 3.0 will refuse it (see
 [Deprecations](deprecations.md#index-sign-tag-source)).
+
+#### Check the child images before you sign the index
+
+`index --sign` does not check that anyone signed the images it lists. To check that first, push each
+one with `pack --push --sign`, and run this script with the digests from their `signed` fields. Give
+`verify` the identity and issuer of the signer you expect (see
+[Verifying](verifying.md#verifying-an-image-you-signed-with-pack)):
+
+```sh
+set -- \
+  'ghcr.io/you/app@sha256:<amd64 digest>' \
+  'ghcr.io/you/app@sha256:<arm64 digest>'
+
+for child in "$@"; do
+  case "$child" in
+    *@sha256:*) ;;
+    *) echo "not a digest: $child" >&2; exit 1 ;;
+  esac
+  scratchsmith verify "$child" \
+    --certificate-identity-regexp '^https://github\.com/you/app/\.github/workflows/release\.yml@' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com || exit 1
+done
+
+scratchsmith index --sign ghcr.io/you/app:1.0 "$@"
+```
+
+If one child is a tag, has no signature or has another signer, the script exits `1` and pushes no
+index. Keep the `|| exit 1`: without it, a shell that does not run with `set -e` goes on and signs.
+Do not use tags here, because a tag can move between the check and the signing.
+
+A pass proves that the expected identity signed each digest at some time. It does not prove which
+build was signed: an older image from the same workflow passes too, and so does one from another
+branch. So take the digests from the `pack` runs of this release, and end the pattern with the ref
+that you release from, such as `@refs/heads/main$`.
 
 <details markdown="1">
 <summary markdown="block">
@@ -2226,8 +2279,8 @@ signature as the [verifying docs](verifying.md#the-toolbox-image) show for the t
 ## Troubleshooting
 
 **The container fails with ``version `GLIBC_2.38' not found`` or
-``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer glibc or libstdc++
-than the one in the image. The pack report warned about it and named the version. Pack on a host
+``version `GLIBCXX_3.4.32' not found``.** The binary was built against a newer library than
+the one in the image. The pack report warned about it and named the version. Pack on a host
 whose library is as new as the one the binary was built against, or against a root that has such a
 library, with [`--sysroot`](#pack-against-a-sysroot). See [Quick start](#quick-start).
 

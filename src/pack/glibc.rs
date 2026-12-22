@@ -1,5 +1,5 @@
-//! The version gaps that glibc's loader refuses: the `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions
-//! that a packed object needs and the staged libraries do not define.
+//! The version gaps that glibc's loader refuses: the `GLIBC_`, `GLIBCXX_`, `CXXABI_` and `GCC_`
+//! versions that a packed object needs and the staged libraries do not define.
 
 use super::object_of;
 use crate::display;
@@ -9,14 +9,14 @@ use std::path::Path;
 
 // Resolution matches sonames, not symbol versions, so a binary built against a newer glibc
 // than this host's resolves, stages and packs, and then ld.so refuses to start it ("version
-// `GLIBC_2.38' not found"). A C++ binary and libstdc++ are the same case (TASK-701). Read the
-// versions that the binary and each staged library need, and warn for each one the staged object
-// it names does not define. A warning, not a failure: failing would change the exit code, which
-// the v2 line keeps.
+// `GLIBC_2.38' not found"). A C++ binary and libstdc++ are the same case (TASK-701), and so
+// is libgcc_s (TASK-728). Read the versions that the binary and each staged library need, and
+// warn for each one the staged object it names does not define. A warning, not a failure:
+// failing would change the exit code, which the v2 line keeps.
 // `objects` is the binary and each added file, as named to the user, with the versions from the
 // one read of it. Nothing is read here: a library's versions, and the loader's, are the ones the
 // resolver read (TASK-455, TASK-614).
-pub(super) fn glibc_version_warnings(
+pub(super) fn symbol_version_warnings(
     objects: &[(&Path, &resolver::SymbolVersions)],
     resolution: &resolver::Resolution,
 ) -> Vec<String> {
@@ -37,19 +37,20 @@ pub(super) fn glibc_version_warnings(
             provided.insert(name, kept(&interp.source).defined.as_slice());
         }
     }
-    glibc_gaps(&objects, &provided)
+    symbol_version_gaps(&objects, &provided)
 }
 
 const GLIBC: &str = "GLIBC_";
-// glibc's own versions, and the two sets of libstdc++. Each set has an order of its own.
-const FAMILIES: [&str; 3] = [GLIBC, "GLIBCXX_", "CXXABI_"];
+// glibc's own versions, the two sets of libstdc++, and libgcc_s's. Each set has an order of its
+// own.
+const FAMILIES: [&str; 4] = [GLIBC, "GLIBCXX_", "CXXABI_", "GCC_"];
 
 // One warning for each object and family where the object needs a version its named object does
 // not define, naming the highest such version. An object it names that is not staged is skipped:
 // the resolver already failed the pack on it, or it is a loader this pack did not resolve. So
 // is one that defines no versions (no DT_VERDEF, or none in what the resolver read): ld.so
 // accepts any version from it.
-fn glibc_gaps(
+fn symbol_version_gaps(
     objects: &[(&Path, &resolver::SymbolVersions)],
     provided: &HashMap<String, &[String]>,
 ) -> Vec<String> {
@@ -185,7 +186,7 @@ pub(super) mod tests {
             .iter()
             .map(|(name, defined)| (name.clone(), defined.as_slice()))
             .collect();
-        let warnings = glibc_gaps(&objects, &provided);
+        let warnings = symbol_version_gaps(&objects, &provided);
         assert_eq!(
             warnings,
             [
@@ -200,7 +201,7 @@ pub(super) mod tests {
         // A path is escaped: the text report prints warnings as they are.
         let odd_versions = versions(&[("libc.so.6", "GLIBC_2.99")]);
         let odd = vec![(Path::new("/app/a\nb"), &odd_versions)];
-        let warnings = glibc_gaps(&odd, &provided);
+        let warnings = symbol_version_gaps(&odd, &provided);
         assert!(warnings[0].starts_with("/app/a\\nb needs"), "{warnings:?}");
     }
 
@@ -222,7 +223,7 @@ pub(super) mod tests {
         let warn = |needed: &[&str]| {
             let needed: Vec<_> = needed.iter().map(|v| (cxx, *v)).collect();
             let read = read_object(None, &needed, &[]);
-            glibc_version_warnings(&[(Path::new("/app"), &read.versions)], &res)
+            symbol_version_warnings(&[(Path::new("/app"), &read.versions)], &res)
         };
         // Every version is there, the names with no number too.
         assert_eq!(warn(&staged[1..]), Vec::<String>::new());
@@ -259,11 +260,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_libgcc_version_the_staged_one_lacks_warns_for_each_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let gcc = "libgcc_s.so.1";
+        let libgcc = ["libgcc_s.so.1", "GCC_3.0", "GCC_4.8.0", "GCC_7.0.0"];
+        let warn = |cxx_needs: &str, app_needs: &str| {
+            let cxx = read_object(None, &[(gcc, "GCC_3.0"), (gcc, cxx_needs)], &[]);
+            let libs = vec![
+                ("libstdc++.so.6", cxx),
+                (gcc, read_object(None, &[], &libgcc)),
+            ];
+            let app = read_object(None, &[(gcc, app_needs)], &[]);
+            let res = with_read_libs(dir.path(), libs);
+            symbol_version_warnings(&[(Path::new("/app"), &app.versions)], &res)
+        };
+        assert_eq!(warn("GCC_4.8.0", "GCC_7.0.0"), Vec::<String>::new());
+        let why = |object: &str| {
+            format!(
+                "{object} needs GCC_14.0.0 from libgcc_s.so.1, which the staged libgcc_s.so.1 does \
+                 not define (the newest version the staged libgcc_s.so.1 defines is GCC_7.0.0), so \
+                 it will not start. Pack on a host whose libgcc_s.so.1 defines GCC_14.0.0"
+            )
+        };
+        assert_eq!(warn("GCC_3.0", "GCC_14.0.0"), [why("/app")]);
+        // A newer libstdc++ over an older libgcc_s.
+        let cxx = dir.path().join("libstdc++.so.6");
+        assert_eq!(
+            warn("GCC_14.0.0", "GCC_3.0"),
+            [why(&cxx.display().to_string())]
+        );
+    }
+
+    #[test]
     fn a_binary_built_for_this_hosts_glibc_packs_with_no_version_warning() {
         let id = required!(glibc_id(), NO_GLIBC_ID);
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
         assert_eq!(
-            glibc_version_warnings(&[(id, &versions_of(id))], &resolution),
+            symbol_version_warnings(&[(id, &versions_of(id))], &resolution),
             Vec::<String>::new()
         );
     }
@@ -278,7 +311,7 @@ pub(super) mod tests {
         let binary = dir.path().join("id");
         std::fs::write(&binary, &bytes).unwrap();
         let resolution = resolver::resolve(id, &Sysroot::new("/")).unwrap();
-        let warnings = glibc_version_warnings(&[(&binary, &versions_of(&binary))], &resolution);
+        let warnings = symbol_version_warnings(&[(&binary, &versions_of(&binary))], &resolution);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         // From libc.so.6 on most hosts, but the loader is the other glibc object it can name.
         let expected = format!("{} needs GLIBC_2.99 from ", binary.display());
@@ -295,7 +328,7 @@ pub(super) mod tests {
         let libc = read_object(None, &[], &["libc.so.6", "GLIBC_2.2.5", "GLIBC_2.17"]);
         let lib = read_object(None, &[("libc.so.6", "GLIBC_2.99")], &[]);
         let res = with_read_libs(dir.path(), vec![("libc.so.6", libc), ("libx.so.1", lib)]);
-        let warnings = glibc_version_warnings(&[], &res);
+        let warnings = symbol_version_warnings(&[], &res);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("GLIBC_2.99"), "{warnings:?}");
     }

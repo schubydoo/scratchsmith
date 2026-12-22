@@ -5,7 +5,7 @@ Scratchsmith keeps its contract in
 Only a major version can change it, except for the security refusals that
 [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle) lists, and the fix of
 a wrong exit `0` that COMPATIBILITY.md's
-[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#classifying-a-change)
+[rule](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0)
 allows. Nothing else on it disappears without notice. This page lists everything on the way out,
 and what you write instead.
 
@@ -15,12 +15,11 @@ This page has four lists, one for each kind of change:
   refuses them or changes their result. When a run prints a deprecation warning, look here.
 - [Tolerances](#tolerances-ending-in-20): these also change only in a major version. None is left
   now.
-- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): a minor or patch
-  release can refuse input that is the attack itself, or a flag pair whose gate passes what it
-  never checked. When a command fails, or gives another result, after an upgrade to a minor or
-  patch release, look here first. Such a release can also turn a wrong exit `0` into exit `1`. The
-  exit code history in
-  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#what-is-a-stable-contract-frozen-within-a-major-version)
+- [Refused without a deprecation cycle](#refused-without-a-deprecation-cycle): what a minor or
+  patch release refuses under the security exception. When a command fails, or gives another
+  result, after an upgrade to a minor or patch release, look here first. Such a release can also
+  turn a wrong exit `0` into exit `1`. The exit code history in
+  [COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#history-of-the-exit-codes)
   lists those cases.
 - [Removed in 2.0.0](#removed-in-200): what version 2.0.0 changed after its deprecation cycle
   ended, and five changes in 2.0.0 with no warning first. When a command fails, or gives another
@@ -44,11 +43,12 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) when the container did not start, or when the engine gives no clear answer | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 needs no change |
-| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
+| [A `--smoke` run after the pack warned that a file will not start](#smoke-version-gap), such as an `--add-binary` file | 2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, `$ORIGIN/` path) | Fails the pack | Do what the warning says, or leave out the object that it names |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
-| [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13` | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
+| [A binary path that is a link to a file of another name](#linked-name-entrypoint), such as `/usr/bin/id` to `/bin/busybox`, with no `--entrypoint` (or `entrypoint` key). Not a versioned name, such as `python3` for `python3.13`, or a link to the same name in another directory | 2.7.0 | The default entrypoint becomes the path you name, not the real path | `--entrypoint` with the real path, such as `--entrypoint /bin/busybox`, to keep the 2.x result |
 | [An `--oci-archive` path such as `/dev/fd/3` after `3>&1`](#oci-archive-other-path), in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or `/dev/null` | 2.7.0 | Checked as `/dev/stdout` is, so text that the runner reads as a workflow command fails the pack | A file path |
 | [An `--output` directory that another user can change](#output-staged-in-place), when the pack cannot stage in `$TMPDIR` | 2.7.0 | Refused | `TMPDIR` set to a writable directory with room for the rootfs |
+| [An `--add-file` or `--add-binary` source under `--sysroot` with no `DST`](#sysroot-source-no-dst) (or such a config entry), such as `--sysroot /srv/root --add-file /srv/root/etc/app.conf` | 2.7.0 | Lands at `/etc/app.conf` | `/srv/root/etc/app.conf:/etc/app.conf` |
 
 Each row has a section below that explains the problem with the input.
 
@@ -134,7 +134,7 @@ scratchsmith warns, and 3.0 fails the pack.
 
 `pack` warns that a file will not start when the image lacks one of these:
 
-- a glibc or libstdc++ version that the file needs
+- a glibc, libstdc++ or libgcc_s version that the file needs, and not only weakly
 - the file that the loader opens for a library needed as `$ORIGIN/<name>`, if `pack` found that
   library in a directory that is itself named `$ORIGIN`
 
@@ -170,9 +170,10 @@ Drop `--upx` for such a program now.
 
 </summary>
 
-In 3.0, the default entrypoint for such a link becomes the path you name, and the image keeps that
-path as a link to the binary. [Usage](usage.md#image-metadata-and-entrypoint) explains the problem
-and has the rules of the warning.
+In 3.0, the default entrypoint for a link that `pack` warns about becomes the path you name, and the
+image keeps that path as a link to the binary. Any other link keeps the real path.
+[Usage](usage.md#image-metadata-and-entrypoint) explains the problem and has the rules of the
+warning.
 
 - To keep the 2.x result in 3.0, set the real path: `--entrypoint /bin/busybox`.
 - To get the 3.0 result now, set `--symlinks copy-unsafe --entrypoint /usr/bin/id`.
@@ -211,6 +212,25 @@ belongs to them, its mode or default ACL lets them write there, or they can move
 
 </details>
 
+<details markdown="1" id="sysroot-source-no-dst">
+<summary markdown="block">
+
+### A source under `--sysroot` with no `DST`: the image gets a path of the build host
+
+</summary>
+
+With the command in the table, the file lands at `/srv/root/etc/app.conf` in the image, where no
+program looks for it.
+
+One kind of program needs the path with the prefix, for
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
+says. Any other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
+
+If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
+another `DST` or leave the entry out.
+
+</details>
+
 <a id="tolerances-ending-in-20"></a>
 
 ## Tolerances
@@ -225,9 +245,9 @@ No tolerance is left now. Version 2.0.0 ended the 1.x tolerances, and the list
 
 ## Refused without a deprecation cycle
 
-Some input was the attack itself, and one flag pair made a gate pass what it never checked.
-COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
-That rule covers only input that no working image (for the flag pair, no working gate) depends on.
+Some input was the attack itself, and one flag pair made a gate pass what it never checked. The
+[security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
+in COMPATIBILITY.md allows a minor or patch release to refuse such input with no deprecation cycle.
 Each case below says what the old versions did, and what scratchsmith does now. The cases are in
 seven groups, by what the case is about:
 
@@ -678,7 +698,7 @@ smoke run passed.
 
 Now that refusal fails the pack with exit `1`, and the error quotes the loader's messages. The
 loader refuses before the program runs, so no working image depends on the old reading. Pack on
-a host whose glibc or libstdc++ has the version that the message names.
+a host whose glibc, libstdc++ or libgcc_s has the version that the message names.
 
 </details>
 

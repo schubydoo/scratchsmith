@@ -508,8 +508,10 @@ const QUOTED_LINE_MAX: usize = 512;
 /// holds a character that breaks or reorders a line, and cut at a fixed length. One line
 /// stays on the error's own line. More go on lines of their own, each behind `  | `, so none
 /// can pass for a line of scratchsmith's own or start with `::`, and only the last `lines`
-/// of them are kept.
-pub(crate) fn quote_output(raw: &[u8], lines: usize) -> String {
+/// of them are kept. Public for the `workflow_commands` fuzz target.
+#[doc(hidden)]
+#[must_use]
+pub fn quote_output(raw: &[u8], lines: usize) -> String {
     let text = String::from_utf8_lossy(raw);
     let all: Vec<&str> = text.trim().lines().collect();
     let kept = &all[all.len().saturating_sub(lines)..];
