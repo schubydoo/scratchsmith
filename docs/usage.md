@@ -373,7 +373,8 @@ These rules apply to the paths in the warning:
 - A path that is not UTF-8 cannot be an entrypoint, so the warning says to give the link a UTF-8
   path first.
 
-A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning.
+A versioned name, such as `python3` for `python3.13` or `clang` for `clang-18`, gets no warning. Nor
+does a link to the same name in another directory.
 
 With the default `--symlinks copy-all`, the fix is
 `--symlinks copy-unsafe --entrypoint /usr/bin/id`. It keeps the link in the image and runs the
@@ -500,8 +501,8 @@ host, and the loader reads it from the program's directory in the image. So the 
 program that uses `$ORIGIN` is given a `DST` in another directory, and the message names the `DST`
 to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
-`SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
+`SRC` gives too until 3.0. But there the program can fail to start, because its libraries are staged
+without the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
 `/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
@@ -1229,8 +1230,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 
 - **Paths.** A chroot is a view in which `DIR` acts as `/`. Scratchsmith reads the paths under
   `DIR` that way. A file read under `DIR` sits in the image at its path without the prefix.
-  An `--add-file` or `--add-binary` path is different. It keeps its full host path, so name its
-  place in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
+  An `--add-file` or `--add-binary` path under `DIR` is different. With no `DST`, it keeps its full
+  host path until 3.0, and `pack` [warns](deprecations.md#sysroot-source-no-dst). So name its place
+  in the image: `--add-file DIR/etc/app.conf:/etc/app.conf`.
   [How scratchsmith reads paths under the root](#how-scratchsmith-reads-paths-under-the-root) has
   the rule for each kind of path.
 - **Reports.** `pack` and `graph` JSON keep listing the files as they were read, and their
@@ -1278,12 +1280,10 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
   relative one is read from the directory of the binary's real file, which can be outside
   `DIR`.
 - The binary, `--add-binary` and `--add-file` paths are host paths. The binary loses the `DIR`
-  prefix in the image, and outside `DIR` it keeps its own path. An added file or program
-  keeps its full host path, so name its place in the image:
-  `--add-file DIR/etc/app.conf:/etc/app.conf`. A link at such a path under `DIR` is followed
-  as a chroot into `DIR` follows it. An absolute link starts again at `DIR`, and `..` stops
-  there, so no host file ships. If `DIR` does not have the target of such a link, `pack` or
-  `graph` fails with exit `1`.
+  prefix in the image, and outside `DIR` it keeps its own path. A link at one of these
+  paths under `DIR` is followed as a chroot into `DIR` follows it. An absolute link starts again at
+  `DIR`, and `..` stops there, so no host file ships. If `DIR` does not have the target of such a
+  link, `pack` or `graph` fails with exit `1`.
 - Some libraries have other copies: a CPU-tuned copy in a `$PLATFORM` or `glibc-hwcaps`
   directory, a copy for another arch, or one in a directory whose name holds `:`. The notes,
   hints and warnings about such copies follow links the same way. So a link under `DIR` that

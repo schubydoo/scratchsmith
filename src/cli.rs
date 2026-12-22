@@ -307,8 +307,8 @@ pub struct PackArgs {
     pub include: Vec<String>,
     /// Read the libraries, the loader and the NSS modules under this root directory instead
     /// of `/`, e.g. a pinned glibc root, or an arm64 root to pack an arm64 binary on an amd64
-    /// host (or the other way round). A file under it sits in the image without the prefix.
-    /// Not with --cgo.
+    /// host (or the other way round). A file under it sits in the image without the prefix,
+    /// but until 3.0 an --add-file or --add-binary SRC with no DST keeps it. Not with --cgo.
     #[arg(long = "sysroot", value_name = "DIR")]
     pub sysroot: Option<PathBuf>,
     /// Name-service (NSS) modules to stage for glibc lookups (comma-separated:
