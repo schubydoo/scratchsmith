@@ -1334,9 +1334,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with deprecation lines for standard error: an exit code 125, or a version gap
-// the pack already warned of, fails the pack only in 3.0 (decision with TASK-346 F27). The
-// code alone cannot tell the engine's 125 from the program's own, and a gap in an
+// pass may come with deprecation lines for standard error: an exit code 125 from a container
+// that the engine does not say has started, or a version gap the pack already warned of, fails
+// the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
 // --add-binary file the program never runs leaves a working image, so failing either in a
 // minor would break a pack that works.
 fn smoke_verdict(
@@ -1365,9 +1365,9 @@ fn smoke_verdict(
     let mut deprecated = Vec::new();
     if outcome.runtime_failed() {
         deprecated.push(format!(
-            "the smoke-run exited 125, which {} uses when it cannot run the image, unless the \
-             program itself exited 125. --smoke passing such a run is deprecated, and 3.0 will \
-             fail the pack. Its messages:{}",
+            "the smoke-run exited 125, and {} does not say that the container started, so the \
+             program probably did not run. --smoke passing such a run is deprecated, and 3.0 \
+             will fail the pack. Its messages:{}",
             runtime.binary(),
             crate::proc::quote_output(outcome.stderr.as_bytes(), crate::proc::QUOTED_LINES)
         ));
@@ -1775,6 +1775,7 @@ mod tests {
             code,
             stdout: String::new(),
             stderr: stderr.into(),
+            started: false,
         };
         let runtime = image::Runtime::Docker;
         let verdict = |outcome, gaps: &[String]| {
@@ -1782,8 +1783,12 @@ mod tests {
         };
         // The binary ran and chose to exit non-zero: a pass, with no deprecation.
         assert_eq!(verdict(ran(Some(2), "usage: app"), &[]), Ok(Vec::new()));
-        // The runtime may not have run the image at all: a pass, with a deprecation line that
-        // quotes its messages.
+        // TASK-415: a 125 from a container that started is the program's own.
+        let mut own = ran(Some(125), "app: failed");
+        own.started = true;
+        assert_eq!(verdict(own, &[]), Ok(Vec::new()));
+        // The engine did not start the container: a pass, with a deprecation line that quotes
+        // its messages.
         let lines = verdict(ran(Some(125), "Error response from daemon"), &[]).unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("exited 125"), "{lines:?}");

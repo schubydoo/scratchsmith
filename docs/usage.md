@@ -908,7 +908,10 @@ These results fail the pack, because the binary did not start:
 These runs pass:
 
 - an app that starts and exits with an error code other than 126 or 127
-- a binary still running after 15 seconds, which counts as started. Its container is removed.
+- a binary still running after 15 seconds, which counts as started
+
+Scratchsmith removes the container after the run, also when the run fails or when
+[a signal ends scratchsmith](#how-scratchsmith-passes-a-signal-on-to-a-running-tool).
 
 `--smoke` needs the default load sink. With `--no-build`, `--oci-archive` or `--push` (or a
 `push` key in the configuration file), it is a usage error, exit code 2. An image for
@@ -916,10 +919,11 @@ another architecture runs under an emulator, as
 [Pack for another architecture](#pack-for-another-architecture) explains.
 
 Two smoke runs pass with a deprecation warning on standard error, and 3.0 fails the pack for
-them. One exits with code 125, which the container engine uses when it cannot run the image,
-though a program may also exit 125 itself. The other follows a pack that already warned that the
-binary, an `--add-binary` file or a staged library needs a library version the image lacks: the
-program started, but that object will not. The warning quotes the engine's messages for a 125.
+them. One exits with code 125 from a container that did not start: the engine uses that code when
+it cannot run the image. A program that starts and exits 125 itself passes with no warning. The
+other follows a pack that already warned that the binary, an `--add-binary` file or a staged
+library needs a library version the image lacks: the program started, but that object will not.
+The warning quotes the engine's messages for a 125.
 
 ### Check the hardening of a binary
 
@@ -2378,6 +2382,12 @@ or Ctrl-\ reaches them and the processes they started directly. scratchsmith pas
 or a SIGHUP on to them, and only to cosign itself. They get the same 2 seconds. A SIGINT or SIGQUIT
 that `kill` sends to scratchsmith alone does not reach them, so cosign gets SIGKILL after the
 2 seconds.
+
+The container engine's command of a `--smoke` run shares the process group too, and gets the same
+signals and the same 2 seconds. The container belongs to the engine, so scratchsmith then removes
+it with `rm -f` before it ends. A SIGKILL to scratchsmith leaves the container. Its name starts
+with `scratchsmith-smoke-`, so `docker ps -a --filter name=scratchsmith-smoke-` finds it, and
+`docker rm -f` with that name removes it.
 
 A signal that scratchsmith starts with as ignored, as a background job of a shell does with
 SIGINT, stays ignored.
