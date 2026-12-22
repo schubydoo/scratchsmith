@@ -31,6 +31,9 @@ A breaking change to any of these requires a new **major** version. This page is
   environment, `SCRATCHSMITH_BINARY` (the absolute path of the binary to pack) and
   `SCRATCHSMITH_REPORT` (a file with the `pack` report as JSON, for `post-pack`), and what
   they hold.
+- **GitHub Action**: the names of the inputs and outputs of the root `action.yml`, which inputs
+  are required, the default and the accepted values of each input, and what each output holds. The
+  rules for a flag hold for an input.
 - **Exit codes**:
     - `0` on success.
     - `2` on a usage error, which is any refusal of the command line. That is an argument-parse
@@ -110,9 +113,9 @@ A breaking change to any of these requires a new **major** version. This page is
 
 | Change | Bump | Rule |
 |--------|------|------|
-| **Additive**: a new flag, subcommand, optional config key, or JSON field | **minor** | Never breaks anyone. Ship it. |
+| **Additive**: a new flag, subcommand, optional config key, JSON field, or Action output or optional input | **minor** | Never breaks anyone. Ship it. |
 | **Deprecation**: mark something as going away *while keeping it working* | **minor** | The warning is itself additive. It is the on-ramp to a removal. |
-| **Breaking**: remove/rename a flag or config key, drop a short alias, or change a default. Also breaking: make a flag newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
+| **Breaking**: remove/rename a flag, config key, or Action input or output, drop a short alias, or change a default. Also breaking: make a flag or Action input newly required, tighten validation, remove/rename a JSON field, remove an enum value, or change an exit code | **major only** | Never in a minor/patch, except the wrong-exit-`0` fix below and the security exception. A crash is not an exit code, so making a crash exit `1` changes no exit code. |
 | **Fix of a wrong exit `0`**: a run in which scratchsmith itself met an error, dropped it and exited `0`, and that did not deliver what was asked, with no word to the user | **minor or patch** | Exit `0` promises success. See the rule below. |
 
 A wrong exit `0` is a bug, not a contract. In such a run, an operation that scratchsmith attempted
@@ -214,6 +217,12 @@ change:
 - **Hook environment**: `hook_variable_names_are_stable` pins the two names, and
   `hooks_run_around_the_pack_and_keep_stdout_the_report` in `tests/hooks.rs` checks what each
   holds.
+- **GitHub Action**: the `usage diff (CLI contract)` CI job also runs
+  `scripts/check_action_contract.py`. It compares `action.yml` with `tests/action.released.yml`,
+  the `action.yml` of the last release. It fails on a removed or renamed input or output, a changed
+  default, or a newly required input. Each release PR copies `action.yml` over the released file.
+  A break that lands on purpose does the same, under the rule for the released spec above. The
+  check does not see which values an input accepts or what an output holds, so review those by hand.
 - **Exit codes**: the exit-code tests in `tests/cli.rs` pin `0` / `2` / `1`.
   `post_parse_usage_refusals_exit_2` covers the refusals made after the parse, and the musl
   refusals and the `verify` refusals have their own tests in `tests/fixtures.rs` and
@@ -292,7 +301,7 @@ The [Deprecations](docs/deprecations.md) page lists what to write instead.
 
 ## Reporting a compatibility regression
 
-If an upgrade within a major version breaks a documented CLI flag, config key, JSON field, or
-exit code, that is a bug. Please
+If an upgrade within a major version breaks a documented CLI flag, config key, JSON field, Action
+input or output, or exit code, that is a bug. Please
 [open an issue](https://github.com/schubydoo/scratchsmith/issues) with the failing invocation
 and the versions involved.
