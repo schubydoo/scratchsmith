@@ -133,7 +133,7 @@ scratchsmith verify ghcr.io/you/app@sha256:... \
   digests the index lists, so sign an index from sources given by digest, as
   [Multi-arch images](usage.md#multi-arch-images) explains.
 - **A private image:** `verify` reads the registry login from your Docker config, as `--push`
-  does, under the same rules (see [Usage](usage.md#supply-chain-output-smoke-run-and-size-gates)).
+  does, under the same rules (see [Usage](usage.md#registry-connections)).
 
 It exits `0` when every check passed, `1` when a check failed or could not run (for example the
 image is not found), and `2` when the command line is refused. `--format json` prints `requested`
