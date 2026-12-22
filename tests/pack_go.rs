@@ -260,6 +260,32 @@ fn one_positional_go_is_still_a_file() {
     );
 }
 
+// TASK-289 (decision-052): with one positional, a file named `go` is the program to pack.
+#[test]
+fn a_file_named_go_is_packed() {
+    let Some(fixture) = small_fixture() else {
+        return skip_required("no id binary to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture, tmp.path().join("go")).unwrap();
+    let out = scratchsmith()
+        .args(["pack", "go", "--packages", "none", "-n", "-o", "rootfs"])
+        .args(["--format", "json"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report["source"].is_null(), "{report}");
+    let entrypoint = report["entrypoint"].as_str().unwrap();
+    assert!(entrypoint.ends_with("/go"), "{entrypoint}");
+    let staged = tmp.path().join("rootfs").join(&entrypoint[1..]);
+    assert_eq!(
+        std::fs::read(staged).unwrap(),
+        std::fs::read(fixture).unwrap()
+    );
+}
+
 #[test]
 fn a_missing_go_is_a_failure_with_a_hint() {
     let out = scratchsmith()
@@ -419,33 +445,43 @@ fn module_zip(prefix: &str, files: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-// A file proxy that serves `example.com/hello@v1.0.0`: a program that prints a greeting, and
-// in `hellocgo` one that calls a C function, so it builds only with cgo on.
+// A full pseudo-version, as Go names a commit with no tag.
+const PSEUDO_VERSION: &str = "v0.0.0-20240102030405-abcdef012345";
+
+// A file proxy that serves `example.com/hello`: a program that prints a greeting, and in
+// `hellocgo` one that calls a C function, so it builds only with cgo on. The greeting imports
+// `os/user`, which links libc when cgo is on. Version v1.1.0 asks for a Go that does not exist.
 fn file_proxy(root: &Path) -> String {
-    let gomod = "module example.com/hello\n\ngo 1.21\n";
-    let main = "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hello from go\") }\n";
+    let main = "package main\n\nimport (\n\t\"fmt\"\n\t\"os/user\"\n)\n\nfunc main() {\n\t_, err := user.Current()\n\tfmt.Println(\"hello from go\", err)\n}\n";
     let cgo_main = "package main\n\n// int answer(void) { return 42; }\nimport \"C\"\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"cgo says\", C.answer()) }\n";
     let dir = root.join("example.com/hello/@v");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("list"), "v1.0.0\n").unwrap();
-    std::fs::write(
-        dir.join("v1.0.0.info"),
-        r#"{"Version":"v1.0.0","Time":"2024-01-01T00:00:00Z"}"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join("v1.0.0.mod"), gomod).unwrap();
-    std::fs::write(
-        dir.join("v1.0.0.zip"),
-        module_zip(
-            "example.com/hello@v1.0.0",
-            &[
-                ("go.mod", gomod),
-                ("main.go", main),
-                ("hellocgo/main.go", cgo_main),
-            ],
-        ),
-    )
-    .unwrap();
+    std::fs::write(dir.join("list"), "v1.0.0\nv1.1.0\n").unwrap();
+    for (version, go) in [
+        ("v1.0.0", "1.21"),
+        ("v1.1.0", "1.999.0"),
+        (PSEUDO_VERSION, "1.21"),
+    ] {
+        let gomod = &format!("module example.com/hello\n\ngo {go}\n");
+        std::fs::write(
+            dir.join(format!("{version}.info")),
+            format!(r#"{{"Version":"{version}","Time":"2024-01-02T03:04:05Z"}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{version}.mod")), gomod).unwrap();
+        std::fs::write(
+            dir.join(format!("{version}.zip")),
+            module_zip(
+                &format!("example.com/hello@{version}"),
+                &[
+                    ("go.mod", gomod),
+                    ("main.go", main),
+                    ("hellocgo/main.go", cgo_main),
+                ],
+            ),
+        )
+        .unwrap();
+    }
     format!("file://{}", root.display())
 }
 
@@ -468,6 +504,11 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     // so the pack never runs it.
     let path = fake_tools(tmp.path(), &[("syft", &syft), ("ldconfig", "exit 1")]);
     let sbom = tmp.path().join("sbom.json");
+    let foreign = if cfg!(target_arch = "x86_64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
     let out = scratchsmith()
         .args(["pack", "go", "example.com/hello@v1.0.0", "-n", "-o"])
         .arg(&out_dir)
@@ -480,6 +521,7 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         .env("GOMODCACHE", &modcache)
         .env("GOFLAGS", "-tags=ignored")
         .env("CGO_ENABLED", "1")
+        .env("GOARCH", foreign)
         .output()
         .unwrap();
     // Go keeps its module cache read-only; clear it so the temporary directory can go.
@@ -491,8 +533,14 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     assert!(out.status.success(), "{}", stderr(&out));
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["entrypoint"], "/usr/local/bin/hello");
-    assert!(out_dir.join("usr/local/bin/hello").is_file());
+    let built = out_dir.join("usr/local/bin/hello");
+    assert!(built.is_file());
     assert!(!out_dir.join("etc/ld.so.cache").exists());
+    // TASK-289: static although `os/user` links libc with cgo on, and for this host: e_machine
+    // is at offset 18, as in this test's own program.
+    assert!(report["interpreter"].is_null(), "{report}");
+    let machine = |path: &Path| std::fs::read(path).unwrap()[18..20].to_vec();
+    assert_eq!(machine(&built), machine(&std::env::current_exe().unwrap()));
     let source = &report["source"];
     assert_eq!(source["ecosystem"], "go");
     assert_eq!(source["spec"], "example.com/hello@v1.0.0");
@@ -505,6 +553,7 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
     for said in [
         "GOFLAGS=-tags=ignored is ignored",
         "CGO_ENABLED=1 is ignored",
+        &format!("GOARCH={foreign} is ignored"),
         "checksum database did not check example.com/hello@v1.0.0",
     ] {
         assert!(warnings.contains(said), "{said}: {warnings}");
@@ -521,6 +570,90 @@ fn builds_a_module_and_packs_it_at_a_fixed_path() {
         syft_args.contains("--source-name\nexample.com/hello\n--source-version\nv1.0.0"),
         "{syft_args}"
     );
+}
+
+// TASK-289: a full pseudo-version names a commit exactly, so it builds and packs.
+#[test]
+fn a_full_pseudo_version_is_packed() {
+    let out = pack_hello(PSEUDO_VERSION, "local");
+    let Some(out) = out else { return };
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["entrypoint"], "/usr/local/bin/hello");
+    assert_eq!(report["source"]["version"], PSEUDO_VERSION);
+}
+
+// TASK-289: a go.mod that asks for a newer Go fails. It downloads no toolchain, although the
+// environment allows it.
+#[test]
+fn a_module_that_needs_a_newer_go_is_refused_by_the_local_toolchain() {
+    let Some(out) = pack_hello("v1.1.0", "auto") else {
+        return;
+    };
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let said = stderr(&out);
+    assert!(
+        said.contains("requires go >= 1.999.0") && said.contains("GOTOOLCHAIN=local"),
+        "{said}"
+    );
+}
+
+// `pack go example.com/hello@<version>` from the file proxy, with `GOTOOLCHAIN` set to
+// `toolchain`. `None` when the host has no Go, after the skip report.
+fn pack_hello(version: &str, toolchain: &str) -> Option<Output> {
+    if !tool_available_go() {
+        skip_required("no go to build a module with");
+        return None;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let modcache = tmp.path().join("modcache");
+    let out = scratchsmith()
+        .args(["pack", "go", &format!("example.com/hello@{version}")])
+        .args(["--format", "json", "-n", "-o"])
+        .arg(tmp.path().join("rootfs"))
+        .env("GOPROXY", file_proxy(&tmp.path().join("proxy")))
+        .env("GOSUMDB", "off")
+        .env("GOMODCACHE", &modcache)
+        .env("GOTOOLCHAIN", toolchain)
+        .output()
+        .unwrap();
+    // Go keeps its module cache read-only; clear it so the temporary directory can go.
+    let _ = Command::new("go")
+        .args(["clean", "-modcache"])
+        .env("GOMODCACHE", &modcache)
+        .status();
+    Some(out)
+}
+
+// TASK-289: `--cgo` on a musl host that is not amd64 would build a musl program scratchsmith
+// cannot pack. Fake tools stand in for that host's Go and C compiler.
+#[test]
+fn cgo_on_a_musl_host_that_is_not_amd64_exits_1_before_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ran = tmp.path().join("ran");
+    let go = format!(
+        "case \"$1\" in\n\
+         env) echo '{{\"GOHOSTOS\":\"linux\",\"GOHOSTARCH\":\"arm64\",\"CC\":\"alpine-cc -O2\"}}' ;;\n\
+         *) echo \"$1\" >> {} ; exit 1 ;;\n\
+         esac",
+        ran.display()
+    );
+    let path = fake_tools(
+        tmp.path(),
+        &[("go", &go), ("alpine-cc", "echo aarch64-alpine-linux-musl")],
+    );
+    let out = scratchsmith()
+        .args(["pack", "go", "example.com/m@v1.0.0", "--cgo"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("on this arm64 host builds a musl program"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!ran.exists(), "go ran past `go env`");
 }
 
 #[test]

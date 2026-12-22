@@ -183,12 +183,13 @@ struct Scenario {
     // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
     // the root, or a loop. The resolver must read every one inside the root.
     links: Vec<Link>,
-    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, and a
-    // `Vec`, so an input from before this field still decodes to the same graph.
+    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, so an
+    // input from before this field still decodes to the same files, facts and links. Its left-over
+    // bytes can add names.
     origin_names: Vec<OriginName>,
 }
 
-// `ORIGIN_DIRS[dir]` and the file name of a placed library, so that the name can resolve.
+// `ORIGIN_DIRS[dir]` and the file name of a placed library.
 #[derive(Arbitrary, Debug)]
 struct OriginName {
     dir: u8,
@@ -196,6 +197,9 @@ struct OriginName {
     include: bool,
 }
 
+// The binary is in `/app`. As glibc's loader expands them, the second and the third can name a
+// placed library. The first and the last cannot, because none is placed in `/app` itself or in a
+// `lib` directory below it.
 const ORIGIN_DIRS: [&str; 4] = [
     "$ORIGIN/",
     "$ORIGIN/libs/",
@@ -429,10 +433,10 @@ fuzz_target!(|scn: Scenario| {
     // a raw newline or escape would let the input forge a line of scratchsmith's own output.
     // The unit test checks one input; this checks every one the engine finds.
     //
-    // What this really exercises is the search-path entry in the `$PLATFORM` error, which is
-    // an arbitrary `String`. A FILE NAME is not exercised: every name here passes `safe_name`,
-    // so the escaping of paths rests on the unit tests alone. Only that one error is checked,
-    // because it is the one that quotes a search-path entry.
+    // Of the errors, only the `$PLATFORM` one is checked, because it is the one that quotes a
+    // search-path entry, an arbitrary `String`. The names of the files here all pass `safe_name`,
+    // so an error or a hint that names a real file has nothing to escape. The missing-library
+    // text below also quotes paths, built from an arbitrary DT_NEEDED string.
     //
     // `is_control` is the Cc category only. The line and paragraph separators and the
     // bidirectional overrides are not in it, and each one also breaks or reverses a line.

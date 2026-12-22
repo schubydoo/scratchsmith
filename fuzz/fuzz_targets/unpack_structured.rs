@@ -17,8 +17,9 @@
 //! break a line of output. A run that succeeds must have extracted every entry it was given, and
 //! must have been given no sparse or `..` entry, no bytes after a layer's end and no second
 //! `index.json`. A pick with a platform must apply the one image that matches it, and fail when none
-//! or several do. Some inputs go through a pipe, so `read_archive` also takes its pipe path: the
-//! blob spool, and a layer read back from it.
+//! or several do. When that one is the first image, any error passes, and after a success only the
+//! number of files is compared. Some inputs go through a pipe, so `read_archive` also takes its pipe
+//! path: the blob spool, and a layer read back from it.
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
@@ -58,8 +59,9 @@ struct Spec {
     // A platform for the applied manifest and a second descriptor after it, so unpack warns
     // about the one it skips. The warning quotes this text, so it must stay on one line.
     platform: Option<String>,
-    // Also unpack with `--platform` (`unpack::run_for`): the index's own platform when it
-    // parses as one, else `linux/amd64`, so both the match and the refusal run.
+    // Also unpack with `--platform` (`unpack::run_for`): the platform of the last image in
+    // `images` when it parses as one, else the first descriptor's, else `linux/amd64`, so both
+    // the match and the refusal run.
     select: bool,
     // Feed the archive through a pipe, not a file, so the blobs go to the spool.
     piped: bool,

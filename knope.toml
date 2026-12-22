@@ -88,6 +88,11 @@ command = "cargo update --workspace" # resync Cargo.lock to the bumped version
 type = "Command"
 command = "cp tests/scratchsmith.usage.kdl tests/scratchsmith.released.usage.kdl"
 
+# The same for the inputs and outputs of the GitHub Action (scripts/check_action_contract.py).
+[[workflows.steps]]
+type = "Command"
+command = "cp action.yml tests/action.released.yml"
+
 [[workflows.steps]]
 type = "Command"
 command = 'git commit -am "chore: prepare release $version"'

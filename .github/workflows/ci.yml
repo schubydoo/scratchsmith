@@ -628,7 +628,7 @@ jobs:
     name: fuzz harness check
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 10 # slowest of 12 green runs ~35s; 10-minute floor
+    timeout-minutes: 10 # the 10-minute floor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -673,6 +673,8 @@ jobs:
     # short, choice or subcommand, a changed default, a newly required flag, a new conflict, or
     # a flag that is no longer global. It cannot see clap `requires` rules or a default set in
     # code. cli_surface.rs misses those too, so review them by hand.
+    # scripts/check_action_contract.py does the same for the inputs and outputs of action.yml,
+    # with tests/action.released.yml as the baseline (TASK-651).
     name: usage diff (CLI contract)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -712,10 +714,11 @@ jobs:
       # as a planned major-release removal or a security-exception refusal (COMPATIBILITY.md), or
       # as a usage version bump (CONTRIBUTING.md). A change on any PR but the release PR gets a
       # warning, not a failure, so that review sees it. On the release PR the two specs must be
-      # equal: a release-pinned PR is not refreshed by later merges, so a CLI change merged after
-      # it would leave the next baseline stale. This relies on the main ruleset's strict
-      # required-status-checks policy: the release PR must be up to date with main before it
-      # merges, so this check runs again after each later merge.
+      # equal, and so must the inputs and outputs of the two action files: a release-pinned PR is
+      # not refreshed by later merges, so a contract change merged after it would leave the next
+      # baseline stale. This relies on the main ruleset's strict required-status-checks policy:
+      # the release PR must be up to date with main before it merges, so this check runs again
+      # after each later merge.
       - name: Check the baseline
         if: github.event_name == 'pull_request'
         env:
@@ -726,16 +729,24 @@ jobs:
           set -euo pipefail
           released=tests/scratchsmith.released.usage.kdl
           current=tests/scratchsmith.usage.kdl
+          released_action=tests/action.released.yml
           if [ "$HEAD_REF" = release ] && [ "$HEAD_REPO" = "$REPO" ]; then
-            if ! cmp -s "$released" "$current"; then
-              echo "::error::On the release PR, $released must equal $current. A CLI change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
+            # Both print what is wrong. Exit 1 is a difference, and 2 a file that cannot be read.
+            usage=0
+            action=0
+            cmp "$released" "$current" || usage=$?
+            python3 scripts/check_action_contract.py --release || action=$?
+            if [ "$usage" -eq 1 ] || [ "$action" -eq 1 ]; then
+              echo "::error::On the release PR, $released must equal $current, and $released_action must have the inputs and outputs of action.yml. A contract change reached main after this PR was prepared. Re-dispatch prepare-release (knope-prepare.yml) to refresh the PR. If the PR has the release-pinned label, set the same override_version again, or the release can get a lower version."
+            fi
+            if [ "$usage" -ne 0 ] || [ "$action" -ne 0 ]; then
               exit 1
             fi
-            echo "release PR: the released spec equals the current spec"
+            echo "release PR: the baselines equal the current contract"
             exit 0
           fi
-          if ! git diff --quiet HEAD^1 HEAD -- "$released"; then
-            echo "::warning::This PR changes $released, the baseline of the CLI contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines it. See COMPATIBILITY.md and CONTRIBUTING.md."
+          if ! git diff --quiet HEAD^1 HEAD -- "$released" "$released_action"; then
+            echo "::warning::This PR changes $released or $released_action, a baseline of the contract. Only the release PR, a reviewed major-release removal, a security-exception refusal or a usage version bump re-baselines one. See COMPATIBILITY.md and CONTRIBUTING.md."
           fi
       - name: Diff the CLI spec against the last release
         run: |
@@ -746,6 +757,15 @@ jobs:
             echo "::error::This PR breaks the CLI contract of the last release (the list above). Restore the old surface, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md: keep the old surface working and warn on stderr until the next major."
           elif [ "$rc" -ne 0 ]; then
             echo "::error::usage diff failed with exit $rc on tests/scratchsmith.released.usage.kdl or tests/scratchsmith.usage.kdl. A spec that does not parse is not a contract change. Regenerate tests/scratchsmith.usage.kdl with BLESS=1 cargo test --test usage_spec, and restore tests/scratchsmith.released.usage.kdl from main."
+          fi
+          exit "$rc"
+      - name: Compare the action's inputs and outputs with the last release
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 scripts/check_action_contract.py || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::This PR breaks the contract of the GitHub Action (the list above). Restore the old input or output, or make it a deliberate major change with the deprecation cycle in COMPATIBILITY.md."
           fi
           exit "$rc"
 
