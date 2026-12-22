@@ -11,7 +11,8 @@ name: Release binaries (SLSA Build L3)
 # steps to these jobs, so the provenance describes this recipe and nothing else. Only the
 # attest job holds an OIDC token. That isolation is Build L3. Verify it with:
 #   gh attestation verify <tarball> --repo schubydoo/scratchsmith \
-#     --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml
+#     --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
+#     --source-ref refs/heads/main
 #
 # This replaces slsa-github-generator for TASK-069: the generator must be referenced by tag and
 # fails when pinned by SHA, and this repo SHA-pins every action. Here every action stays
@@ -184,8 +185,9 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: release/checksums.txt
-      # Fail closed: check the bundle the way a user will, signer workflow included, so a
-      # provenance that does not name this file as its signer never reaches a release.
+      # Fail closed: check the bundle the way a user will, signer workflow and branch included, so
+      # a provenance that does not name this file as its signer never reaches a release. The
+      # merged release PR and the manual run both have the ref of main.
       - name: Verify the provenance names this workflow as its signer
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
@@ -197,7 +199,8 @@ jobs:
           for f in release/scratchsmith-*.tar.gz release/scratchsmith-*.cdx.json; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
               --bundle release/scratchsmith.intoto.jsonl \
-              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release-binaries.yml"
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release-binaries.yml" \
+              --source-ref refs/heads/main
           done
       - name: Upload the attested set
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

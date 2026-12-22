@@ -21,16 +21,18 @@ workflow, `release-binaries.yml`, which signs the provenance with its own identi
 workflow that calls it can't add steps to its jobs. `--signer-workflow` checks for that identity, so
 a provenance signed by any other workflow in the repository fails the check. v2.2.0 is the first
 release built this way. v2.1.0 and older carry Build Level 2 provenance, signed by
-`knope-release.yml`. For those, leave out `--signer-workflow`.
+`knope-release.yml`. For those, leave out `--signer-workflow`. `--source-ref` accepts only a run on
+the `main` branch, where every release is built, so keep it for every version.
 
 The Build Level 3 provenance covers the tarballs and the SBOM, not the GHCR image. The image packs
 the same release binaries. It carries its own cosign signature, which the `cosign verify` command
 below checks, and BuildKit provenance and SBOM attestations in the registry, which are not Level 3.
 
 ```sh
-# SLSA Build L3 provenance — the simplest, ref-agnostic check
+# SLSA Build L3 provenance, from the release workflow on main
 gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith \
-  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml
+  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
+  --source-ref refs/heads/main
 
 # Checksums signature (one cosign signature covers every tarball through its hash)
 cosign verify-blob checksums.txt \
@@ -67,7 +69,8 @@ of fetching it from GitHub, pass it with `--bundle`:
 ```sh
 gh attestation verify scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith \
   --bundle scratchsmith.intoto.jsonl \
-  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml
+  --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
+  --source-ref refs/heads/main
 ```
 
 `gh` still fetches Sigstore's trusted root. For a machine with no network, save it first on one
@@ -106,7 +109,8 @@ OIDC identity of whoever ran `--sign`. Verify with the identity and issuer of th
 For a terminal login with another provider, the identity is still your email, and the issuer is
 that provider's. Sigstore's [verification cheat sheet](https://docs.sigstore.dev/quickstart/verification-cheat-sheet/)
 lists them. In CI, `--certificate-identity-regexp` lets one check hold for every branch or tag
-of the workflow.
+of the workflow. To accept only one branch, end the pattern with its ref, such as
+`@refs/heads/main$`.
 
 ### With `scratchsmith verify`
 

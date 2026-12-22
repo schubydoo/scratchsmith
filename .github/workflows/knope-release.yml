@@ -25,7 +25,8 @@ name: Knope Release
 #
 # Verifying a published release asset:
 #   gh attestation verify <tarball> --repo schubydoo/scratchsmith \
-#     --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml   # SLSA L3 provenance (primary)
+#     --signer-workflow schubydoo/scratchsmith/.github/workflows/release-binaries.yml \
+#     --source-ref refs/heads/main                                   # SLSA L3 provenance (primary)
 #   sha256sum -c checksums.txt                                       # tarball + SBOM hashes
 # The CycloneDX SBOM (scratchsmith-vX.Y.Z.cdx.json) is listed in checksums.txt, so
 # the cosign signature + SLSA provenance over checksums.txt cover it transitively.
