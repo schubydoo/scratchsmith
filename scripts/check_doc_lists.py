@@ -115,8 +115,9 @@ def proc_helpers() -> None:
 def skips() -> None:
     spans = re.findall(r"`([^`\n]+)`", section("CONTRIBUTING.md", "Development setup"))
     listed = {word.partition(".so")[0] for word in re.findall(r"[\w.+-]+", " ".join(spans))}
-    call = r'\b(?:skip_required|skip_optional|required!|optional!)\([^;]*?"([^"]+)"\s*,?\s*\)'
-    tool = r"\b(?:no|needs) ([a-z][\w+-]+)(?=$|,| or | to )|([a-z][\w+-]+) is not installed"
+    call = r'\b(?:skip_required|skip_optional|required!|optional!)\([^;]*?"([^"]* [^"]*)"\s*,?\s*\)'
+    needs = r"\b(?:no|needs)(?: versioned)?(?: host)? ([a-z][\w+-]+)(?=$|,| or | to )"
+    tool = needs + r"|([a-z][\w+-]+) is not installed"
     for path in sorted([*(ROOT / "src").rglob("*.rs"), *(ROOT / "tests").rglob("*.rs")]):
         for reason in sorted(set(re.findall(call, path.read_text("utf-8")))):
             for name in map("".join, re.findall(tool, reason)):
