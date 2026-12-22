@@ -56,10 +56,16 @@ any `vX.Y.Z` release tag instead, with
 To also tie the signature to the commit that the tag names, add `--certificate-github-workflow-sha "$sha"`, with
 `sha=$(gh api repos/schubydoo/scratchsmith/commits/v<ver> --jq .sha)`.
 
+### The toolbox image
+
+The toolbox images are signed by the same workflow, under the same identity. For `:<ver>-toolbox`, keep the identity at
+`refs/tags/v<ver>`, with the bare version and no `-toolbox`. For `:toolbox` and `:X.Y-toolbox`,
+use the `vX.Y.Z` pattern above. Like `:latest`, they move only for a `vX.Y.Z` release.
+
 ### Check that a file belongs to the release
 
 GitHub signs the list of files of each release. To compare a downloaded file with that list, run
-this command, which needs `gh` 2.81.0 or newer:
+this command, which needs `gh` 2.83.0 or newer, signed in:
 
 ```sh
 gh release verify-asset v<ver> scratchsmith-v<ver>-linux-amd64.tar.gz --repo schubydoo/scratchsmith
@@ -67,12 +73,6 @@ gh release verify-asset v<ver> scratchsmith-v<ver>-linux-amd64.tar.gz --repo sch
 
 It shows that the file is in the release, not who built it. So run it in addition to
 `gh attestation verify`, not in its place.
-
-### The toolbox image
-
-The toolbox images are signed by the same workflow, under the same identity. For `:<ver>-toolbox`, keep the identity at
-`refs/tags/v<ver>`, with the bare version and no `-toolbox`. For `:toolbox` and `:X.Y-toolbox`,
-use the `vX.Y.Z` pattern above. Like `:latest`, they move only for a `vX.Y.Z` release.
 
 ### Verifying from the bundle
 
