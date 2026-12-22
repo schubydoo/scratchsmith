@@ -16,7 +16,7 @@ name: Packaging manifest bump
 # no-op, so deleting or renaming the formula never fails a release.
 #
 # Trust root: checksums.txt is cosign-verified against checksums.txt.sigstore.json
-# (keyless, bound to knope-release.yml) BEFORE the script trusts it.
+# (keyless, bound to knope-release.yml on main) BEFORE the script trusts it.
 on:
   release:
     types: [published]

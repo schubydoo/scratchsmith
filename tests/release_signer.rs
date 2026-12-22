@@ -17,13 +17,15 @@ const PLACES: [(&str, usize); 5] = [
 const SIGNER: &str =
     "https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main";
 
-const OTHERS: [&str; 6] = [
+const OTHERS: [&str; 8] = [
     "https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/heads/other",
     "https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main-2",
     "https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/tags/main",
     "https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/pull/1/merge",
     "https://github.com/schubydoo/scratchsmith/.github/workflows/release.yml@refs/heads/main",
     "https://github.com/someone/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main",
+    "https://evil.example/?https://github.com/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main",
+    "https://githubXcom/schubydoo/scratchsmith/.github/workflows/knope-release.yml@refs/heads/main",
 ];
 
 // Bash expands the argument as the file quotes it, so a `$` that the shell would eat shows too.

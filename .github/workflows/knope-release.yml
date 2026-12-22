@@ -70,8 +70,8 @@ jobs:
     uses: $/.github/workflows/release-binaries.yml
     with:
       # The squash commit that landed on main carries the bumped Cargo.toml, so its
-      # `version` names the tarballs (not github.ref_name, which is `main`/the PR
-      # merge ref here, never the tag).
+      # `version` names the tarballs (not github.ref_name, which is `main`
+      # here, never the tag).
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
   # Sign the checksums, stage every asset fail-closed, then publish via knope.
