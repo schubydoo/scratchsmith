@@ -1392,9 +1392,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 // pass may come with warnings for standard error. One is for an exit code 1 that nerdctl gave no
 // clear answer about. The others are deprecations: an exit code 125 from a container that the
 // engine does not say has started, or a gap the pack already warned of (`will_not_start`), fails
-// the pack only in 3.0 (decision with TASK-346 F27). Both passed before
-// 2.6.0, and a gap in an --add-binary file the program never runs leaves a working image, so
-// failing either in a minor would break a pack that works.
+// the pack only in 3.0 (decision with TASK-346 F27). Both passed before 2.6.0, and a gap in an
+// --add-binary file the program never runs leaves a working image, so failing either in a minor
+// would break a pack that works.
 fn smoke_verdict(
     outcome: &smoke::SmokeOutcome,
     platform: Option<&str>,

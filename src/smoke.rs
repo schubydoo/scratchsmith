@@ -156,6 +156,7 @@ pub fn smoke_run(
     let mut outcome = run_bounded(cmd, limit, SMOKE_GRACE, stop)
         .with_context(|| format!("running {} run for the smoke test", runtime.binary()))?;
     // nerdctl exits 1 when it cannot run the image, where docker and podman exit 125 (TASK-746).
+    // Docker also exits 1 when its daemon does not answer (TASK-762).
     if outcome.code == Some(125) || (runtime == Runtime::Nerdctl && outcome.code == Some(1)) {
         outcome.engine_says_started = Some(container.started(&outcome.stderr));
     }
