@@ -165,51 +165,83 @@ jobs:
           git add .changeset/ 2>/dev/null || true
           fragment="$(git diff --cached --name-only -- .changeset/)"
           git commit -m "$title"
+          auto_merge="$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")"
+          # One API call sets the title and the body, so a PR body with the marker of this
+          # tree proves that a run set both for it.
+          marker="<!-- rustsec-autofix tree $(git rev-parse 'HEAD^{tree}') -->"
+          printf '\n%s\n' "$marker" >> "$RUNNER_TEMP/rustsec/body.md"
+          head="$(git rev-parse HEAD)"
+          text_done=false
+          labeled=unknown
+          keep_auto=false
           # Each run makes a new commit, so its SHA changes even when the files do not. A
-          # push of the same tree would start a full CI run on the open PR for nothing. Leave
-          # auto-merge as it is: a person may have turned it on after a review of this tree.
+          # push of the same tree would start a full CI run on the open PR for nothing. Only
+          # repair what an earlier run failed to set after its push (TASK-730). An edit of a
+          # PR that is right would start checks for nothing too.
           if [ -n "$existing" ] && [ -n "$remote_head" ] && git diff --quiet "$remote_head" HEAD; then
             echo "PR $existing already has these lockfiles. Nothing to push."
-            exit 0
+            head="$remote_head"
+            view="$(gh pr view --repo "$GITHUB_REPOSITORY" "$existing" --json body,labels,autoMergeRequest)"
+            # With the marker there, any other difference in the text is a person's edit: keep it.
+            text_done="$(jq --arg marker "$marker" '.body | contains($marker)' <<<"$view")"
+            labeled="$(jq 'any(.labels[]; .name == "no-changelog")' <<<"$view")"
+            # Never turn auto-merge off here: a person may have turned it on after a review of
+            # this tree. Turn it on only if the last one to turn it off, if any, was the bot.
+            keep_auto=true
+            if [ "$auto_merge" = true ] && [ "$(jq '.autoMergeRequest == null' <<<"$view")" = true ]; then
+              disabled_by="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$existing/events" \
+                --jq '.[] | select(.event == "auto_merge_disabled") | .actor.login // "unknown"' | tail -n 1)"
+              if [ -z "$disabled_by" ] || [ "$disabled_by" = "${bot%@*}" ]; then
+                keep_auto=false
+              else
+                echo "::notice::$disabled_by turned auto-merge off on PR $existing, so it waits for a person to merge it."
+              fi
+            fi
+          else
+            # A yank-driven update never auto-merges: a crate's publisher can yank a version
+            # at will, and so pick when this job moves the lockfile onto a release no one has
+            # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships.
+            # Turn auto-merge off before the push, so that a failure here pushes nothing. After
+            # a push, the next run would find the same tree and leave auto-merge on.
+            if [ -n "$existing" ] && [ "$auto_merge" != true ]; then
+              disable_auto_merge
+            fi
+            git push --force-with-lease="$lease" "$remote" "HEAD:${branch}"
           fi
-          # A yank-driven update never auto-merges: a crate's publisher can yank a version
-          # at will, and so pick when this job moves the lockfile onto a release no one has
-          # read (TASK-320). Nor does a fuzz-only fix, which can move a crate that ships.
-          # Turn auto-merge off before the push, so that a failure here pushes nothing. After
-          # a push, the next run would stop at the check above and never get here.
-          auto_merge="$(jq -r '.auto_merge' "$RUNNER_TEMP/rustsec/summary.json")"
-          if [ -n "$existing" ] && [ "$auto_merge" != true ]; then
-            disable_auto_merge
-          fi
-          git push --force-with-lease="$lease" "$remote" "HEAD:${branch}"
           if [ -z "$existing" ]; then
             url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
               --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md")"
             pr="${url##*/}"
           else
             pr="$existing"
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" \
-              --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md"
+            if [ "$text_done" != true ]; then
+              gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" \
+                --title "$title" --body-file "$RUNNER_TEMP/rustsec/body.md"
+            fi
           fi
           # The changeset check wants a fragment or the label. A label failure must not stop
           # the step, but it must show as an annotation.
           if [ -n "$fragment" ]; then
-            gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --remove-label no-changelog ||
+            [ "$labeled" = false ] ||
+              gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --remove-label no-changelog ||
               echo "::warning::could not remove the no-changelog label from PR $pr"
-          else
+          elif [ "$labeled" != true ]; then
             gh pr edit --repo "$GITHUB_REPOSITORY" "$pr" --add-label no-changelog ||
               echo "::warning::could not add the no-changelog label to PR $pr"
+          fi
+          if [ "$keep_auto" = true ]; then
+            exit 0
           fi
           if [ "$auto_merge" != true ]; then
             echo "::notice::PR $pr fixes only yanked or fuzz-only crates, so it waits for a person to merge it."
             exit 0
           fi
           # An advisory fix: lockfile-only and semver-compatible, so it lands once every
-          # required check passes. Best-effort: a failure leaves a manual merge.
+          # required check passes. Best-effort: after a failure, the next run tries again.
           # --match-head-commit: auto-merge only the commit that this job pushed.
           if ! gh pr merge --repo "$GITHUB_REPOSITORY" "$pr" --auto --squash \
-            --match-head-commit "$(git rev-parse HEAD)"; then
-            echo "::warning::could not enable auto-merge on $branch — merge it manually."
+            --match-head-commit "$head"; then
+            echo "::warning::could not enable auto-merge on PR $pr. The next run tries again, or merge it manually."
           fi
       - name: Fail on advisories or yanks still in the lockfiles
         # Report even if the PR step failed: this list is the signal a person must see.
