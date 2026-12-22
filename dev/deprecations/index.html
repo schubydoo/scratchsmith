@@ -597,6 +597,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --oci-archive path such as /dev/fd/3 in GitHub Actions: the archive skips the check
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1463,6 +1474,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An --oci-archive path such as /dev/fd/3 in GitHub Actions: the archive skips the check
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2145,6 +2167,12 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td>The default entrypoint becomes the path you name, not the real path</td>
 <td><code>--entrypoint</code> with the real path, such as <code>--entrypoint /bin/busybox</code>, to keep the 2.x result</td>
 </tr>
+<tr>
+<td><a href="#oci-archive-other-path">An <code>--oci-archive</code> path such as <code>/dev/fd/3</code> after <code>3&gt;&amp;1</code></a>, in GitHub Actions, that leads to standard output or standard error, when that stream is not a file or <code>/dev/null</code></td>
+<td>2.7.0</td>
+<td>Checked as <code>/dev/stdout</code> is, so text that the runner reads as a workflow command fails the pack</td>
+<td>A file path</td>
+</tr>
 </tbody>
 </table>
 <p>Each row has a section below that explains the problem with the input.</p>
@@ -2228,6 +2256,17 @@ and has the rules of the warning.</p>
 <li>To get the 3.0 result now, set <code>--symlinks copy-unsafe --entrypoint /usr/bin/id</code>.</li>
 </ul>
 <p>Either one stops the warning.</p>
+</details>
+<details id="oci-archive-other-path">
+<summary>
+<h3 id="an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check">An <code>--oci-archive</code> path such as <code>/dev/fd/3</code> in GitHub Actions: the archive skips the check<a class="headerlink" href="#an-oci-archive-path-such-as-devfd3-in-github-actions-the-archive-skips-the-check" title="Permanent link">&para;</a></h3>
+</summary>
+<p>In GitHub Actions, scratchsmith checks an archive that it writes to <code>/dev/stdout</code> or <code>/dev/stderr</code>
+(see <a href="../usage/#an-archive-on-a-stream-in-github-actions">An archive on a stream in GitHub Actions</a>).
+After <code>3&gt;&amp;1</code>, <code>/dev/fd/3</code> leads to the same stream but skips that check. If the stream is the
+runner's log, a workflow command in the archive, for example in a label, acts on the job. Until 3.0,
+the pack writes the archive as before, and then prints the warning on standard error. After <code>3&gt;&amp;2</code>,
+that is the same stream, so it holds the archive and then the warning.</p>
 </details>
 <p><a id="tolerances-ending-in-20"></a></p>
 <h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>
@@ -2694,13 +2733,13 @@ the filter changes, and the pack fails with exit <code>1</code>. No working imag
 2.6.0 to 2.6.4, the filter changed that text, so such an archive was always broken. Releases before
 2.6.0 had no filter, so they wrote the exact archive, and a workflow command in it acted on the job.
 So in GitHub Actions, an archive on a pipe suits only a very small image.</p>
-<p>Before an archive to any stream but <code>/dev/null</code>, the filter writes out the text that came before it.
-A process that scratchsmith started can still hold the stream open. The filter can then get text
-from that process, or get no text and write none for 5 seconds. Then the pack warns and writes the
-archive. If that process writes to the stream while the archive goes out, the pack fails with exit
-<code>1</code>. Otherwise it exits <code>0</code>. In every earlier release, such text went into the middle of the
-archive, so that archive was always broken too. In GitHub Actions, the dependable choice is a file
-path for <code>--oci-archive</code>.</p>
+<p>Before an archive at a path that opens the filter's pipe, the filter writes out the text that came
+before it, unless the stream goes to <code>/dev/null</code>. A process that scratchsmith started can still hold
+the stream open. The filter can then get text from that process, or get no text and write none for 5
+seconds. Then the pack warns and writes the archive. If that process writes to the stream while the
+archive goes out, the pack fails with exit <code>1</code>. Otherwise it exits <code>0</code>. From 2.6.0 to 2.6.4, such
+text went into the middle of the archive, so that archive was always broken too. In GitHub Actions,
+the dependable choice is a file path for <code>--oci-archive</code>.</p>
 </details>
 <h3 id="a-registry-login">A registry login<a class="headerlink" href="#a-registry-login" title="Permanent link">&para;</a></h3>
 <p>These cases are about where <code>--push</code>, <code>index</code> and <code>verify</code> send a login from the Docker config. A

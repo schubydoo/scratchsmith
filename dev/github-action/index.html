@@ -844,6 +844,9 @@ pre-release <code>v2.2.0-rc.1</code>. So if you
 pin a commit SHA, also set <code>version:</code> to the matching release (for example <code>version: v2.2.0</code>).
 Otherwise a SHA pin, or a branch, downloads the latest release.</p>
 <h2 id="inputs">Inputs<a class="headerlink" href="#inputs" title="Permanent link">&para;</a></h2>
+<p>From v2.7, the inputs and outputs change only additively within a major version.
+<a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
+rule and its exceptions.</p>
 <p>Most inputs map to the <code>pack</code> flag of the same name. See <a href="../configuration/">Configuration</a> for what
 each does, and <a href="../usage/">Usage</a> for the equivalent command-line recipes. A few inputs are
 action-specific:</p>
