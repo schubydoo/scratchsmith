@@ -9,6 +9,8 @@ name: Docs
 #     opt-in via the selector and carries a version-warning banner.
 # After each deploy it also writes a redirect page at the site root for every page of `latest`
 # (mike/page-redirect.html), so a link with no version, such as /scratchsmith/usage/, still works.
+# The build writes llms.txt into each version (scripts/llms_txt.py). The same step copies the one of
+# `latest` to the site root, with links to `latest`.
 # Pull requests only build with --strict (link/config validation), never deploy.
 #
 # NOTE: action refs are pinned to full commit SHAs (repo Actions policy +
@@ -37,6 +39,7 @@ on:
       - overrides/**
       - mike/**
       - mkdocs.yml
+      - scripts/llms_txt.py
       - .github/workflows/docs.yml
   workflow_dispatch:
     inputs:
@@ -71,6 +74,13 @@ jobs:
           python-version: "3.x"
       - run: pip install --require-hashes -r docs/requirements.txt
       - run: mkdocs build --strict
+      - name: Check that llms.txt lists exactly the built pages
+        run: |
+          set -euo pipefail
+          base=https://schubydoo.github.io/scratchsmith/
+          diff <(sed -nE "s#^- \[.*\]\($base([^)]*)\).*#\1index.html#p" site/llms.txt | sort) \
+            <(cd site && find . -name index.html -printf '%P\n' | sort) \
+            || { echo "::error::llms.txt (<) and the built pages (>) differ"; exit 1; }
 
   deploy:
     name: deploy (mike)
@@ -142,7 +152,7 @@ jobs:
             # users see by default; the version-warning banner flags `dev`.
             mike deploy --push --update-aliases dev
           fi
-      - name: Redirect links with no version to latest
+      - name: Update the redirects and llms.txt at the site root
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -181,10 +191,16 @@ jobs:
               rm "$path"
             fi
           done
+          # `latest` has no llms.txt while it points to a release from before the file existed.
+          rm -f "$pages/llms.txt"
+          if [ -f "$pages/latest/llms.txt" ]; then
+            sed -E 's#(\]\(https://schubydoo\.github\.io/scratchsmith/)[0-9]+\.[0-9]+/#\1latest/#' \
+              "$pages/latest/llms.txt" > "$pages/llms.txt"
+          fi
           git -C "$pages" add -A
           if git -C "$pages" diff --cached --quiet; then
-            echo "The redirects are up to date."
+            echo "The redirects and llms.txt are up to date."
             exit 0
           fi
-          git -C "$pages" commit -m "Redirect links with no version to latest"
+          git -C "$pages" commit -m "Update the redirects and llms.txt from latest"
           git -C "$pages" push origin HEAD:gh-pages
