@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-// Fuzz the symbol-version read behind the glibc version warning: arbitrary bytes -> the
+// Fuzz the symbol-version read behind the library version warning: arbitrary bytes -> the
 // DT_VERNEED and DT_VERDEF names. A malformed version section must return an error, never
 // panic, and every name it yields must order or refuse without panicking.
 fuzz_target!(|data: &[u8]| {

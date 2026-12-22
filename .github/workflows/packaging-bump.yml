@@ -16,7 +16,7 @@ name: Packaging manifest bump
 # no-op, so deleting or renaming the formula never fails a release.
 #
 # Trust root: checksums.txt is cosign-verified against checksums.txt.sigstore.json
-# (keyless, bound to knope-release.yml) BEFORE the script trusts it.
+# (keyless, bound to knope-release.yml on main) BEFORE the script trusts it.
 on:
   release:
     types: [published]
@@ -107,7 +107,7 @@ jobs:
           # Authenticity before trust: verify the keyless signature over checksums.txt.
           cosign verify-blob "${tmp}/checksums.txt" \
             --bundle "${tmp}/checksums.txt.sigstore.json" \
-            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@" \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           python3 scripts/bump_packaging.py "$VERSION" "${tmp}/checksums.txt"
       - name: Open (or update) the auto-merging bump PR

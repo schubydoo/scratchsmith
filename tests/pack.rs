@@ -944,7 +944,7 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
 // and a `ca-certificates` package in the base image. A move to a release that changes one
 // of those fails in an assertion, not in the pull.
 const FEDORA: &str =
-    "docker.io/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80";
+    "docker.io/library/fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e";
 
 // Under `cargo llvm-cov` every process that runs the test binary writes a profile to the
 // path in LLVM_PROFILE_FILE. A container inherits neither the variable nor the
@@ -1778,6 +1778,58 @@ fn a_link_to_a_program_of_another_name_warns_with_the_fix_for_its_symlinks_mode(
     };
     let set = link_warnings(&set, "entrypoint-set");
     assert!(set.is_empty(), "{set:?}");
+}
+
+// TASK-586 (decision-104): the notice of the 3.0 default goes to standard error, once, and only
+// for a pack that 3.0 changes. The report stays JSON and the pack still succeeds.
+#[test]
+fn the_3_0_entrypoint_default_is_announced_on_stderr() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let real = dir.join("tool");
+    std::fs::copy(bin, &real).unwrap();
+    let (named, real) = (dir.join("applet"), real.display().to_string());
+    std::os::unix::fs::symlink("tool", &named).unwrap();
+    let notice = format!(
+        "warning: the default entrypoint {real} for {0}, a link to it, is deprecated, and 3.0 \
+         will make {0} the default",
+        named.display()
+    );
+    // `--entrypoint` sets nothing with no image built, so only an image gets the advice.
+    let advice = format!("{notice}. To keep {real}, set --entrypoint to it");
+    // The last run is the way to keep the 2.x result that the notice names.
+    for (args, told) in [
+        (&["--oci-archive"][..], Some(&advice)),
+        (&["--no-build", "--output"], Some(&notice)),
+        (&["--entrypoint", &real, "--oci-archive"], None),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--format", "json"])
+            .args(args)
+            .arg(dir.join(format!("out{}", args.len())))
+            .arg(&named)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let notices: Vec<_> = stderr.lines().filter(|l| l.contains("3.0")).collect();
+        assert_eq!(notices, Vec::from_iter(told), "{args:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["entrypoint"], real.as_str(), "{args:?}");
+    }
+    // A pack that the library policy refuses makes no image, so it announces nothing.
+    let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--require", "libnone.so.1", "--oci-archive"])
+        .args([&dir.join("refused"), &named])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("3.0"), "{stderr}");
 }
 
 #[test]

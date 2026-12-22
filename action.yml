@@ -146,7 +146,7 @@ inputs:
     required: false
     default: ""
   entrypoint:
-    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks.
+    description: Image ENTRYPOINT. Empty defaults to the packed binary's real path, after symlinks. In 3.0, the default for a link that `pack` warns about becomes the path you name.
     required: false
     default: ""
   cmd:
@@ -287,7 +287,7 @@ runs:
         # tarball; a checksum alone trusts an unverified manifest — both is the guarantee.
         ( cd "$tmp" && cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@" \
+            --certificate-identity-regexp "^https://github\.com/${REPO}/\.github/workflows/knope-release\.yml@refs/heads/main$" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com )
         ( cd "$tmp" && sha256sum --ignore-missing --strict -c checksums.txt )
         tar -xzf "${tmp}/${tarball}" -C "$tmp"

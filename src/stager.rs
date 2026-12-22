@@ -56,8 +56,8 @@ pub struct RuntimeResult {
     /// Best-effort notes for the pack report, such as a dynamically linked tini.
     pub warnings: Vec<String>,
     /// The host files that were copied in, as `(host path, image path)`, for the package
-    /// lookup. The CA bundle is not here: it is generated on the host, so no package owns
-    /// its path.
+    /// lookup. The CA bundle is not here: on Debian it is generated and no package owns it, so
+    /// `ca-certificates` is named for it by convention.
     pub copied: Vec<(PathBuf, PathBuf)>,
     /// Where the CA bundle was read: under `--sysroot`, or the host's.
     pub ca_source: Option<PathBuf>,
@@ -107,8 +107,15 @@ impl ExtrasFrom<'_> {
     }
 }
 
-/// Where the host's CA bundle is read from, and where `--ca-certs` stages it.
+/// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+// Where `--ca-certs` looks for the bundle, in order: the Debian path, then the RHEL family's.
+const CA_BUNDLE_SOURCES: [&str; 3] = [
+    CA_BUNDLE,
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/certs/ca-bundle.crt",
+];
 
 /// Where Alpine's OpenSSL and curl look for the CA bundle. `--ca-certs` links it to
 /// [`CA_BUNDLE`], the way Alpine's own `ca-certificates-bundle` package does.
@@ -172,15 +179,8 @@ fn stage_runtime_extras_with(
     let mut result = RuntimeResult::default();
 
     if extras.ca_certs {
-        let src = from.file(CA_BUNDLE, after_walk).unwrap_or_else(|| {
-            result
-                .warnings
-                .extend(from.host_note("--ca-certs", CA_BUNDLE));
-            PathBuf::from(CA_BUNDLE)
-        });
-        if !src.exists() {
-            bail!("--ca-certs: CA bundle not found at {CA_BUNDLE}");
-        }
+        let (src, warning) = find_ca_bundle(from, Path::new("/"), after_walk)?;
+        result.warnings.extend(warning);
         copy_into(&src, from.root, dest, Path::new(CA_BUNDLE))?;
         result.ca_source = Some(src);
     }
@@ -214,6 +214,33 @@ fn stage_runtime_extras_with(
     }
 
     Ok(result)
+}
+
+// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no
+// root, the host's and no warning. The host root is a parameter so a test can stand in a fake one.
+fn find_ca_bundle(
+    from: ExtrasFrom,
+    host: &Path,
+    after_walk: &mut impl FnMut(&Path),
+) -> Result<(PathBuf, Option<String>)> {
+    let mut sources = CA_BUNDLE_SOURCES.iter();
+    if let Some(src) = sources.find_map(|image| from.file(image, after_walk)) {
+        return Ok((src, None));
+    }
+    let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
+    let Some(src) = on_host.into_iter().find(|src| src.is_file()) else {
+        let [first, second, third] = CA_BUNDLE_SOURCES;
+        let tried = if from.sysroot() {
+            format!(", in --sysroot {} or on this host", printable(from.root))
+        } else {
+            String::new()
+        };
+        bail!(
+            "--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}. Install \
+             ca-certificates, or drop --ca-certs and use --add-file BUNDLE:{CA_BUNDLE}"
+        );
+    };
+    Ok((src, from.host_note("--ca-certs", "CA bundle")))
 }
 
 /// The mode `--tmp` gives /tmp: world-writable with the sticky bit, as on any Linux host.
@@ -1308,7 +1335,7 @@ fn stage_nss_modules(
     hooks: &mut NssHooks<impl FnMut(&Path), impl FnMut(&Path)>,
 ) -> Result<()> {
     let dir = libc.path.parent().unwrap_or(Path::new("/"));
-    let libc_info = crate::resolver::read_elf_info_in(resolution.root(), &libc.path)?;
+    let libc_info = resolved_info(resolution, &libc.path)?;
     for name in modules {
         stage_nss_module(
             resolution,
@@ -1321,6 +1348,23 @@ fn stage_nss_modules(
         )?;
     }
     Ok(())
+}
+
+// What the resolver read of a library or the loader, so a file swapped in at the path since is not
+// judged in place of the one that ships (TASK-687). A resolution has no record only of a file that
+// was no ELF when the resolver read it. A second read is harmless there: no loader takes the file
+// that ships, whatever the path holds now.
+fn resolved_info(resolution: &Resolution, path: &Path) -> Result<crate::resolver::ElfInfo> {
+    let object = resolution.objects.get(path);
+    debug_assert!(
+        object.is_some() || !resolution.elf_types.contains_key(path),
+        "the resolver kept no record of {}, an ELF it read",
+        path.display()
+    );
+    match object {
+        Some(object) => Ok(object.info.clone()),
+        None => crate::resolver::read_elf_info_in(resolution.root(), path),
+    }
 }
 
 // One NSS module: check, copy, digest, re-check. The TOCTOU guards rely on that order.
@@ -1597,7 +1641,7 @@ fn strip_all(program: &str, paths: &[&Path], budget: usize) -> Result<()> {
             .arg("--strip-unneeded")
             .args(chunk)
             .output()
-            .with_context(|| format!("running {program} (install binutils?)"))?;
+            .map_err(|e| not_started(program, "install binutils?", e))?;
         let more = match chunk.len() - 1 {
             0 => String::new(),
             n => format!(" and {n} more"),
@@ -1678,7 +1722,7 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
         .arg(flag)
         .arg(path)
         .output()
-        .with_context(|| format!("running {program} ({hint})"))?;
+        .map_err(|e| not_started(program, hint, e))?;
     if !out.status.success() {
         bail!(
             "{program} failed on {}:{}",
@@ -1687,6 +1731,18 @@ fn run_in_place(program: &str, flag: &str, path: &Path, hint: &str) -> Result<()
         );
     }
     Ok(())
+}
+
+// Why `program` did not start. `strip_all` sizes its argument list to half the room that the
+// environment leaves, so E2BIG means the environment, and to install the tool would not help.
+fn not_started(program: &str, hint: &str, e: std::io::Error) -> anyhow::Error {
+    let why = match e.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => {
+            "the environment is too large to start it, so unset some variables"
+        }
+        _ => hint,
+    };
+    anyhow::Error::new(e).context(format!("running {program} ({why})"))
 }
 
 // Show a staged file by its image-absolute path, not the temp staging prefix.
@@ -2219,8 +2275,7 @@ fn generate_ld_cache(dest: &Path, resolution: &Resolution) -> Result<()> {
 // architecture: every library it loads is of its machine.
 fn foreign_loader(resolution: &Resolution) -> Option<u16> {
     let interp = resolution.interpreter.as_ref()?;
-    let bytes = crate::resolver::read_in_root(resolution.root(), &interp.source).ok()?;
-    let machine = crate::resolver::parse_elf_info(&bytes).ok()?.machine;
+    let machine = resolved_info(resolution, &interp.source).ok()?.machine;
     (machine != crate::resolver::host_machine()).then_some(machine)
 }
 
@@ -3356,6 +3411,153 @@ mod tests {
             result.warnings[0].contains("so this host's is staged"),
             "{:?}",
             result.warnings
+        );
+    }
+
+    // TASK-687. libc and the loader swapped for ELFs of another machine after the resolver read
+    // them: the NSS modules are still judged against the libc that ships, and the cache is still
+    // built for the loader that ships.
+    #[test]
+    fn a_libc_or_loader_swapped_after_the_resolution_is_not_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        let id = Path::new("/usr/bin/id");
+        let host = crate::resolver::Sysroot::new("/");
+        let on_host = crate::resolver::resolve(id, &host).unwrap();
+        let copy = |from: &Path, image: &Path| {
+            let at = under(&root, image);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::copy(from, &at).unwrap();
+            at
+        };
+        let app = copy(id, id);
+        for lib in &on_host.libs {
+            copy(&lib.path, &lib.path.with_file_name(&lib.soname));
+        }
+        let interp = on_host.interpreter.unwrap();
+        copy(&interp.source, &interp.image_path);
+
+        let res = crate::resolver::resolve(&app, &crate::resolver::Sysroot::new(&root)).unwrap();
+        let libc = glibc(&res).unwrap().path.clone();
+        let modules = NssSelection::default().modules();
+        for name in &modules {
+            let so = tiny_so(crate::resolver::host_machine());
+            make_file(&libc.with_file_name(name), &so);
+        }
+        let loader = res.interpreter.as_ref().unwrap().source.clone();
+        for swapped in [&libc, &loader] {
+            fs::remove_file(swapped).unwrap();
+            fs::write(swapped, tiny_so(foreign_machine())).unwrap();
+        }
+
+        assert_eq!(foreign_loader(&res), None);
+        let dest = base.join("dest");
+        let report = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap();
+        assert_eq!(report.warnings, [] as [String; 0]);
+        for name in &modules {
+            let staged = under(&dest, &res.image_path(&libc.with_file_name(name)));
+            assert!(staged.is_file(), "{name}");
+        }
+
+        // Modules swapped too fit the libc at the path, but not the one that ships: refused.
+        for name in &modules {
+            fs::write(libc.with_file_name(name), tiny_so(foreign_machine())).unwrap();
+        }
+        let dest = base.join("swapped");
+        let err = stage_default_includes(&res, &dest, &NssSelection::default()).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("another ELF class or machine than libc"),
+            "{err}"
+        );
+    }
+
+    // TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
+    // inside a root. With none, the error names each path.
+    #[test]
+    fn the_ca_bundle_is_found_at_the_debian_path_then_the_rhel_ones() {
+        // Spelled out, so a change of the order in `CA_BUNDLE_SOURCES` fails here.
+        let images = [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/certs/ca-bundle.crt",
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(&root).unwrap();
+        let find = |root: &Path| {
+            let from = ExtrasFrom {
+                root,
+                machine: None,
+            };
+            find_ca_bundle(from, &host, &mut |_: &Path| {})
+        };
+
+        // A folder at the first path is no bundle, on the host or in the root.
+        for dir in [&host, &root] {
+            fs::create_dir_all(under(dir, Path::new(images[0]))).unwrap();
+        }
+        let on_host = format!("{:#}", find(Path::new("/")).unwrap_err());
+        let in_root = format!("{:#}", find(&root).unwrap_err());
+        for image in images {
+            assert!(on_host.contains(image), "{on_host}");
+            assert!(in_root.contains(image), "{in_root}");
+        }
+        let fix = format!("--add-file BUNDLE:{}", images[0]);
+        assert!(on_host.contains(&fix), "{on_host}");
+        assert!(!on_host.contains("--sysroot"), "{on_host}");
+        assert!(in_root.contains(&root.display().to_string()), "{in_root}");
+
+        // From the last to the first, so each new file must win over those already there. The
+        // folder at the first path stays until its file comes, and is passed over.
+        let make_file = |at: &Path, bytes: &[u8]| {
+            let _ = fs::remove_dir(at);
+            make_file(at, bytes)
+        };
+        for image in images.iter().rev() {
+            let bundle = make_file(&under(&host, Path::new(image)), b"host");
+            assert_eq!(find(Path::new("/")).unwrap(), (bundle.clone(), None));
+            let (found, warning) = find(&root).unwrap();
+            assert_eq!(found, bundle);
+            let warning = warning.expect("the host's bundle under --sysroot warns");
+            assert!(warning.contains("has no CA bundle, so this host's is staged"));
+        }
+        for image in images.iter().rev() {
+            let bundle = make_file(&under(&root, Path::new(image)), b"root");
+            assert_eq!(find(&root).unwrap(), (bundle, None));
+        }
+    }
+
+    // TASK-594. A root laid out as RHEL's, whose bundle is a link, stages it at the Debian path.
+    #[test]
+    fn a_rhel_sysroots_ca_bundle_is_staged_at_the_debian_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        let pem = "etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem";
+        let bundle = make_file(&root.join(pem), b"rhel bundle");
+        fs::create_dir_all(root.join("etc/pki/tls/certs")).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new("/").join(pem),
+            root.join("etc/pki/tls/certs/ca-bundle.crt"),
+        )
+        .unwrap();
+        let dest = tmp.path().join("dest");
+        let from = ExtrasFrom {
+            root: &root,
+            machine: None,
+        };
+        let ca = RuntimeExtras {
+            ca_certs: true,
+            ..Default::default()
+        };
+        let result = stage_runtime_extras_in(&dest, &ca, from).unwrap();
+        assert_eq!(result.ca_source, Some(bundle));
+        assert_eq!(result.warnings, [] as [String; 0]);
+        assert_eq!(
+            fs::read(dest.join(&CA_BUNDLE[1..])).unwrap(),
+            b"rhel bundle"
         );
     }
 
@@ -4595,6 +4797,112 @@ mod tests {
         }
     }
 
+    // Everything under `base` but `dest`, with a link's value.
+    fn outside_of(dest: &Path, base: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
+        let mut found: Vec<_> = crate::walk(base)
+            .into_iter()
+            .filter_entry(|e| e.path() != dest)
+            .map(|e| e.unwrap().into_path())
+            .map(|path| (path.clone(), fs::read_link(&path).ok()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    // TASK-681. A DT_NEEDED name is a raw string out of the file. Whatever it holds, staging puts
+    // no file, folder or link outside the output folder, also when links staged earlier are on
+    // the way, and each link it makes is relative and ends inside. The names are pseudo-random with a fixed seed, so a failure repeats.
+    #[test]
+    fn staging_arbitrary_needed_names_never_leaves_the_output_folder() {
+        const PARTS: [&str; 14] = [
+            "..",
+            "..",
+            "..",
+            ".",
+            "",
+            "usr",
+            "bin",
+            "lib",
+            "up",
+            "abs",
+            "new",
+            "libx.so.1",
+            "libx.so.1.0",
+            "a\n\u{1b}[2J",
+        ];
+        const MAX_PARTS: usize = 8;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        let binary = make_file(&root.join("usr/bin/app"), b"binary");
+        let real = make_file(&root.join("usr/lib/libx.so.1.0"), b"LIB");
+        // Deeper than a name can climb, so an escape still lands in `base`, where it shows.
+        let deep = base.join("d/".repeat(3 * MAX_PARTS));
+        let (dest, host) = (deep.join("dest"), deep.join("host"));
+        fs::create_dir_all(&host).unwrap();
+        let before = outside_of(&dest, &base);
+        let planted = ["usr/bin/up", "usr/bin/abs"].map(|link| dest.join(link));
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % n as u64).unwrap()
+        };
+        let mut linked = 0;
+        for case in 0..500 {
+            // Links an earlier stage can leave: one that climbs, and one with a host path.
+            fs::create_dir_all(dest.join("usr/bin")).unwrap();
+            std::os::unix::fs::symlink("../../..", &planted[0]).unwrap();
+            std::os::unix::fs::symlink(&host, &planted[1]).unwrap();
+
+            let names: Vec<String> = (0..3)
+                .map(|_| {
+                    let parts: Vec<&str> = (0..=below(MAX_PARTS))
+                        .map(|_| PARTS[below(PARTS.len())])
+                        .collect();
+                    parts.join("/")
+                })
+                .collect();
+            let edges = names.iter().map(|name| crate::resolver::DepEdge {
+                beside_file: below(2) == 0,
+                ..edge([&binary, &real][below(2)], name, &real)
+            });
+            let res = Resolution {
+                sysroot: crate::resolver::Root::new(root.clone()),
+                edges: edges.collect(),
+                ..with_lib(&names[0], &real)
+            };
+            // A refused name is fine. Only where the files went counts.
+            let staged = stage_files(&binary, &res, &dest, SymlinkMode::CopyAll);
+            assert_eq!(
+                outside_of(&dest, &base),
+                before,
+                "case {case}: {names:?} left the output folder"
+            );
+            let links: Vec<PathBuf> = crate::walk(&dest)
+                .into_iter()
+                .map(|e| e.unwrap().into_path())
+                .filter(|path| path.is_symlink() && !planted.contains(path))
+                .collect();
+            for link in &links {
+                let value = fs::read_link(link).unwrap();
+                let inside = fs::canonicalize(link).is_ok_and(|real| real.starts_with(&dest));
+                assert!(
+                    value.is_relative() && inside,
+                    "case {case}: {names:?} staged {} -> {}",
+                    link.display(),
+                    value.display()
+                );
+            }
+            linked += usize::from(staged.is_ok() && !links.is_empty());
+            fs::remove_dir_all(&dest).unwrap();
+        }
+        // The names do reach the walk: many cases stage a link of their own.
+        assert!(linked > 100, "only {linked} cases made a link");
+    }
+
     // The soname link at `image_link` carries a relative value that, read inside the image,
     // names the staged copy of `real`, so the loader opens the library and not the link.
     fn assert_links_to_real(dest: &Path, image_link: &Path, real: &Path) {
@@ -5224,6 +5532,29 @@ mod tests {
         let hint = format!("running {program} (install binutils?)");
         assert!(err.starts_with(&hint), "{err}");
         assert_eq!(err.matches(&hint).count(), 1, "{err}");
+    }
+
+    // TASK-692. The environment cannot grow here without a race, so an argument list over the
+    // kernel's highest limit (6 MiB) gives the same E2BIG.
+    #[test]
+    fn a_strip_too_large_to_start_blames_the_environment_and_gives_no_install_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (program, log) = fake_strip(tmp.path(), "");
+        // One long argument, well under the limit for one, many times.
+        let target = tmp.path().join("x".repeat(4000));
+        let paths = vec![target.as_path(); 2000];
+
+        let err = strip_all(&program, &paths, usize::MAX).unwrap_err();
+
+        let err = format!("{err:#}");
+        let rest = err
+            .strip_prefix(&format!("running {program} ("))
+            .expect(&err);
+        let (why, cause) = rest.split_once("): ").expect(&err);
+        assert!(why.contains("the environment is too large"), "{why}");
+        assert!(!why.contains("install"), "{why}");
+        assert!(cause.contains("os error 7"), "{cause}");
+        assert_eq!(calls(&log), [] as [String; 0]);
     }
 
     #[test]
