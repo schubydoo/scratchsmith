@@ -1,7 +1,7 @@
-//! Hostile archives through the `unpack` command. The unit tests in `src/unpack/` call most checks
-//! directly. These show that the command reaches each check on every route: an archive file and a
-//! piped one, an OCI layout and a `docker save` archive, an uncompressed and a gzip layer
-//! (TASK-442).
+//! Hostile archives through the `unpack` command, for the checks of TASK-442. The unit tests in
+//! `src/unpack/` call most of these checks directly. Each test runs with an archive file and a
+//! piped one. The two layer tests also run with an OCI layout and a `docker save` archive, and with
+//! an uncompressed and a gzip layer.
 
 // Tests may call the clippy.toml-banned methods: their fixtures need no owner-only dir or
 // display escaping.
@@ -294,8 +294,7 @@ fn an_archive_name_that_image_tools_read_another_way_is_refused_from_a_file_and_
 }
 
 // TASK-325: a key that Go's encoding/json reads another way, in each JSON document that `unpack`
-// reads. `src/unpack/json/tests.rs` has the manifest of an archive file read without
-// `--platform`.
+// reads.
 #[test]
 fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
     let good = Image::amd64("good");
@@ -307,19 +306,22 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
     bad_index["Manifests"] = json!([]);
     let mut bad_item = good.docker_item();
     bad_item["layers"] = json!([]);
+    let nested = Image {
+        manifest: serde_json::to_vec(&bad_index).unwrap(),
+        config: Vec::new(),
+        layers: Vec::new(),
+    };
     let saved = |image: &Image| Some(json!([image.docker_item()]));
     let platform: &[&str] = &["--platform", "linux/amd64"];
-    let both: &[Source] = &[File, Pipe];
 
     let layers = "`layers`";
-    for (document, index, docker, images, args, sources, want) in [
+    for (document, index, docker, images, args, want) in [
         (
             "index.json",
             bad_index,
             None,
             vec![&good],
             &[][..],
-            both,
             ["parsing index.json", "`manifests`"],
         ),
         (
@@ -328,7 +330,6 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             None,
             vec![&bad_manifest],
             &[],
-            &[Pipe],
             ["parsing image manifest", layers],
         ),
         (
@@ -337,8 +338,15 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             None,
             vec![&bad_manifest],
             platform,
-            both,
             ["parsing image manifest", layers],
+        ),
+        (
+            "a nested index",
+            index_of(&[&nested]),
+            None,
+            vec![&nested, &good],
+            platform,
+            ["parsing image manifest", "`manifests`"],
         ),
         (
             "the config that --platform reads",
@@ -346,7 +354,6 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             None,
             vec![&bad_config],
             platform,
-            both,
             ["parsing image config", "`os`"],
         ),
         (
@@ -355,7 +362,6 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             Some(json!([bad_item])),
             vec![&good],
             &[],
-            both,
             ["parsing manifest.json", "`Layers`"],
         ),
         (
@@ -364,7 +370,6 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             saved(&bad_config),
             vec![&bad_config],
             &[],
-            both,
             ["parsing image config", "`os`"],
         ),
         (
@@ -373,23 +378,21 @@ fn a_json_key_that_go_reads_another_way_is_refused_in_every_document() {
             saved(&good),
             vec![&good, &bad_manifest],
             &[],
-            both,
             ["parsing image manifest", layers],
         ),
     ] {
         let archive = layout(&index, docker.as_ref(), &images);
-        for source in sources {
+        for source in [File, Pipe] {
             let tmp = tempfile::tempdir().unwrap();
-            let out = unpack(&archive, *source, &tmp.path().join("out"), args);
+            let out = unpack(&archive, source, &tmp.path().join("out"), args);
             assert_refused(&out, &want, &format!("{document} ({source:?})"));
         }
     }
 }
 
-// TASK-326 and 316 from a pipe. `src/unpack/tests.rs` and `src/unpack/images/tests.rs` have the
-// same refusals from an archive file.
+// TASK-326 and 316.
 #[test]
-fn a_piped_archive_that_image_tools_read_as_another_image_is_refused() {
+fn an_archive_that_image_tools_read_as_another_image_is_refused() {
     let shown = Image::amd64("shown");
     let hidden = Image::amd64("hidden");
     // tar reads an entry whose name starts with the bzip2 magic, and a runtime decompresses.
@@ -403,8 +406,10 @@ fn a_piped_archive_that_image_tools_read_as_another_image_is_refused() {
         let docker = loaded.map(|image| json!([image.docker_item()]));
         let images: Vec<_> = [indexed].into_iter().chain(loaded).collect();
         let archive = layout(&index_of(&[indexed]), docker.as_ref(), &images);
-        let tmp = tempfile::tempdir().unwrap();
-        let out = unpack(&archive, Pipe, &tmp.path().join("out"), &[]);
-        assert_refused(&out, &[want], want);
+        for source in [File, Pipe] {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = unpack(&archive, source, &tmp.path().join("out"), &[]);
+            assert_refused(&out, &[want], &format!("{want} ({source:?})"));
+        }
     }
 }
