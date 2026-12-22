@@ -1071,8 +1071,9 @@ What changes for a musl binary:
 
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
   `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
-  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets an
-  `/etc/ld-musl-x86_64.path` that lists the directory.
+  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets a
+  path file that lists the directory: `/etc/ld-musl-x86_64.path`, or
+  `<prefix>/etc/ld-musl-x86_64.path` for a loader in `<prefix>/lib`.
 - **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
   minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
 - **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
@@ -1120,10 +1121,10 @@ before a source exits `2`. To pack a file, pass only its path.
 
 - **A static program.** With cgo off, which is the default, the program is static. The image gets
   no loader, no libraries and no `ld.so.cache`, and the pack does not need `ldconfig`, so it works
-  on Alpine too. An `--add-binary` library that brings libraries of its own still gets the cache,
-  so that pack still needs `ldconfig`. A static program links no libc, so the pack stages no NSS
-  module and prints a warning that says so. That warning is expected. The image still gets
-  `/etc/passwd` and `/etc/group`.
+  on Alpine too. With an `--include` library, or an `--add-binary` library that brings libraries of
+  its own, the image still gets the cache, so that pack still needs `ldconfig`. With neither, the
+  pack stages no NSS module, since a static program links no libc, and prints a warning that says so.
+  That warning is expected. The image still gets `/etc/passwd` and `/etc/group`.
 - **The checksum database.** Go checks each module against a public checksum database, which
   records the hash of each module version. `GOSUMDB` names that database, and the default is
   `sum.golang.org`. Go skips the check in these cases:

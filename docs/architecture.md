@@ -7,13 +7,29 @@
 1. [**Fetch**](#fetch), only for `pack go` or a `[fetch]` table: build the program from its source.
 2. [**Resolve**](#resolve): find the loader and every library that the program needs, by the rules
    of that loader.
-3. [**Stage**](#stage): copy them and the program into an empty tree, and add the loader cache and
-   the files for name lookups.
-4. [**Assemble**](#assemble): make a non-root image with one reproducible layer from the tree.
+3. [**Stage**](#stage): copy them and the program into an empty tree. Add the files for name
+   lookups, and for a dynamic glibc program the loader cache.
+4. [**Assemble**](#assemble): make an image, non-root by default, with one reproducible layer.
 
-The image then goes [where you choose](usage.md#choose-where-the-image-goes). Your own
-[hooks](usage.md#run-your-own-steps-before-and-after-a-pack) can run before Resolve and after the
-delivery.
+The image then goes [where you choose](usage.md#choose-where-the-image-goes). With
+[`--no-build`](usage.md#stage-a-rootfs-directory-and-build-no-image), the pack ends after Stage, and
+there is no image.
+
+Optional work runs at two points:
+
+- At the end of Stage, in this order:
+  [`--deny` and `--require`](usage.md#gate-on-libraries),
+  [`--strip`](usage.md#check-the-image-sbom-scan-smoke-run-and-gates) and
+  [`--upx`](usage.md#compress-with-upx), extra files, the
+  [SBOM](usage.md#check-the-image-sbom-scan-smoke-run-and-gates) and the
+  [scan gate](usage.md#scan-for-vulnerabilities). The extra files come from flags such as
+  [`--ca-certs`, `--tz`](usage.md#add-ca-certificates-or-the-time-zone),
+  [`--init`](usage.md#add-an-init) and [`--add-file`](usage.md#add-a-host-file).
+- After the delivery: [`--smoke`](usage.md#smoke-run-the-image) for an engine, or
+  [`--sign`](usage.md#sign-the-pushed-image) for a push.
+
+Your own [hooks](usage.md#run-your-own-steps-before-and-after-a-pack) can run before Resolve, and
+after all of this.
 
 ### Fetch
 
@@ -30,8 +46,12 @@ itself. A musl binary follows [other rules](#the-musl-backend). Scratchsmith nev
 RPATH and RUNPATH are lists of directories stored in the ELF that tell the loader where to look.
 `$ORIGIN` in them stands for the directory of the object that names it.
 
-- **Inheritance.** RPATH is transitive, and RUNPATH is not. An object that has RUNPATH searches no
-  RPATH, neither its own nor one it inherits.
+- **Search order.** For a needed name with no `/`, the RPATH of the object comes first, then that of
+  the object that loads it, and so on up to the program. Then come the RUNPATH of the object and the
+  default directories. The closed sections below have the special cases.
+- **RUNPATH hides RPATH.** An object that has RUNPATH searches no RPATH, neither its own nor one it
+  inherits. Its libraries do not inherit its own RPATH, only that of the objects above it. RUNPATH is
+  never inherited.
 - **Loaded names.** An object loaded earlier can already carry a name, as the name it was needed by
   or as its `DT_SONAME`. That name then resolves to that object with no search, as `ld.so` does.
 - **Symlinks.** A library found through a symlink expands `$ORIGIN` to the directory that holds the
@@ -155,8 +175,9 @@ only. With no such `libc.so.6`, the old value is the only one.
 - **The libraries** keep their paths, less a `--sysroot` prefix, and their versioned-soname symlinks
   are recreated.
 - **NSS** (name service switch) modules are the plugins that glibc loads at run time to look up
-  names, such as hosts and users. Their [check](usage.md#trim-the-nss-modules) is stricter than that
-  of a library.
+  names, such as hosts and users. By default, a glibc image gets them from the directory of
+  `libc.so.6`, with `nsswitch.conf`, `passwd` and `group` in `/etc`. Their
+  [check](usage.md#trim-the-nss-modules) is stricter than that of a library.
 - **The loader cache**, `ld.so.cache`, is regenerated. For a binary of the host's architecture, the
   host's `ldconfig` writes it. For [another architecture](usage.md#pack-for-another-architecture),
   Scratchsmith writes it itself, since `ldconfig` skips libraries it cannot load.
