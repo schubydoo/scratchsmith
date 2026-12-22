@@ -3061,6 +3061,8 @@ too. A directory that scratchsmith cannot list is an error, because it cannot pr
 is empty. Remove the old directory first, or choose another. A pack that fails after it starts
 to stage, for example on <code>--deny</code>, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.</p>
+<p>To run the program with <code>chroot</code>, mount <code>/proc</code> on a new <code>proc</code> directory in the rootfs, or the
+loader can miss a library found through <code>$ORIGIN</code>.</p>
 <h3 id="write-an-oci-archive">Write an OCI archive<a class="headerlink" href="#write-an-oci-archive" title="Permanent link">&para;</a></h3>
 <p>Write a daemonless OCI archive (loadable by skopeo/buildah, and pushable to a registry with no
 Docker daemon):</p>
@@ -3343,11 +3345,14 @@ whatever <code>--symlinks</code> says, so a symlinked <code>SRC</code> brings it
 <p><code>$ORIGIN</code> in an added file's RPATH, RUNPATH or needed names stands for its real directory on the
 host, and the loader reads it from the program's directory in the image. So the pack fails when a
 program that uses <code>$ORIGIN</code> is given a <code>DST</code> in another directory, and the message names the <code>DST</code>
-to use. Under <code>--sysroot DIR</code>, that is the program's place without the <code>DIR</code> prefix, as in
-<code>--add-binary DIR/opt/tool:/opt/tool</code>. The pack also accepts the path with the prefix, which a bare
-<code>SRC</code> gives too until 3.0. But there the program can fail to start, because its libraries are staged
-without the prefix. If one of the program's entries has <code>$ORIGIN</code> only after its start, such as
-<code>/x/$ORIGIN/lib</code>, the pack accepts only the path with the prefix.</p>
+that it accepts. Under <code>--sysroot DIR</code>, that is the program's place without the <code>DIR</code> prefix, as in
+<code>--add-binary DIR/opt/tool:/opt/tool</code>. It is the path with the prefix if the image can load a
+library only from there, which can happen with an entry such as <code>/x/$ORIGIN/lib</code>. It is also that
+path if a needed name with <code>$ORIGIN</code> does not start with <code>$ORIGIN/</code> or has another token.</p>
+<p>This check accepts the path with the prefix for every program, and a bare <code>SRC</code> gives that path
+<a href="../deprecations/#sysroot-source-no-dst">until 3.0</a>. But there a program can fail to start,
+often with no warning that says so, or its pack can fail with <code>unresolved dependencies</code>, because its
+libraries belong at paths without the prefix.</p>
 <details>
 <summary>
 <h4 id="an-added-shared-library-its-libc-its-libraries-and-the-smoke-run">An added shared library: its libc, its libraries and the smoke run<a class="headerlink" href="#an-added-shared-library-its-libc-its-libraries-and-the-smoke-run" title="Permanent link">&para;</a></h4>
@@ -3806,8 +3811,8 @@ another architecture runs under an emulator, as
   podman use that code for most failures of their own. The warning quotes the engine's messages. A
   program that starts and exits 125 itself passes with no warning.</li>
 <li>The pack already warned that the binary, an <code>--add-binary</code> file or a staged library will not
-  start, because the image lacks a library version or a <code>$ORIGIN/</code> path that it needs. The program
-  started, but that object will not.</li>
+  start, because the image lacks a library version, or lacks, on every CPU, a library needed by a
+  name with a <code>$</code> token. The program started, but that object will not.</li>
 </ul>
 <h3 id="check-the-hardening-of-a-binary">Check the hardening of a binary<a class="headerlink" href="#check-the-hardening-of-a-binary" title="Permanent link">&para;</a></h3>
 <p><code>lint</code> reports the ELF hardening of a binary. With <code>--fail-on</code>, it is a gate for CI:</p>
@@ -4164,7 +4169,8 @@ root you keep pinned for your builds:</p>
 <p>An entry that starts with <code>$ORIGIN</code> is read from the directory of the file that names it. So
   a binary outside <code>DIR</code> finds its own libraries beside it. For a file under <code>DIR</code>, <code>$ORIGIN</code>
   is that directory as a chroot of <code>DIR</code> names it. So a file at the top of <code>DIR</code> reads
-  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>.</p>
+  <code>$ORIGIN-x</code> as <code>DIR/-x</code>, never as a directory beside <code>DIR</code>. For a glibc program, an entry such as
+  <code>/x/$ORIGIN/lib</code> is read the same way first, and then with the <code>DIR</code> prefix.</p>
 </li>
 <li>A <code>PT_INTERP</code> that is not an absolute path names no file under <code>DIR</code>, so the pack fails with
   it as an unresolved dependency.</li>
@@ -4353,7 +4359,8 @@ that you release from, such as <code>@refs/heads/main$</code>.</p>
 example <code>binary: app (/work/app)</code>. The tree shows each library in full the first time. A later
 repeat is marked <code>(*)</code>, so a shared dependency or a cycle does not print twice. A dependency that
 does not resolve is shown as <code>(missing)</code>, and <code>graph</code> then exits with code 1 after it prints the
-tree. If the binary has a loader (<code>PT_INTERP</code>), the last line names it.</p>
+tree. If the binary has a loader (<code>PT_INTERP</code>), a line after the tree names it. Any <code>warning:</code>
+lines come last.</p>
 <p><code>graph</code> shows the binary's own dependency tree and <code>--include</code>. It does not show the NSS modules
 (<code>libnss_files.so.2</code>, <code>libnss_dns.so.2</code> and <code>libresolv.so.2</code> by default) or an <code>--add-binary</code>
 program and its libraries, which <code>pack</code> also stages. The pack report lists the NSS modules
@@ -4394,6 +4401,10 @@ under its payload sizes (<code>size.entries</code> in <code>--format json</code>
 <tr>
 <td><code>missing</code></td>
 <td>Every soname that did not resolve</td>
+</tr>
+<tr>
+<td><code>warnings</code></td>
+<td>For a glibc program, a line for each object and each name with a <code>$</code> token that it needs, if the library was found at the name as written</td>
 </tr>
 </tbody>
 </table>
@@ -5100,13 +5111,13 @@ object searches. See <a href="#inspect-the-dependency-graph">Inspect the depende
 <a href="#see-each-decision-with-the-verbose-flag">See each decision with the verbose flag</a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>scratchsmith<span class="w"> </span>graph<span class="w"> </span>--verbose<span class="w"> </span>./app
 </code></pre></div>
-<p>If the missing name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of <code>pack</code> and
-<code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of the file
-that needs the library, with links followed, and not at the current directory. For an <code>--include</code>,
-that file is the binary. If a glibc library needs a name that starts with <code>$ORIGIN/</code>, the path
-starts at the directory where the loader finds that library, which can hold only a link to it. For
-a library path in a <code>--sysroot</code> root, absolute names included, the error gives the path as that
-root sees it, and names the root.</p>
+<p>If the missing library's name is a relative path, such as <code>plugins/libplugin.so.1</code>, the error of
+<code>pack</code> and <code>graph</code> also gives the path that scratchsmith read. That path starts at the directory of
+the file that needs the library, with links followed, and not at the current directory. For an
+<code>--include</code>, that file is the binary. If a glibc library needs a name that starts with <code>$ORIGIN/</code>,
+the path starts at the directory where the loader finds that library, which can hold only a link to
+it. For a library path in a <code>--sysroot</code> root, absolute names included, the error gives the path as
+that root sees it, and names the root.</p>
 <p><strong>The container fails with <code>cannot open shared object file</code> (glibc) or <code>Error loading shared library</code>
 (musl), but the pack succeeded.</strong> If the pack warned that the loader opens a path from the working
 directory, set the <code>--workdir</code> that the warning names. If it warned that a file will not start, do

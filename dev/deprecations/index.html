@@ -609,6 +609,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative loader path: the result depends on the current directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1547,6 +1558,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-relative-loader-path-the-result-depends-on-the-current-directory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A relative loader path: the result depends on the current directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2271,7 +2293,7 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 </tr>
 <tr>
 <td><a href="#smoke-version-gap">A <code>--smoke</code> run after the pack warned that a file will not start</a>, such as an <code>--add-binary</code> file</td>
-<td>2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, <code>$ORIGIN/</code> path)</td>
+<td>2.6.0 (glibc version), 2.7.0 (libstdc++ or libgcc_s version, library name with a <code>$</code> token)</td>
 <td>Fails the pack</td>
 <td>Do what the warning says, or leave out the object that it names</td>
 </tr>
@@ -2292,6 +2314,12 @@ names each one. This table shows the input shapes that are deprecated now.</p>
 <td>2.7.0</td>
 <td>Checked as <code>/dev/stdout</code> is, so text that the runner reads as a workflow command fails the pack</td>
 <td>A file path</td>
+</tr>
+<tr>
+<td><a href="#relative-loader-path">A program with a relative loader path</a></td>
+<td>2.7.0</td>
+<td>Refused</td>
+<td><code>-Wl,--dynamic-linker=</code> with an absolute path</td>
 </tr>
 <tr>
 <td><a href="#sysroot-source-no-dst">An <code>--add-file</code> or <code>--add-binary</code> source under <code>--sysroot</code> with no <code>DST</code></a> (or such a config entry), such as <code>--sysroot /srv/root --add-file /srv/root/etc/app.conf</code></td>
@@ -2357,8 +2385,9 @@ scratchsmith warns, and 3.0 fails the pack.</p>
 <p><code>pack</code> warns that a file will not start when the image lacks one of these:</p>
 <ul>
 <li>a glibc, libstdc++ or libgcc_s version that the file needs, and not only weakly</li>
-<li>the file that the loader opens for a library needed as <code>$ORIGIN/&lt;name&gt;</code>, if <code>pack</code> found that
-  library in a directory that is itself named <code>$ORIGIN</code></li>
+<li>every file that the loader can open for a needed name with <code>$ORIGIN</code>, <code>$LIB</code> or <code>$PLATFORM</code>, if
+  <code>pack</code> found the library at the name as written, for example in a directory that is itself named
+  <code>$ORIGIN</code></li>
 </ul>
 <p>If that file is the program that the smoke run starts, or a library that it loads at the start, the
 pack <a href="#smoke-run-whose-loader-refused-a-library-version">already fails</a>, because the loader refuses it.
@@ -2403,6 +2432,14 @@ runner's log, a workflow command in the archive, for example in a label, acts on
 the pack writes the archive as before, and then prints the warning on standard error. After <code>3&gt;&amp;2</code>,
 that is the same stream, so it holds the archive and then the warning.</p>
 </details>
+<details id="relative-loader-path">
+<summary>
+<h3 id="a-relative-loader-path-the-result-depends-on-the-current-directory">A relative loader path: the result depends on the current directory<a class="headerlink" href="#a-relative-loader-path-the-result-depends-on-the-current-directory" title="Permanent link">&para;</a></h3>
+</summary>
+<p>The kernel reads such a path (<code>PT_INTERP</code>) from the working directory of the program, and
+scratchsmith from the directory you run it in. <code>pack</code> also warns when <code>--workdir</code> keeps the program
+from starting.</p>
+</details>
 <details id="sysroot-source-no-dst">
 <summary>
 <h3 id="a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host">A source under <code>--sysroot</code> with no <code>DST</code>: the image gets a path of the build host<a class="headerlink" href="#a-source-under-sysroot-with-no-dst-the-image-gets-a-path-of-the-build-host" title="Permanent link">&para;</a></h3>
@@ -2410,10 +2447,15 @@ that is the same stream, so it holds the archive and then the warning.</p>
 <p>With the command in the table, the file lands at <code>/srv/root/etc/app.conf</code> in the image, where no
 program looks for it.</p>
 <p>One kind of program needs the path with the prefix, for
-<a href="../usage/#add-a-program-with-its-libraries">its <code>$ORIGIN</code></a>. Set its <code>DST</code> to that path, as the warning
-says. Any other <code>DST</code> with the prefix gets a plain warning, and 3.0 does not move the file.</p>
-<p>If the image already holds the path without the prefix, as it holds its own <code>/etc/passwd</code>, choose
-another <code>DST</code> or leave the entry out.</p>
+<a href="../usage/#add-a-program-with-its-libraries">its <code>$ORIGIN</code></a>. A library that a program loads from such a
+path needs it too. If <code>pack</code> sees such a need, the warning says to set the <code>DST</code> to that path. Any
+other <code>DST</code> with the prefix gets a plain warning, and 3.0 does not move the file.</p>
+<p><code>pack</code> does not see every use of a file. Examples are a library that a program loads with <code>dlopen</code> or
+finds through <code>LD_LIBRARY_PATH</code>, and a file that a script opens. So any other advice starts with "If
+nothing in the image opens it at this path". If something does, set the <code>DST</code> to the path with the
+prefix.</p>
+<p>Otherwise, if the image already holds the path without the prefix, as it holds its own <code>/etc/passwd</code>,
+choose another <code>DST</code> or leave the entry out.</p>
 </details>
 <p><a id="tolerances-ending-in-20"></a></p>
 <h2 id="tolerances">Tolerances<a class="headerlink" href="#tolerances" title="Permanent link">&para;</a></h2>
