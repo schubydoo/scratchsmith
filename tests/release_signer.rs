@@ -10,8 +10,8 @@ const PLACES: [(&str, usize); 5] = [
     ("action.yml", 1),
     ("docs/verifying.md", 1),
     (".github/workflows/packaging-bump.yml", 1),
-    // The comment for users, and the check right after signing.
-    (".github/workflows/knope-release.yml", 2),
+    // The comment for users, the check right after signing, and the check before the publish.
+    (".github/workflows/knope-release.yml", 3),
 ];
 
 const SIGNER: &str =
