@@ -41,7 +41,7 @@ pub(super) fn add_binary_libs(
         } else {
             &real
         };
-        let (start, _) = resolver::read_start(root, &real, called).map_err(|e| {
+        let (mut start, _) = resolver::read_start(root, &real, called).map_err(|e| {
             // The hint only fits a file that was read and is not an ELF at all: a missing
             // path or a damaged ELF has its own fix.
             if is_readable_non_elf(root, &real) {
@@ -54,6 +54,7 @@ pub(super) fn add_binary_libs(
         })?;
         #[cfg(test)]
         super::tests::run_hook(&super::tests::AFTER_READ, &real);
+        start.keeps_host_dir = add.dst.parent() == real.parent();
         let info = &start.object.info;
         added_binary_fits(binary, main, info, &shown)?;
         origin_fits(info, add, &real, &resolution.image_path(&real), &shown)?;
@@ -244,8 +245,8 @@ fn is_readable_non_elf(root: &Path, path: &Path) -> bool {
 // ld.so expands `$ORIGIN` against the directory the program sits in inside the image. So an ELF
 // that searches through `$ORIGIN` must land in the directory whose libraries the resolver staged,
 // or they are not the ones ld.so looks for at run time. That is `image`, the file's place in the
-// image without a `--sysroot` prefix, when each entry with `$ORIGIN` starts with it. Its real host
-// directory passes too, as in 2.6.5, and it is the right one for any other `$ORIGIN`.
+// image without a `--sysroot` prefix, unless a needed name holds `$ORIGIN` in another place than its
+// start. Its real host directory passes too, as in 2.6.5.
 fn origin_fits(
     info: &resolver::ElfInfo,
     add: &AddFile,
@@ -489,6 +490,7 @@ mod tests {
             path: PathBuf::from("/nonexistent/added"),
             object,
             pin: resolver::Pin::Digest([0; 32]),
+            keeps_host_dir: false,
         }
     }
 

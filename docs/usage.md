@@ -501,8 +501,8 @@ program that uses `$ORIGIN` is given a `DST` in another directory, and the messa
 to use. Under `--sysroot DIR`, that is the program's place without the `DIR` prefix, as in
 `--add-binary DIR/opt/tool:/opt/tool`. The pack also accepts the path with the prefix, which a bare
 `SRC` gives too. But there the program can fail to start, because its libraries are staged without
-the prefix. If one of the program's entries has `$ORIGIN` only after its start, such as
-`/x/$ORIGIN/lib`, the pack accepts only the path with the prefix.
+the prefix. If one of the program's needed names has `$ORIGIN` after its start, such as
+`/x/$ORIGIN/libx.so`, the pack accepts only the path with the prefix.
 
 <details markdown="1">
 <summary markdown="block">
@@ -1266,7 +1266,9 @@ scratchsmith graph --sysroot /srv/glibc-2.39 ./app
 - An entry that starts with `$ORIGIN` is read from the directory of the file that names it. So
   a binary outside `DIR` finds its own libraries beside it. For a file under `DIR`, `$ORIGIN`
   is that directory as a chroot of `DIR` names it. So a file at the top of `DIR` reads
-  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`.
+  `$ORIGIN-x` as `DIR/-x`, never as a directory beside `DIR`. An absolute entry with `$ORIGIN` in
+  it, such as `/x/$ORIGIN/lib`, is read the same way first, and then with the host's name of that
+  directory. A library found only the second way gets a note.
 - A `PT_INTERP` that is not an absolute path names no file under `DIR`, so the pack fails with
   it as an unresolved dependency.
 - An absolute `--include` path is read under `DIR`, with or without the `DIR` prefix. The

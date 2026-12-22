@@ -1295,20 +1295,65 @@ fn origin_in_a_name_is_the_directory_of_the_object() {
     assert!(res.opened_elsewhere().next().is_none());
 }
 
-// TASK-724. The walk expands only these as a chroot of the root does.
+// TASK-744. The image's reading of an `$ORIGIN` inside an entry comes first, and the host's after
+// it, for each `$LIB` value. A library under the root reads its own entries the same way.
 #[test]
-fn an_origin_that_does_not_start_its_entry_or_name_is_told_apart() {
-    for (path, leads) in [
-        ("/lib", true),
-        ("$ORIGIN", true),
-        ("/a:${ORIGIN}/../lib:$ORIGIN/b", true),
-        ("/x/$ORIGIN/lib", false),
-        ("$ORIGIN/lib:/x/${ORIGIN}/lib", false),
-        ("$ORIGIN/x/$ORIGIN", true),
-    ] {
-        assert_eq!(origin_leads(&elf(&[], &[path], &[], None)), leads, "{path}");
-        assert_eq!(origin_leads(&elf(&[], &[], &[path], None)), leads, "{path}");
+fn an_origin_inside_an_entry_is_read_as_the_image_names_it_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = canonical(tmp.path());
+    let root = base.join("sr");
+    let (exe, outside) = (root.join("opt/m/exe"), base.join("app/exe"));
+    let mid = root.join("opt/l/libmid.so");
+    let host = |lib: &str| root.join(format!("x{}/{lib}/libf.so", root.join("opt/m").display()));
+    let copies = [
+        root.join("x/opt/m/lib64/libf.so"),
+        host("lib64"),
+        root.join(format!("x{}/lib64/libf.so", base.join("app").display())),
+        root.join("x/opt/l/libg.so"),
+    ];
+    for f in [&exe, &outside, &mid].into_iter().chain(&copies) {
+        touch(f);
     }
+    let resolve = |exe: &Path| {
+        let mut infos = HashMap::from([
+            (mid.clone(), elf(&["libg.so"], &[], &["/x/${ORIGIN}"], None)),
+            (
+                exe.to_path_buf(),
+                elf(
+                    &["libf.so", "libmid.so"],
+                    &[],
+                    &["/x/$ORIGIN/$LIB:/opt/l"],
+                    None,
+                ),
+            ),
+        ]);
+        infos.extend(copies.iter().map(|f| (f.clone(), elf(&[], &[], &[], None))));
+        resolve_with(exe, &Sysroot::new(&root), &[], &MapSource { infos }).unwrap()
+    };
+    let paths = |res: &Resolution| res.libs.iter().map(|l| l.path.clone()).collect::<Vec<_>>();
+    let res = resolve(&exe);
+    assert_eq!(
+        paths(&res),
+        [&copies[0], &mid, &copies[3]].map(PathBuf::clone)
+    );
+    assert!(res.notes.is_empty(), "{:?}", res.notes);
+    // Outside the root, the host's name of the directory is the image's too.
+    let res = resolve(&outside);
+    assert_eq!(res.libs[0].path, copies[2]);
+    assert!(res.notes.is_empty(), "{:?}", res.notes);
+    // Only the host's reading has it, so a note says that ld.so does not look there.
+    std::fs::remove_file(&copies[0]).unwrap();
+    let res = resolve(&exe);
+    assert_eq!(res.libs[0].path, copies[1]);
+    assert_eq!(res.notes.len(), 1, "{:?}", res.notes);
+    let why = "it expands `$ORIGIN` to `/opt/m`, the directory in the image, so `libf.so` loads \
+               only through the image's ld.so.cache";
+    assert!(res.notes[0].contains(why), "{}", res.notes[0]);
+}
+
+// TASK-724. The walk expands only these as the loader does.
+#[test]
+fn an_origin_that_does_not_start_its_name_is_told_apart() {
     for (name, leads) in [
         ("libx.so", true),
         ("$ORIGIN/libx.so", true),

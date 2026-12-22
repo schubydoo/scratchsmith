@@ -42,13 +42,15 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
           `ld64.so.`.
         - The soname of the library, the name that it records for itself, is that name, or is
           absent.
-    - Three kinds of entry are searched here as they always were, though `ld.so` does not search
+    - Four kinds of entry are searched here as they always were, though `ld.so` does not search
       them:
         - A wholly empty string. Scratchsmith reads it as `$ORIGIN`.
         - A relative entry. Scratchsmith reads it against the directory of the object, and
           `ld.so` reads it against the working directory.
         - A name glued to a token, such as `$ORIGINX` or `$ORIGIN_x`. Scratchsmith expands
           the token, and `ld.so` keeps the name literal.
+        - Under `--sysroot`, an absolute entry with `$ORIGIN` in it, read with the host's name of the
+          directory. `ld.so` uses the name in the image, and Scratchsmith tries that one first.
     - A library can be found only through such an entry. If `ldconfig` caches it under the
       needed name, by the rule above, it loads at run time from the `ld.so.cache` of the image.
       `pack` prints one note on stderr for the entry. The note names any library that the cache

@@ -700,10 +700,10 @@ fn link_with(prog: &Path, lib: &Path, soname: &str, search_path: &str) {
 }
 
 // TASK-724. The loader reads `$ORIGIN` from the program's directory in the image, so an
-// `--add-binary` program under the root runs at its place without the root's prefix. Not with an
-// entry that has `$ORIGIN` only after its start, which the resolver reads as the host directory:
-// there the libraries stage for the place with the prefix. No library is named `lib*`, or
-// ld.so.cache would find it. There is no musl case, because `--sysroot` refuses a musl binary.
+// `--add-binary` program under the root runs at its place without the root's prefix. With `$ORIGIN`
+// after the start of an entry, a library that is only under the host's name of that directory
+// stages for the place with the prefix. No library is named `lib*`, or ld.so.cache would find it.
+// There is no musl case, because `--sysroot` refuses a musl binary.
 #[test]
 fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     let Some((bin, _)) = glibc_fixture() else {
@@ -721,7 +721,7 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
     mirror_libraries(Path::new(bin), &root);
     std::os::unix::fs::symlink(&root, base.join("alias")).unwrap();
     let host_dir = |name: &str| root.join("opt").join(name);
-    let mid = format!("x{}/lib", host_dir("mid").display());
+    let old = format!("x{}/lib", host_dir("old").display());
     // The program, its DT_SONAME for the library, where the library is in the root, the flag and
     // the value of the search path, and whether the program runs at its image place.
     let cases = [
@@ -752,7 +752,15 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
         (
             "mid",
             "f.so",
-            &mid,
+            "x/opt/mid/lib",
+            "--enable-new-dtags",
+            "/x/$ORIGIN/lib",
+            true,
+        ),
+        (
+            "old",
+            "f.so",
+            &old,
             "--enable-new-dtags",
             "/x/$ORIGIN/lib",
             false,
@@ -781,21 +789,76 @@ fn a_sysroot_add_binary_that_uses_origin_runs_at_its_image_place() {
             assert_eq!(ran.status.code(), Some(7), "{name}: {}", text(&ran));
         };
         let image = Path::new("/").join(prog.strip_prefix(&root).unwrap());
-        // The DST that a refusal names.
         let place = if at_image { &image } else { &prog };
         for src in [&prog, &base.join("alias/opt").join(name).join("prog")] {
             pack(src, place).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             runs(place);
             let elsewhere = Path::new("/usr/local/bin/prog");
-            let refused = [Some(elsewhere), (!at_image).then_some(&*image)];
-            for dst in refused.into_iter().flatten() {
-                let err = format!("{:#}", pack(src, dst).expect_err(name));
-                let hint = format!("`--add-binary {}:{}`", src.display(), place.display());
-                assert!(err.contains(&hint), "{name}: {err}");
-            }
+            let err = format!("{:#}", pack(src, elsewhere).expect_err(name));
+            let hint = format!("`--add-binary {}:{}`", src.display(), image.display());
+            assert!(err.contains(&hint), "{name}: {err}");
         }
-        // The place with the prefix stays accepted, also where the program does not start.
-        pack(&prog, &prog).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        // The place with the prefix stays accepted, also where the program does not start. The
+        // loader would look for the library of `mid` under the prefix, where the root has none.
+        let kept = pack(&prog, &prog).map_err(|e| format!("{e:#}"));
+        let want = match name {
+            "mid" => Err("cannot pack: unresolved dependencies: \"f.so\"".to_string()),
+            _ => Ok(()),
+        };
+        assert_eq!(kept, want, "{name}");
+    }
+}
+
+// TASK-744. The loader reads `$ORIGIN` after the start of a RUNPATH entry as the image names the
+// directory. Up to 2.6.5 the pack looked only under the host's name of it. A library found only
+// there still ships, with a note, because the image can load it through its ld.so.cache.
+#[test]
+fn a_sysroot_program_with_origin_inside_an_entry_loads_its_library_in_the_image() {
+    let Some((bin, _)) = glibc_fixture() else {
+        return skip_required("no glibc /usr/bin/id to pack");
+    };
+    if !cc_available() {
+        return skip_required("no C compiler");
+    }
+    if !chroot_available() {
+        return skip_required("no unprivileged user namespace for `unshare -r chroot`");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("root");
+    mirror_libraries(Path::new(bin), &root);
+    let dir = root.join("opt/m");
+    let old = format!("x{}/lib", dir.display());
+    // The soname, the library's directory in the root, the program's exit code in the image, and
+    // whether a note comes, and says that the image cannot find the library.
+    for (soname, lib_dir, code, notes, lost) in [
+        ("f.so", "x/opt/m/lib", 7, false, false),
+        ("libf.so", &old, 7, true, false),
+        ("g.so", &old, 127, true, true),
+    ] {
+        let prog = dir.join(soname).with_extension("prog");
+        let search = "-Wl,--enable-new-dtags,-rpath,/x/$ORIGIN/lib";
+        link_with(&prog, &root.join(lib_dir).join(soname), soname, search);
+        let out = base.join(soname);
+        let packed = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o"])
+            .args([&out, Path::new("--sysroot"), &root, &prog])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&packed.stderr);
+        assert_eq!(packed.status.code(), Some(0), "{soname}: {stderr}");
+        let note = format!(
+            "note: RUNPATH entry `/x/$ORIGIN/lib` of {}, with `$ORIGIN` as `{}`: ld.so does not \
+             search this entry, because it expands `$ORIGIN` to `/opt/m`, the directory in the image",
+            prog.display(),
+            dir.display()
+        );
+        assert_eq!(stderr.contains(&note), notes, "{soname}: {stderr}");
+        assert_eq!(stderr.contains("cannot find"), lost, "{soname}: {stderr}");
+        std::fs::create_dir_all(out.join("proc")).unwrap();
+        let at = Path::new("/").join(prog.strip_prefix(&root).unwrap());
+        let ran = in_rootfs(&out, &at).output().expect("run unshare");
+        assert_eq!(ran.status.code(), Some(code), "{soname}: {}", text(&ran));
     }
 }
 

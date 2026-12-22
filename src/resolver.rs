@@ -738,6 +738,9 @@ pub(crate) struct StartFile {
     pub(crate) object: Object,
     /// What was kept of it, for the copy.
     pub(crate) pin: Pin,
+    /// Whether it keeps the directory of its host path in the image, a `--sysroot` prefix
+    /// included, as an `--add-binary` file with no `DST` does.
+    pub(crate) keeps_host_dir: bool,
 }
 
 /// Read the packed binary or an `--add-binary` file at `path`, its real path ([`locate`]), with
@@ -752,6 +755,7 @@ pub(crate) fn read_start(root: &Path, path: &Path, shown: &Path) -> Result<(Star
         path: path.to_path_buf(),
         object: Object { info, versions },
         pin: keep(held, &bytes, pin_cap()),
+        keeps_host_dir: false,
     };
     Ok((start, bytes))
 }
@@ -1872,7 +1876,8 @@ pub(crate) fn resolve_start(
     };
     let entry = (true, read.into());
     once.reads.borrow_mut().insert(start.path.clone(), entry);
-    let mut resolution = walk_from(&start.path, info, sysroot, includes, &once)?;
+    let keeps_host_dir = start.keeps_host_dir;
+    let mut resolution = walk_from(&start.path, info, keeps_host_dir, sysroot, includes, &once)?;
     once.keep_objects(&mut resolution);
     // An added file can link this one, and its library copy then lands on the same image path:
     // `merge` keeps the first read of a path, so both copies are of this read.
@@ -2152,13 +2157,14 @@ fn walk(
             damaged_binary(&root_path, &cause.join(": "))
         })?
         .ok_or_else(|| anyhow::anyhow!("{} is not a valid ELF binary", printable(&root_path)))?;
-    walk_from(&root_path, root_info, sysroot, includes, source)
+    walk_from(&root_path, root_info, false, sysroot, includes, source)
 }
 
-// `walk` from the binary's real path and what was read of it.
+// `walk` from the binary's real path and what was read of it. `keeps_host_dir` is as in `StartFile`.
 fn walk_from(
     root_path: &Path,
     mut root_info: ElfInfo,
+    keeps_host_dir: bool,
     sysroot: &Sysroot,
     includes: &[String],
     source: &dyn LinkInfoSource,
@@ -2220,6 +2226,7 @@ fn walk_from(
         sysroot,
         source,
         root_path,
+        keeps_host_dir,
         root_info: &root_info,
         libs: &libs,
         resolution,
@@ -2248,6 +2255,8 @@ struct GlibcWalk<'a> {
     sysroot: &'a Sysroot,
     source: &'a dyn LinkInfoSource,
     root_path: &'a Path,
+    // For the object at `root_path`, as in `StartFile`.
+    keeps_host_dir: bool,
     root_info: &'a ElfInfo,
     // The `$LIB` values (see `lib_values`).
     libs: &'a [String],
@@ -2472,11 +2481,19 @@ impl<'a> GlibcWalk<'a> {
         origin_dir: &Path,
     ) -> SearchDirs {
         let (root, root_info, libs) = (self.root(), self.root_info, self.libs);
+        let origins: &[Origin] = if is_host(root) || !origin_dir.starts_with(root) {
+            &[Origin::Image]
+        } else if self.keeps_host_dir && owner == self.root_path {
+            &[Origin::Host]
+        } else {
+            &[Origin::Image, Origin::Host]
+        };
+        let read = readings(raw, libs, origins);
         SearchDirs {
-            dirs: build_dirs(raw, origin_dir, root, root_info, libs),
+            dirs: build_dirs(&read, origin_dir, root, root_info),
             literals: literal_dirs(raw, origin_dir, root, root_info, &libs[0]),
-            gaps: entry_gaps(raw, tag, owner, root_info, libs),
-            cpu: cpu_entries(raw, tag, owner, origin_dir, self.sysroot, root_info, libs),
+            gaps: entry_gaps(&read, tag, owner, origin_dir, root, root_info, libs),
+            cpu: cpu_entries(&read, tag, owner, origin_dir, root, root_info),
         }
     }
 
@@ -2958,8 +2975,8 @@ struct Gap {
     tag: &'static str,
     entry: String,
     kind: GapKind,
-    // For `LibFallback`: the old `$LIB` value this entry was expanded with, then glibc's own.
-    lib: Option<(String, String)>,
+    // For `LibFallback` and `HostOrigin`: the old value of the token, then ld.so's own.
+    values: Option<(String, String)>,
 }
 
 // A soname found through a gap, and why ldconfig would not cache it, if it would not.
@@ -2978,6 +2995,10 @@ enum GapKind {
     // An entry naming `$LIB`, expanded with the old fixed value (`lib64` or `lib`) after
     // glibc's own. ld.so expands `$LIB` to glibc's value only (decision-036, option B).
     LibFallback,
+    // An entry with `$ORIGIN` after its start, of an object under a `--sysroot` root, expanded with
+    // the host directory after the image's own. Up to 2.6.5 that was its only reading, and the
+    // image could load such a library through its ld.so.cache (TASK-744).
+    HostOrigin,
 }
 
 impl Gap {
@@ -3014,7 +3035,7 @@ impl Gap {
                     .to_string(),
             ),
             GapKind::LibFallback => {
-                let (old, glibc) = self.lib.clone().unwrap_or_default();
+                let (old, glibc) = self.values.clone().unwrap_or_default();
                 (
                     format!(
                         "{tag} entry `{}` of {owner}, with `$LIB` as `{}`",
@@ -3024,6 +3045,20 @@ impl Gap {
                     format!(
                         "it expands `$LIB` to `{}`, the directory of the host glibc",
                         escape_for_display(&glibc)
+                    ),
+                )
+            }
+            GapKind::HostOrigin => {
+                let (host, image) = self.values.clone().unwrap_or_default();
+                (
+                    format!(
+                        "{tag} entry `{}` of {owner}, with `$ORIGIN` as `{}`",
+                        escape_for_display(&self.entry),
+                        escape_for_display(&host)
+                    ),
+                    format!(
+                        "it expands `$ORIGIN` to `{}`, the directory in the image",
+                        escape_for_display(&image)
                     ),
                 )
             }
@@ -3050,38 +3085,52 @@ impl Gap {
     }
 }
 
-// One `Option<Gap>` per entry of `lib_entries(raw, libs)`, in the same order as `build_dirs`.
+// One `Option<Gap>` per reading, in the same order as `build_dirs`.
 fn entry_gaps(
-    raw: &[String],
+    readings: &[Reading],
     tag: &'static str,
     owner: &Path,
+    origin_dir: &Path,
+    root: &Path,
     root_info: &ElfInfo,
     libs: &[String],
 ) -> Vec<Option<Gap>> {
-    let origin_dir = owner.parent().unwrap_or(Path::new("/"));
-    lib_entries(raw, libs)
-        .map(|(entry, lib)| {
-            let kind = if entry.is_empty() {
-                // `search_entries` drops an empty entry of a list, so this is a whole string.
-                GapKind::Empty
-            } else if holds_unknown_token(entry) {
-                GapKind::Token
-            } else if !Path::new(&expand_tokens(entry, origin_dir, root_info, lib)).is_absolute() {
-                GapKind::Relative
-            } else if lib != libs[0] {
-                // `lib_entries` gives an entry a second value only when it names `$LIB`.
-                GapKind::LibFallback
-            } else {
-                return None;
-            };
-            Some(Gap {
-                owner: owner.to_path_buf(),
-                tag,
-                entry: entry.to_owned(),
-                kind,
-                lib: (kind == GapKind::LibFallback).then(|| (lib.to_owned(), libs[0].clone())),
-            })
-        })
+    readings
+        .iter()
+        .map(
+            |&Reading {
+                 entry, lib, old, ..
+             }| {
+                let kind = if entry.is_empty() {
+                    // `search_entries` drops an empty entry of a list, so this is a whole string.
+                    GapKind::Empty
+                } else if holds_unknown_token(entry) {
+                    GapKind::Token
+                } else if !Path::new(&expand_tokens(entry, origin_dir, root_info, lib))
+                    .is_absolute()
+                {
+                    GapKind::Relative
+                } else {
+                    old?
+                };
+                let values = match kind {
+                    GapKind::LibFallback => Some((lib.to_owned(), libs[0].clone())),
+                    GapKind::HostOrigin => {
+                        let image = Path::new("/").join(origin_dir.strip_prefix(root).ok()?);
+                        let shown = |dir: &Path| dir.to_string_lossy().into_owned();
+                        Some((shown(origin_dir), shown(&image)))
+                    }
+                    _ => None,
+                };
+                Some(Gap {
+                    owner: owner.to_path_buf(),
+                    tag,
+                    entry: entry.to_owned(),
+                    kind,
+                    values,
+                })
+            },
+        )
         .collect()
 }
 
@@ -3153,25 +3202,26 @@ impl CpuEntry {
     }
 }
 
-// One `Option<CpuEntry>` per entry of `lib_entries(raw, libs)`, in the same order as `build_dirs`.
+// One `Option<CpuEntry>` per reading, in the same order as `build_dirs`.
 // An entry that ld.so does not search at all is a `Gap` and gets its own note instead. That
-// includes an entry expanded with the old `$LIB` value, which ld.so never names.
+// includes an old reading, such as one with the old `$LIB` value, which ld.so never names.
 // `origin_dir` is where `owner` was found, which may be a symlink's directory.
 fn cpu_entries(
-    raw: &[String],
+    readings: &[Reading],
     tag: &'static str,
     owner: &Path,
     origin_dir: &Path,
-    sysroot: &Sysroot,
+    root: &Path,
     root_info: &ElfInfo,
-    libs: &[String],
 ) -> Vec<Option<CpuEntry>> {
-    lib_entries(raw, libs)
-        .map(|(entry, lib)| {
+    readings
+        .iter()
+        .map(|reading| {
+            let Reading { entry, lib, .. } = *reading;
             let searched = !entry.is_empty()
                 && !holds_unknown_token(entry)
                 && Path::new(&expand_tokens(entry, origin_dir, root_info, lib)).is_absolute()
-                && lib == libs[0];
+                && reading.old.is_none();
             (root_info.machine == goblin::elf::header::EM_X86_64
                 && names_platform(entry)
                 && searched)
@@ -3181,12 +3231,7 @@ fn cpu_entries(
                     entry: entry.to_owned(),
                     dirs: X86_64_CPU_PLATFORMS
                         .iter()
-                        .map(|&p| {
-                            (
-                                p,
-                                entry_dir_as(entry, origin_dir, sysroot.root.path(), p, lib),
-                            )
-                        })
+                        .map(|&p| (p, entry_dir_as(reading, origin_dir, root, p)))
                         .collect(),
                 })
         })
@@ -3487,17 +3532,51 @@ fn lib_values(sysroot: &Sysroot, root_info: &ElfInfo, source: &dyn LinkInfoSourc
     }
 }
 
-// `search_entries(raw)`, each with the `$LIB` value to expand it with. An entry that names
-// `$LIB` comes once for each of `libs`, in order, and any other entry once.
-fn lib_entries<'a>(
-    raw: &'a [String],
-    libs: &'a [String],
-) -> impl Iterator<Item = (&'a str, &'a str)> {
-    search_entries(raw).flat_map(move |entry| {
+// The directory that a `$ORIGIN` after the start of an entry stands for, for an object under a
+// `--sysroot` root: as the image names it, or as the host does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Image,
+    Host,
+}
+
+// One way to read a search entry: the entry, and the values to expand it with.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    entry: &'a str,
+    lib: &'a str,
+    origin: Origin,
+    // Set for a reading that only this resolver has.
+    old: Option<GapKind>,
+}
+
+// The readings of `search_entries(raw)`, in search order. An entry that names `$LIB` comes once for
+// each of `libs`, one with `$ORIGIN` in its middle once for each of `origins`, and any other once.
+fn readings<'a>(raw: &'a [String], libs: &'a [String], origins: &[Origin]) -> Vec<Reading<'a>> {
+    let mut readings = Vec::new();
+    for entry in search_entries(raw) {
         let names_lib = entry.contains("$LIB") || entry.contains("${LIB}");
-        let values = if names_lib { libs } else { &libs[..1] };
-        values.iter().map(move |lib| (entry, lib.as_str()))
-    })
+        for &origin in &origins[..if origin_in_middle(entry) {
+            origins.len()
+        } else {
+            1
+        }] {
+            for lib in &libs[..if names_lib { libs.len() } else { 1 }] {
+                let old = if origin == origins[0] {
+                    (*lib != libs[0]).then_some(GapKind::LibFallback)
+                } else {
+                    Some(GapKind::HostOrigin)
+                };
+                readings.push(Reading {
+                    entry,
+                    lib,
+                    origin,
+                    old,
+                });
+            }
+        }
+    }
+    readings
 }
 
 // The entries of RPATH or RUNPATH strings, in order. ld joins several -rpath flags into one
@@ -3512,17 +3591,17 @@ fn search_entries(raw: &[String]) -> impl Iterator<Item = &str> {
     })
 }
 
-// Turn raw RPATH/RUNPATH strings into concrete directories: split them, expand tokens, root
+// Turn the readings of RPATH/RUNPATH strings into concrete directories: expand tokens, root
 // absolute paths inside the sysroot, and treat anything relative as origin-relative.
 fn build_dirs(
-    raw: &[String],
+    readings: &[Reading],
     origin_dir: &Path,
     root: &Path,
     root_info: &ElfInfo,
-    libs: &[String],
 ) -> Vec<PathBuf> {
-    lib_entries(raw, libs)
-        .map(|(entry, lib)| entry_dir(entry, origin_dir, root, root_info, lib))
+    readings
+        .iter()
+        .map(|reading| entry_dir_as(reading, origin_dir, root, root_info.platform()))
         .collect()
 }
 
@@ -3540,7 +3619,15 @@ fn literal_dirs(
 ) -> Vec<PathBuf> {
     raw.iter()
         .filter(|list| list.contains(':'))
-        .map(|list| entry_dir(list, origin_dir, root, root_info, lib))
+        .map(|list| {
+            let reading = Reading {
+                entry: list,
+                lib,
+                origin: Origin::Host,
+                old: None,
+            };
+            entry_dir_as(&reading, origin_dir, root, root_info.platform())
+        })
         .collect()
 }
 
@@ -3623,25 +3710,17 @@ pub(crate) fn is_dso(name: &[u8]) -> bool {
         || name.starts_with(b"ld64.so.")
 }
 
-// One search-path entry as a concrete directory.
-fn entry_dir(
-    entry: &str,
-    origin_dir: &Path,
-    root: &Path,
-    root_info: &ElfInfo,
-    lib: &str,
-) -> PathBuf {
-    entry_dir_as(entry, origin_dir, root, root_info.platform(), lib)
-}
-
-// `entry_dir`, with `platform` as the value of `$PLATFORM`.
-fn entry_dir_as(entry: &str, origin_dir: &Path, root: &Path, platform: &str, lib: &str) -> PathBuf {
+// One reading of a search-path entry as a concrete directory, with `platform` as the value of
+// `$PLATFORM`.
+fn entry_dir_as(reading: &Reading, origin_dir: &Path, root: &Path, platform: &str) -> PathBuf {
+    let Reading { entry, lib, .. } = *reading;
     let from_origin = leads_with_origin(entry);
     // For an object under the root, ld.so in a chroot of the root expands `$ORIGIN` to the
     // object's directory as the chroot names it, so the root's own directory is `/`. Expanding
     // the host path instead let `$ORIGIN-x` at the top of `/sr` name the host's `/sr-x`
     // (TASK-364). Expand the chroot name, then put the root back in front.
-    if from_origin && !is_host(root) {
+    let as_image = from_origin || (origin_in_middle(entry) && reading.origin == Origin::Image);
+    if as_image && !is_host(root) {
         if let Ok(rel) = origin_dir.strip_prefix(root) {
             let chroot_origin = Path::new("/").join(rel);
             let expanded = expand_tokens_as(entry, &chroot_origin, platform, lib);
@@ -3702,18 +3781,17 @@ fn leads_with_origin(entry: &str) -> bool {
     entry.starts_with("$ORIGIN") || entry.starts_with("${ORIGIN}")
 }
 
-/// Whether each RPATH or RUNPATH entry of `info` that holds `$ORIGIN` starts with it, and each
-/// needed name that holds it starts with `$ORIGIN/` and has no other token. Under a `--sysroot`
-/// root, the walk expands those as a chroot of the root does (`entry_dir_as`, `at_origin`). It
-/// expands any other entry to the host directory, and leaves any other name as written.
+// Whether an absolute entry holds `$ORIGIN`, which is then after its start.
+fn origin_in_middle(entry: &str) -> bool {
+    entry.starts_with('/') && names_origin(entry)
+}
+
+/// Whether each needed name of `info` that holds `$ORIGIN` starts with `$ORIGIN/` and has no other
+/// token. The walk expands such a name (`at_origin`), and leaves any other as written.
 pub(crate) fn origin_leads(info: &ElfInfo) -> bool {
-    search_entries(&info.rpaths)
-        .chain(search_entries(&info.runpaths))
-        .all(|entry| !names_origin(entry) || leads_with_origin(entry))
-        && info
-            .needed
-            .iter()
-            .all(|name| !names_origin(name) || at_origin(name, Path::new("/")).is_some())
+    info.needed
+        .iter()
+        .all(|name| !names_origin(name) || at_origin(name, Path::new("/")).is_some())
 }
 
 // Whether glibc's loader finds a token to expand in `name`. As in glibc 2.28 and later, an
