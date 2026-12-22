@@ -136,16 +136,21 @@ is empty. Remove the old directory first, or choose another. A pack that fails a
 to stage, for example on `--deny`, leaves the partial tree in the directory, so you can see what it
 staged. Remove the directory before you run the pack again.
 
-Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree. The
-pack fails if another user puts an entry in the output directory, or if anything else takes a name
-that the pack copies or changes a directory before the pack fills it. Another user who can write
-there can still change an entry once it is copied, so use a directory that only you can write to. An
-entry of your own, such as a cache of syft with `HOME` set to the output directory, stays there with
-a warning. The SBOM and the scan do not cover it. In a chroot with no `/proc`, a file with two names
-is copied twice.
+Scratchsmith stages in a [private folder](#temporary-directories) first, and then copies the tree.
+syft and grype read it in the private folder. If yours can read only some folders, as in a
+container, set `TMPDIR` to one of them.
+
+The pack fails if an entry of another user is in the output directory, or in a directory that the
+pack filled there. If another user can change the output directory, it also fails when something takes
+a name that the pack copies, or replaces an entry of the tree. It does not see a changed file, or a
+change after its last look, so use a directory that only you can write to. An entry of your
+own, such as a cache of syft with `HOME` set to the output directory, stays there with a warning. The
+SBOM and the scan do not cover it. In a chroot with no `/proc`, a file with two names is copied
+twice.
 
 The pack warns and stages in the output directory itself if that is `$TMPDIR`, if it cannot make the
-private folder, or if one of these does not fit:
+private folder, if an entry of your own takes a name of the tree before the pack copies it, or if one
+of these does not fit:
 
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite

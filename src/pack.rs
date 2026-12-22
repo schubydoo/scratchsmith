@@ -1056,6 +1056,9 @@ fn finish_staging(
         warnings.extend(keep_image_records(stage_records(owners), selection)?);
     }
     enforce_max_size(dest, opts.max_size)?;
+    if let Some(output) = output {
+        output.copy(dest, reads_tree, opts.sbom.as_ref())?;
+    }
     timings.stage_ms += millis(staging);
     // `--packages sbom` without `image`: syft and grype must see the records and the image
     // must not carry them, so they are in the tree only while those two run. The guard
@@ -1343,21 +1346,18 @@ pub fn stage_only(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<P
 fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
     let output = Output::open(out_dir)?;
     let started = Instant::now();
+    let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let staged = output.private_dir().and_then(|work| {
         let dest = work.path().join("rootfs");
         let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
-            // The pack put nothing in the output directory yet, and the private one goes away here.
+            // The private directory goes away here.
             Err(e) if output::is_out_of_room(&e, work.path()) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
         };
-        // Not after a failure: a gate that refused the tree gets no second run.
-        if common.is_ok() {
-            output.room_for_copy(&dest)?;
-        }
         let copying = Instant::now();
         // A failed pack leaves what it staged, so the user can look at it.
         let filled = if dest.exists() {
-            output.fill(&dest)
+            output.fill(&dest, reads_tree)
         } else {
             Ok(None)
         };
@@ -1372,11 +1372,16 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     let mut common = match staged {
         Ok(common) => common?,
         Err(why) => {
-            let tools = opts.sbom.is_some() || opts.scan.is_some() || opts.packages.image;
+            let tools = reads_tree || opts.packages.image;
             let warning = output.in_place_warning(&why, tools);
             crate::stderr::line(format_args!("warning: {warning}"));
             let lost = millis(started);
-            let mut common = stage_rootfs(binary, None, out_dir, opts)?;
+            let mut opts = opts.clone();
+            // A tree that was copied passed the check, which would now count a cache of syft or grype.
+            if output.clear()? {
+                opts.max_size = None;
+            }
+            let mut common = stage_rootfs(binary, None, out_dir, &opts)?;
             common.clock.timings.stage_ms += lost;
             common
         }

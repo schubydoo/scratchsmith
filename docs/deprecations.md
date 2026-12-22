@@ -798,12 +798,12 @@ Through 2.6.5, `pack --no-build --output DIR` staged in `DIR` itself. So another
 to `DIR` could lead a write out of it, or swap the tree that `--scan-fail-on` reads. Now the pack
 copies the finished tree into `DIR`. It exits `1` in these cases:
 
-- an entry of another user is in `DIR` after the copy
-- an entry is there already at a name that the pack copies
-- a directory that the pack made is replaced, or holds something before its files are in it
+- an entry of another user is in `DIR`, or in a directory that the pack filled there
+- another user [can change `DIR`](#output-staged-in-place), and something took a name that the pack
+  copies, or replaced an entry of the tree before the SBOM and the scan were done
 
-`DIR` is empty when the pack starts, so no working pack depends on that, with one exception: a cache
-of syft or grype below such a name, as with `HOME=DIR/etc`. Set it to another directory.
+`DIR` is empty when the pack starts, and a cache of syft or grype replaces no entry of the tree, so no
+working pack depends on that.
 
 Any other entry of your own user stays in `DIR`, with a warning. The usual cause is a cache that syft
 or grype makes for `--sbom` or `--scan`, when `HOME`, `XDG_CACHE_HOME`, `GRYPE_DB_CACHE_DIR` or another
@@ -811,8 +811,12 @@ cache setting points into `DIR`. The SBOM and the scan do not cover such an entr
 can write to `DIR` can sometimes place a file of yours there, by a hard link or a rename, and it gets
 the same warning. It changes nothing in the tree that the pack staged.
 
-A change to an entry after its copy is not noticed. The [fallback](#output-staged-in-place) still
-stages in `DIR`.
+The pack knows an entry of another user by its owner. A network file system can show one owner for
+several users, such as NFS with `all_squash` or `root_squash`, or CIFS and 9p with `uid=`. An entry of
+such a user gets the warning.
+
+The pack does not notice a change to the content of a file that it copied, or a change after it
+looked. The [fallback](#output-staged-in-place) still stages in `DIR`.
 
 </details>
 
