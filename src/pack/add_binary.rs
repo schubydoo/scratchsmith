@@ -3,10 +3,11 @@
 
 use super::object_of;
 use crate::display;
-use crate::resolver::{self, StartFile, Sysroot};
-use crate::stager::{self, AddFile};
+use crate::resolver::{self, search_entries, StartFile, Sysroot};
+use crate::stager::{self, lexical_image_path, AddFile};
 use anyhow::{anyhow, bail, Context, Result};
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 // `--add-binary`: each added ELF is resolved on its own, a program by its own loader's rules and
 // a library by the packed binary's libc (musl's `dlopen` rules in a musl image), with `$ORIGIN`
@@ -85,9 +86,6 @@ pub(super) fn add_binary_libs(
                 edge.placed = Some(add.dst.clone());
             }
         }
-        let opens = theirs.opened_elsewhere();
-        let opens = opens.filter(|(edge, ..)| edge.placed.is_some());
-        start.opens = opens.flat_map(|(_, paths, _)| paths).collect();
         resolution.merge(theirs);
         // A shared library by its DT_SONAME or by a `.so` name, as the NSS modules count.
         let files = [add.dst.file_name(), real.file_name()];
@@ -119,19 +117,80 @@ fn needs_host_dir(start: &StartFile, theirs: &resolver::Resolution, sysroot: &Sy
     if !resolver::origin_leads(info) {
         return true;
     }
-    let mut entries = info.rpaths.iter().chain(&info.runpaths);
-    if sysroot.root().is_host()
-        || !start.keeps_host_dir
-        || !entries.any(|entry| resolver::names_origin(entry))
-    {
+    if sysroot.root().is_host() || !start.keeps_host_dir || !resolver::origin_in_an_entry(info) {
         return theirs.needs_host_dir;
     }
-    let elsewhere = StartFile {
-        keeps_host_dir: false,
-        ..start.clone()
-    };
-    // A failure of that walk would fail the pack there.
-    resolver::resolve_start(&elsewhere, sysroot, &[]).map_or(true, |other| other.needs_host_dir)
+    resolver::needs_host_dir_there(start, sysroot)
+}
+
+// The paths of `dsts` at which the loader can open a library, by a search entry or by a needed name,
+// for one of `programs` (real path and image path) or for a library that it loads. A library in
+// `dsts` reads its own `$ORIGIN` from there. `lib` is the value of `$LIB`. It compares the text of a
+// DST, so a link that a `--symlinks` mode keeps counts, and its target does not.
+pub(super) fn loadable_dsts(
+    programs: Vec<(PathBuf, PathBuf)>,
+    dsts: &HashSet<&Path>,
+    resolution: &resolver::Resolution,
+    lib: &str,
+) -> HashSet<PathBuf> {
+    let mut loadable = HashSet::new();
+    // In each directory that it searches, the loader first tries the copies for the CPU.
+    let mut by_cpu: HashMap<PathBuf, Vec<&Path>> = HashMap::new();
+    for dst in dsts {
+        if let Some(name) = resolver::hwcaps_baseline(dst) {
+            by_cpu.entry(name).or_default().push(dst);
+        }
+    }
+    // Each object at a place, with the RPATH directories of all the objects that load it there. A set
+    // only grows, so a cycle of libraries ends.
+    let mut seen: HashMap<(PathBuf, PathBuf), BTreeSet<PathBuf>> = HashMap::new();
+    let mut todo: Vec<_> = programs.into_iter().map(|p| (p, BTreeSet::new())).collect();
+    while let Some((object, rpath)) = todo.pop() {
+        let known = seen.get(&object);
+        if known.is_some_and(|known| rpath.is_subset(known)) {
+            continue;
+        }
+        let mut rpath = &rpath | known.unwrap_or(&BTreeSet::new());
+        seen.insert(object.clone(), rpath.clone());
+        let (real, at) = object;
+        let Some(info) = resolution.objects.get(&real).map(|object| &object.info) else {
+            continue;
+        };
+        let expand = |text| resolver::loader_paths(text, &at, info, lib);
+        // The loader ignores each RPATH for an object with a RUNPATH, and that object's own too.
+        let runpath: BTreeSet<_> = search_entries(&info.runpaths).flat_map(expand).collect();
+        if info.runpaths.is_empty() {
+            rpath.extend(search_entries(&info.rpaths).flat_map(expand));
+        }
+        let search = if info.runpaths.is_empty() {
+            &rpath
+        } else {
+            &runpath
+        };
+        let edges = resolution.edges.iter();
+        // An `--include` too, which the program opens with `dlopen`. A path there is how the user named
+        // the file on the host, so it tells no path that the program opens.
+        for edge in edges.filter(|e| e.from == real) {
+            let Some(to) = &edge.to else { continue };
+            let mut opened = expand(&edge.soname);
+            let bare = opened.iter().all(|name| name.components().count() == 1);
+            if bare {
+                opened = search.iter().map(|dir| dir.join(&edge.soname)).collect();
+            } else if !edge.declared {
+                opened.clear();
+            }
+            let mut hits = Vec::new();
+            for path in opened {
+                let path = lexical_image_path(Path::new("/"), &path);
+                let copies = by_cpu.get(&path).filter(|_| bare).into_iter().flatten();
+                hits.extend(copies.chain(dsts.get(path.as_path())).map(PathBuf::from));
+            }
+            let places = hits.iter().cloned().chain([resolution.image_path(to)]);
+            todo.extend(places.map(|at| ((to.clone(), at), rpath.clone())));
+            loadable.extend(hits);
+        }
+    }
+    loadable
 }
 
 // The refusal when one of `names`, which an added file needs, is musl's libc in a glibc image. A
@@ -530,7 +589,6 @@ mod tests {
             pin: resolver::Pin::Digest([0; 32]),
             keeps_host_dir: false,
             needs_host_dir: false,
-            opens: Vec::new(),
         }
     }
 

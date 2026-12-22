@@ -57,7 +57,7 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
     - A library can be found only through such an entry. If `ldconfig` caches it under the
       needed name, by the rule above, it loads at run time from the `ld.so.cache` of the image.
       `pack` prints one note on stderr for the entry. The note names any library that the cache
-      does not list, which the image then cannot load.
+      does not list, which the image then cannot load through it.
     - `$PLATFORM` is a token that the loader replaces with a CPU name. For an x86_64 binary,
       `$PLATFORM` is read as `x86_64`, and for an aarch64 binary as `aarch64`. For any other
       architecture the token has no value, and a search path that holds it fails the pack wherever

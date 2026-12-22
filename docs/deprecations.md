@@ -222,8 +222,9 @@ way to it.
 
 </summary>
 
-The kernel reads such a path (`PT_INTERP`) from the working directory, and scratchsmith from the
-current directory. `pack` also warns when `--workdir` keeps the program from starting.
+The kernel reads such a path (`PT_INTERP`) from the working directory of the program, and
+scratchsmith from the directory you run it in. `pack` also warns when `--workdir` keeps the program
+from starting.
 
 </details>
 
@@ -238,12 +239,17 @@ With the command in the table, the file lands at `/srv/root/etc/app.conf` in the
 program looks for it.
 
 One kind of program needs the path with the prefix, for
-[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). Set its `DST` to that path, as the warning
-says. A library that a program opens there through `$ORIGIN` needs such a `DST` too. Any other `DST`
-with the prefix gets a plain warning, and 3.0 does not move the file.
+[its `$ORIGIN`](usage.md#add-a-program-with-its-libraries). A library that a program loads from such a
+path needs it too. If `pack` sees such a need, the warning says to set the `DST` to that path. Any
+other `DST` with the prefix gets a plain warning, and 3.0 does not move the file.
 
-If the image already holds the path without the prefix, as it holds its own `/etc/passwd`, choose
-another `DST` or leave the entry out.
+`pack` does not see every use of a file. Examples are a library that a program loads with `dlopen` or
+finds through `LD_LIBRARY_PATH`, and a file that a script opens. So any other advice starts with "If
+nothing in the image opens it at this path". If something does, set the `DST` to the path with the
+prefix.
+
+Otherwise, if the image already holds the path without the prefix, as it holds its own `/etc/passwd`,
+choose another `DST` or leave the entry out.
 
 </details>
 
