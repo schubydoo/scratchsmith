@@ -125,16 +125,19 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 <details markdown="1" id="smoke-version-gap">
 <summary markdown="block">
 
-### A `--smoke` run after a library version warning: the pack only warns
+### A `--smoke` run after a warning that a file will not start: the pack only warns
 
 </summary>
 
-A pack whose binary or a library it loads lacks a library version
+`pack` warns that a file will not start when the image lacks one of these:
+
+- a glibc or libstdc++ version that the file needs
+- the file that the loader opens for a library needed as `$ORIGIN/<name>`
+
+If that file is the binary, or a library it loads, the pack
 [already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
-refuses to start it. An `--add-binary` file, or a library that only such a
-file loads, is one the program may never run, so a version gap there warns until 3.0. The same
-goes for a library that such a file needs as `$ORIGIN/<name>`, when the image has no file at the
-path that the loader opens.
+refuses to start it. An `--add-binary` file, or a library that only such a file loads, is one the
+program may never run, so the smoke run only warns until 3.0.
 
 </details>
 

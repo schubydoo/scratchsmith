@@ -544,6 +544,17 @@ fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
             assert_eq!(stderr.contains(deprecated), warns && smokes, "{stderr}");
         }
     }
+    // The program starts, and the added file would not.
+    std::fs::write(dir.join("plain.c"), "int main(void){return 0;}").unwrap();
+    run(Command::new("cc").args(["-o", "plain", "plain.c"]));
+    let (report, stderr) = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .env("PATH", &path)
+        .args(["pack", "--format", "json", "--smoke"])
+        .args(["--add-binary", &format!("{here}/app:{here}/app"), "plain"]));
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["warnings"], serde_json::json!([want]));
+    assert!(stderr.contains(deprecated), "{stderr}");
+    assert!(stderr.contains(&want), "{stderr}");
 }
 
 // TASK-678. musl expands no token in a DT_NEEDED name: its loader opens the name as written.
