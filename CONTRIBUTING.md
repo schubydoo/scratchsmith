@@ -101,8 +101,8 @@ musl runs, `graph` must also resolve exactly the files that `ld-musl-x86_64.so.1
 The nightly workflow sweeps it too, and the same two variables repeat a case.
 
 `a_root_from_a_distro_image_packs_its_own_program` in `tests/pack.rs` follows the distro-image
-recipe in `docs/usage.md`. It needs `skopeo` and the network, so it is ignored in the PR suite and
-runs weekly in `distro-image.yml`. Run it by hand with
+recipe in `docs/usage.md`. It needs `skopeo` and the network, so it is ignored in the PR suite.
+`distro-image.yml` runs it weekly and on a PR that changes `tests/pack.rs`. Run it by hand with
 `cargo test --test pack -- --ignored a_root_from_a_distro_image`.
 
 ```sh
