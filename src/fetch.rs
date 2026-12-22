@@ -977,10 +977,11 @@ func main() {
 }
 "#;
         let tmp = tempfile::tempdir().unwrap();
-        // A copy, because Go lets no other module import a package that `cmd` vendors.
+        // A copy, because Go lets no other module import a package that `cmd` vendors. Without the
+        // modes, as a read-only GOROOT would give a folder that nothing can write or remove.
         let dir = tmp.path().join("mod");
         let copied = Command::new("cp")
-            .arg("-r")
+            .args(["-r", "--no-preserve=mode"])
             .args([x_mod, &dir])
             .status()
             .unwrap();
@@ -1001,7 +1002,11 @@ func main() {
         let out = go_command()
             .args(["run", "."])
             .current_dir(&dir)
-            .envs([("GOFLAGS", ""), ("GOWORK", "off"), ("GOPROXY", "off")])
+            .envs([("GOENV", "off"), ("GO111MODULE", "on"), ("GOFLAGS", "")])
+            .envs([("GOWORK", "off"), ("GOPROXY", "off")])
+            .env_remove("GOOS")
+            .env_remove("GOARCH")
+            .env_remove("GOEXPERIMENT")
             .output()
             .unwrap();
         assert!(
@@ -1016,6 +1021,7 @@ func main() {
             .collect()
     }
 
+    // A Go release that changes the matcher turns this test red, and that is its purpose.
     #[test]
     fn prefix_patterns_match_as_the_go_command_matches_them() {
         let goroot = go_command().args(["env", "GOROOT"]).output().ok();
