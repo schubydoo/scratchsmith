@@ -2,7 +2,7 @@
 
 use crate::config::OrBase;
 use crate::display::{escape_if_line_breaking, printable};
-use crate::fetch::Ecosystem;
+use crate::fetch::{Cgo, Ecosystem};
 use crate::report::JsonReport;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -14,25 +14,21 @@ pub use crate::error::{is_usage, usage, UsageError};
 /// What a pack packs: a file, or a program to build or download first.
 enum Target {
     Path(PathBuf),
-    /// The spec, and whether to build with cgo on.
-    Fetch(crate::fetch::SourceSpec, bool),
+    Fetch(crate::fetch::SourceSpec, Cgo),
     Github(crate::fetch::github::Request),
 }
 
-// The flags that belong to one ecosystem: `--cgo` to `go`, the others to `github`.
+// The flags that belong to one ecosystem: the cgo flags to `go`, the others to `github`.
 struct SourceFlags {
-    cgo: bool,
+    cgo: CgoFlags,
     github: crate::fetch::github::Options,
 }
 
 impl SourceFlags {
     // Refuse the flags of an ecosystem that is not the one to pack. `what` is the target.
     fn refuse_foreign(&self, ecosystem: Option<Ecosystem>, what: &str) -> Result<()> {
-        if self.cgo && ecosystem != Some(Ecosystem::Go) {
-            bail!(UsageError(format!(
-                "--cgo builds a Go program with cgo on, and {what}. Drop --cgo, or build from \
-                 the module: pack go <package>@<version> --cgo"
-            )));
+        if ecosystem != Some(Ecosystem::Go) {
+            self.cgo.refuse(what)?;
         }
         if !self.github.is_empty() && ecosystem != Some(Ecosystem::Github) {
             bail!(UsageError(format!(
@@ -42,6 +38,59 @@ impl SourceFlags {
             )));
         }
         Ok(())
+    }
+}
+
+// The cgo flags as given, or as the flags and `[fetch]` set them together.
+#[derive(Clone, Copy)]
+struct CgoFlags {
+    cgo: bool,
+    confine: bool,
+}
+
+impl CgoFlags {
+    // `replaces_table` says that the source is from the command line, which drops any `[fetch]`
+    // table.
+    fn build(self, replaces_table: bool) -> Result<Cgo> {
+        match (self.cgo, self.confine) {
+            (true, true) => Ok(Cgo::Confined),
+            (true, false) => Ok(Cgo::On),
+            (false, false) => Ok(Cgo::Off),
+            (false, true) if replaces_table => bail!(UsageError(
+                "--cgo-confine confines a cgo build, and cgo is off: a source on the command \
+                 line replaces the whole [fetch] table, a `cgo = true` in it included. Add --cgo, \
+                 or drop --cgo-confine: a build with cgo off compiles no C code"
+                    .into()
+            )),
+            (false, true) => bail!(UsageError(
+                "--cgo-confine (or `cgo-confine = true` in [fetch]) confines a cgo build, and \
+                 cgo is off. Add --cgo (or `cgo = true` in [fetch]), or drop it: a build with \
+                 cgo off compiles no C code"
+                    .into()
+            )),
+        }
+    }
+
+    // Refuse the flags for a target that is no Go source. `what` is the target.
+    fn refuse(self, what: &str) -> Result<()> {
+        let (given, does, build) = match (self.cgo, self.confine) {
+            (false, false) => return Ok(()),
+            (true, false) => ("--cgo", "builds a Go program with cgo on", "--cgo"),
+            (false, true) => (
+                "--cgo-confine",
+                "confines the cgo build of a Go program",
+                "--cgo --cgo-confine",
+            ),
+            (true, true) => (
+                "--cgo --cgo-confine",
+                "builds a Go program with cgo on",
+                "--cgo --cgo-confine",
+            ),
+        };
+        bail!(UsageError(format!(
+            "{given} {does}, and {what}. Drop {given}, or build from the module: pack go \
+             <package>@<version> {build}"
+        )))
     }
 }
 
@@ -90,7 +139,16 @@ fn pack_target(
             match ecosystem {
                 Ecosystem::Go => {
                     let spec = crate::fetch::parse_source_spec(&spec).map_err(UsageError)?;
-                    Ok(Target::Fetch(spec, flags.cgo))
+                    let cgo = flags.cgo.build(true)?;
+                    if cgo == Cgo::On && file_fetch.is_some_and(|fetch| fetch.cgo_confine) {
+                        crate::stderr::line(format_args!(
+                            "warning: `cgo-confine = true` in {} does not apply, because a source \
+                             on the command line replaces the whole [fetch] table. This cgo build \
+                             is not confined. Add --cgo-confine to confine it",
+                            at()
+                        ));
+                    }
+                    Ok(Target::Fetch(spec, cgo))
                 }
                 Ecosystem::Github => {
                     let request = crate::fetch::github::Request::new(&spec, flags.github);
@@ -159,12 +217,16 @@ fn fetch_table_target(fetch: crate::config::Fetch, flags: SourceFlags, at: &str)
                 };
                 UsageError(format!("`[fetch] source` in {at}: {e}"))
             })?;
-            Ok(Target::Fetch(spec, flags.cgo || fetch.cgo))
+            let cgo = CgoFlags {
+                cgo: flags.cgo.cgo || fetch.cgo,
+                confine: flags.cgo.confine || fetch.cgo_confine,
+            };
+            Ok(Target::Fetch(spec, cgo.build(false)?))
         }
         Ecosystem::Github => {
-            if fetch.cgo {
+            if fetch.cgo || fetch.cgo_confine {
                 bail!(UsageError(format!(
-                    "{this}, and `cgo` is for `go`. Remove it"
+                    "{this}, and `cgo` and `cgo-confine` are for `go`. Remove them"
                 )));
             }
             let options = flags.github.or(keys);
@@ -419,6 +481,12 @@ pub struct PackArgs {
     /// into the image: use it only for code you trust.
     #[arg(long)]
     pub cgo: bool,
+    /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
+    /// as /usr, the Go root and the module cache, writes only its temporary directory and
+    /// /dev/null, and cannot connect out over plain TCP. Needs Linux 6.7 or later, and fails
+    /// without it.
+    #[arg(long)]
+    pub cgo_confine: bool,
     /// The release file to download, by its exact name: the program itself, or a .tar.gz or
     /// .tgz archive that holds it (pack github or `[fetch]` only).
     #[arg(long, value_name = "NAME")]
@@ -891,7 +959,10 @@ fn resolve_target(
         args.binary.take(),
         args.source.take(),
         SourceFlags {
-            cgo: args.cgo,
+            cgo: CgoFlags {
+                cgo: args.cgo,
+                confine: args.cgo_confine,
+            },
             github: crate::fetch::github::Options {
                 asset: args.asset.take(),
                 member: args.asset_member.take(),
@@ -903,7 +974,7 @@ fn resolve_target(
         trace.config.as_deref(),
         trace.profile.as_deref(),
     )?;
-    if matches!(target, Target::Fetch(_, true))
+    if matches!(target, Target::Fetch(_, Cgo::On | Cgo::Confined))
         && (args.sysroot.is_some() || file.sysroot.is_some())
     {
         bail!(UsageError(

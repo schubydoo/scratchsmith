@@ -92,8 +92,9 @@ pass its path as `binary`:
 ```
 
 Add `--cgo` only for a module you trust. Its C code can copy any file that the job can read, such
-as a registry login that an earlier step wrote, into the image (see
-[Build with cgo](usage.md#build-with-cgo)).
+as a registry login that an earlier step wrote, into the image. From v2.7.0, `--cgo-confine`
+limits what it can read (see [Build with cgo](usage.md#build-with-cgo)). The build still gets the
+job's environment, such as a `GITHUB_TOKEN` you set there.
 
 `pack go` needs scratchsmith v2.5.0 or later, so `VERSION` must name v2.5.0 or a later release.
 The script comes from that release's tag too, not `main`, so a later change to it cannot

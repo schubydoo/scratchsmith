@@ -201,6 +201,7 @@ binary = "/usr/bin/tool"
 fetch.ecosystem = "go"
 fetch.source = "github.com/o/r@v1.0.0"
 fetch.cgo = true
+fetch.cgo-confine = true
 fetch.asset = "tool.tar.gz"
 fetch.asset-member = "bin/tool"
 fetch.sha256 = "00"

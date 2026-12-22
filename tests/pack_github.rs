@@ -32,7 +32,7 @@ fn refusals_exit_2_before_any_request() {
     let hash = ["--sha256", HASH];
     let tool = ["--asset", "tool"];
     let github = ["github", "o/r@v1"];
-    let cases: [(&[&[&str]], &str); 14] = [
+    let cases: [(&[&[&str]], &str); 16] = [
         (&[&github], "--asset <NAME>"),
         (&[&github, &hash], "--asset <NAME>"),
         (&[&github, &tool], "--sha256 <HEX>"),
@@ -52,7 +52,15 @@ fn refusals_exit_2_before_any_request() {
         ),
         (
             &[&github, &tool, &hash, &["--cgo"]],
-            "this is pack github. Drop --cgo",
+            "this is pack github. Drop --cgo, or",
+        ),
+        (
+            &[&github, &tool, &hash, &["--cgo-confine"]],
+            "confines the cgo build of a Go program, and this is pack github. Drop --cgo-confine,",
+        ),
+        (
+            &[&github, &tool, &hash, &["--cgo", "--cgo-confine"]],
+            "this is pack github. Drop --cgo --cgo-confine, or",
         ),
         (
             &[&["go", "a.com/b@v1.0.0"], &hash],
@@ -89,7 +97,7 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
     let pinned = format!("{github}{file}sha256 = \"{HASH}\"\n");
     let go = "[fetch]\necosystem = \"go\"\nsource = \"a.com/b@v1.0.0\"\n";
     let connects = "connecting to api.github.com";
-    let cases: [(String, &[&str], i32, &str); 10] = [
+    let cases: [(String, &[&str], i32, &str); 12] = [
         (pinned.clone(), &[], 1, connects),
         (format!("{github}{file}"), &["--sha256", HASH], 1, connects),
         (format!("{github}{file}"), &[], 2, "`[fetch]` in "),
@@ -101,12 +109,24 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
         ),
         (pinned.clone(), &["--asset", "t"], 2, "\"t\" is neither"),
         (pinned.replace("@v1", "@latest"), &[], 2, "`latest` moves"),
-        (format!("{pinned}cgo = true\n"), &[], 2, "`cgo` is for `go`"),
+        (format!("{pinned}cgo = true\n"), &[], 2, "are for `go`"),
+        (
+            format!("{pinned}cgo-confine = true\n"),
+            &[],
+            2,
+            "has `ecosystem = \"github\"`, and `cgo` and `cgo-confine` are for `go`. Remove them",
+        ),
         (
             pinned.clone(),
             &["--cgo"],
             2,
-            "has `ecosystem = \"github\"`. Drop --cgo",
+            "has `ecosystem = \"github\"`. Drop --cgo, or",
+        ),
+        (
+            pinned.clone(),
+            &["--cgo-confine"],
+            2,
+            "has `ecosystem = \"github\"`. Drop --cgo-confine, or",
         ),
         (format!("{go}{file}"), &[], 2, "are for `github`"),
         (
@@ -137,6 +157,17 @@ fn the_config_names_the_same_file_and_a_flag_wins() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("--asset <NAME>"), "{}", stderr(&out));
+    // Also a `cgo-confine` key. No cgo build runs here, so there is nothing to warn about.
+    std::fs::write(&config, format!("{go}cgo = true\ncgo-confine = true\n")).unwrap();
+    let out = scratchsmith()
+        .args(["pack", "github", "o/r@v2", "--asset", "t"])
+        .args(["--sha256", HASH, "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains(connects), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("cgo"), "{}", stderr(&out));
 }
 
 #[test]

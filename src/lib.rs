@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod cli;
 pub mod config;
+pub(crate) mod confine;
 pub mod diff;
 pub mod display;
 pub mod doctor;

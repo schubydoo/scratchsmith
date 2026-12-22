@@ -151,6 +151,7 @@ component_management:
       paths:
         - src/fetch.rs
         - src/fetch/
+        - src/confine.rs
     - component_id: proc
       name: proc (child processes, signals)
       paths:

@@ -147,6 +147,9 @@ pub struct Fetch {
     /// Build with cgo on (`--cgo`). `go` only.
     #[serde(default)]
     pub cgo: bool,
+    /// Confine that cgo build with Landlock (`--cgo-confine`; needs `cgo`). `go` only.
+    #[serde(default, rename = "cgo-confine")]
+    pub cgo_confine: bool,
     /// The release file to download (`--asset`). `github` only.
     pub asset: Option<String>,
     /// The program's path in the release file, when that is an archive (`--asset-member`).
