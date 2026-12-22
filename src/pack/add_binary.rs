@@ -175,7 +175,8 @@ pub(super) fn loadable_dsts(
             let mut opened = expand(&edge.soname);
             let bare = opened.iter().all(|name| name.components().count() == 1);
             if bare {
-                opened = search.iter().map(|dir| dir.join(&edge.soname)).collect();
+                let there = |dir: &PathBuf| opened.iter().map(|name| dir.join(name)).collect();
+                opened = search.iter().flat_map::<Vec<_>, _>(there).collect();
             } else if !edge.declared {
                 opened.clear();
             }

@@ -145,7 +145,8 @@ two names is copied twice.
 The pack warns and stages in the output directory itself if it cannot make the private folder, or if
 one of these does not fit:
 
-- the tree in the private folder, with a second copy of a file that `--strip` or `--upx` rewrites
+- the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
+  file that they rewrite
 - with `--sbom`, `--scan` or `--packages image`, room there for four more copies of the tree and
   16 MiB. syft and grype unpack archives in `$TMPDIR`, and give no message when they leave out one
   that does not fit
