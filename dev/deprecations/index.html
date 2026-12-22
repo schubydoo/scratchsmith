@@ -1651,10 +1651,10 @@ and what you write instead.</p>
 <p>This page has four lists, one for each kind of change:</p>
 <ul>
 <li>Deprecated input shapes: these warn now, and the next major version refuses them.</li>
-<li>Tolerances: these also change only in a major version.</li>
 <li>Refused input: a minor or patch release can refuse input that is the attack itself, or a flag
   pair whose gate passes what it never checked. It covers only input that no working image (for
   the flag pair, no working gate) depends on.</li>
+<li>Tolerances: these also change only in a major version. None is left now.</li>
 <li>Removed in 2.0.0: what version 2.0.0 changed after its deprecation cycle ended. Most inputs
   there now fail, and one gets a new default.</li>
 </ul>
@@ -1669,9 +1669,9 @@ and what you write instead.</p>
 </ul>
 <p>A deprecated input shape still works. Scratchsmith accepts it, prints one warning line to
 standard error, and exits with the same code as before. The next major version refuses it.</p>
-<p>A tolerance is different. Scratchsmith accepts input today that it cannot use in full, and the
-result can be an image with a part absent. The next major version reports it as an error. Each
-tolerance prints one warning line to standard error, and the exit code stays the same.</p>
+<p>A tolerance is different. It is input that Scratchsmith accepts but cannot use in full, so the
+result can be an image with a part absent. The next major version reports it as an error. Until
+then, each tolerance prints one warning line to standard error, and the exit code stays the same.</p>
 <h2 id="deprecated-input-shapes">Deprecated input shapes<a class="headerlink" href="#deprecated-input-shapes" title="Permanent link">&para;</a></h2>
 <p>Version 2.0.0 removed the 1.x deprecations, and the list <a href="#removed-in-200">Removed in 2.0.0</a>
 names each one.</p>

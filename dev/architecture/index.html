@@ -908,7 +908,8 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
 or <code>libc.musl</code> selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
 change. The musl backend supports one loader only: <code>ld-musl-x86_64.so.1</code> on an x86_64 binary.
 <code>pack</code> and <code>graph</code> refuse any other musl loader name or architecture with exit <code>1</code>.
-(<code>pack --sysroot</code> refuses every musl binary, with exit <code>2</code>.)</p>
+(<code>pack --sysroot</code> refuses every musl binary, with exit <code>2</code>, unless the root is <code>/</code>, the host's
+own root.)</p>
 <p>musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each one:</p>
 <ol>
 <li><strong>No cache.</strong> musl has no <code>ld.so.cache</code> and no <code>ldconfig</code>, so <code>pack</code> writes neither and never

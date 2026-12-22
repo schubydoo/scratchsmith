@@ -1776,6 +1776,8 @@ that is not there, or the archive and directory of <code>unpack</code>. The esca
 <li>any other control character, or an invisible format character such as a bidi mark, shows as
   <code>\u{…}</code>, for example <code>\u{202e}</code></li>
 </ul>
+<p>Some errors end with <code>at path</code> and a path in double quotes, often of a temporary file. There, an
+apostrophe shows as it is, and a byte that is not UTF-8 shows as <code>\xFF</code>, for example.</p>
 <p>The <code>warnings</code> list in
 <code>--format json</code> holds the same escaped text, so a script that matches a path in a warning must
 match the escaped form. The text report also escapes any whole warning line that still holds a
@@ -2457,10 +2459,10 @@ with exit code <code>1</code> and names the platform.</p>
 <p><div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>aarch64-linux-gnu-gcc<span class="w"> </span>-o<span class="w"> </span>app<span class="w"> </span>app.c
 <a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>scratchsmith<span class="w"> </span>pack<span class="w"> </span>--sysroot<span class="w"> </span>/usr/aarch64-linux-gnu<span class="w"> </span>--oci-archive<span class="w"> </span>app-arm64.tar<span class="w"> </span>./app
 </code></pre></div>
-- <strong>Not yet covered.</strong> With <code>pack</code>, a musl binary exits <code>2</code>, and so does a dynamic binary of
-  another architecture than the host's that is neither x86_64 nor aarch64. <code>graph</code> reads them,
-  except a musl binary that is not x86_64 or whose loader is not <code>ld-musl-x86_64.so.1</code>. <code>graph</code>
-  refuses that one with exit <code>1</code>.</p>
+- <strong>Not yet covered.</strong> With <code>pack</code> and a root other than <code>/</code>, a musl binary exits <code>2</code>, and so does
+  a dynamic binary of another architecture than the host's that is neither x86_64 nor aarch64.
+  <code>graph</code> reads them, except a musl binary that is not x86_64 or whose loader is not
+  <code>ld-musl-x86_64.so.1</code>. <code>graph</code> refuses that one with exit <code>1</code>.</p>
 <h3 id="a-root-from-a-distro-image">A root from a distro image<a class="headerlink" href="#a-root-from-a-distro-image" title="Permanent link">&para;</a></h3>
 <p>A distro's container image makes a good root: you can pin it by digest, and it holds the
 distro's loader, libraries, NSS modules and package database. Copy one architecture of it
@@ -2482,7 +2484,7 @@ to an OCI archive with <a href="https://github.com/containers/skopeo">skopeo</a>
 <li><strong>The root's own programs.</strong> A program inside the root packs at its path in the root, such
   as <code>scratchsmith pack --sysroot ./debian-arm64 ./debian-arm64/usr/bin/id</code>.</li>
 <li><strong>Packages.</strong> The image's dpkg or rpm database comes with it, so <code>--packages</code> reads it as
-  the <a href="#name-the-packages-behind-the-bundled-files">Packages point</a> says.</li>
+  the "Packages" point of <a href="#pack-against-a-sysroot">Pack against a sysroot</a> says.</li>
 </ul>
 <h2 id="fetch-and-pack-a-go-module">Fetch and pack a Go module<a class="headerlink" href="#fetch-and-pack-a-go-module" title="Permanent link">&para;</a></h2>
 <p><code>pack go</code> builds a Go program from its module with your Go toolchain, then packs it like any
