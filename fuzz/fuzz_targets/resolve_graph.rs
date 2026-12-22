@@ -183,13 +183,13 @@ struct Scenario {
     // Links inside the sysroot, each with an arbitrary value: absolute, relative, `..` past
     // the root, or a loop. The resolver must read every one inside the root.
     links: Vec<Link>,
-    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, and a
-    // `Vec`, so an input from before this field still decodes to the same graph.
+    // Names that start with `$ORIGIN`, for the binary's DT_NEEDED or for `--include`. Last, so an
+    // input from before this field still decodes to the same files, facts and links. Its left-over
+    // bytes can add names.
     origin_names: Vec<OriginName>,
 }
 
-// `ORIGIN_DIRS[dir]` and the file name of a placed library, so that the name can
-// lead to a real file.
+// `ORIGIN_DIRS[dir]` and the file name of a placed library.
 #[derive(Arbitrary, Debug)]
 struct OriginName {
     dir: u8,
@@ -197,8 +197,9 @@ struct OriginName {
     include: bool,
 }
 
-// The binary is in `/app`. The first and the last never lead to a library, because none is placed
-// in `/app` itself or in a `lib` directory below it.
+// The binary is in `/app`. As glibc's loader expands them, the second and the third can name a
+// placed library. The first and the last cannot, because none is placed in `/app` itself or in a
+// `lib` directory below it.
 const ORIGIN_DIRS: [&str; 4] = [
     "$ORIGIN/",
     "$ORIGIN/libs/",

@@ -977,11 +977,11 @@ func main() {
 }
 "#;
         let tmp = tempfile::tempdir().unwrap();
-        // A copy, because Go lets no other module import a package that `cmd` vendors. Without the
-        // modes, as a read-only GOROOT would give a folder that nothing can write or remove.
+        // A copy, because Go lets no other module import a package that `cmd` vendors. Writable,
+        // as a read-only GOROOT would give a folder that nothing can write or remove.
         let dir = tmp.path().join("mod");
-        let copied = Command::new("cp")
-            .args(["-r", "--no-preserve=mode"])
+        let copied = Command::new("sh")
+            .args(["-c", r#"cp -r "$0" "$1" && chmod -R u+w "$1""#])
             .args([x_mod, &dir])
             .status()
             .unwrap();

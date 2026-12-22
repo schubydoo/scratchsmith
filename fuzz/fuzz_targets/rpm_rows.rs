@@ -4,7 +4,8 @@ use libfuzzer_sys::fuzz_target;
 // Fuzz the reader of `rpm -q` and `rpm -qf` rows behind `--packages` on an rpm host. With
 // `--sysroot` the rows come from the database of a root that someone else may have made. A line is
 // a row if, and only if, it has six fields and a number as the epoch. Each value must equal its
-// field, and the source name must be the last field without the version, release and suffix.
+// field, and the source name must be the last field without the version, release and suffix, or the
+// whole field when it has another form.
 fuzz_target!(|data: &[u8]| {
     // The same conversion as the real reader, which never rejects a byte.
     let text = String::from_utf8_lossy(data);

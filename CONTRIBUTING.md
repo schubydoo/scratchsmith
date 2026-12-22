@@ -40,7 +40,8 @@ and `cargo test` still passes:
   `--init` *fails loudly*.
 - unprivileged user namespaces (`unshare -r`): the differential pack-and-run tests, and with a
   pid namespace (`unshare -Urpf --mount-proc`) the signal test of scratchsmith as PID 1
-- `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`)
+- `go`: the `pack go` build tests in `tests/pack_go.rs` (the `--cgo` one also needs `cc`), and the
+  comparison with Go's pattern match in `src/fetch.rs`, which also reads Go's source
 - a kernel `openat2` that answers (Linux 5.6 or later, not blocked by seccomp): the `unpack`
   fast-path tests, and the resolver tests that compare its in-root walk with `openat2`
 
