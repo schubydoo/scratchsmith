@@ -30,7 +30,8 @@
 /// - A dpkg database (`dpkg-query` and `/var/lib/dpkg/status`) ships on `ubuntu-latest`, which
 ///   both suite jobs use. The `--packages` tests read it.
 /// - `localedef` ships in `libc-bin`, the same package as `getent`.
-/// - `mkfifo` ships in `coreutils`, which is `Essential: yes`.
+/// - `mkfifo` ships in `coreutils`, which is `Essential: yes`. So does an `env` that knows
+///   `--default-signal` (8.31), which the interrupt tests in `src/proc.rs` need.
 /// - `setsid` ships in `util-linux`, which is `Essential: yes`.
 /// - `ci.yml` installs `gcc-aarch64-linux-gnu` and `qemu-user` in both suite jobs, for
 ///   `tests/cross_arch.rs`.
@@ -52,6 +53,8 @@
 /// - `/usr/bin/id` on `ubuntu-latest` is a 64-bit little-endian glibc ELF with a `PT_NOTE`, a
 ///   `PT_GNU_STACK` and a `.gnu.version_r` section, which the strict `/usr/bin/id` probes in
 ///   `src/lint.rs` and `src/resolver.rs` rely on.
+/// - The runner's user has few pipes, below `pipe-user-pages-soft`, so a new pipe has the default
+///   16 pages, which the slow-reader tests in `src/actions.rs` need.
 ///
 /// A miss is therefore a broken runner rather than a host to tolerate.
 ///
