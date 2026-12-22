@@ -944,7 +944,7 @@ fn index_in_a_container_with_no_ca_store_uses_the_bundled_roots() {
 // and a `ca-certificates` package in the base image. A move to a release that changes one
 // of those fails in an assertion, not in the pull.
 const FEDORA: &str =
-    "docker.io/library/fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80";
+    "docker.io/library/fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e";
 
 // Under `cargo llvm-cov` every process that runs the test binary writes a profile to the
 // path in LLVM_PROFILE_FILE. A container inherits neither the variable nor the
