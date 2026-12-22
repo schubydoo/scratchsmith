@@ -1070,9 +1070,9 @@ scratchsmith pack --format json ./app | jq -e '.libc == "musl"'
 What changes for a musl binary:
 
 - **No loader cache.** musl reads no `ld.so.cache`, so `pack` writes none and does not need
-  `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When a library comes from
-  a directory outside musl's defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets an
-  `/etc/ld-musl-x86_64.path` that lists it.
+  `ldconfig`. An Alpine host has no glibc `ldconfig`, and that is fine. When musl's system path
+  finds a library outside its defaults (`/lib`, `/usr/local/lib`, `/usr/lib`), the image gets an
+  `/etc/ld-musl-x86_64.path` that lists the directory.
 - **No NSS.** musl reads `/etc/passwd` and `/etc/group` itself, so the image always gets the
   minimal pair and no NSS module. `--nss`, or an `nss` key in `scratchsmith.toml`, exits `2`.
 - **No glibc locales.** musl has a built-in C.UTF-8 and does not read compiled glibc locales, so
