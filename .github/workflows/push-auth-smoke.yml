@@ -3,8 +3,9 @@ name: Push auth smoke (live GHCR)
 # Manual, opt-in end-to-end proof that `pack --push --sign` authenticates to a REAL token-auth
 # registry (GHCR), completes the daemonless round-trip (pack -> push -> pull -> run), and that
 # the cosign signature and SBOM attestation it creates both verify, with cosign and with
-# `scratchsmith verify` (which must also reject a wrong identity or issuer). It does so for a
-# packed file and for a Go program that `pack go` builds. This exercises the
+# `scratchsmith verify`. It does so for a packed file and for a Go program that `pack go` builds.
+# On the packed file only, `scratchsmith verify` must also reject a wrong identity and a wrong
+# issuer, and accept the signature of an index made from it. This exercises the
 # username/password -> registry-token exchange path against real GHCR; the identity-token
 # refresh-grant path is covered deterministically by the unit tests in src/registry.rs (a live
 # identity-token source isn't reproducible here).
@@ -72,11 +73,6 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Install syft (for --sbom)
         uses: $/.github/actions/install-syft
-      - name: Install Go (for pack go)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache: false
       - name: Pack a tiny binary, push it to GHCR, sign it, and attest its SBOM
         run: |
           set -euo pipefail
@@ -162,7 +158,13 @@ jobs:
             exit 1
           fi
       # The same round trip for a program that `pack go` builds, with the example module of
-      # docs/usage.md. Last, so a Go or module proxy outage does not hide the results above.
+      # docs/usage.md. Last, Go's install included, so a Go or module proxy outage does not hide
+      # the results above.
+      - name: Install Go (for pack go)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       - name: Pack a Go module with pack go, push it to GHCR, sign it, and attest its SBOM
         run: |
           set -euo pipefail
@@ -184,6 +186,8 @@ jobs:
           id='^https://github\.com/.+/\.github/workflows/push-auth-smoke\.yml@'
           issuer=https://token.actions.githubusercontent.com
           cosign verify "$GO_REF" --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer"
+          cosign verify-attestation "$GO_REF" --type cyclonedx \
+            --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" > /dev/null
           ./target/release/scratchsmith verify "$GO_REF" --sbom \
             --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer"
       # Delete the throwaway package so it doesn't linger (public) in the namespace. Runs even
