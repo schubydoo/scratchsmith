@@ -107,8 +107,15 @@ impl ExtrasFrom<'_> {
     }
 }
 
-/// Where the host's CA bundle is read from, and where `--ca-certs` stages it.
+/// Where `--ca-certs` stages the CA bundle, and the first path it is read from.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+// Where `--ca-certs` looks for the bundle, in order: the Debian path, then the RHEL family's.
+const CA_BUNDLE_SOURCES: [&str; 3] = [
+    CA_BUNDLE,
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/certs/ca-bundle.crt",
+];
 
 /// Where Alpine's OpenSSL and curl look for the CA bundle. `--ca-certs` links it to
 /// [`CA_BUNDLE`], the way Alpine's own `ca-certificates-bundle` package does.
@@ -172,15 +179,8 @@ fn stage_runtime_extras_with(
     let mut result = RuntimeResult::default();
 
     if extras.ca_certs {
-        let src = from.file(CA_BUNDLE, after_walk).unwrap_or_else(|| {
-            result
-                .warnings
-                .extend(from.host_note("--ca-certs", CA_BUNDLE));
-            PathBuf::from(CA_BUNDLE)
-        });
-        if !src.exists() {
-            bail!("--ca-certs: CA bundle not found at {CA_BUNDLE}");
-        }
+        let (src, warning) = find_ca_bundle(from, Path::new("/"), after_walk)?;
+        result.warnings.extend(warning);
         copy_into(&src, from.root, dest, Path::new(CA_BUNDLE))?;
         result.ca_source = Some(src);
     }
@@ -214,6 +214,30 @@ fn stage_runtime_extras_with(
     }
 
     Ok(result)
+}
+
+// The CA bundle to stage: the `--sysroot` root's first, then the host's with a warning. With no
+// root, the host's and no warning. The host root is a parameter so a test can stand in a fake one.
+fn find_ca_bundle(
+    from: ExtrasFrom,
+    host: &Path,
+    after_walk: &mut impl FnMut(&Path),
+) -> Result<(PathBuf, Option<String>)> {
+    let mut sources = CA_BUNDLE_SOURCES.iter();
+    if let Some(src) = sources.find_map(|image| from.file(image, after_walk)) {
+        return Ok((src, None));
+    }
+    let on_host = CA_BUNDLE_SOURCES.map(|image| under(host, Path::new(image)));
+    let Some(src) = on_host.into_iter().find(|src| src.exists()) else {
+        let [first, second, third] = CA_BUNDLE_SOURCES;
+        let tried = if from.sysroot() {
+            format!(", in --sysroot {} or on this host", printable(from.root))
+        } else {
+            String::new()
+        };
+        bail!("--ca-certs: CA bundle not found at {first}, {second} or {third}{tried}");
+    };
+    Ok((src, from.host_note("--ca-certs", "CA bundle")))
 }
 
 /// The mode `--tmp` gives /tmp: world-writable with the sticky bit, as on any Linux host.
@@ -3356,6 +3380,83 @@ mod tests {
             result.warnings[0].contains("so this host's is staged"),
             "{:?}",
             result.warnings
+        );
+    }
+
+    // TASK-594. The Debian path wins, then the RHEL family's two in order, on the host and
+    // inside a root. With none, the error names each path.
+    #[test]
+    fn the_ca_bundle_is_found_at_the_debian_path_then_the_rhel_ones() {
+        // Spelled out, so a change of the order in `CA_BUNDLE_SOURCES` fails here.
+        let images = [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/certs/ca-bundle.crt",
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, host) = (base.join("root"), base.join("host"));
+        fs::create_dir_all(&root).unwrap();
+        let find = |root: &Path| {
+            let from = ExtrasFrom {
+                root,
+                machine: None,
+            };
+            find_ca_bundle(from, &host, &mut |_: &Path| {})
+        };
+
+        let on_host = format!("{:#}", find(Path::new("/")).unwrap_err());
+        let in_root = format!("{:#}", find(&root).unwrap_err());
+        for image in images {
+            assert!(on_host.contains(image), "{on_host}");
+            assert!(in_root.contains(image), "{in_root}");
+        }
+        assert!(!on_host.contains("--sysroot"), "{on_host}");
+        assert!(in_root.contains(&root.display().to_string()), "{in_root}");
+
+        // From the last to the first, so each new file must win over those already there.
+        for image in images.iter().rev() {
+            let bundle = make_file(&under(&host, Path::new(image)), b"host");
+            assert_eq!(find(Path::new("/")).unwrap(), (bundle.clone(), None));
+            let (found, warning) = find(&root).unwrap();
+            assert_eq!(found, bundle);
+            let warning = warning.expect("the host's bundle under --sysroot warns");
+            assert!(warning.contains("has no CA bundle, so this host's is staged"));
+        }
+        for image in images.iter().rev() {
+            let bundle = make_file(&under(&root, Path::new(image)), b"root");
+            assert_eq!(find(&root).unwrap(), (bundle, None));
+        }
+    }
+
+    // TASK-594. A root laid out as RHEL's, whose bundle is a link, stages it at the Debian path.
+    #[test]
+    fn a_rhel_sysroots_ca_bundle_is_staged_at_the_debian_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("root");
+        let pem = "etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem";
+        let bundle = make_file(&root.join(pem), b"rhel bundle");
+        fs::create_dir_all(root.join("etc/pki/tls/certs")).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new("/").join(pem),
+            root.join("etc/pki/tls/certs/ca-bundle.crt"),
+        )
+        .unwrap();
+        let dest = tmp.path().join("dest");
+        let from = ExtrasFrom {
+            root: &root,
+            machine: None,
+        };
+        let ca = RuntimeExtras {
+            ca_certs: true,
+            ..Default::default()
+        };
+        let result = stage_runtime_extras_in(&dest, &ca, from).unwrap();
+        assert_eq!(result.ca_source, Some(bundle));
+        assert_eq!(result.warnings, [] as [String; 0]);
+        assert_eq!(
+            fs::read(dest.join(&CA_BUNDLE[1..])).unwrap(),
+            b"rhel bundle"
         );
     }
 

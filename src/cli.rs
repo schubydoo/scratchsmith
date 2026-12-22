@@ -270,7 +270,8 @@ pub struct PackArgs {
     #[arg(long = "scan-fail-on", value_enum, value_name = "SEVERITY")]
     pub scan_fail_on: Option<crate::supplychain::Severity>,
     /// Add the TLS CA bundle (/etc/ssl/certs/ca-certificates.crt, linked from
-    /// /etc/ssl/cert.pem).
+    /// /etc/ssl/cert.pem). Read from that path, else from /etc/pki/tls/certs/ca-bundle.crt or
+    /// /etc/ssl/certs/ca-bundle.crt.
     #[arg(long = "ca-certs")]
     pub ca_certs: bool,
     /// Add the resolved local timezone (/etc/localtime).
