@@ -200,9 +200,9 @@ fn apply_layer_keeps_sticky_and_plain_modes() {
     assert_eq!(mode_of(&dest.join("etc/conf")), 0o644);
 }
 
-// TASK-753: tar sets a directory's modification time as it writes the entry, so a directory that
-// nothing is written into later has the time of its entry. A time that the file system cannot
-// hold fails nothing.
+// TASK-753: tar gives a directory the modification time of its entry. A later entry that is
+// written into the directory moves that time again. A time out of the file system's range does not
+// fail the layer.
 #[test]
 fn an_empty_directory_gets_the_modification_time_of_its_entry() {
     use std::os::unix::fs::MetadataExt;
