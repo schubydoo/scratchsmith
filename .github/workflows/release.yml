@@ -269,7 +269,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: read # checkout, for the local action
+      contents: read
       id-token: write # cosign keyless
     strategy:
       fail-fast: false
@@ -298,9 +298,6 @@ jobs:
           [ "$HAS_TOKEN" = true ] || fail "The secret DOCKERHUB_TOKEN is not set in the environment release-signing. GHCR is complete. Set it, then re-run this job."
           [ -n "$DIGEST" ] || fail "The GHCR job gave no digest; check its build step id and outputs."
           [ -n "$TAGS" ] || fail "The GHCR job gave no tags; check its meta step id and outputs."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # The only Docker Hub login. After a DSOS approval it moves to OpenID Connect (decision-152).
