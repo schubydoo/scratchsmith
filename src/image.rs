@@ -165,6 +165,15 @@ pub fn write_oci_archive(
         let mut ar = tar::Builder::new(file);
         append_bytes(&mut ar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#)?;
         append_bytes(&mut ar, "index.json", &serde_json::to_vec(&index)?)?;
+        // skopeo makes a directory that has no entry itself and gives it to root, which fails
+        // for any other user.
+        for dir in ["blobs/", "blobs/sha256/"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            ar.append_data(&mut header, dir, std::io::empty())?;
+        }
         append_bytes(
             &mut ar,
             &blob_path(&built.config_digest),
@@ -1205,10 +1214,17 @@ mod tests {
         let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
         let mut has_layout = false;
         let mut index_bytes = Vec::new();
+        let mut dirs = Vec::new();
         let mut ar = tar::Archive::new(std::fs::File::open(&out).unwrap());
         for entry in ar.entries().unwrap() {
             let mut e = entry.unwrap();
             let path = e.path().unwrap().to_string_lossy().into_owned();
+            if e.header().entry_type().is_dir() {
+                assert_eq!(e.header().mode().unwrap(), 0o755, "{path}");
+                assert!(blobs.is_empty(), "{path} comes after a blob");
+                dirs.push(path);
+                continue;
+            }
             let mut buf = Vec::new();
             e.read_to_end(&mut buf).unwrap();
             if path == "oci-layout" {
@@ -1227,6 +1243,8 @@ mod tests {
             }
         }
         assert!(has_layout, "missing oci-layout");
+        // Without them, skopeo reads the archive only as root.
+        assert_eq!(dirs, ["blobs/", "blobs/sha256/"]);
 
         let index: serde_json::Value = serde_json::from_slice(&index_bytes).unwrap();
         assert_eq!(
