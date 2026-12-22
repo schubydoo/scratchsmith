@@ -1412,6 +1412,11 @@ one. When that first entry is itself an image index, `unpack` exits `1` and poin
 scratchsmith unpack --platform linux/arm64 app.oci.tar ./rootfs
 ```
 
+With Docker's containerd image store, a `docker save` archive of a multi-arch image needs
+`--platform`. Its index lists every platform of the image, but the archive holds only the images
+that were on the host. `unpack` skips a missing image if its index entry names another platform. If
+the entry matches the platform that you ask for, or names no platform, `unpack` exits `1`.
+
 `--platform` takes `os/arch` or `os/arch/variant`. It reads each image's platform from the
 index (as `pack --oci-archive` writes), or from the image's config when the index gives none
 (as archives from scratchsmith 2.3.0 and earlier do), and looks one level into a nested image

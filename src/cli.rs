@@ -434,7 +434,7 @@ pub enum Command {
         output: PathBuf,
         /// The platform to unpack from an archive of several images, as os/arch[/variant],
         /// e.g. `linux/arm64`. Without it, the first image is unpacked, with a warning when
-        /// there are several.
+        /// there are several. An archive whose first entry is an image index needs it.
         #[arg(long, value_name = "OS/ARCH[/VARIANT]")]
         platform: Option<crate::platform::Platform>,
         /// Report format.

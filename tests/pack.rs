@@ -2183,6 +2183,63 @@ fn many_added_binaries_pack_under_a_low_open_file_limit() {
     }
 }
 
+// TASK-700: an archive that `docker save` itself wrote. With the containerd image store, its index
+// lists every platform of a pulled image, and the archive holds only the pulled one.
+#[test]
+fn a_docker_save_archive_of_a_pulled_image_unpacks() {
+    if !docker_available() {
+        return skip_required("no Docker daemon");
+    }
+    let _guard = docker_lock();
+    let docker = |args: &[&str]| Command::new("docker").args(args).output().unwrap();
+    if !docker(&["pull", "-q", REGISTRY]).status.success() {
+        return skip_optional("could not pull registry:2");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("save.tar");
+    let root = tmp.path().join("root");
+    let saved = docker(&["save", REGISTRY, "-o", archive.to_str().unwrap()]);
+    assert!(saved.status.success(), "{saved:?}");
+    let store = docker(&["info", "-f", "{{.DriverStatus}}"]);
+    if !String::from_utf8_lossy(&store.stdout).contains("io.containerd.snapshotter") {
+        return skip_optional("Docker has no containerd image store, so it saves one image");
+    }
+    let arch = docker(&[
+        "image",
+        "inspect",
+        "-f",
+        "{{.Os}}/{{.Architecture}}",
+        REGISTRY,
+    ]);
+    let platform = String::from_utf8(arch.stdout).unwrap();
+
+    let run = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["unpack", "--platform", platform.trim()])
+        .args([&archive, &root])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let release = docker(&[
+        "run",
+        "--rm",
+        "--entrypoint",
+        "cat",
+        REGISTRY,
+        "/etc/os-release",
+    ]);
+    assert!(release.status.success(), "{release:?}");
+    assert_eq!(
+        std::fs::read(root.join("etc/os-release"))
+            .or_else(|_| std::fs::read(root.join("usr/lib/os-release")))
+            .unwrap(),
+        release.stdout
+    );
+}
+
 // The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
 // multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
 const DEBIAN: &str =

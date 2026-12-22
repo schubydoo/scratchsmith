@@ -1044,7 +1044,8 @@ fn a_missing_or_malformed_manifest_part_is_named() {
 
 // TASK-515: the two walks over the index differ on purpose. With a manifest.json, the search for
 // the image that `docker load` reads skips a descriptor whose manifest is absent, has no digest
-// or nests too deep, so a partial archive still unpacks. `--platform` refuses each.
+// or nests too deep, so a partial archive still unpacks. `--platform` refuses each. The
+// absent one gives no platform that rules it out.
 #[test]
 fn a_partial_index_unpacks_without_a_platform_and_fails_with_one() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1103,4 +1104,195 @@ fn a_partial_index_unpacks_without_a_platform_and_fails_with_one() {
         let err = run_for(&archive, &tmp.path().join("strict"), Some(&amd64)).unwrap_err();
         assert_eq!(err.to_string(), refusal);
     }
+}
+
+// TASK-700: `docker save` of a pulled multi-arch image. The nested index lists every platform of
+// the image, and the archive holds only the images that were on the host.
+fn partial_save(dir: &Path, listed: &[serde_json::Value], held: &[&TestImage]) -> PathBuf {
+    let nested = TestImage {
+        manifest: serde_json::to_vec(&serde_json::json!({ "manifests": listed })).unwrap(),
+        ..test_image("amd64", "held")
+    };
+    let loaded: Vec<_> = held.iter().take(1).map(|image| loads(image)).collect();
+    docker_save(dir, &[&nested], &serde_json::json!(loaded), held)
+}
+
+fn listed(digest: &str, platform: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "digest": digest, "platform": platform })
+}
+
+#[test]
+fn a_docker_save_archive_that_lacks_other_platforms_unpacks_the_one_it_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let amd64 = test_image("amd64", "held");
+    let on = |arch: &str| serde_json::json!({ "os": "linux", "architecture": arch });
+    let held = listed(&digest_of(&amd64.manifest), &on("amd64"));
+    let arm = listed(&digest_of(b"arm"), &on("arm64"));
+    let windows = listed(
+        &digest_of(b"windows"),
+        &serde_json::json!({ "os": "windows", "architecture": "amd64" }),
+    );
+    let attestation = listed(
+        &digest_of(b"attestation"),
+        &serde_json::json!({ "os": "unknown", "architecture": "unknown" }),
+    );
+    for (i, order) in [
+        [
+            held.clone(),
+            arm.clone(),
+            windows.clone(),
+            attestation.clone(),
+        ],
+        [arm, windows, attestation, held],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let archive = partial_save(tmp.path(), order, &[&amd64]);
+        let out = tmp.path().join(format!("out{i}"));
+        run_for(&archive, &out, Some(&"linux/amd64".parse().unwrap())).unwrap();
+        assert_eq!(std::fs::read(out.join("who")).unwrap(), b"held");
+    }
+}
+
+// Only an entry whose own platform is another one may be absent. Each other case fails, so an
+// absent image never passes for "there is one match" or for "there is none".
+#[test]
+fn an_absent_image_that_may_be_the_asked_one_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let amd64 = test_image("amd64", "held");
+    let gone = digest_of(b"gone");
+    let on = |arch: &str| serde_json::json!({ "os": "linux", "architecture": arch });
+    let arm = |variant: &str| serde_json::json!({ "os": "linux", "architecture": "arm", "variant": variant });
+    let held = listed(&digest_of(&amd64.manifest), &on("amd64"));
+    let missing = format!("archive is missing blob sha256:{:?}", hex_of(b"gone"));
+    let lists = |image: &str, platform: &str| {
+        format!(
+            "the archive's index lists a {image:?} image, which matches {platform}, but the archive \
+             does not hold it: {missing}"
+        )
+    };
+    let v7 = test_image_with(&arm("v7"), "v7");
+    for (what, entries, images, platform, says) in [
+        (
+            "the asked platform",
+            vec![held.clone(), listed(&gone, &on("arm64"))],
+            vec![&amd64],
+            "linux/arm64",
+            lists("linux/arm64/v8", "linux/arm64"),
+        ),
+        (
+            "a second entry for the asked platform, by an alias",
+            vec![held.clone(), listed(&gone, &on("x86_64"))],
+            vec![&amd64],
+            "linux/amd64",
+            lists("linux/amd64/v1", "linux/amd64"),
+        ),
+        (
+            "another variant that the flag allows",
+            vec![
+                listed(&digest_of(&v7.manifest), &arm("v7")),
+                listed(&gone, &arm("v6")),
+            ],
+            vec![&v7],
+            "linux/arm",
+            lists("linux/arm/v6", "linux/arm"),
+        ),
+        (
+            "one digest under two platforms",
+            vec![
+                held.clone(),
+                listed(&gone, &on("arm64")),
+                listed(&gone, &on("amd64")),
+            ],
+            vec![&amd64],
+            "linux/amd64",
+            lists("linux/amd64/v1", "linux/amd64"),
+        ),
+        (
+            "a platform with no OS, which Docker reads as linux",
+            vec![
+                held.clone(),
+                listed(&gone, &serde_json::json!({ "architecture": "amd64" })),
+            ],
+            vec![&amd64],
+            "linux/amd64",
+            lists("linux/amd64/v1", "linux/amd64"),
+        ),
+        (
+            "a digest of another kind, for another platform",
+            vec![held.clone(), listed("md5:00", &on("arm64"))],
+            vec![&amd64],
+            "linux/amd64",
+            "digest is not sha256: \"md5:00\"".to_string(),
+        ),
+        (
+            "no platform",
+            vec![held.clone(), serde_json::json!({ "digest": gone })],
+            vec![&amd64],
+            "linux/amd64",
+            missing.clone(),
+        ),
+        (
+            "a platform with no arch",
+            vec![held, listed(&gone, &serde_json::json!({ "os": "linux" }))],
+            vec![&amd64],
+            "linux/amd64",
+            missing.clone(),
+        ),
+        (
+            "nothing held",
+            vec![listed(&gone, &on("arm64"))],
+            vec![],
+            "linux/amd64",
+            "the archive holds no image for linux/amd64: its index lists other platforms, whose \
+             images the archive does not hold"
+                .to_string(),
+        ),
+    ] {
+        let archive = partial_save(tmp.path(), &entries, &images);
+        let out = tmp.path().join("out");
+        let err = run_for(&archive, &out, Some(&platform.parse().unwrap())).unwrap_err();
+        assert_eq!(err.to_string(), says, "{what}");
+    }
+}
+
+// The other refusals stay with an absent image beside them.
+#[test]
+fn an_absent_image_hides_no_other_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (one, two) = (test_image("amd64", "one"), test_image("amd64", "two"));
+    let on = |arch: &str| serde_json::json!({ "os": "linux", "architecture": arch });
+    let entry = |image: &TestImage| listed(&digest_of(&image.manifest), &on("amd64"));
+    let gone = listed(&digest_of(b"gone"), &on("arm64"));
+    let amd64: Platform = "linux/amd64".parse().unwrap();
+    let out = tmp.path().join("out");
+
+    let archive = partial_save(
+        tmp.path(),
+        &[gone.clone(), entry(&one), entry(&two)],
+        &[&one, &two],
+    );
+    let err = run_for(&archive, &out, Some(&amd64))
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("2 images in the archive match"), "{err}");
+
+    // manifest.json names `two`, which the index does not list.
+    let archive = partial_save(tmp.path(), &[gone.clone(), entry(&one)], &[&two, &one]);
+    let err = run_for(&archive, &out, Some(&amd64))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("that index.json does not"), "{err}");
+
+    let deep = serde_json::to_vec(&serde_json::json!({ "manifests": [entry(&one)] })).unwrap();
+    let deep = TestImage {
+        manifest: deep,
+        ..test_image("amd64", "one")
+    };
+    let archive = partial_save(tmp.path(), &[gone, entry(&deep)], &[&one, &deep]);
+    let err = run_for(&archive, &out, Some(&amd64))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("more than one level deep"), "{err}");
 }
