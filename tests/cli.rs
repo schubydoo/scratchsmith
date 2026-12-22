@@ -4353,6 +4353,8 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
         "/etc/debian_version",
         "--add-file",
         &format!("{}:/etc/mine.conf", mine.display()),
+        "--add-binary",
+        &format!("{bin}:/opt/added"),
         bin,
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -4371,6 +4373,8 @@ fn the_report_names_the_owners_of_the_extra_files_too() {
     // `--add-file` of a file a package owns, and `--tz`, are real ownership lookups.
     assert!(owner_of("/etc/debian_version").is_some(), "{packages:?}");
     assert!(owner_of("/etc/localtime").is_some(), "{packages:?}");
+    // `--add-binary` too, by the file it was read from.
+    assert!(owner_of("/opt/added").is_some(), "{packages:?}");
     // The CA bundle is generated on the host, so no package owns its path. It is credited
     // to the package it is built from, by convention.
     assert_eq!(
@@ -4770,7 +4774,7 @@ exec '{}' "$@""#,
 fn the_documented_full_config_passes_every_sink_check() {
     // The first toml block in docs/configuration.md is the "full config file" readers copy. Run
     // both documented commands on it from an empty directory: with no binary there, the pack
-    // stops at reading it, which comes after the parse, every sink check and the CLI usage
+    // stops at locating it, which comes after the parse, every sink check and the CLI usage
     // checks. Checks made while staging, such as a locale name, are out of scope here.
     let doc = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -4795,7 +4799,7 @@ fn the_documented_full_config_passes_every_sink_check() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "got: {stderr}");
         assert!(
-            stderr.contains(&format!("reading {binary}")),
+            stderr.contains(&format!("locating {binary}")),
             "got: {stderr}"
         );
     };
@@ -5156,15 +5160,25 @@ fn tiny_static_elf() -> Vec<u8> {
     b
 }
 
-// TASK-302: Alpine's `ldconfig` is a stub that exits 1. A static binary has no loader to read a
-// cache, so it packs with that stub first on PATH and gets no ld.so.conf or ld.so.cache. A
-// dynamic glibc binary still runs `ldconfig`, so the same stub fails it.
+// TASK-302: Alpine's `ldconfig` is a stub that writes no cache. It exits 1 up to Alpine 3.22, and
+// 0 from 3.23. A static binary has no loader to read a cache, so it packs with either stub first
+// on PATH and gets no ld.so.conf or ld.so.cache. A dynamic glibc binary still runs `ldconfig`, so
+// either stub fails it.
 #[test]
-fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
+fn a_static_binary_packs_where_ldconfig_is_a_stub_that_writes_no_cache() {
+    for (stub, refusal) in [
+        ("exit 1", "ldconfig failed"),
+        ("exit 0", "ldconfig produced no cache"),
+    ] {
+        packs_only_a_static_binary_with_ldconfig(stub, refusal);
+    }
+}
+
+fn packs_only_a_static_binary_with_ldconfig(stub: &str, refusal: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
     std::fs::write(&app, tiny_static_elf()).unwrap();
-    let tools = fake_tools(tmp.path(), &[("ldconfig", "exit 1")]);
+    let tools = fake_tools(tmp.path(), &[("ldconfig", stub)]);
     let pack = |name: &str, bin: &std::path::Path| {
         let out_dir = tmp.path().join(name);
         let out = Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
@@ -5192,10 +5206,10 @@ fn a_static_binary_packs_where_ldconfig_is_a_stub_that_fails() {
         return;
     };
     let (out, _) = pack("dynamic", std::path::Path::new(dynamic));
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{stub}");
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("ldconfig failed"),
-        "{}",
+        String::from_utf8_lossy(&out.stderr).contains(refusal),
+        "{stub}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

@@ -2146,6 +2146,43 @@ fn index_signs_by_digest_and_reports_it(port: u16, target: &str, child: &str) {
     );
 }
 
+// TASK-614. Each `--add-binary` file is held open from its read to its copy, so the count of held
+// files must stay under a low open-file limit. The files past it still ship as read.
+#[test]
+fn many_added_binaries_pack_under_a_low_open_file_limit() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let out_dir = tmp.path().join("out");
+    // A walk of the image holds one directory per level, and the filters that GitHub Actions
+    // turns on hold some descriptors too, so both are the same on every host.
+    let deep = tmp.path().join("a/b/c/d/e/f");
+    std::fs::create_dir_all(&deep).unwrap();
+    let main = deep.join("app");
+    std::fs::copy(bin, &main).unwrap();
+    let mut pack = Command::new("sh");
+    pack.env("GITHUB_ACTIONS", "true")
+        .args(["-c", "ulimit -n 40 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+        .args(["pack", "--packages", "none", "-n", "-o"])
+        .args([&out_dir, &main]);
+    for i in 0..60 {
+        let tool = tmp.path().join(format!("tool{i}"));
+        std::fs::copy(bin, &tool).unwrap();
+        let spec = format!("{}:/opt/tool{i}", tool.display());
+        pack.args(["--add-binary", &spec]);
+    }
+    let out = pack.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let original = std::fs::read(bin).unwrap();
+    for i in 0..60 {
+        let staged = std::fs::read(out_dir.join(format!("opt/tool{i}"))).unwrap();
+        assert!(staged == original, "tool{i}");
+    }
+}
+
 // The image for the test below, pinned by digest like `FEDORA`: the tag moves. The digest is the
 // multi-arch index, so skopeo picks the host's arch. The same Renovate regex manager moves it.
 const DEBIAN: &str =

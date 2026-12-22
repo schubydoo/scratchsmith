@@ -128,7 +128,7 @@ that is not an ELF and exits `1`. glibc cannot load such a module, so name looku
 never worked. `pack` also takes the NSS directory only from glibc's own `libc.so.6`. Through
 2.5.0, any library whose name began with `libc.so` could name it.
 
-### A library, loader or included file swapped or written in place while `pack` runs { #a-library-loader-or-included-file-swapped-while-pack-runs }
+### A binary, library, loader or included file swapped or written in place while `pack` runs { #a-library-loader-or-included-file-swapped-while-pack-runs }
 
 `pack` read each library, the loader and each `--include`d file twice: once to resolve the
 binary's dependencies, and again to copy it into the image. Through 2.5.0, a link swapped in at
@@ -138,10 +138,17 @@ Held open: now `pack` holds each library, each `--include`d file and the loader 
 first read and copies that open file, so a swap at the path changes nothing. An NSS module that
 is also one of those libraries, such as `libresolv.so.2`, is copied from the same open file.
 
-Past 256 files: past 256 files held open at once, `pack` keeps the SHA-256 of each file it reads
-instead. It refuses a copy whose bytes differ, with exit `1`. Any other NSS module is copied from
-the file that its check read. Its copy must match the hash of that read, so a change in place is
-refused the same way.
+The binary: through 2.6.4, `pack` read the binary and each `--add-binary` file again by its path
+for each check and for the copy. A file swapped in after the first read could ship without the
+libraries it needs, and `pack` exited `0`. Now one read serves the checks and the copy, and `pack`
+holds the file open, as it does a library. A file that the command names twice, such as the binary
+also given as `--add-binary`, can get a read for each. `pack` also refuses a file that was written
+in place after its read, by the same check as below.
+
+Past 256 files: past 256 files held open at once, or fewer under a low `ulimit -n`, `pack` keeps
+the SHA-256 of each file it reads instead. It refuses a copy whose bytes differ, with exit `1`.
+Any other NSS module is copied from the file that its check read. Its copy must match the hash of
+that read, so a change in place is refused the same way.
 
 Written in place: holding the file open does not stop a write to that same file. Through 2.6.2,
 a held file that was rewritten or truncated in place after the first read shipped as it was at
@@ -652,8 +659,8 @@ with exit `1`. The read uses the kernel's `openat2` call. Where the kernel lacks
 seccomp filter blocks it, scratchsmith does the same walk itself. Through 2.6.1, that walk
 dropped a `.` part and a trailing `/` in a link value. Since 2.6.2, it reads them as the kernel
 does, so a link such as `lib -> libc.so.6/` now fails, as with `openat2`. As in 2.6.0, the
-stager copies the file that read held open. Past 256 held files it opens the path again inside
-the root, and it refuses a copy whose SHA-256 differs from the read. The stager's other reads
+stager copies the file that read held open. Past 256 held files, or fewer under a low
+`ulimit -n`, it opens the path again inside the root, and it refuses a copy whose SHA-256 differs from the read. The stager's other reads
 under the root stay inside it too: the NSS modules, the locale files, the loader's check of its
 machine and each `--add-file` source. Since 2.6.2, so does the read of an `--add-file` link that
 `--symlinks` keeps. Each of these swaps needs someone else who can write the root while `pack`

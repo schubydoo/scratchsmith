@@ -680,6 +680,48 @@ fn a_sysroot_add_binary_is_read_from_the_root_not_the_host() {
     }
 }
 
+// TASK-614. The same as many_added_binaries_pack_under_a_low_open_file_limit in tests/pack.rs, for
+// the pack that holds the most other files.
+#[test]
+fn many_added_binaries_in_a_deep_sysroot_pack_under_a_low_open_file_limit() {
+    let Some(bin) = small_fixture() else {
+        return skip_required("no /usr/bin/id to pack");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    mirror_libraries(bin, &root);
+    // The most that a pack holds beside the added files: the root, a walk at its full depth (32
+    // directories) and the filters that GitHub Actions turns on.
+    let deep = root.join("d/".repeat(40));
+    std::fs::create_dir_all(&deep).unwrap();
+    let main = deep.join("app");
+    std::fs::copy(bin, &main).unwrap();
+    let added: Vec<String> = (0..60)
+        .map(|i| {
+            let tool = root.join(format!("tool{i}"));
+            std::fs::copy(bin, &tool).unwrap();
+            format!("{}:/opt/tool{i}", tool.display())
+        })
+        .collect();
+    // 2.6.4 held no added file open, and packs this from a limit of 50 up. At 60 no file is held,
+    // at 80 and 110 some are.
+    for limit in [60, 80, 110] {
+        let out_dir = tmp.path().join(format!("out{limit}"));
+        let out = Command::new("sh")
+            .env("GITHUB_ACTIONS", "true")
+            .arg("-c")
+            .arg(format!("ulimit -n {limit} && exec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "--packages", "none", "--sysroot"])
+            .args([&root, Path::new("-n"), Path::new("-o"), &out_dir, &main])
+            .args(added.iter().flat_map(|spec| ["--add-binary", spec]))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "ulimit -n {limit}: {stderr}");
+    }
+}
+
 // TASK-426 (TASK-278): a library added to a glibc program resolves by glibc's rules. musl's
 // walk is only for a library beside a musl program, and it does not search the host's
 // multiarch directory, so the added library's own dependency would go missing.
