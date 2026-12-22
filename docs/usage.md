@@ -157,8 +157,7 @@ It also does so if there is too little room for:
 - the tree in the private folder, at its size before `--strip` or `--upx`, with a second copy of a
   file that they rewrite
 - four more copies of the tree and 16 MiB in the private folder, with `--sbom`, `--scan` or
-  `--packages image`. syft and grype unpack archives there, and give no message when they leave out
-  one that does not fit
+  `--packages image`, because syft and grype [unpack archives there](#archives-that-need-room-in-tmpdir)
 - the copy in the output directory
 
 There the pack does not look for changes by something else. So this is
@@ -740,6 +739,16 @@ each Go program links, and it drops a Go vulnerability whose affected functions 
 program. An SBOM in CycloneDX or SPDX cannot carry those functions. So if you scan an `--sbom`
 file later with `grype sbom:`, it counts every known vulnerability in the Go version and modules,
 mostly in code the program never links, and grype warns that it may report false positives.
+
+#### Archives that need room in `$TMPDIR`
+
+syft and grype unpack archives, such as a jar, in `$TMPDIR`. They leave out one that does not fit, and
+still exit 0. So `pack` warns before they run if there is less room than four more copies of the tree
+and 16 MiB. It also looks in their log for an archive that had no room. That fails a pack with
+`--scan-fail-on` (exit code 1), and is a warning in the report without it.
+
+An archive that they cannot unpack for another reason, such as a missing `$TMPDIR`, does not fail the
+pack. The log shows no loss if your syft or grype is a script that changes `TMPDIR`.
 
 ### Compress with UPX
 
@@ -2555,6 +2564,11 @@ and the limit. For syft, grype and the cosign checks of `verify` (`cosign verify
 `cosign sign` and `cosign attest` share the terminal, so the stop ends only cosign itself.
 grype's limit leaves room for its first run, which downloads its vulnerability database.
 
+syft and grype run with `-vvv` and a private folder in `$TMPDIR` as their `TMPDIR`. scratchsmith
+[reads that log](#archives-that-need-room-in-tmpdir) and prints none of it, but a log file that you set
+in their configuration gets it too. If the tool fails, scratchsmith runs it once more without both, to
+quote its messages. Each run has the full time limit.
+
 <details markdown="1">
 <summary markdown="block">
 
@@ -2627,7 +2641,7 @@ rules:
 
 - It holds the last 20 lines of the messages.
 - For syft, grype, `cosign version`, `cosign verify` or `cosign verify-attestation` stopped at its
-  time limit, it holds the last 10 lines.
+  time limit, it holds the last 10 lines. For syft and grype, these are only warnings and errors.
 - One line stays on the error's own line. Two or more lines go on lines of their own behind `|`.
 - Each line is cut at 512 bytes.
 - A line that holds a character that breaks or reorders a line is escaped. So a tool's output,
@@ -2700,7 +2714,7 @@ scratchsmith reads at most 1 MiB of a token server's answer. A larger answer fai
 ### Temporary directories
 
 `pack` stages the image or the `--no-build` rootfs, the archive it hands the engine, the rpm database
-for `--packages`, and a `pack go` build in directories under `$TMPDIR` (or `/tmp`) that only your user
+for `--packages`, a `pack go` build and what syft and grype unpack in directories under `$TMPDIR` (or `/tmp`) that only your user
 can open (mode 0700, and 0600 for the archive), whatever your umask. If there is no room, a
 `--no-build` pack [stages in the output directory](#stage-a-rootfs-directory-and-build-no-image). A
 pack that is killed can leave its directory behind, and an `--output` directory that is empty,

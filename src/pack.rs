@@ -32,30 +32,35 @@ use std::time::Instant;
 /// How long to let a smoke-run's entrypoint run before treating it as "started".
 const SMOKE_TIMEOUT_SECS: u32 = 15;
 
-// Generate the SBOM of the staged rootfs if requested, returning its path. A rootfs that goes to
-// `output` has an SBOM that names that directory, not the private folder.
+// Generate the SBOM of the staged rootfs if requested, returning its path and whether syft left out
+// an archive. A rootfs that goes to `output` has an SBOM that names that directory, not the private
+// folder.
 fn maybe_sbom(
     rootfs: &Path,
     sbom: Option<&SbomRequest>,
     source: Option<&crate::fetch::PackedSource>,
     output: Option<&Output>,
-) -> Result<Option<PathBuf>> {
-    let Some(req) = sbom else { return Ok(None) };
+) -> Result<(Option<PathBuf>, bool)> {
+    let Some(req) = sbom else {
+        return Ok((None, false));
+    };
     let named = source.map(|s| (s.report.name.as_str(), Some(s.report.version.as_str())));
-    match output {
+    let lost = match output {
         Some(output) => output.sbom(rootfs, req, named)?,
         None => supplychain::generate_sbom(rootfs, req.format, &req.path, named)?,
-    }
-    Ok(Some(req.path.clone()))
+    };
+    Ok((Some(req.path.clone()), lost))
 }
 
 // Vulnerability-scan the staged rootfs with grype when requested. It scans the files even when
 // `--sbom` wrote an SBOM, so the Go findings count only code the program links (see
 // `run_grype`). A `fail_on` gate turns a finding at or above that severity into a hard error,
-// before anything is delivered.
-fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSummary>> {
-    let Some(req) = scan else { return Ok(None) };
-    let summary = supplychain::run_grype(rootfs)?;
+// before anything is delivered. Also returns whether grype left out an archive.
+fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<(Option<ScanSummary>, bool)> {
+    let Some(req) = scan else {
+        return Ok((None, false));
+    };
+    let (summary, lost) = supplychain::run_grype(rootfs)?;
     if let Some(threshold) = req.fail_on {
         let n = summary.at_or_above(threshold);
         if n > 0 {
@@ -70,7 +75,28 @@ fn maybe_scan(rootfs: &Path, scan: Option<&ScanRequest>) -> Result<Option<ScanSu
             );
         }
     }
-    Ok(Some(summary))
+    Ok((Some(summary), lost))
+}
+
+// What to say when syft (`sbom`) or grype (`scan`) had no room to unpack an archive, which neither
+// takes for a failure. A gate must not pass what it did not see, so with `gated` it is an error
+// (TASK-781, decision-155).
+fn lost_archive(sbom: bool, scan: bool, gated: bool) -> Result<Option<String>> {
+    let (tools, does) = match (sbom, scan) {
+        (false, false) => return Ok(None),
+        (true, false) => ("syft", "the SBOM does"),
+        (false, true) => ("grype", "the scan does"),
+        (true, true) => ("syft and grype", "the SBOM and the scan do"),
+    };
+    let lost = format!(
+        "{tools} had no room in {} to unpack an archive, so {does} not cover all files. Set \
+         TMPDIR to a writable directory with more room",
+        output::shown_temp_dir()
+    );
+    if gated {
+        bail!("--scan-fail-on cannot pass this pack: {lost}");
+    }
+    Ok(Some(lost))
 }
 
 // The `--require` and `--deny` lists. Named fields, so a swap of the two gates shows at the call.
@@ -991,6 +1017,16 @@ struct Finished {
     scan: Option<ScanSummary>,
 }
 
+/// Where the staged tree goes.
+#[derive(Clone, Copy)]
+enum Goes<'a> {
+    /// To this `--no-build` directory, as a copy.
+    To(&'a Output<'a>),
+    /// Nowhere: it is the stage of an image, or in that directory already. `warned` says that a
+    /// message told the user of a `$TMPDIR` that is no use to syft and grype.
+    Stays { warned: bool },
+}
+
 // Everything BOTH sinks do after `build_rootfs`, in an order that matters: runtime extras,
 // added files, locales, the locale warning, the package lookup, the `--packages image`
 // records, the max-size gate, then the SBOM and the scan --
@@ -999,11 +1035,9 @@ struct Finished {
 // Extracted because keeping two copies in step is a PROVEN hazard rather than a theoretical
 // one: `--locale` and `--symlinks` each had to be added to both, and a third addition that
 // reached only one would silently apply to one sink and not the other.
-//
-// `output` is the `--no-build` directory that the tree is copied to.
 fn finish_staging(
     tree: &StagedTree,
-    output: Option<&Output>,
+    goes: Goes,
     opts: &PackOptions,
     warnings: &mut Vec<String>,
     timings: &mut Timings,
@@ -1029,8 +1063,14 @@ fn finish_staging(
     let conventions = ca_convention(dest, opts, &extras, &db_root);
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let selection = drop_unread_sbom(opts.packages, reads_tree, warnings);
-    if output.is_some() && (reads_tree || selection.image) {
-        output::room_for_tools(dest)?;
+    match goes {
+        Goes::To(_) if reads_tree || selection.image => output::room_for_tools(dest)?,
+        Goes::Stays { warned: false } if reads_tree => {
+            if let Some(warning) = output::room_warning(dest) {
+                crate::stderr::line(format_args!("warning: {warning}"));
+            }
+        }
+        _ => {}
     }
     let (selection, found) = lookup_owners(
         &bundled,
@@ -1056,6 +1096,10 @@ fn finish_staging(
         warnings.extend(keep_image_records(stage_records(owners), selection)?);
     }
     enforce_max_size(dest, opts.max_size)?;
+    let output = match goes {
+        Goes::To(output) => Some(output),
+        Goes::Stays { .. } => None,
+    };
     if let Some(output) = output {
         output.copy(dest, reads_tree, opts.sbom.as_ref())?;
     }
@@ -1072,10 +1116,13 @@ fn finish_staging(
         }
         _ => None,
     };
-    let (sbom, ms) = timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
+    let ((sbom, sbom_lost), ms) =
+        timed(|| maybe_sbom(dest, opts.sbom.as_ref(), opts.source.as_ref(), output))?;
     timings.sbom_ms = opts.sbom.is_some().then_some(ms);
-    let (scan, ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
+    let ((scan, scan_lost), ms) = timed(|| maybe_scan(dest, opts.scan.as_ref()))?;
     timings.scan_ms = opts.scan.is_some().then_some(ms);
+    let gated = opts.scan.is_some_and(|req| req.fail_on.is_some());
+    warnings.extend(lost_archive(sbom_lost, scan_lost, gated)?);
     Ok(Finished {
         extras,
         owners: found,
@@ -1349,7 +1396,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     let reads_tree = opts.sbom.is_some() || opts.scan.is_some();
     let staged = output.private_dir().and_then(|work| {
         let dest = work.path().join("rootfs");
-        let mut common = match stage_rootfs(binary, Some(&output), &dest, opts) {
+        let mut common = match stage_rootfs(binary, Goes::To(&output), &dest, opts) {
             // The private directory goes away here.
             Err(e) if output::helps_in_place(&e) => return Err(e),
             common => common.map_err(|e| output.named(e, &dest)),
@@ -1373,7 +1420,12 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         Ok(common) => common?,
         Err(why) => {
             let tools = reads_tree || opts.packages.image;
-            let warning = output.in_place_warning(&why, tools);
+            let mut warning = output.in_place_warning(&why, tools);
+            let warned = reads_tree && output::is_about_temp_dir(&why);
+            if warned {
+                warning += ". syft and grype unpack archives in TMPDIR too, and leave out one \
+                            that they cannot unpack there";
+            }
             crate::stderr::line(format_args!("warning: {warning}"));
             let lost = millis(started);
             let mut opts = opts.clone();
@@ -1381,7 +1433,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
             if output.clear()? && !output::is_taken(&why) {
                 opts.max_size = None;
             }
-            let mut common = stage_rootfs(binary, None, out_dir, &opts)?;
+            let mut common = stage_rootfs(binary, Goes::Stays { warned }, out_dir, &opts)?;
             common.clock.timings.stage_ms += lost;
             common
         }
@@ -1391,13 +1443,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
     Ok((Delivered::Rootfs { staged_dir }, common))
 }
 
-// `output` is the directory that the tree at `dest` goes to, unless `dest` is that directory.
-fn stage_rootfs(
-    binary: &Path,
-    output: Option<&Output>,
-    dest: &Path,
-    opts: &PackOptions,
-) -> Result<Common> {
+fn stage_rootfs(binary: &Path, goes: Goes, dest: &Path, opts: &PackOptions) -> Result<Common> {
     let StagedRootfs {
         tree,
         size,
@@ -1415,7 +1461,7 @@ fn stage_rootfs(
         owners, sbom, scan, ..
     } = finish_staging(
         &tree,
-        output,
+        goes,
         opts,
         &mut warnings,
         &mut clock.timings,
@@ -1516,7 +1562,7 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         scan,
     } = finish_staging(
         &tree,
-        None,
+        Goes::Stays { warned: false },
         opts,
         &mut warnings,
         &mut clock.timings,

@@ -4271,7 +4271,7 @@ echo "$(readlink -f "${1#dir:}")/usr/bin/id" > "${3#*=}""#;
     let extra = ["--sbom", "--packages", "none"];
     let (_, said, asked) = pack_with_fakes(tmp.path(), &tools, "out", &extra);
     let out = std::fs::canonicalize(tmp.path().join("out")).unwrap();
-    let named = format!("--source-name {}\n", tmp.path().join("out").display());
+    let named = format!("--source-name {} -vvv\n", tmp.path().join("out").display());
     assert!(asked.ends_with(&named), "{asked}{said}");
     let sbom = std::fs::read_to_string(tmp.path().join("out.sbom.json")).unwrap();
     assert_eq!(sbom, format!("{}/usr/bin/id\n", out.display()));
@@ -4651,7 +4651,7 @@ fn a_pack_without_room_beside_the_private_tree_stages_in_the_output_directory() 
 
     // The scan gate refuses the tree, and the private directory is full by then.
     let grype = r#"echo "$1" >> calls
-cat /dev/zero > "$TMPDIR/full" 2> /dev/null
+cat /dev/zero > "$TMPDIR/../full" 2> /dev/null
 echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     let gate = "out --packages none --scan --scan-fail-on high";
     let (code, said, dir) = packed("gate", "64m", &[("grype", grype)], gate).unwrap();
@@ -4691,7 +4691,7 @@ echo '{"matches":[{"vulnerability":{"severity":"High"}}]}'"#;
     );
     let full = format!(
         r#"{FAKE_SYFT}
-case "$*" in */small/*) cat /dev/zero > "$TMPDIR/full" 2> /dev/null || :;; esac"#
+case "$*" in */small/*) cat /dev/zero > "$TMPDIR/../full" 2> /dev/null || :;; esac"#
     );
     let flags = format!("out --packages none --sbom --sbom-file out/sbom.json {link}");
     let (code, said, dir) = packed("cleared", "64m", &[("syft", &full)], &flags).unwrap();
@@ -4761,6 +4761,203 @@ case "$*" in */small/*) cat /dev/zero > "$TMPDIR/full" 2> /dev/null || :;; esac"
         let room = room.to_string();
         let (code, said, _) = packed(&format!("{name}-followed"), &room, &syft, followed).unwrap();
         assert_eq!((code, &*said), (Some(0), ""), "{name}");
+    }
+}
+
+// syft and grype in one: writes the output that `-o` asks for, and with `-vvv` a trace log. The jar
+// `$LOST` had no room.
+const FAKE_TRACER: &str = r#"case "$*" in *-vvv) ;; *) exit 9;; esac
+echo '[0000] DEBUG config:
+  token: hunter2' >&2
+echo "[0000] TRACE parsing file contents path=/app/x: no space left on device.jar" >&2
+case "$LOST" in *"${0##*/}"*)
+  echo "[0000] TRACE cataloger returned errors error=unable to copy archive: write $TMPDIR/s-1/a
+b.jar: no space left on device location=/app/a" >&2;; esac
+for a; do case "$a" in *=*) echo '{}' > "${a#*=}";; esac; done
+[ "${0##*/}" = grype ] && echo '{"matches":[]}'
+exit 0"#;
+
+// TASK-781, decision-155: syft and grype exit 0 after they left out an archive for lack of room.
+#[test]
+fn an_archive_that_had_no_room_fails_the_scan_gate_and_warns_without_one() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let tools = fake_tools(&base, &[("syft", FAKE_TRACER), ("grype", FAKE_TRACER)]);
+    std::fs::create_dir(base.join("t")).unwrap();
+    let sbom = &["--sbom"][..];
+    let scan = &["--scan"][..];
+    let gate = &["--scan-fail-on", "high"][..];
+    let both = &["--sbom", "--scan-fail-on", "high"][..];
+    let mut run = 0;
+    for deliver in ["--output", "--oci-archive"] {
+        for (flags, lost, code, tool) in [
+            (sbom, "", 0, ""),
+            (gate, "", 0, ""),
+            (sbom, "syft", 0, "syft had"),
+            (scan, "grype", 0, "grype had"),
+            (gate, "grype", 1, "grype had"),
+            (both, "syft", 1, "syft had"),
+            (both, "syft grype", 1, "syft and grype had"),
+        ] {
+            run += 1;
+            let out = base.join(format!("out-{run}"));
+            let mut pack = Command::new(env!("CARGO_BIN_EXE_scratchsmith"));
+            pack.args(["pack", "--packages", "none", "--format", "json", deliver]);
+            pack.arg(&out);
+            if deliver == "--output" {
+                pack.arg("--no-build");
+            }
+            let ran = pack
+                .args(["--sbom-file", base.join("sbom.json").to_str().unwrap()])
+                .args(flags)
+                .arg(bin)
+                .env("PATH", &tools)
+                .env("LOST", lost)
+                .env("TMPDIR", base.join("t"))
+                .output()
+                .unwrap();
+            let case = format!("{deliver} {flags:?}, lost by {lost:?}");
+            let stderr = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!(ran.status.code(), Some(code), "{case}: {stderr}");
+            let said = format!(
+                "{tool} no room in {} to unpack an archive",
+                base.join("t").display()
+            );
+            if code == 1 {
+                assert!(
+                    stderr.contains("--scan-fail-on cannot pass this pack: "),
+                    "{stderr}"
+                );
+                assert!(stderr.contains(&said), "{case}: {stderr}");
+                assert!(!stderr.contains("hunter2"), "{case}: {stderr}");
+                assert!(deliver == "--output" || !out.exists(), "{case}");
+                continue;
+            }
+            assert_eq!(stderr, "", "{case}");
+            let report: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+            let warnings = report["warnings"].as_array().unwrap();
+            let about = warnings.iter().filter_map(|w| w.as_str());
+            let about: Vec<_> = about.filter(|w| w.contains("no room")).collect();
+            assert_eq!(about.len(), usize::from(!lost.is_empty()), "{warnings:?}");
+            assert!(about.iter().all(|w| w.starts_with(&said)), "{about:?}");
+        }
+    }
+    assert_eq!(std::fs::read_dir(base.join("t")).unwrap().count(), 0);
+}
+
+// decision-155: too little room warns once before syft or grype runs, and never fails the pack.
+#[test]
+fn a_tmpdir_with_little_room_for_syft_and_grype_warns_once() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let grype = r#"echo '{"matches":[]}'"#;
+    let packed = |name: &str, size: &str, script: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = fake_tools(&dir, &[("syft", FAKE_SYFT), ("grype", grype)]);
+        let out = with_small_tmpdir(&dir, size, &path, script, bin)?;
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        Some(said)
+    };
+    let image = r#""$0" pack --oci-archive a.tar --packages none "$1""#;
+    let Some(said) = packed("no-tool", "12m", image) else {
+        skip_required("no unprivileged user namespace for `unshare -rm mount`");
+        return;
+    };
+    assert_eq!(said, "");
+    let low = "small has too little room for syft and grype";
+    for (name, flags) in [
+        ("sbom", "--sbom --sbom-file s.json"),
+        ("scan", "--scan"),
+        ("both", "--sbom --sbom-file s.json --scan-fail-on high"),
+    ] {
+        let pack = format!("{image} {flags}");
+        let said = packed(name, "12m", &pack).unwrap();
+        assert_eq!(said.matches(low).count(), 1, "{name}: {said}");
+        assert_eq!(said.lines().count(), 1, "{name}: {said}");
+        assert_eq!(
+            packed(&format!("{name}-roomy"), "64m", &pack).unwrap(),
+            "",
+            "{name}"
+        );
+    }
+
+    let staged = r#""$0" pack -n -o out --packages none --scan "$1""#;
+    // The message about the stage tells it already.
+    let said = packed("stage", "12m", staged).unwrap();
+    assert!(said.contains("itself. Set TMPDIR to a"), "{said}");
+    assert!(said.contains("unpack archives in TMPDIR too"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    // Here it has another cause.
+    let same = staged.replace("-o out", "-o small");
+    let said = packed("same", "12m", &same).unwrap();
+    assert!(said.contains("(it is the output directory)"), "{said}");
+    assert!(!said.contains("unpack archives in TMPDIR too"), "{said}");
+    assert_eq!(said.matches(low).count(), 1, "{said}");
+    let said = packed("same-roomy", "64m", &same).unwrap();
+    assert!(!said.contains(low), "{said}");
+}
+
+// The real syft, which must still tell of the loss in its log.
+#[test]
+fn syft_tells_of_an_archive_that_had_no_room() {
+    let Some(bin) = small_fixture() else {
+        skip_required("no id binary to pack");
+        return;
+    };
+    if Command::new("syft").arg("version").output().is_err() {
+        skip_required("no syft on this host");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // A stored zip with one entry of 6 MiB: the header, the data and the central directory.
+    let (name, data) = (b"lib/x.jar", vec![7u8; 6 << 20]);
+    let len = u32::try_from(data.len()).unwrap().to_le_bytes();
+    let mut crc = flate2::Crc::new();
+    crc.update(&data);
+    let meta = [
+        &[10, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x50][..],
+        &crc.sum().to_le_bytes(),
+        &len,
+        &len,
+        &[9, 0, 0, 0],
+    ]
+    .concat();
+    let mut jar = [b"PK\x03\x04", &meta[..], name, &data].concat();
+    let start = u32::try_from(jar.len()).unwrap().to_le_bytes();
+    let entry = [b"PK\x01\x02\x0a\0", &meta[..], &[0; 14], name].concat();
+    let size = u32::try_from(entry.len()).unwrap().to_le_bytes();
+    jar.extend_from_slice(&entry);
+    jar.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    jar.extend_from_slice(&[&size[..], &start, &[0, 0]].concat());
+    std::fs::write(tmp.path().join("app.jar"), jar).unwrap();
+    // The tree takes a bit more than 6 MiB. The first size has no room for the jar, the second none
+    // for what is in it. A quiet log in the user's settings hides neither.
+    let pack = r#"export SYFT_LOG_QUIET=true; "$0" pack --oci-archive a.tar --packages none \
+        --sbom --sbom-file s.json --add-file app.jar:/app/app.jar "$1""#;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for (size, lost) in [("11m", true), ("17m", true), ("64m", false)] {
+        let Some(out) = with_small_tmpdir(tmp.path(), size, &path, pack, bin) else {
+            skip_required("no unprivileged user namespace for `unshare -rm mount`");
+            return;
+        };
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{size}: {said}");
+        assert_eq!(said.contains("too little room"), lost, "{size}: {said}");
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            report.contains("syft had no room"),
+            lost,
+            "{size}: {report}"
+        );
     }
 }
 
@@ -5195,10 +5392,21 @@ fn the_package_records_outlive_the_sbom_and_the_scan_and_no_more() {
     let ok = FAKE_RECORD_READER;
     for (name, syft, grype, asked) in [
         ("both", ok, ok, "syft records\ngrype records\n"),
-        // The second time in the output directory itself.
-        ("no-sbom", &failing, ok, "syft records\nsyft records\n"),
+        // The second time in the output directory itself. A tool that fails also runs once more,
+        // without its trace log (TASK-781).
+        (
+            "no-sbom",
+            &failing,
+            ok,
+            "syft records\nsyft records\nsyft records\nsyft records\n",
+        ),
         // This grype gives its report too, so its exit code is a gate.
-        ("no-scan", ok, &failing, "syft records\ngrype records\n"),
+        (
+            "no-scan",
+            ok,
+            &failing,
+            "syft records\ngrype records\ngrype records\n",
+        ),
     ] {
         let dir = tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();
