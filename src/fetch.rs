@@ -5,7 +5,7 @@
 use crate::display::{escape_if_line_breaking, quoted, quoted_char, quoted_list};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt;
@@ -518,7 +518,8 @@ fn go_install(
         let hint =
             ". With --cgo-confine the build reads little more than the system's folders such \
                     as /usr, the Go root and the module cache, so it finds no compiler, header or \
-                    library elsewhere";
+                    library elsewhere. It also gets few of your environment variables: --verbose \
+                    names those that it does not get";
         (command, crate::proc::Output::Private, hint)
     } else {
         (go_command(), crate::proc::Output::Step, "")
@@ -603,6 +604,50 @@ fn go_in_its_root(settings: &BTreeMap<String, String>) -> Result<PathBuf> {
     Ok(go)
 }
 
+// The Go settings that only a download uses. GOAUTH can hold a command with a login. GOPRIVATE's
+// other use is the default of GONOSUMDB, and `go env` reports that one with the default applied.
+const DOWNLOAD_SETTINGS: [&str; 4] = ["GOAUTH", "GOINSECURE", "GOPRIVATE", "GOVCS"];
+
+// What a confined build gets of the user's environment beside the Go settings. docs/usage.md
+// ("Build with cgo") lists it for the user. A variable can join in any release. To drop one can
+// break a build.
+const PASSED_VARIABLES: [&str; 26] = [
+    "PATH",
+    // A compiler wrapper can look for it, and a program can fail without one.
+    "HOME",
+    // The limits of the Go tools on CPU and memory. `pack go` ignores GOFLAGS, so `-p` is no way.
+    "GOGC",
+    "GOMAXPROCS",
+    "GOMEMLIMIT",
+    // The language of the compiler's messages and its character set.
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    // Where gcc and clang look for headers, libraries and their own programs.
+    "COMPILER_PATH",
+    "CPATH",
+    "CPLUS_INCLUDE_PATH",
+    "C_INCLUDE_PATH",
+    "GCC_EXEC_PREFIX",
+    "LIBRARY_PATH",
+    "OBJC_INCLUDE_PATH",
+    // The date that `__DATE__` and `__TIME__` give, for a reproducible build.
+    "SOURCE_DATE_EPOCH",
+    // ld looks here for the libraries of a library, and the loader for those of the compiler.
+    "LD_LIBRARY_PATH",
+    // The run path that ld writes into the program.
+    "LD_RUN_PATH",
+    // Where pkg-config finds its files, and which paths it leaves out of its answer.
+    "PKG_CONFIG_ALLOW_SYSTEM_CFLAGS",
+    "PKG_CONFIG_ALLOW_SYSTEM_LIBS",
+    "PKG_CONFIG_LIBDIR",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_SYSROOT_DIR",
+    "PKG_CONFIG_SYSTEM_INCLUDE_PATH",
+    "PKG_CONFIG_SYSTEM_LIBRARY_PATH",
+];
+
 // Confine `go install` for `--cgo-confine`. A cgo build runs the C compiler on code from other
 // people's modules, and that code can name a file to copy into the program. The dry run before
 // this one downloaded the modules, so this build needs no network and no login.
@@ -613,10 +658,24 @@ fn confine_build(
 ) -> Result<()> {
     let modules = Path::new(setting(settings, "GOMODCACHE")?);
     let work = make_dir(dir, "work")?;
+    // GOSUMDB is the database's key, and then a URL that can hold a password.
+    let sumdb_key = setting(settings, "GOSUMDB").unwrap_or_default();
+    let sumdb_key = sumdb_key.split_whitespace().next().unwrap_or_default();
+    let passed = PASSED_VARIABLES
+        .iter()
+        .filter_map(|name| Some((name, std::env::var_os(name)?)));
+    let settings_passed = settings
+        .iter()
+        .filter(|(name, _)| !DOWNLOAD_SETTINGS.contains(&name.as_str()));
     command
         .current_dir(&work)
+        // Code in the build could send a token of the user's environment away.
+        .env_clear()
+        .envs(passed)
+        .envs(settings_passed)
+        .env("GOTOOLCHAIN", "local")
+        .env("GOSUMDB", sumdb_key)
         // The go env file can hold a proxy password, so the build cannot read it.
-        .envs(settings)
         .env("GOENV", "off")
         .env("GOPROXY", file_url(&modules.join("cache/download")))
         .env("GONOPROXY", "none")
@@ -625,7 +684,21 @@ fn confine_build(
         .env("GOCACHE", dir.join("cache"))
         .env("GOCACHEPROG", "")
         .env("GOTMPDIR", &work)
-        .env("TMPDIR", &work);
+        .env("TMPDIR", &work)
+        // A ccache on PATH fails when it cannot write its cache, and an object in there can hold
+        // a file already. With this it only runs the compiler.
+        .env("CCACHE_DISABLE", "1");
+    crate::verbose::line(|| {
+        let given: BTreeSet<_> = command.get_envs().map(|(name, _)| name).collect();
+        let held_back: BTreeSet<_> = std::env::vars_os()
+            .filter(|(name, _)| !given.contains(name.as_os_str()))
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        format!(
+            "the confined build does not get these environment variables: {}",
+            quoted_list(held_back)
+        )
+    });
     // The checksum database's signed state, which Go keeps in the first GOPATH entry.
     let sumdb = std::env::split_paths(setting(settings, "GOPATH")?).next();
     let sumdb = sumdb.unwrap_or_default().join("pkg/sumdb");
@@ -1433,10 +1506,22 @@ func main() {
         assert_eq!(file_url(Path::new("/a b,c|d%")), "file:///a%20b%2Cc%7Cd%25");
     }
 
+    // A user reads in docs/usage.md what a confined build gets.
+    #[test]
+    fn the_docs_list_what_a_confined_build_gets() {
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/usage.md");
+        let docs = std::fs::read_to_string(docs).unwrap();
+        let (_, list) = docs.split_once("- **Confine the build.**").unwrap();
+        let (list, _) = list.split_once("- **What the confinement").unwrap();
+        for name in PASSED_VARIABLES.iter().chain(&DOWNLOAD_SETTINGS) {
+            assert!(list.contains(&format!("`{name}`")), "{name}");
+        }
+    }
+
     // A Go release that adds a setting turns this test red, and that is its purpose: a confined
     // build would drop the setting without a word.
     #[test]
-    fn a_confined_build_gets_every_setting_that_go_env_can_write() {
+    fn all_settings_has_every_setting_that_go_env_can_write() {
         let known = go_command().args(["env", "GOROOT"]).output().ok();
         let known = known
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())

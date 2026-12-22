@@ -937,7 +937,7 @@ fn a_confined_cgo_build_cannot_read_an_inherited_pipe() {
 }
 
 // TASK-391. The confined build runs in two steps. The first, `go install -n`, must download all
-// that the second needs, since the second can read no proxy. It gets every Go setting.
+// that the second needs, since the second can read no proxy. It gets the user's CGO_CFLAGS.
 #[test]
 fn a_confined_cgo_build_gives_the_same_program() {
     if !can_confine() {
@@ -955,6 +955,184 @@ fn a_confined_cgo_build_gives_the_same_program() {
     let (free, plain) = pack_cgo(tmp.path(), package, &[], "free");
     assert!(free.status.success(), "{}", stderr(&free));
     assert!(std::fs::read(&program).unwrap() == std::fs::read(&plain).unwrap());
+}
+
+// What a confined build gets beside the Go settings and PATH, each with a value that does no harm
+// to the build. cgo sets LANG and LC_ALL again, so another test checks those two.
+const LISTED: [(&str, &str); 23] = [
+    ("HOME", "/home/listed"),
+    ("GOGC", "90"),
+    ("GOMAXPROCS", "3"),
+    ("GOMEMLIMIT", "3GiB"),
+    ("LC_CTYPE", "C.UTF-8"),
+    ("LC_MESSAGES", "C.UTF-8"),
+    ("COMPILER_PATH", "/usr/listed"),
+    ("CPATH", "/usr/listed"),
+    ("CPLUS_INCLUDE_PATH", "/usr/listed"),
+    ("C_INCLUDE_PATH", "/usr/listed"),
+    ("GCC_EXEC_PREFIX", "/usr/listed/"),
+    ("LIBRARY_PATH", "/usr/listed"),
+    ("OBJC_INCLUDE_PATH", "/usr/listed"),
+    ("SOURCE_DATE_EPOCH", "1700000000"),
+    ("LD_LIBRARY_PATH", "/usr/listed"),
+    ("LD_RUN_PATH", "/usr/listed"),
+    ("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS", "1"),
+    ("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1"),
+    ("PKG_CONFIG_LIBDIR", "/usr/listed"),
+    ("PKG_CONFIG_PATH", "/usr/listed"),
+    ("PKG_CONFIG_SYSROOT_DIR", "/usr/listed"),
+    ("PKG_CONFIG_SYSTEM_INCLUDE_PATH", "/usr/listed"),
+    ("PKG_CONFIG_SYSTEM_LIBRARY_PATH", "/usr/listed"),
+];
+
+// Set by scratchsmith, by the go command or by the shell of the compiler script.
+const ADDED: [&str; 14] = [
+    "CCACHE_DISABLE",
+    "GCM_INTERACTIVE",
+    "GIT_SSH_COMMAND",
+    "GIT_TERMINAL_PROMPT",
+    "LANG",
+    "LC_ALL",
+    "OLDPWD",
+    "PATH",
+    "PWD",
+    "SHLVL",
+    "TERM",
+    "TMPDIR",
+    "TOOLEXEC_IMPORTPATH",
+    "_",
+];
+
+// What it does not get.
+const HELD_BACK: [(&str, &str); 6] = [
+    ("GITHUB_TOKEN", "a-fake-token"),
+    ("AWS_SECRET_ACCESS_KEY", "a-fake-token"),
+    ("HTTPS_PROXY", "http://user:a-fake-token@127.0.0.1:9"),
+    ("NETRC", "/a-fake-token"),
+    ("GOAUTH", "a-fake-token"),
+    ("GOINSECURE", "a-fake-token.example"),
+];
+
+// TASK-763. The C compiler of the build shows its environment. It gets the Go settings, from the
+// environment and from the go env file, and a short list beside them. The module cache is a place
+// that the confined build can run the compiler from.
+#[test]
+fn a_confined_build_gets_only_the_listed_variables() {
+    if !can_confine() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let proxy = file_proxy(&tmp.path().join("proxy"));
+    let goenv = format!(
+        "GOPROXY={proxy}\nCGO_CFLAGS=-DFROM=file\nCGO_CXXFLAGS=-DFROM=file\nCGO_LDFLAGS_ALLOW=file\n"
+    );
+    std::fs::write(tmp.path().join("goenv"), goenv).unwrap();
+    let script = "case \" $* \" in *' -c '*|*' -E '*) env >&2; exit 1;; esac\nexec gcc \"$@\"";
+    let tools = common::fake_tools_dir(&tmp.path().join("modcache"), &[("show-env", script)]);
+    let change = |pack: &mut Command| {
+        pack.envs(LISTED)
+            .envs(HELD_BACK)
+            .env("CC", tools.join("show-env"))
+            .env("CGO_CFLAGS", "-DFROM=environment")
+            // The checksum database is on, and the module is private, but from the proxy.
+            .env("GOPRIVATE", "example.com")
+            .env("GONOPROXY", "none")
+            .env_remove("GONOSUMDB")
+            .env(
+                "GOSUMDB",
+                "sum.golang.org https://user:a-fake-token@127.0.0.1:9",
+            );
+    };
+    let package = "example.com/hello/hellocgo";
+    let run = |extra: &[&str]| {
+        let (out, _) = pack_cgo_with(change, tmp.path(), package, extra, "out");
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("\nCGO_CFLAGS=-DFROM=environment\n"), "{said}");
+        said
+    };
+    let free = run(&[]);
+    for (name, value) in HELD_BACK {
+        assert!(free.contains(&format!("\n{name}={value}\n")), "{free}");
+    }
+
+    // `pack_cgo_with` cleared the module cache.
+    common::fake_tools_dir(&tmp.path().join("modcache"), &[("show-env", script)]);
+    let said = run(&["--cgo-confine"]);
+    assert!(!said.contains("a-fake-token"), "{said}");
+    assert!(!said.contains("GOPRIVATE=example.com"), "{said}");
+    for (name, value) in LISTED {
+        assert!(
+            said.contains(&format!("\n{name}={value}\n")),
+            "{name}: {said}"
+        );
+    }
+    for setting in [
+        "CGO_CXXFLAGS=-DFROM=file",
+        "CGO_LDFLAGS_ALLOW=file",
+        "GOSUMDB=sum.golang.org",
+        "GONOSUMDB=example.com",
+        "GOTOOLCHAIN=local",
+        "CCACHE_DISABLE=1",
+    ] {
+        assert!(
+            said.contains(&format!("\n{setting}\n")),
+            "{setting}: {said}"
+        );
+    }
+    // Beside those that it got, the go command sets its own defaults for the compiler.
+    let is_go_setting = |name: &str| {
+        ["GO", "CGO_"].iter().any(|start| name.starts_with(start))
+            || ["AR", "CC", "CXX", "FC", "GCCGO", "PKG_CONFIG"].contains(&name)
+    };
+    let names = said
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let others: Vec<_> = names
+        .filter(|name| !is_go_setting(name) && !ADDED.contains(name))
+        .filter(|name| !LISTED.iter().any(|(listed, _)| listed == name))
+        .collect();
+    assert_eq!(others, [""; 0], "{said}");
+}
+
+// TASK-763. The go command itself, and what a user can see of the variables that it did not get.
+#[test]
+fn a_failed_confined_build_says_how_to_see_what_was_held_back() {
+    if !can_confine() {
+        return;
+    }
+    let hint = "It also gets few of your environment variables: --verbose names those";
+    let verbose = "verbose: the confined build does not get these environment variables: [";
+    for (extra, listed) in [(None, false), (Some("--verbose"), true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = pack_with_go_root(tmp.path(), "env; exit 1");
+        let out = pack
+            .arg("--cgo-confine")
+            .args(extra)
+            .env("GITHUB_TOKEN", "a-fake-token")
+            // cgo sets these two again for the compiler, so only the go command shows them.
+            .envs([("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8")])
+            .env("X\nerror: forged", "a-fake-token")
+            .output()
+            .unwrap();
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        for passed in ["LANG=C.UTF-8", "LC_ALL=C.UTF-8", "CCACHE_DISABLE=1"] {
+            assert!(said.contains(&format!("\n{passed}\n")), "{passed}: {said}");
+        }
+        assert!(said.contains(hint), "{said}");
+        assert!(!said.contains("a-fake-token"), "{said}");
+        assert!(!said.contains("\nerror: forged"), "{said}");
+        let line = said.lines().find(|line| line.starts_with(verbose));
+        assert_eq!(line.is_some(), listed, "{said}");
+        if let Some(line) = line {
+            assert!(line.contains("\"GITHUB_TOKEN\""), "{line}");
+            assert!(line.contains("\"X\\nerror: forged\""), "{line}");
+            assert!(!line.contains("\"PATH\""), "{line}");
+        }
+    }
 }
 
 // TASK-391. A shim (asdf, mise) can be the `go` on PATH, and the confined build cannot read it.

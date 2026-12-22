@@ -1165,8 +1165,8 @@ on the command line replaces it. `pack go` builds for Linux on the host's archit
     no warning.
     Since no toolchain is downloaded, a module that needs a newer Go than yours fails to build.
 
-- **Settings it keeps.** The rest of your Go environment applies, except `GOCACHE`,
-  `GOCACHEPROG` and `GOTMPDIR` with `--cgo-confine`. So `GOPROXY`, `GOPRIVATE`,
+- **Settings it keeps.** The rest of your environment applies, but a build with `--cgo-confine`
+  gets only [a part of it](#build-with-cgo) after the download. So `GOPROXY`, `GOPRIVATE`,
   `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE` and your Git credentials work as they do for
   `go install`. Go's own output goes to standard error, so `--format json` stays clean on
   standard output.
@@ -1243,6 +1243,20 @@ through Go's own resolver.
       build cache.
     - It cannot connect out over plain TCP. A step before it, which is not confined and compiles
       nothing, downloads the modules with your logins.
+    - It gets only these environment variables of yours, so no token such as `GITHUB_TOKEN`.
+      `--verbose` names the others that you have set:
+        - `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE` and `LC_MESSAGES`
+        - the Go settings, such as `CC` and `CGO_CFLAGS`, also from `go env -w`. The build does
+          not get the ones for the download (`GOPROXY`, `GONOPROXY`, `GOAUTH`, `GOINSECURE`,
+          `GOPRIVATE`, `GOVCS` and a URL in `GOSUMDB`), `GOCACHE`, `GOCACHEPROG` or `GOTMPDIR`.
+        - `GOGC`, `GOMAXPROCS` and `GOMEMLIMIT`
+        - for the compiler and the linker: `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+          `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`,
+          `LD_LIBRARY_PATH`, `LD_RUN_PATH` and `SOURCE_DATE_EPOCH`
+        - for pkg-config: `PKG_CONFIG_PATH`, `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`,
+          `PKG_CONFIG_SYSTEM_INCLUDE_PATH`, `PKG_CONFIG_SYSTEM_LIBRARY_PATH`,
+          `PKG_CONFIG_ALLOW_SYSTEM_CFLAGS` and `PKG_CONFIG_ALLOW_SYSTEM_LIBS`
+    - If your compiler runs through ccache, ccache is off.
 
     It needs Linux 6.7 or later with Landlock on, or the pack exits `1` before the download. With
     cgo off, it exits `2`. A compiler, header or library elsewhere, as with Nix, Homebrew or
@@ -1251,7 +1265,7 @@ through Go's own resolver.
 - **What the confinement does not stop.** The C code can still copy what the build reads, such
   as a private module in your module cache. If code gets past the compiler flags that Go allows
   and runs, it can, among other things:
-    - read the build's environment variables, and see that a file exists
+    - read the environment variables that the build gets, and see that a file exists
     - change a file's metadata, such as its permissions and times
     - send signals to your other processes
     - accept a TCP connection, and connect with TCP Fast Open on a kernel without its fix

@@ -16,7 +16,8 @@ A breaking change to any of these requires a new **major** version. This page is
   The contract also covers their short aliases, their defaults, and whether they take a value
   or are repeatable. It covers the accepted **enum values** too (for example
   `--sbom-format cyclonedx-json`, `--scan-fail-on high`), and the ecosystem word of
-  `pack <ecosystem> <source>`, which is `go`.
+  `pack <ecosystem> <source>`, which is `go`. What `pack go --cgo-confine` stops can grow in a
+  minor release, so a build that needs more than the documented access can stop working.
 - **`scratchsmith.toml`**: the config keys and their types, and the accepted values of a key
   that takes a fixed set, such as `[fetch] ecosystem = "go"`.
 - **`--format json`**: the field names and types of the `pack`, `index`, `verify`, `graph`,

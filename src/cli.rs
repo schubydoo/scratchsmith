@@ -410,8 +410,8 @@ pub struct PackArgs {
     pub cgo: bool,
     /// Confine the --cgo build with Landlock: it reads little more than the system's folders such
     /// as /usr, the Go root and the module cache, writes only its temporary directory and
-    /// /dev/null, and cannot connect out over plain TCP. Needs Linux 6.7 or later, and fails
-    /// without it.
+    /// /dev/null, cannot connect out over plain TCP, and gets few of your environment variables.
+    /// Needs Linux 6.7 or later, and fails without it.
     #[arg(long)]
     pub cgo_confine: bool,
     /// Skip the `[hooks]` commands of the config file for this pack.
