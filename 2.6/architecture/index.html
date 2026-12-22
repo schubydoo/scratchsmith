@@ -57,6 +57,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/extra.css">
+    
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
@@ -862,27 +864,32 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
   it stages. It must be at its real path, a regular file, and a shared object of libc's class
   and machine. That is stricter than a library. A library of another class or machine stages
   with a note.</li>
-<li>Swap protection: the resolver keeps each library, each <code>--include</code>d file and the loader open
-  from its first read. The stager copies that open file, so a file swapped in at the path
-  afterwards does not ship. A write in place still reaches the open file. So the copy must have
-  as many bytes as the first read, and the file must keep the same modification time, or the
-  pack fails. That check misses three writes: a rewrite to the same length within the
-  granularity of the modification time, a writer that sets the modification time back, and a
-  write through a shared memory map whose time update has not landed yet. The resolver holds at
-  most 256 files open at once, across the whole pack. That is well under the usual limit of 1024
-  open files. Past it, the resolver keeps the SHA-256 of the bytes it read, and the staged copy
-  must have the same bytes. An NSS module that is also one of those libraries copies from the
-  same open file. Any other NSS module copies from the file that its check read, and the copy
-  must match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is
-  a file that was not a regular file at its first read. It must still be the kind of ELF that
-  was read first. Under <code>--sysroot</code>, each of the stager's opens of a file in the root stays
-  inside the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the
-  glibc version check also use what the resolver read of each library. The glibc version check
-  uses its read of the loader too. So a library or loader swapped in at its path does not change
-  what they judge.</li>
+<li>Swap protection: <code>pack</code> reads the binary once, and an added file once for each <code>--add-binary</code>
+  that names it. The resolver reads each library, each <code>--include</code>d file and the loader. Each of
+  these files stays open from its first read. The stager copies that open file, so a file
+  swapped in at the path afterwards does not ship. A write in place still reaches the open file.
+  So the copy must have as many bytes as the first read, and the file must keep the same
+  modification time, or the pack fails. That check misses three writes: a rewrite to the same
+  length within the granularity of the modification time, a writer that sets the modification
+  time back, and a write through a shared memory map whose time update has not landed yet. At
+  most 256 files are held open at once, across the whole pack. That is well under the usual
+  limit of 1024 open files. Under a lower limit (<code>ulimit -n</code>), at most half of that limit are
+  held. <code>pack</code> also keeps 64 back for the rest of its work, so a limit of 64 or less holds none.
+  Past that count, <code>pack</code> keeps the SHA-256 of the bytes it read, and the staged copy must
+  have the same bytes. An NSS module that is also one of those libraries copies from the same
+  open file. Any other NSS module copies from the file that its check read, and the copy must
+  match the hash of that read. A copy with no pin, neither held open nor kept as a hash, is a
+  file that was not a regular file at its first read. It must still be the kind of ELF that was
+  read first. Under <code>--sysroot</code>, each of the stager's opens of a file in the root stays inside
+  the root. The <code>--deny</code> and <code>--require</code> check, the <code>--add-binary</code> libc check and the glibc
+  version check also use what the resolver read of each library. The glibc version check uses
+  its read of the loader too. That check and the libc check use the one read of the binary and
+  of each <code>--add-binary</code> file. So a file swapped in at one of these paths does not change what
+  they judge.</li>
 <li>Soname check: the host's <code>ldconfig</code> writes the cache for a binary of the host's
   architecture. It names a link after each library's soname. So before it runs, Scratchsmith
-  refuses any ELF in the tree whose soname has a <code>..</code> part, and any ELF with
+  checks every ELF in the tree. It refuses one whose soname has a <code>..</code> part. It also refuses
+  one with
   <a href="../deprecations/#an-elf-with-more-than-65536-dt_soname-entries-to-check">more than 65536 <code>DT_SONAME</code> entries to check</a>.</li>
 <li>Other cache rules: for another architecture, packed from a
   <a href="../usage/#pack-against-a-sysroot"><code>--sysroot</code></a>, Scratchsmith writes the cache in that
@@ -901,7 +908,8 @@ delivered (see <a href="../usage/#run-your-own-steps-before-and-after-a-pack">Us
 or <code>libc.musl</code> selects musl's rules for the whole graph. Any other loader selects the glibc rules above, which do not
 change. The musl backend supports one loader only: <code>ld-musl-x86_64.so.1</code> on an x86_64 binary.
 <code>pack</code> and <code>graph</code> refuse any other musl loader name or architecture with exit <code>1</code>.
-(<code>pack --sysroot</code> refuses every musl binary, with exit <code>2</code>.)</p>
+(<code>pack --sysroot</code> refuses every musl binary, with exit <code>2</code>, unless the root is <code>/</code>, the host's
+own root.)</p>
 <p>musl's loader (1.2.5) differs from glibc's in these ways, and Scratchsmith copies each one:</p>
 <ol>
 <li><strong>No cache.</strong> musl has no <code>ld.so.cache</code> and no <code>ldconfig</code>, so <code>pack</code> writes neither and never
@@ -950,16 +958,9 @@ stable contract. A breaking change to any of them requires a new major version:<
   change is always deliberate.</li>
 <li><strong>Hook environment</strong>: <code>SCRATCHSMITH_BINARY</code> and <code>SCRATCHSMITH_REPORT</code>, the two variables a
   <code>[hooks]</code> command gets, and what they hold.</li>
-<li><strong>Exit codes</strong>: <code>0</code> on success. <code>2</code> on a usage error: an argument-parse error, or a command line
-  that scratchsmith refuses after the parse, such as <code>--watch --format json</code> or <code>pack</code> with no
-  binary. <code>1</code> on any other failure, such as a failed pack. From 2.6.4, under GitHub Actions, a
-  failed write of a command's output to standard output exits <code>1</code> too. One command-line refusal
-  exits <code>1</code>: <code>pack go</code> with no source, when no file named <code>go</code> exists. See <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a>. Before 2.0.0, a refusal made after the
-  parse exited <code>1</code>.
-  For <code>scratchsmith.toml</code> the same rule holds. A value that parses and is then refused exits <code>2</code>,
-  for example a <code>label</code> with no <code>=</code>. A file that cannot be read or parsed exits <code>1</code>, for example a
-  value of the wrong type or an unknown key. A nested <code>[profile.a.profile.b]</code> table is refused
-  when the file loads, so it exits <code>1</code> too.</li>
+<li><strong>Exit codes</strong>: <code>0</code> on success, <code>2</code> on a usage error and <code>1</code> on any other failure.
+  <a href="https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md">COMPATIBILITY.md</a> has the
+  full rule, with its exceptions and history.</li>
 </ul>
 <p>A minor or patch can make a breaking change with no deprecation cycle only under two narrow
 exceptions in
@@ -1037,6 +1038,8 @@ stderr, remove only in the next major), and how a test guards each surface.</p>
     
     
       <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../assets/extra.js"></script>
       
     
   </body>
