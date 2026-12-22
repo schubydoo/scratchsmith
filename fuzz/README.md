@@ -39,8 +39,8 @@ from `fuzz/`, cargo reads `fuzz/.cargo/config.toml`, which turns LTO and symbol 
 The `unpack` target feeds raw bytes, which rarely form a valid archive, so it covers the
 outer parse. The `unpack_structured` target assembles a real OCI-layout archive from
 `Arbitrary` layers, so it reaches the layer and whiteout code the raw target cannot. `tar`
-refuses to write a `..` entry, so neither builder reaches the escaping-entry bail in
-`unpack::run`. The unit tests cover that path instead. Keep both targets.
+refuses to write a `..` entry, so this target writes such a name into the header itself. That
+reaches the refusal of an entry that escapes the target. Keep both targets.
 
 The `resolve_graph` target reaches the "starts like an ELF and cannot be parsed" error by two
 routes. A library with `no_facts` set has the ELF magic and no scripted facts. When a
