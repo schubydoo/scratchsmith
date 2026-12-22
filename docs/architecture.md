@@ -192,11 +192,11 @@ stable contract. A breaking change to any of them requires a new major version:
   full rule, with its exceptions and history.
 
 A minor or patch can make a breaking change with no deprecation cycle only under two narrow
-exceptions in
-[COMPATIBILITY.md](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md).
-The security exception refuses input that is the attack itself, or a flag combination whose gate
-passes what it never checked, that no working image or gate depends on. The fix of a wrong exit
-`0` turns that exit `0` into exit `1`. Neither allows a removal, a rename or a changed default.
+exceptions, the
+[security exception](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-security-exception)
+and the
+[fix of a wrong exit `0`](https://github.com/schubydoo/scratchsmith/blob/main/COMPATIBILITY.md#the-fix-of-a-wrong-exit-0).
+Neither allows a removal, a rename or a changed default.
 
 **Not** frozen (these can change in any release): human-readable text and warning wording, log
 output, the text reports (`--format text`) such as the `graph` tree, `doctor`'s exact phrasing, the Rust **library API**, and the exact bytes of the produced
