@@ -173,7 +173,7 @@ def main() -> int:
     if not names:
         faults.append("no tracked Markdown files")
     for fault in faults:
-        # One line, so that a link with %0A cannot start a workflow command.
+        # One line, so that a link with %0A cannot put a "::" workflow command at a line start.
         print("FAIL " + " ".join(fault.split()))
     if faults:
         return 1

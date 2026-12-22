@@ -190,7 +190,7 @@ A change that breaks one of these is wrong, even with every test green:
    `scripts/check_changesets.py` checks the changesets. Where a script cannot be sure, it only
    warns. Any other fault fails the `lint` job.
    Two scripts only print, for you to judge: `scripts/removed_names.py` lists the places that still
-   name a Rust or Python function, type, constant or module that your branch removed, and
+   name a function, type or constant (Rust or Python) or a Rust module that your branch removed.
    `scripts/prose_words.py` counts the net words of prose that it adds.
    On a draft PR, only the PR title, changeset note, secret scan, workflow lint and CodeQL
    checks run. `ci required checks passed` fails on a draft on purpose. Mark

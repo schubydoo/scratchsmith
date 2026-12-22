@@ -3,8 +3,8 @@
 
 Two comparisons fail: the ``src/*.rs`` files with the architecture map of AGENTS.md, and the limits
 table of docs/usage.md with ``src/unpack/limits.rs``. The rest only prints notes: a limit that the
-script cannot read, the helpers that the ``src/proc.rs`` entry of AGENTS.md gives for smoke, doctor
-and rpm, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not name.
+script cannot compare, the helpers that the ``src/proc.rs`` entry of AGENTS.md gives for smoke,
+doctor and rpm, and the tools in the skip reasons of the tests that CONTRIBUTING.md does not name.
 Exit codes: ``0`` no difference found in the first two; ``1`` a difference, and each one is printed.
 """
 
@@ -45,7 +45,7 @@ def read(path: str) -> str:
 
 
 def note(text: str) -> None:
-    # One line, so that a quoted text cannot start a workflow command.
+    # One line, so that a quoted text cannot put a "::" workflow command at a line start.
     text = " ".join(text.split())
     print(("::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "NOTE ") + text)
 
@@ -57,7 +57,7 @@ def section(path: str, heading: str) -> str:
 def module_map() -> list[str]:
     text = section("AGENTS.md", "Architecture map")
     if not text:
-        return ["AGENTS.md has no section 'Architecture map'"]
+        return ["AGENTS.md has no section 'Architecture map': update scripts/check_doc_lists.py"]
     named = set(re.findall(r"`src/(\w+)\.rs`", text))
     for group in re.findall(r"`src/\{([\w,]+)\}\.rs`", text):
         named.update(group.split(","))
