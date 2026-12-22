@@ -1141,11 +1141,43 @@ A Go program that uses cgo links against the host's libc, glibc on most hosts. I
 the libc's DNS resolver (and NSS on glibc), for user lookups, or for other C code. That is the
 program an image for static programs cannot run, and the one scratchsmith is built for.
 `--cgo` builds it with cgo on. The pack then stages the loader and the libraries it needs, and
-on a glibc host the NSS modules, as for any dynamic binary:
+on a glibc host the NSS modules, as for any dynamic binary.
+
+For example, `outyet`, a small web server from the Go project's examples, looks up
+`go.googlesource.com` and asks it over TLS whether a Go version is out:
 
 ```sh
-scratchsmith pack go github.com/owner/repo/cmd/tool@v1.4.2 --cgo
+scratchsmith pack go golang.org/x/example/outyet@v0.0.0-20250915201037-7f05d217867b --cgo --ca-certs
+docker run --rm -p 8080:8080 -e GODEBUG=netdns=cgo+2 scratchsmith/outyet:packed -http :8080
 ```
+
+The pack report lists glibc and the NSS modules next to the program (here on x86_64 Debian 13
+with Go 1.24.4):
+
+```text
+payload size:
+    12569476  /usr/local/bin/outyet
+      225672  /lib64/ld-linux-x86-64.so.2
+     1995216  /usr/lib/x86_64-linux-gnu/libc.so.6
+       14336  /usr/lib/x86_64-linux-gnu/libnss_files.so.2
+       14336  /usr/lib/x86_64-linux-gnu/libnss_dns.so.2
+       59840  /usr/lib/x86_64-linux-gnu/libresolv.so.2
+  total 14878876 bytes
+```
+
+Even with cgo on, Go uses its own DNS resolver for most lookups. `GODEBUG=netdns=cgo` selects
+glibc's, and `+2` prints the choice. The container prints:
+
+```text
+2026/12/22 09:56:26 serving http://:8080
+go package net: confVal.netCgo = true  netGo = false
+go package net: GODEBUG setting forcing use of the cgo resolver
+go package net: hostLookupOrder(go.googlesource.com) = cgo
+```
+
+`http://localhost:8080` then answers `YES!`. If you pack it with `--nss files`, the lookup fails
+with `no such host`. Without `--cgo`, the program still answers, but through Go's own resolver:
+the binary has no other, and Go prints that it ignores the setting.
 
 - **A C compiler.** cgo runs the C compiler that Go uses, `gcc` unless `CC` names another, on
   every part of the build that uses cgo: the standard library's `net` and `os/user` packages,

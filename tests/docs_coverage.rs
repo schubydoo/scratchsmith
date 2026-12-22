@@ -111,6 +111,32 @@ fn config_keys() -> Vec<String> {
         .collect()
 }
 
+// The demos need the network, so no test runs them. This one keeps their command lines valid.
+#[test]
+fn every_pack_go_command_in_the_usage_page_parses() {
+    use clap::Parser;
+    use scratchsmith::cli::{Cli, Command};
+    let doc = read("docs/usage.md");
+    let mut with_cgo = false;
+    for line in doc
+        .lines()
+        .filter(|l| l.starts_with("scratchsmith pack go "))
+    {
+        let cli =
+            Cli::try_parse_from(line.split_whitespace()).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let Some(Command::Pack(pack)) = cli.command else {
+            panic!("{line}: not a pack")
+        };
+        let source = pack
+            .source
+            .as_deref()
+            .unwrap_or_else(|| panic!("{line}: no source"));
+        scratchsmith::fetch::parse_source_spec(source).unwrap_or_else(|e| panic!("{line}: {e}"));
+        with_cgo |= pack.cgo;
+    }
+    assert!(with_cgo, "docs/usage.md lost its --cgo demo");
+}
+
 #[test]
 fn every_config_key_has_a_row_in_the_configuration_table() {
     let doc = read("docs/configuration.md");
