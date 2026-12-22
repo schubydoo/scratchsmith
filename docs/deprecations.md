@@ -44,7 +44,7 @@ names each one. This table shows the input shapes that are deprecated now.
 | [An `index --sign` source named by a tag](#index-sign-tag-source), such as `ghcr.io/owner/app:1.0-amd64` | 2.6.0 | Refused | The source by digest, such as `ghcr.io/owner/app@sha256:…`, which `pack --push --sign` reports as `signed`, or as `pushed` with `--push-untagged` |
 | [An empty uid in `--user`](#user-empty-uid) or the `user` key, such as `--user ""` or `--user :1000`, or one of only whitespace, such as `--user " "` | 2.6.0 | Refused | A uid, such as `65532`, or no `user` at all for the non-root default |
 | [A `--smoke` run that exits with code 125](#smoke-exit-125) | 2.6.0 | Fails the pack | Read the engine's messages in the warning and fix what kept it from running the image. A program that itself exits 125 when it starts with the image's default arguments (`--cmd`) can pack without `--smoke` |
-| [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it |
+| [A `--smoke` run after the pack warned of a library version the image lacks](#smoke-version-gap), such as in an `--add-binary` file, or (since 2.7.0) of a `$ORIGIN/` library path it lacks | 2.6.0 | Fails the pack | Pack on a host whose glibc is at least the version that the warning names, or leave out the object that needs it. For a `$ORIGIN/` path, put the library where the warning says |
 | [`--upx` (or `upx = true`) with `--sbom` or `--scan`](#upx-with-sbom-or-scan) (or the `sbom` and `scan` keys), and with `--scan-fail-on` (or `scan-fail-on`) for a program that is not Go | 2.6.0 | Refused | Drop `--upx`, or write the SBOM and run the scan from a second pack without `--upx`. That SBOM lists the uncompressed program, and the image you ship has another digest |
 
 Each row has a section below that explains the problem with the input.
@@ -130,7 +130,9 @@ and the code alone cannot tell the two apart, so 2.6.0 warns and 3.0 fails the p
 A pack whose binary or a library it loads lacks a library version
 [already fails `--smoke`](#smoke-run-whose-loader-refused-a-library-version), because the loader
 refuses to start it. An `--add-binary` file, or a library that only such a
-file loads, is one the program may never run, so a version gap there warns until 3.0.
+file loads, is one the program may never run, so a version gap there warns until 3.0. The same
+goes for a library that such a file needs as `$ORIGIN/<name>`, when the image has no file at the
+path that the loader opens.
 
 </details>
 

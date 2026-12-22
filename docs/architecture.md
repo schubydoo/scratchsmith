@@ -21,10 +21,10 @@ delivered (see [Usage](usage.md#run-your-own-steps-before-and-after-a-pack)).
       through a symlink expands `$ORIGIN` to the directory that holds the symlink, as `ld.so`
       does, and stages from its real file.
     - A needed name that starts with `$ORIGIN/`, such as `$ORIGIN/libx.so`, is a path from the
-      directory of the object that needs it, as in `ld.so`. If a directory with the literal name
-      `$ORIGIN` holds the file, Scratchsmith takes that file, which `ld.so` does not. `ld.so`
-      expands a token anywhere in a name. Scratchsmith reports any other such name as missing, with
-      a hint.
+      directory of the object that needs it, as in `ld.so`. Scratchsmith tries every name as
+      written first, which `ld.so` does not. It then expands only a `$ORIGIN/` at the start. A name
+      with any other token that is not found as written is missing, with a hint. If a `$ORIGIN/`
+      name is found as written and the image lacks the expanded path, `pack` warns.
     - A file of another ELF class or machine than the binary, such as a 32-bit copy in `lib` ahead
       of the 64-bit one in `lib64`, is skipped and the search goes on, as `ld.so` skips it. When
       every copy is of another arch, or the binary names the file by path, that file still stages.

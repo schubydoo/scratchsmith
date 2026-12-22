@@ -166,6 +166,8 @@ struct StagedRootfs {
     will_not_start: Vec<String>,
     /// See `relative_needs`. The image sinks check them once everything is staged.
     relative_needs: Vec<(PathBuf, String)>,
+    /// See `origin_needs`. Every sink checks them once everything is staged.
+    origin_needs: Vec<OriginNeed>,
     /// The loader's image path (`PT_INTERP`), or `None` for a static binary.
     interpreter: Option<String>,
     /// The C library behind `interpreter`.
@@ -318,6 +320,7 @@ fn build_rootfs(
         warnings,
         will_not_start,
         relative_needs: relative_needs(&resolution),
+        origin_needs: origin_needs(&resolution),
         interpreter,
         libc,
         bundled,
@@ -338,6 +341,37 @@ fn relative_needs(resolution: &resolver::Resolution) -> Vec<(PathBuf, String)> {
     });
     needs
         .map(|e| (resolution.image_path(&e.from), e.soname.clone()))
+        .collect()
+}
+
+// A DT_NEEDED name such as `$ORIGIN/libx.so`, with the image path of the object that needs it and
+// the paths that the loader can open it as.
+type OriginNeed = (PathBuf, String, Vec<PathBuf>);
+
+// The names whose file was found at the name as written, in a directory that is itself named
+// `$ORIGIN`. The loader expands the token, so it does not open that file.
+fn origin_needs(resolution: &resolver::Resolution) -> Vec<OriginNeed> {
+    let needs = resolution.opened_elsewhere();
+    needs
+        .map(|(e, paths)| (resolution.image_path(&e.from), e.soname.clone(), paths))
+        .collect()
+}
+
+// A warning for each of `needs` that the loader cannot open in the staged image.
+fn origin_warnings(needs: &[OriginNeed], dest: &Path) -> Vec<String> {
+    let absent = needs
+        .iter()
+        .filter(|(.., paths)| !paths.iter().any(|at| stager::opens_file(dest, at)));
+    absent
+        .filter_map(|(from, name, paths)| {
+            let at = display::printable(paths.first()?);
+            Some(format!(
+                "{} needs `{}`, which the loader opens as {at}, and the image has no such file, \
+                 so it will not start. Put the library there and add it with --include {at}",
+                display::printable(from),
+                display::escape_for_display(name),
+            ))
+        })
         .collect()
 }
 
@@ -1129,6 +1163,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         tree,
         size,
         mut warnings,
+        origin_needs,
         interpreter,
         libc,
         bundled,
@@ -1148,6 +1183,7 @@ fn to_rootfs(binary: &Path, out_dir: &Path, opts: &PackOptions) -> Result<(Deliv
         added,
         tree.machine,
     )?;
+    warnings.extend(origin_warnings(&origin_needs, out_dir));
     let delivered = Delivered::Rootfs {
         staged_dir: tree.root.display().to_string(),
     };
@@ -1226,8 +1262,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
         tree,
         size,
         mut warnings,
-        will_not_start,
+        mut will_not_start,
         relative_needs,
+        origin_needs,
         interpreter,
         libc,
         bundled,
@@ -1252,6 +1289,9 @@ fn stage_for_image(binary: &Path, opts: &PackOptions) -> Result<StagedImage> {
     )?;
     let workdir = opts.image.workdir.as_deref();
     warnings.extend(workdir_warnings(&relative_needs, &dest, workdir));
+    let unopened = origin_warnings(&origin_needs, &dest);
+    warnings.extend(unopened.iter().cloned());
+    will_not_start.extend(unopened);
 
     // Effective image config: if --init staged tini, wrap the entrypoint so tini is
     // pid 1 and reaps/forwards for the real binary.
@@ -1348,9 +1388,9 @@ fn to_engine(binary: &Path, opts: &PackOptions) -> Result<(Delivered, Common)> {
 }
 
 // Whether a smoke-run passed: the runtime ran the image and the loader started the binary. A
-// pass may come with deprecation lines for standard error: an exit code 125, or a version gap
-// the pack already warned of, fails the pack only in 3.0 (decision with TASK-346 F27). The
-// code alone cannot tell the engine's 125 from the program's own, and a gap in an
+// pass may come with deprecation lines for standard error: an exit code 125, or a gap the pack
+// already warned of (`will_not_start`), fails the pack only in 3.0 (decision with TASK-346
+// F27). The code alone cannot tell the engine's 125 from the program's own, and a gap in an
 // --add-binary file the program never runs leaves a working image, so failing either in a
 // minor would break a pack that works.
 fn smoke_verdict(
@@ -1387,13 +1427,13 @@ fn smoke_verdict(
         ));
     }
     // The pack already warned that the binary, an added binary or a staged library needs a
-    // version the staged libraries lack. The loader refuses that in the binary and the
-    // libraries it loads, which the check above caught, so what is left is an object the
+    // version or an `$ORIGIN/` path the image lacks. The loader refuses that in the binary and
+    // the libraries it loads, which the check above caught, so what is left is an object the
     // program did not load.
     if !will_not_start.is_empty() {
         deprecated.push(format!(
-            "--smoke passing a pack that warned of a library version the image lacks is \
-             deprecated, and 3.0 will fail the pack. The program started, but this will not: {}",
+            "--smoke passing a pack that warned that a file will not start is deprecated, and \
+             3.0 will fail the pack. The program started, but this will not: {}",
             will_not_start.join("; ")
         ));
     }

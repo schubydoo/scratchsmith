@@ -469,6 +469,121 @@ fn a_needed_origin_path_opens_in_the_image() {
     assert!(!report.contains("working directory"), "{report}");
 }
 
+// TASK-678. The resolver takes a file in a directory that is itself named `$ORIGIN`, which glibc
+// never opens. So the pack says that the program will not start, unless the image has the file the
+// loader does open.
+#[test]
+fn a_needed_origin_path_found_as_written_warns_unless_the_image_has_it() {
+    use std::os::unix::fs::PermissionsExt;
+    if !cc_available() {
+        skip_required("no C compiler");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+    };
+    std::fs::create_dir(dir.join("$ORIGIN")).unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "int foo(void);int main(void){return foo();}",
+    )
+    .unwrap();
+    let written = "$ORIGIN/libfoo.so";
+    run(Command::new("cc").args(["-shared", "-fPIC", "-o", written, "foo.c"]));
+    run(Command::new("cc").args(["-o", "app", "main.c", written]));
+    // A container engine that starts anything.
+    let engine = dir.join("bin/docker");
+    std::fs::create_dir(dir.join("bin")).unwrap();
+    std::fs::write(&engine, "#!/bin/sh\n[ \"$1\" != load ] || cat >/dev/null\n").unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+
+    let here = dir.to_str().unwrap();
+    let copy = format!("{here}/{written}:{here}/libfoo.so");
+    let want = format!(
+        "{here}/app needs `$ORIGIN/libfoo.so`, which the loader opens as {here}/libfoo.so, and the \
+         image has no such file, so it will not start. Put the library there and add it with \
+         --include {here}/libfoo.so"
+    );
+    let deprecated = "a file will not start is deprecated, and 3.0 will fail the pack";
+    let archive = ["--oci-archive", "app.tar"];
+    for (sink, smokes) in [
+        (&archive[..], false),
+        (&["-n", "-o", "rootfs"], false),
+        (&["--smoke"], true),
+    ] {
+        for (args, warns) in [
+            (vec![], true),
+            // The loader does not read it from the working directory.
+            (vec!["--workdir", here], true),
+            (vec!["--add-file", &copy], false),
+        ] {
+            let _ = std::fs::remove_dir_all(dir.join("rootfs"));
+            let (report, stderr) = run(Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+                .env("PATH", &path)
+                .args(["pack", "--format", "json"])
+                .args(sink)
+                .args(&args)
+                .arg("app"));
+            let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+            let warnings = report["warnings"].as_array().unwrap();
+            let shown = warnings.iter().filter(|w| **w == want.as_str()).count();
+            assert_eq!(shown, usize::from(warns), "{sink:?} {args:?}: {warnings:?}");
+            let workdir = |w: &serde_json::Value| w.to_string().contains("working directory");
+            assert!(!warnings.iter().any(workdir), "{warnings:?}");
+            assert_eq!(stderr.contains(deprecated), warns && smokes, "{stderr}");
+        }
+    }
+}
+
+// TASK-678. musl expands no token in a DT_NEEDED name: its loader opens the name as written.
+#[test]
+fn a_needed_origin_path_is_missing_for_musl() {
+    if !tool_available("musl-gcc") {
+        skip_required("no musl-gcc");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("foo.c"), "int foo(void){return 0;}").unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "int foo(void);int main(void){return foo();}",
+    )
+    .unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let soname = "-Wl,-soname,$ORIGIN/libfoo.so";
+    let lib = at("libfoo.so");
+    musl_gcc(&["-shared", "-fPIC", soname, "-o", &lib, &at("foo.c")]);
+    musl_gcc(&["-o", &at("app"), &at("main.c"), &lib]);
+
+    let fails = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("run");
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let loader = fails(&mut Command::new(dir.join("app")));
+    let want = "Error loading shared library $ORIGIN/libfoo.so";
+    assert!(loader.contains(want), "{loader}");
+    let pack = fails(
+        Command::new(env!("CARGO_BIN_EXE_scratchsmith"))
+            .args(["pack", "-n", "-o", "rootfs", "app"]),
+    );
+    let want = "unresolved dependencies: \"$ORIGIN/libfoo.so\"";
+    assert!(pack.contains(want), "{pack}");
+    assert!(pack.contains("musl expands no `$` token"), "{pack}");
+}
+
 // One file with several names, each of which the loader looks for. `libs` keeps the first one: a
 // path here (the program needs `a/libfoo.so`, and its library needs the bare `libfoo.so`), and one
 // of two bare `--include` names (TASK-677).

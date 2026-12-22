@@ -6,7 +6,8 @@
 //! object's own, then its ancestors' — RPATH is transitive, and all of it is ignored when
 //! the object also declares RUNPATH), then its own `DT_RUNPATH`, then the sysroot default dirs.
 //! Each RPATH or RUNPATH string is split on ':' into entries, and `$ORIGIN`, `$LIB` and
-//! `$PLATFORM` are expanded inside each entry, not searched. After all split entries miss, a
+//! `$PLATFORM` are expanded inside each entry, not searched. In a needed name, only a leading
+//! `$ORIGIN/` is expanded, when no file has the name as written. After all split entries miss, a
 //! string that holds ':' is also tried whole as one directory, before the default dirs. ld.so
 //! finds a library there only through the image's ld.so.cache, so a `DT_NEEDED` file counts only
 //! when ldconfig caches it under the NEEDED name. An `--include` file there counts as in 1.x.
@@ -618,8 +619,21 @@ pub struct DepEdge {
     /// ([`MuslSearch::links`]).
     pub beside_file: bool,
     /// For a name that starts with `$ORIGIN/`, which glibc's loader expands: the path it opens,
-    /// on the host. `None` for any other name, for musl, and when the name was found as written.
+    /// on the host, also when no file is there. `None` for any other name and for musl.
     pub opened: Option<PathBuf>,
+    /// Whether `to` is not the file at `opened`, but one found at the name as written, which
+    /// glibc's loader does not open.
+    pub as_written: bool,
+}
+
+impl DepEdge {
+    // The paths on the host that the loader can open an `$ORIGIN/` name as. The image's loader
+    // can find the object at its real path, not at the link it was found through here, and
+    // `$ORIGIN` is then that directory.
+    fn origin_paths(&self) -> [Option<PathBuf>; 2] {
+        let real_dir = self.from.parent().unwrap_or(Path::new("/"));
+        [self.opened.clone(), at_origin(&self.soname, real_dir)]
+    }
 }
 
 /// The closed set of what a binary needs at runtime.
@@ -919,17 +933,25 @@ impl Resolution {
             .filter_map(|e| Some((e, e.to.as_deref()?)));
         found.flat_map(|(e, to)| {
             let dir = |path: &Path| path.parent().unwrap_or(Path::new("/")).to_path_buf();
-            let at = match (is_bare(&e.soname), &e.opened) {
-                (true, _) => [e.beside_file.then(|| dir(to).join(&e.soname)), None],
-                // The image's loader can find the object at its real path, not at the link it was
-                // found through here, and `$ORIGIN` is then that directory.
-                (false, Some(at)) => [Some(at.clone()), at_origin(&e.soname, &dir(&e.from))],
-                (false, None) => {
-                    let at = named_path(&e.soname, &dir(&e.from), self.root());
-                    [Some(at), None]
-                }
+            let at = if is_bare(&e.soname) {
+                [e.beside_file.then(|| dir(to).join(&e.soname)), None]
+            } else if e.opened.is_some() && !e.as_written {
+                e.origin_paths()
+            } else {
+                let at = named_path(&e.soname, &dir(&e.from), self.root());
+                [Some(at), None]
             };
             at.into_iter().flatten().map(move |at| (e, at, to))
+        })
+    }
+
+    /// Each `DT_NEEDED` edge whose file is not the one the loader opens (`DepEdge::as_written`),
+    /// with the paths it can open, in the image.
+    pub(crate) fn opened_elsewhere(&self) -> impl Iterator<Item = (&DepEdge, Vec<PathBuf>)> {
+        let edges = self.edges.iter().filter(|e| e.declared && e.as_written);
+        edges.map(|e| {
+            let paths = e.origin_paths().into_iter().flatten();
+            (e, paths.map(|at| self.image_path(&at)).collect())
         })
     }
 
@@ -944,7 +966,8 @@ impl Resolution {
     /// and a space, so without the quotes one crafted name would read as two libraries.
     ///
     /// A name with a slash that some object needs is followed by each path it was read as,
-    /// unless it is an absolute path on the host.
+    /// unless it is an absolute path on the host. For an `$ORIGIN/` name of a glibc object, that is
+    /// the expanded path alone.
     pub(crate) fn missing_for_display(&self) -> String {
         // musl takes a name equal to its PT_INTERP as the loader and reads no file for it. The
         // walk lists a missing loader first.
@@ -2485,7 +2508,7 @@ impl<'a> GlibcWalk<'a> {
                     &mut skipped,
                 )
             })
-            // After the name as written, so a pack that finds that file keeps its image.
+            // After the name as written, which ld.so never opens. `pack` warns when that file won.
             .or_else(|| at_origin(soname, &object.origin_dir).filter(|at| exists_in(root, at)))
             .or_else(|| skipped.first().cloned());
         Pick {
@@ -2606,9 +2629,14 @@ impl<'a> GlibcWalk<'a> {
         hints.extend(hwcaps_hints(soname, searched, source, root_info, root));
         let opened = at_origin(soname, &object.origin_dir);
         if opened.is_none() && names_token(soname) {
+            let fix = if declared {
+                ""
+            } else {
+                " Give --include a path with no token."
+            };
             hints.push(format!(
                 "ld.so expands the token in the name `{}`. Scratchsmith expands only a `$ORIGIN/` \
-                 at the start of a name, and no other token after it.",
+                 at the start of a name, and no other token after it.{fix}",
                 escape_for_display(soname)
             ));
         }
@@ -2698,13 +2726,15 @@ impl<'a> GlibcWalk<'a> {
         });
         // Record the edge before the visited check, so a diamond or a repeat keeps its
         // edge even though the target is staged only once.
+        let opened = at_origin(soname, &object.origin_dir);
         self.resolution.edges.push(DepEdge {
             from: object.obj_path.clone(),
             soname: soname.to_owned(),
             to: Some(real.clone()),
             declared,
             beside_file: !matched,
-            opened: at_origin(soname, &object.origin_dir).filter(|at| at == found),
+            as_written: opened.as_ref().is_some_and(|at| at != found),
+            opened,
         });
         if !self.visited.insert(real.clone()) {
             return false;
@@ -3345,12 +3375,12 @@ impl<'a> MuslWalk<'a> {
             let real = canonical_in(root, &found)?;
             Some((Hit { real, found }, system_dir))
         });
+        let declared = i < object.declared;
         let Some((hit, system_dir)) = walked else {
-            self.note_miss(object, name);
+            self.note_miss(object, declared, name);
             return Ok(());
         };
         self.link(name, &hit);
-        let declared = i < object.declared;
         let loads_at_start = object.at_start && declared;
         if self.already_loaded(object, name, &hit, loads_at_start) {
             return Ok(());
@@ -3419,13 +3449,17 @@ impl<'a> MuslWalk<'a> {
             .map(|(candidate, image)| (candidate, Some(image.clone())))
     }
 
-    fn note_miss(&mut self, object: &MuslObject, name: &str) {
+    fn note_miss(&mut self, object: &MuslObject, declared: bool, name: &str) {
         crate::verbose::line(|| format!("{} needs `{name}`: not found", object.obj_path.display()));
         if names_token(name) {
+            let fix = if declared {
+                "Link the library by a name with no token, and set its directory in RUNPATH."
+            } else {
+                "Give --include a path with no token."
+            };
             let hint = format!(
                 "musl expands no `$` token in the name of a library, so its loader opens `{}` as \
-                 written. Link the library by a name with no token, and set its directory in \
-                 RUNPATH.",
+                 written. {fix}",
                 escape_for_display(name)
             );
             push_unique(&mut self.resolution.hints, hint);
@@ -4428,8 +4462,8 @@ fn at_origin(name: &str, origin_dir: &Path) -> Option<PathBuf> {
     (!names_token(rest)).then(|| origin_dir.join(rest.trim_start_matches('/')))
 }
 
-// Whether glibc's loader finds a token to expand in `name`. As its `is_dst` does, it takes `$LIB`
-// only when no letter, digit or `_` follows.
+// Whether glibc's loader finds a token to expand in `name`. As in glibc 2.28 and later, an
+// unbraced token counts only when no letter, digit or `_` follows.
 fn names_token(name: &str) -> bool {
     name.match_indices('$').any(|(at, _)| {
         let after = &name[at + 1..];
@@ -4801,7 +4835,8 @@ fn read_for_display(edge: &DepEdge, root: &Path) -> Option<String> {
         }
         None => format!("read as {}", show(&at)),
     };
-    if name.is_relative() {
+    // `$ORIGIN` is the directory the object was found in, which can hold only a link to `from`.
+    if name.is_relative() && edge.opened.is_none() {
         let _ = write!(read, ", from the directory of {}", show(&edge.from));
     }
     Some(read)
@@ -6102,18 +6137,35 @@ pub(crate) mod tests {
         assert_eq!(
             res.missing_for_display(),
             format!(
-                "\"$ORIGIN/gone.so\" (read as \"/A/bin/gone.so\" in the --sysroot root {}, from \
-                 the directory of {})",
-                quoted(root.to_str().unwrap()),
-                quoted(exe.to_str().unwrap())
+                "\"$ORIGIN/gone.so\" (read as \"/A/bin/gone.so\" in the --sysroot root {})",
+                quoted(root.to_str().unwrap())
             )
         );
         assert!(res.hints.is_empty(), "{:?}", res.hints);
+        // Read in the directory of the link to libbar.so, so the error does not name B.
+        std::fs::remove_file(&y).unwrap();
+        assert_eq!(
+            resolve(root, &["libbar.so"], &[]).missing_for_display(),
+            format!(
+                "\"${{ORIGIN}}/liby.so\" (read as \"/A/bin/../lib/liby.so\" in the --sysroot root {})",
+                quoted(root.to_str().unwrap())
+            )
+        );
 
         touch(&literal);
         let res = resolve(root, &["$ORIGIN/libx.so"], &[]);
         assert_eq!(res.libs[0].path, literal);
-        assert_eq!(res.edges[0].opened, None);
+        assert_eq!(res.edges[0].opened.as_ref(), Some(&x));
+        assert!(res.edges[0].as_written);
+        // The loader does not open it at `x`, so the stager must not link it there.
+        let opened: Vec<_> = res.opened_paths().map(|(_, at, _)| at).collect();
+        assert_eq!(opened, [literal.as_path()]);
+        let (_, elsewhere) = res.opened_elsewhere().next().unwrap();
+        assert_eq!(elsewhere, [Path::new("/A/bin/libx.so"); 2]);
+        // An --include alone says nothing of how the program opens it.
+        let res = resolve(root, &[], &["$ORIGIN/libx.so"]);
+        assert!(res.edges[0].as_written);
+        assert!(res.opened_elsewhere().next().is_none());
     }
 
     #[test]
@@ -6151,16 +6203,23 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let exe = canonical(tmp.path()).join("app/exe");
         touch(&exe);
-        let infos = HashMap::from([(exe.clone(), elf(&["$LIB/x\n.so"], &[], &[], None))]);
-        let res = resolve_with(&exe, &Sysroot::new(tmp.path()), &[], &MapSource { infos }).unwrap();
-        assert_eq!(res.missing, ["$LIB/x\n.so"]);
-        assert_eq!(
-            res.hints,
-            [
-                "ld.so expands the token in the name `$LIB/x\\n.so`. Scratchsmith expands only a \
-              `$ORIGIN/` at the start of a name, and no other token after it."
-            ]
-        );
+        let hint = "ld.so expands the token in the name `$LIB/x\\n.so`. Scratchsmith expands only \
+                    a `$ORIGIN/` at the start of a name, and no other token after it.";
+        let name = "$LIB/x\n.so".to_string();
+        for (needed, includes, fix) in [
+            (vec![name.as_str()], vec![], ""),
+            (
+                vec![],
+                vec![name.clone()],
+                " Give --include a path with no token.",
+            ),
+        ] {
+            let infos = HashMap::from([(exe.clone(), elf(&needed, &[], &[], None))]);
+            let root = Sysroot::new(tmp.path());
+            let res = resolve_with(&exe, &root, &includes, &MapSource { infos }).unwrap();
+            assert_eq!(res.missing, [name.as_str()]);
+            assert_eq!(res.hints, [format!("{hint}{fix}")]);
+        }
     }
 
     // The stager links a bare name only where the loader looks for it, so an edge says whether a
@@ -11239,6 +11298,15 @@ pub(crate) mod tests {
             assert_eq!(res.missing, [name]);
             let hint = "musl expands no `$` token in the name of a library";
             assert!(res.hints[0].starts_with(hint), "{:?}", res.hints);
+            assert!(res.hints[0].ends_with("in RUNPATH."), "{:?}", res.hints);
+            // An --include is no name to link by.
+            let infos = HashMap::from([(exe.clone(), bin(&[], &[], &[]))]);
+            let source = with_leaves(root, infos);
+            let includes = [name.to_string()];
+            let res = resolve_with(&exe, &Sysroot::new(root), &includes, &source).unwrap();
+            assert_eq!(res.missing, [name]);
+            let fix = "Give --include a path with no token.";
+            assert!(res.hints[0].ends_with(fix), "{:?}", res.hints);
             let literal = root.join("app/$ORIGIN/libx.so");
             touch(&literal);
             assert_eq!(run().libs[0].path, literal);
